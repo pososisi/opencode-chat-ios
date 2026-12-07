@@ -1,0 +1,41 @@
+workflows:
+  ios-unsigned:
+    name: iOS unsigned (sideload)
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        APP_NAME: OpenCodeChat
+        XCODE_PROJECT: OpenCodeChat.xcodeproj
+        XCODE_SCHEME: OpenCodeChat
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+
+      - name: Build unsigned app
+        script: |
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/dd \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -R "build/dd/Build/Products/Release-iphoneos/$APP_NAME.app" build/ipa/Payload/
+          cd build/ipa
+          zip -qry "$APP_NAME.ipa.zip" Payload
+          ls -lh
+
+    artifacts:
+      - build/ipa/*.ipa.zip
