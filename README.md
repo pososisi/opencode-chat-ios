@@ -43,6 +43,11 @@ Workflow собирает **неподписанный** IPA и кладёт в 
 (см. `artifacts` в `codemagic.yaml`). Скачай его и переименуй в `.ipa` — подходит для Sideloadly/AltStore
 (подпись своим Apple ID при установке).
 
+### Резервный вариант: GitHub Actions
+
+В репозитории есть `.github/workflows/ios-build.yml` — запускается вручную (workflow_dispatch), собирает тот же
+неподписанный `.ipa.zip` и прикладывает его артефактом `OpenCodeChat-ipa`. Этим workflow проверялась компиляция проекта.
+
 ## Локальная сборка (Mac)
 
 ```bash
