@@ -2,40 +2,39 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var showImport = false
-    @State private var showNewProvider = false
-    @State private var newProviderName = ""
+    @State private var confirmDisconnect = false
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Модели и провайдеры") {
-                    ForEach(store.providers) { provider in
-                        NavigationLink {
-                            ProviderDetailView(providerID: provider.id)
-                        } label: {
-                            ProviderRow(provider: provider)
+                Section("Сервер OpenCode") {
+                    if let connection = store.connection {
+                        LabeledContent("Адрес") {
+                            Text(connection.baseURL)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                    }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            store.deleteProvider(store.providers[index].id)
+
+                        LabeledContent("Версия") {
+                            Text(store.serverInfo?.version ?? "—")
+                                .foregroundStyle(.secondary)
                         }
+                    } else {
+                        Text("Не подключено")
+                            .foregroundStyle(.secondary)
                     }
 
                     Button {
-                        newProviderName = ""
-                        showNewProvider = true
+                        Task { await store.refreshAll() }
                     } label: {
-                        Label("Добавить провайдера", systemImage: "plus.circle.fill")
+                        Label("Проверить соединение", systemImage: "arrow.clockwise")
                     }
-                }
 
-                Section("Импорт") {
-                    Button {
-                        showImport = true
+                    Button(role: .destructive) {
+                        confirmDisconnect = true
                     } label: {
-                        Label("Извлечь модели из ссылки", systemImage: "link")
+                        Label("Отключиться", systemImage: "xmark.circle")
                     }
                 }
 
@@ -55,44 +54,28 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.1.0")
+                        Text("0.2.0")
                             .foregroundStyle(.secondary)
                     }
 
-                    Text("OpenCode Chat — мобильный клиент для проектов и моделей.")
+                    Text("OpenCode Chat — мобильный клиент к вашему серверу OpenCode: проекты, чаты, модели и провайдеры.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Настройки")
-            .sheet(isPresented: $showImport) {
-                ImportLinkView()
-            }
-            .alert("Новый провайдер", isPresented: $showNewProvider) {
-                TextField("Название", text: $newProviderName)
-                Button("Отмена", role: .cancel) {}
-                Button("Добавить") {
-                    let name = newProviderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty {
-                        _ = store.addProvider(name: name)
-                    }
+            .confirmationDialog(
+                "Отключиться от OpenCode?",
+                isPresented: $confirmDisconnect,
+                titleVisibility: .visible
+            ) {
+                Button("Отключиться", role: .destructive) {
+                    store.disconnect()
                 }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Ссылку можно будет ввести заново.")
             }
         }
-    }
-}
-
-private struct ProviderRow: View {
-    let provider: ModelProvider
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(provider.name)
-                .font(.headline)
-            Text(provider.models.isEmpty ? "Модели не добавлены" : "\(provider.models.count) моделей")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
     }
 }

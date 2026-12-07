@@ -3,143 +3,297 @@ import Foundation
 
 @MainActor
 final class AppStore: ObservableObject {
-    @Published var projects: [Project] = [] { didSet { persist() } }
-    @Published var providers: [ModelProvider] = [] { didSet { persist() } }
-    @Published var cloudEnabled: Bool = false { didSet { persist() } }
-
-    private struct PersistedState: Codable {
-        var projects: [Project]
-        var providers: [ModelProvider]
-        var cloudEnabled: Bool
+    @Published private(set) var connection: OpenCodeConnection? {
+        didSet { persistConnection() }
     }
 
-    private let fileURL: URL
+    @Published var serverInfo: ServerInfo?
+    @Published var projects: [Project] = []
+    @Published var models: [ModelInfo] = []
+    @Published var providers: [ProviderInfo] = []
+    @Published var sessionsByProject: [String: [SessionInfo]] = [:]
+    @Published var messagesBySession: [String: [OpenCodeMessage]] = [:]
+    @Published var busySessions: Set<String> = []
+    @Published var isLoading = false
+    @Published var errorMessage: String?
+    @Published var cloudEnabled = false
+
+    private let serverURLKey = "opencode.server.url"
+    private let tokenKey = "opencode.server.token"
 
     init() {
-        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        fileURL = directory.appendingPathComponent("opencode-chat-state.json")
+        if let url = UserDefaults.standard.string(forKey: serverURLKey),
+           let token = KeychainStore.read(tokenKey) {
+            connection = OpenCodeConnection(baseURL: url, password: token)
+        }
+        cloudEnabled = UserDefaults.standard.bool(forKey: "opencode.cloud.enabled")
+    }
 
-        load()
+    private var client: OpenCodeClient? {
+        guard let connection, let url = URL(string: connection.baseURL) else { return nil }
+        return OpenCodeClient(baseURL: url, password: connection.password)
+    }
 
-        if projects.isEmpty {
-            projects = [Project(name: "Новый чат")]
+    private func persistConnection() {
+        if let connection {
+            UserDefaults.standard.set(connection.baseURL, forKey: serverURLKey)
+            KeychainStore.save(connection.password, for: tokenKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: serverURLKey)
+            KeychainStore.delete(tokenKey)
+        }
+    }
+
+    func connect(usingLink link: String) async -> Bool {
+        errorMessage = nil
+
+        guard let parsed = OpenCodeClient.parsePairingLink(link) else {
+            errorMessage = OpenCodeError.invalidLink.localizedDescription
+            return false
         }
 
-        if providers.isEmpty {
-            providers = [
-                ModelProvider(
-                    name: "OpenAI",
-                    baseURL: "https://api.openai.com/v1",
-                    models: ["gpt-4o", "gpt-4o-mini"]
-                )
-            ]
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let connection = try await OpenCodeClient.redeem(parsed)
+            self.connection = connection
+            await refreshAll()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let state = try? JSONDecoder().decode(PersistedState.self, from: data)
-        else { return }
-
-        projects = state.projects
-        providers = state.providers
-        cloudEnabled = state.cloudEnabled
+    func disconnect() {
+        connection = nil
+        serverInfo = nil
+        projects = []
+        models = []
+        providers = []
+        sessionsByProject = [:]
+        messagesBySession = [:]
+        busySessions = []
+        errorMessage = nil
     }
 
-    private func persist() {
-        let state = PersistedState(projects: projects, providers: providers, cloudEnabled: cloudEnabled)
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: fileURL, options: .atomic)
-    }
+    func refreshAll() async {
+        guard let client else { return }
 
-    func project(id: UUID) -> Project? {
-        projects.first { $0.id == id }
-    }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
 
-    @discardableResult
-    func createProject(name: String = "Новый чат") -> Project {
-        let project = Project(name: uniqueName(base: name))
-        projects.insert(project, at: 0)
-        return project
-    }
-
-    private func uniqueName(base: String) -> String {
-        var candidate = base
-        var index = 2
-        while projects.contains(where: { $0.name == candidate }) {
-            candidate = "\(base) \(index)"
-            index += 1
+        do {
+            serverInfo = try await client.fetchInfo()
+            projects = try await client.fetchProjects()
+            providers = try await client.fetchProviders()
+            models = try await client.fetchModels()
+        } catch {
+            errorMessage = error.localizedDescription
         }
-        return candidate
     }
 
-    func rename(_ projectID: UUID, to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let index = projects.firstIndex(where: { $0.id == projectID })
-        else { return }
-
-        projects[index].name = trimmed
-        projects[index].updatedAt = Date()
+    func refreshProjects() async {
+        guard let client else { return }
+        do {
+            projects = try await client.fetchProjects()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
-    func delete(_ projectID: UUID) {
-        projects.removeAll { $0.id == projectID }
+    func loadSessions(projectID: String) async {
+        guard let client else { return }
+
+        do {
+            let sessions = try await client.fetchSessions(projectID: projectID)
+            sessionsByProject[projectID] = sessions
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
-    func append(_ message: ChatMessage, to projectID: UUID) {
-        guard let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
-        projects[index].messages.append(message)
-        projects[index].updatedAt = Date()
-        projects.sort { $0.updatedAt > $1.updatedAt }
+    func createSession(in project: Project?) async -> SessionInfo? {
+        guard let client else { return nil }
+        errorMessage = nil
+
+        do {
+            let session = try await client.createSession(
+                directory: project?.canonical,
+                title: "Новый чат"
+            )
+
+            if let project {
+                var sessions = sessionsByProject[project.id] ?? []
+                sessions.insert(session, at: 0)
+                sessionsByProject[project.id] = sessions
+            } else {
+                await refreshAll()
+            }
+
+            return session
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
     }
 
-    func send(text: String, to projectID: UUID) {
+    func loadMessages(sessionID: String) async {
+        guard let client else { return }
+
+        do {
+            let messages = try await client.fetchMessages(sessionID: sessionID)
+            messagesBySession[sessionID] = messages
+        } catch {
+            if messagesBySession[sessionID] == nil {
+                messagesBySession[sessionID] = []
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func sendPrompt(_ text: String, in sessionID: String) async {
+        guard let client else { return }
+
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        append(ChatMessage(role: .user, text: trimmed), to: projectID)
+        errorMessage = nil
+        busySessions.insert(sessionID)
+        defer { busySessions.remove(sessionID) }
 
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard let self else { return }
-
-            let reply = "Это первая версия OpenCode Chat. Провайдеры и облачная память уже в настройках, подключение настоящих API — следующий шаг."
-            self.append(ChatMessage(role: .assistant, text: reply), to: projectID)
+        do {
+            try await client.sendPrompt(sessionID: sessionID, text: trimmed)
+            await loadMessages(sessionID: sessionID)
+            let baseline = messagesBySession[sessionID]?.count ?? 0
+            await waitForReply(sessionID: sessionID, baseline: baseline)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
-    func provider(id: UUID) -> ModelProvider? {
-        providers.first { $0.id == id }
+    private func waitForReply(sessionID: String, baseline: Int) async {
+        guard let client else { return }
+
+        for _ in 0..<100 {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if Task.isCancelled { return }
+
+            do {
+                let messages = try await client.fetchMessages(sessionID: sessionID)
+                messagesBySession[sessionID] = messages
+
+                if let last = messages.last,
+                   last.isAssistant,
+                   last.isFinished,
+                   messages.count > baseline {
+                    return
+                }
+            } catch {
+                return
+            }
+        }
     }
 
-    @discardableResult
-    func addProvider(name: String, baseURL: String = "") -> ModelProvider {
-        let provider = ModelProvider(name: name, baseURL: baseURL)
-        providers.append(provider)
-        return provider
+    func renameSession(_ session: SessionInfo, title: String) async {
+        guard let client else { return }
+
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        do {
+            try await client.renameSession(sessionID: session.id, title: trimmed)
+            if let projectID = projectID(containing: session.id) {
+                await loadSessions(projectID: projectID)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
-    func update(_ provider: ModelProvider) {
-        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else { return }
-        providers[index] = provider
+    func deleteSession(_ session: SessionInfo) async -> Bool {
+        guard let client else { return false }
+        errorMessage = nil
+
+        do {
+            try await client.deleteSession(sessionID: session.id)
+            removeSessionLocally(sessionID: session.id)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
 
-    func deleteProvider(_ id: UUID) {
-        providers.removeAll { $0.id == id }
+    func renameProject(_ project: Project, name: String) async {
+        guard let client else { return }
+
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        do {
+            try await client.renameProject(projectID: project.id, name: trimmed)
+            await refreshProjects()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
-    func addModels(_ models: [String], to providerID: UUID) {
-        guard let index = providers.firstIndex(where: { $0.id == providerID }) else { return }
+    func loadIntegrations() async -> [IntegrationInfo] {
+        guard let client else { return [] }
 
-        let existing = Set(providers[index].models.map { $0.lowercased() })
-        let newModels = models.filter { !existing.contains($0.lowercased()) }
-        providers[index].models.append(contentsOf: newModels)
-        providers[index].models.sort()
+        do {
+            let integrations = try await client.fetchIntegrations()
+            return integrations.filter { $0.supportsKey }
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
+        }
     }
 
-    func removeModel(_ model: String, from providerID: UUID) {
-        guard let index = providers.firstIndex(where: { $0.id == providerID }) else { return }
-        providers[index].models.removeAll { $0 == model }
+    func addProvider(integrationID: String, key: String) async -> Bool {
+        guard let client else { return false }
+        errorMessage = nil
+
+        do {
+            try await client.connectKey(integrationID: integrationID, key: key)
+            providers = try await client.fetchProviders()
+            models = try await client.fetchModels()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func session(id: String) -> SessionInfo? {
+        for sessions in sessionsByProject.values {
+            if let session = sessions.first(where: { $0.id == id }) {
+                return session
+            }
+        }
+        return nil
+    }
+
+    func projectID(containing sessionID: String) -> String? {
+        for (projectID, sessions) in sessionsByProject {
+            if sessions.contains(where: { $0.id == sessionID }) {
+                return projectID
+            }
+        }
+        return nil
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
+    private func removeSessionLocally(sessionID: String) {
+        sessionsByProject = sessionsByProject.mapValues { sessions in
+            sessions.filter { $0.id != sessionID }
+        }
+        messagesBySession.removeValue(forKey: sessionID)
     }
 }

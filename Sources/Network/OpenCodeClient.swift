@@ -1,0 +1,303 @@
+import Foundation
+
+enum OpenCodeError: LocalizedError {
+    case invalidLink
+    case expiredLink
+    case unauthorized
+    case unreachable
+    case server(String)
+    case decoding
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLink:
+            return "Это не похоже на ссылку подключения OpenCode. Нужна ссылка вида …/auth/connect/…"
+        case .expiredLink:
+            return "Ссылка уже использована или истекла. Получите новую через opencode pair."
+        case .unauthorized:
+            return "Подключение больше не действительно. Введите новую ссылку."
+        case .unreachable:
+            return "Сервер OpenCode недоступен. Проверьте адрес и сеть."
+        case .server(let message):
+            return message
+        case .decoding:
+            return "Не удалось разобрать ответ сервера OpenCode."
+        }
+    }
+}
+
+struct OpenCodeClient {
+    let baseURL: URL
+    let password: String
+
+    private struct PairingSessionResponse: Decodable {
+        let token: String
+    }
+
+    private var authorizationHeader: String {
+        let raw = "opencode:\(password)"
+        let encoded = Data(raw.utf8).base64EncodedString()
+        return "Basic \(encoded)"
+    }
+
+    static func parsePairingLink(_ value: String) -> PairingLink? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty
+        else { return nil }
+
+        let components = url.pathComponents.filter { $0 != "/" }
+        guard components.count == 3,
+              components[0] == "auth",
+              components[1] == "connect",
+              !components[2].isEmpty
+        else { return nil }
+
+        var base = URLComponents()
+        base.scheme = scheme
+        base.host = host
+        base.port = url.port
+
+        guard let baseURL = base.url else { return nil }
+        return PairingLink(baseURL: baseURL, code: components[2])
+    }
+
+    static func redeem(_ link: PairingLink) async throws -> OpenCodeConnection {
+        guard var components = URLComponents(url: link.baseURL, resolvingAgainstBaseURL: false) else {
+            throw OpenCodeError.invalidLink
+        }
+        components.path = "/auth/connect/\(link.code)"
+
+        guard let url = components.url else {
+            throw OpenCodeError.invalidLink
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("OpenCodeChat/0.2", forHTTPHeaderField: "User-Agent")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw OpenCodeError.unreachable
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw OpenCodeError.unreachable
+        }
+
+        switch http.statusCode {
+        case 200..<300:
+            guard let session = try? JSONDecoder().decode(PairingSessionResponse.self, from: data),
+                  !session.token.isEmpty
+            else {
+                throw OpenCodeError.decoding
+            }
+            return OpenCodeConnection(baseURL: link.baseURL.absoluteString, password: session.token)
+        case 401, 403, 404, 410:
+            throw OpenCodeError.expiredLink
+        default:
+            throw OpenCodeError.server("Сервер ответил кодом \(http.statusCode).")
+        }
+    }
+
+    func fetchInfo() async throws -> ServerInfo {
+        let response: ServerInfo = try await get("/api/info")
+        return response
+    }
+
+    func fetchProjects() async throws -> [Project] {
+        let response: [Project] = try await get("/api/project")
+        return response
+    }
+
+    func fetchProviders() async throws -> [ProviderInfo] {
+        let response: ProvidersResponse = try await get("/api/provider")
+        return response.data
+    }
+
+    func fetchModels() async throws -> [ModelInfo] {
+        let response: ModelsResponse = try await get("/api/model")
+        return response.data
+    }
+
+    func fetchIntegrations() async throws -> [IntegrationInfo] {
+        let response: IntegrationsResponse = try await get("/api/integration")
+        return response.data
+    }
+
+    func fetchSessions(projectID: String) async throws -> [SessionInfo] {
+        let response: SessionsResponse = try await get(
+            "/api/session",
+            query: [
+                URLQueryItem(name: "project", value: projectID),
+                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "order", value: "desc")
+            ]
+        )
+        return response.data.filter { $0.parentID == nil }
+    }
+
+    func createSession(directory: String?, title: String) async throws -> SessionInfo {
+        var body: [String: Any] = ["title": title]
+        if let directory {
+            body["location"] = ["directory": directory]
+        }
+
+        let response: SessionCreateResponse = try await send(
+            "/api/session",
+            method: "POST",
+            body: body
+        )
+        return response.data
+    }
+
+    func createDefaultSession(title: String) async throws -> SessionInfo {
+        try await createSession(directory: nil, title: title)
+    }
+
+    func fetchMessages(sessionID: String) async throws -> [OpenCodeMessage] {
+        let response: MessagesResponse = try await get(
+            "/api/session/\(sessionID)/message",
+            query: [
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "order", value: "asc")
+            ]
+        )
+        return response.data
+    }
+
+    func sendPrompt(sessionID: String, text: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/prompt",
+            method: "POST",
+            query: [],
+            body: ["text": text]
+        )
+    }
+
+    func renameSession(sessionID: String, title: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)",
+            method: "PATCH",
+            query: [],
+            body: ["title": title]
+        )
+    }
+
+    func deleteSession(sessionID: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)",
+            method: "DELETE",
+            query: [],
+            body: nil
+        )
+    }
+
+    func renameProject(projectID: String, name: String) async throws {
+        _ = try await perform(
+            path: "/api/project/\(projectID)",
+            method: "PATCH",
+            query: [],
+            body: ["name": name]
+        )
+    }
+
+    func connectKey(integrationID: String, key: String) async throws {
+        _ = try await perform(
+            path: "/api/integration/\(integrationID)/connect/key",
+            method: "POST",
+            query: [],
+            body: ["key": key]
+        )
+    }
+
+    private func makeURL(path: String, query: [URLQueryItem]) -> URL? {
+        let root = baseURL.absoluteString.hasSuffix("/")
+            ? String(baseURL.absoluteString.dropLast())
+            : baseURL.absoluteString
+
+        guard var components = URLComponents(string: root + path) else { return nil }
+        if !query.isEmpty {
+            components.queryItems = query
+        }
+        return components.url
+    }
+
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        let data = try await perform(path: path, method: "GET", query: query, body: nil)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw OpenCodeError.decoding
+        }
+    }
+
+    private func send<T: Decodable>(_ path: String, method: String, body: [String: Any]) async throws -> T {
+        let data = try await perform(path: path, method: method, query: [], body: body)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw OpenCodeError.decoding
+        }
+    }
+
+    private func perform(
+        path: String,
+        method: String,
+        query: [URLQueryItem],
+        body: [String: Any]?
+    ) async throws -> Data {
+        guard let url = makeURL(path: path, query: query) else {
+            throw OpenCodeError.unreachable
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
+        request.setValue("OpenCodeChat/0.2", forHTTPHeaderField: "User-Agent")
+
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw error
+        } catch {
+            throw OpenCodeError.unreachable
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw OpenCodeError.unreachable
+        }
+
+        if http.statusCode == 401 {
+            throw OpenCodeError.unauthorized
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                throw OpenCodeError.server("Ошибка сервера: HTTP \(http.statusCode)")
+            }
+            throw OpenCodeError.server(String(trimmed.prefix(400)))
+        }
+
+        return data
+    }
+}

@@ -2,85 +2,39 @@ import SwiftUI
 import UIKit
 
 struct ChatView: View {
-    let projectID: UUID
+    let session: SessionInfo
+
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft = ""
     @State private var isRenaming = false
     @State private var newName = ""
-    @FocusState private var inputFocused: Bool
 
-    private var project: Project? {
-        store.project(id: projectID)
+    private var currentSession: SessionInfo {
+        store.session(id: session.id) ?? session
+    }
+
+    private var messages: [OpenCodeMessage] {
+        (store.messagesBySession[session.id] ?? []).filter { $0.isVisible }
+    }
+
+    private var isBusy: Bool {
+        store.busySessions.contains(session.id)
     }
 
     var body: some View {
-        Group {
-            if let project {
-                messageList(project)
-            } else {
-                missingProject
-            }
-        }
-        .background(AppTheme.chatBackground)
-        .safeAreaInset(edge: .bottom) {
-            if project != nil {
-                composer
-            }
-        }
-        .navigationTitle(project?.name ?? "Чат")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button {
-                        newName = project?.name ?? ""
-                        isRenaming = true
-                    } label: {
-                        Label("Переименовать", systemImage: "pencil")
-                    }
-
-                    Button(role: .destructive) {
-                        store.delete(projectID)
-                        dismiss()
-                    } label: {
-                        Label("Удалить проект", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .alert("Название проекта", isPresented: $isRenaming) {
-            TextField("Название", text: $newName)
-            Button("Отмена", role: .cancel) {}
-            Button("Сохранить") {
-                store.rename(projectID, to: newName)
-            }
-        }
-    }
-
-    private var missingProject: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "bubble.left")
-                .font(.title2)
-                .foregroundStyle(.secondary)
-            Text("Чат удалён")
-                .font(.headline)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func messageList(_ project: Project) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    if project.messages.isEmpty {
+                    if store.messagesBySession[session.id] == nil {
+                        ProgressView()
+                            .padding(.top, 40)
+                    } else if messages.isEmpty {
                         emptyState
                     }
 
-                    ForEach(project.messages) { message in
+                    ForEach(messages) { message in
                         MessageBubble(message: message)
                             .id(message.id)
                     }
@@ -89,12 +43,48 @@ struct ChatView: View {
                 .padding(.vertical, 18)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: project.messages.count) { _ in
-                guard let last = project.messages.last else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo(last.id, anchor: .bottom)
+            .onChange(of: messages.count) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: messages.last?.displayText) { _ in
+                scrollToBottom(proxy)
+            }
+        }
+        .background(AppTheme.chatBackground)
+        .safeAreaInset(edge: .bottom) {
+            composer
+        }
+        .navigationTitle(currentSession.displayTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        newName = currentSession.displayTitle
+                        isRenaming = true
+                    } label: {
+                        Label("Переименовать чат", systemImage: "pencil")
+                    }
+
+                    Button(role: .destructive) {
+                        deleteSession()
+                    } label: {
+                        Label("Удалить чат", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .alert("Название чата", isPresented: $isRenaming) {
+            TextField("Название", text: $newName)
+            Button("Отмена", role: .cancel) {}
+            Button("Сохранить") {
+                rename()
+            }
+        }
+        .task {
+            await store.loadMessages(sessionID: session.id)
         }
     }
 
@@ -103,9 +93,12 @@ struct ChatView: View {
             Image(systemName: "sparkles")
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(AppTheme.accent)
-            Text("Новый проект")
+
+            Text(currentSession.displayTitle)
                 .font(.title3.weight(.semibold))
-            Text("Напишите сообщение, чтобы начать диалог.\nМодели подключаются в настройках.")
+                .multilineTextAlignment(.center)
+
+            Text("Напишите сообщение — OpenCode продолжит этот чат.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -116,12 +109,24 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
+            if isBusy {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("OpenCode работает над ответом…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+
             Divider()
                 .opacity(0.4)
 
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("Сообщение", text: $draft, axis: .vertical)
-                    .focused($inputFocused)
                     .lineLimit(1...5)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -129,6 +134,7 @@ struct ChatView: View {
                         Color(uiColor: .secondarySystemBackground),
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
+                    .disabled(isBusy)
 
                 Button(action: send) {
                     Image(systemName: "arrow.up")
@@ -147,36 +153,64 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && project != nil
+        !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {
         guard canSend else { return }
-        store.send(text: draft, to: projectID)
+
+        let text = draft
         draft = ""
+
+        Task { @MainActor in
+            await store.sendPrompt(text, in: session.id)
+        }
+    }
+
+    private func rename() {
+        let title = newName
+        Task { @MainActor in
+            await store.renameSession(currentSession, title: title)
+        }
+    }
+
+    private func deleteSession() {
+        Task { @MainActor in
+            if await store.deleteSession(currentSession) {
+                dismiss()
+            }
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        guard let last = messages.last else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            proxy.scrollTo(last.id, anchor: .bottom)
+        }
     }
 }
 
-struct MessageBubble: View {
-    let message: ChatMessage
+private struct MessageBubble: View {
+    let message: OpenCodeMessage
 
     var body: some View {
         HStack {
-            if message.role.isUser {
+            if message.isUser {
                 Spacer(minLength: 50)
             }
 
-            Text(message.text)
+            Text(message.displayText)
                 .font(.body)
-                .foregroundStyle(message.role.isUser ? Color.white : Color.primary)
+                .foregroundStyle(message.isUser ? Color.white : Color.primary)
+                .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(message.role.isUser ? AppTheme.bubbleUser : AppTheme.bubbleAssistant)
+                        .fill(message.isUser ? AppTheme.bubbleUser : AppTheme.bubbleAssistant)
                 )
 
-            if !message.role.isUser {
+            if !message.isUser {
                 Spacer(minLength: 50)
             }
         }

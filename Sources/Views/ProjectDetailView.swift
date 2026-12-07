@@ -1,0 +1,154 @@
+import SwiftUI
+
+struct ProjectDetailView: View {
+    let project: Project
+    @Binding var path: [ProjectRoute]
+
+    @EnvironmentObject private var store: AppStore
+
+    @State private var isRenaming = false
+    @State private var newName = ""
+    @State private var isCreating = false
+
+    private var currentProject: Project {
+        store.projects.first { $0.id == project.id } ?? project
+    }
+
+    private var sessions: [SessionInfo] {
+        store.sessionsByProject[project.id] ?? []
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if sessions.isEmpty {
+                    Text("В этом проекте пока нет чатов.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(sessions) { session in
+                        Button {
+                            path.append(.session(session))
+                        } label: {
+                            SessionRow(session: session)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                delete(session)
+                            } label: {
+                                Label("Удалить чат", systemImage: "trash")
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            delete(sessions[index])
+                        }
+                    }
+                }
+            } header: {
+                Text("Чаты")
+            } footer: {
+                Text(currentProject.canonical)
+                    .font(.caption2)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(currentProject.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        newName = currentProject.displayName
+                        isRenaming = true
+                    } label: {
+                        Label("Переименовать проект", systemImage: "pencil")
+                    }
+
+                    Button {
+                        createSession()
+                    } label: {
+                        Label("Новый чат", systemImage: "plus.bubble")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .alert("Название проекта", isPresented: $isRenaming) {
+            TextField("Название", text: $newName)
+            Button("Отмена", role: .cancel) {}
+            Button("Сохранить") {
+                renameProject()
+            }
+        }
+        .task {
+            await store.loadSessions(projectID: project.id)
+        }
+        .refreshable {
+            await store.loadSessions(projectID: project.id)
+        }
+    }
+
+    private func createSession() {
+        guard !isCreating else { return }
+        isCreating = true
+
+        Task { @MainActor in
+            if let session = await store.createSession(in: project) {
+                path.append(.session(session))
+            }
+            isCreating = false
+        }
+    }
+
+    private func delete(_ session: SessionInfo) {
+        Task { @MainActor in
+            _ = await store.deleteSession(session)
+        }
+    }
+
+    private func renameProject() {
+        let name = newName
+        Task { @MainActor in
+            await store.renameProject(project, name: name)
+        }
+    }
+}
+
+private struct SessionRow: View {
+    let session: SessionInfo
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(AppTheme.accent.opacity(0.14))
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+            }
+            .frame(width: 34, height: 34)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.displayTitle)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+
+                if let updated = session.updatedAt {
+                    Text(updated, style: .relative)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 2)
+    }
+}
