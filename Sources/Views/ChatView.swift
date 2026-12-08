@@ -83,6 +83,11 @@ struct ChatView: View {
                             showProcess = true
                         }
                         .id("working")
+                    } else if let progress, shouldShowDetachedProcessPill(progress) {
+                        ProcessPill(progress: progress) {
+                            showProcess = true
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -474,6 +479,12 @@ struct ChatView: View {
         return progress.assistantMessageID == message.id
             && progress.state != .running
             && !progress.steps.isEmpty
+    }
+
+    private func shouldShowDetachedProcessPill(_ progress: SessionProgress) -> Bool {
+        guard progress.state != .running, progress.steps.count > 1 else { return false }
+        guard let id = progress.assistantMessageID else { return true }
+        return !messages.contains { $0.id == id }
     }
 
     private func send() {

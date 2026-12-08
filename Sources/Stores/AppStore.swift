@@ -889,8 +889,10 @@ final class AppStore: ObservableObject {
 
         let now = Date()
         if let retryAfterMs, retryAfterMs > 0, retryAfterMs < 60 * 60 * 24 * 31 * 1000 {
-            apiTimeouts[integrationID] = now.addingTimeInterval(retryAfterMs / 1000)
-            persistTimeouts()
+            let until = now.addingTimeInterval(retryAfterMs / 1000)
+            if keepEarliestTimeout(until, for: integrationID, now: now) {
+                persistTimeouts()
+            }
             return
         }
 
@@ -903,8 +905,17 @@ final class AppStore: ObservableObject {
 
         guard count >= 2 || APITimeoutMonitor.mentionsTimeout(trimmed) else { return }
         guard let until = APITimeoutMonitor.parseReset(from: trimmed, now: now) else { return }
+        if keepEarliestTimeout(until, for: integrationID, now: now) {
+            persistTimeouts()
+        }
+    }
+
+    private func keepEarliestTimeout(_ until: Date, for integrationID: String, now: Date) -> Bool {
+        if let existing = apiTimeouts[integrationID], existing > now {
+            guard until < existing else { return false }
+        }
         apiTimeouts[integrationID] = until
-        persistTimeouts()
+        return true
     }
 
     private func recordAPISuccess(integrationID: String?) {

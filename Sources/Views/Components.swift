@@ -84,7 +84,6 @@ struct ProviderAPIRow: View {
     let onTap: () -> Void
 
     @EnvironmentObject private var store: AppStore
-    @Environment(\.colorScheme) private var colorScheme
 
     private var activeLabel: String? {
         store.activeAPILabel(for: provider)
