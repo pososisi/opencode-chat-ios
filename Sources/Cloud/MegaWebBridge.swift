@@ -1,0 +1,149 @@
+import Foundation
+import WebKit
+
+enum MegaBridgeError: LocalizedError {
+    case unavailable
+    case timeout
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            return "MEGA-модуль недоступен в этой сборке."
+        case .timeout:
+            return "MEGA не ответила вовремя. Проверьте сеть и попробуйте снова."
+        case .message(let text):
+            return text
+        }
+    }
+}
+
+final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    private final class WeakHandler: NSObject, WKScriptMessageHandler {
+        weak var target: WKScriptMessageHandler?
+
+        init(target: WKScriptMessageHandler) {
+            self.target = target
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            target?.userContentController(userContentController, didReceive: message)
+        }
+    }
+
+    private var webView: WKWebView?
+    private var isReady = false
+    private var readyContinuation: CheckedContinuation<Void, Error>?
+    private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    private var timeouts: [String: Task<Void, Never>] = [:]
+
+    func call(method: String, arguments: [Any] = []) async throws -> [String: Any] {
+        try await prepare()
+
+        guard let webView else {
+            throw MegaBridgeError.unavailable
+        }
+
+        let id = UUID().uuidString
+        let argsData = try JSONSerialization.data(withJSONObject: arguments)
+        let argsString = String(data: argsData, encoding: .utf8) ?? "[]"
+        let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString)));"
+
+        return try await withCheckedThrowingContinuation { continuation in
+            pending[id] = continuation
+            timeouts[id] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000_000)
+                DispatchQueue.main.async {
+                    self?.finish(id: id, result: .failure(MegaBridgeError.timeout))
+                }
+            }
+
+            webView.evaluateJavaScript(script) { [weak self] _, error in
+                guard let error else { return }
+                DispatchQueue.main.async {
+                    self?.finish(id: id, result: .failure(MegaBridgeError.message(error.localizedDescription)))
+                }
+            }
+        }
+    }
+
+    private func prepare() async throws {
+        if isReady { return }
+        if webView == nil {
+            try makeWebView()
+        }
+        if isReady { return }
+
+        try await withCheckedThrowingContinuation { continuation in
+            readyContinuation = continuation
+        }
+    }
+
+    private func makeWebView() throws {
+        guard let htmlURL = Bundle.main.url(forResource: "mega-bridge", withExtension: "html") else {
+            throw MegaBridgeError.unavailable
+        }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+
+        let userContent = WKUserContentController()
+        userContent.add(WeakHandler(target: self), name: "mega")
+        config.userContentController = userContent
+
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        webView = view
+
+        view.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+    }
+
+    private func finish(id: String, result: Result<[String: Any], Error>) {
+        timeouts[id]?.cancel()
+        timeouts[id] = nil
+
+        guard let continuation = pending[id] else { return }
+        pending[id] = nil
+        continuation.resume(with: result)
+    }
+
+    private func quoted(_ value: String) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let id = body["id"] as? String,
+              let ok = body["ok"] as? Bool
+        else { return }
+
+        if ok, let result = body["result"] as? [String: Any] {
+            finish(id: id, result: .success(result))
+        } else {
+            let text = body["error"] as? String ?? "Ошибка MEGA"
+            finish(id: id, result: .failure(MegaBridgeError.message(text)))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isReady = true
+        readyContinuation?.resume()
+        readyContinuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failLoading(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failLoading(error)
+    }
+
+    private func failLoading(_ error: Error) {
+        readyContinuation?.resume(throwing: MegaBridgeError.message(error.localizedDescription))
+        readyContinuation = nil
+    }
+}

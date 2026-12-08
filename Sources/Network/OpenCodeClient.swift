@@ -7,6 +7,7 @@ enum OpenCodeError: LocalizedError {
     case unreachable
     case server(String)
     case decoding
+    case conflict
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +23,8 @@ enum OpenCodeError: LocalizedError {
             return message
         case .decoding:
             return "Не удалось разобрать ответ сервера OpenCode."
+        case .conflict:
+            return "Этот объект уже существует на сервере."
         }
     }
 }
@@ -118,13 +121,18 @@ struct OpenCodeClient {
         return response
     }
 
-    func fetchProviders() async throws -> [ProviderInfo] {
-        let response: ProvidersResponse = try await get("/api/provider")
+    func fetchProviders(directory: String? = nil) async throws -> [ProviderInfo] {
+        let response: ProvidersResponse = try await get("/api/provider", query: locationQuery(directory))
         return response.data
     }
 
-    func fetchModels() async throws -> [ModelInfo] {
-        let response: ModelsResponse = try await get("/api/model")
+    func fetchModels(directory: String? = nil) async throws -> [ModelInfo] {
+        let response: ModelsResponse = try await get("/api/model", query: locationQuery(directory))
+        return response.data
+    }
+
+    func fetchDefaultModel(directory: String? = nil) async throws -> ModelInfo? {
+        let response: DefaultModelResponse = try await get("/api/model/default", query: locationQuery(directory))
         return response.data
     }
 
@@ -145,10 +153,13 @@ struct OpenCodeClient {
         return response.data.filter { $0.parentID == nil }
     }
 
-    func createSession(directory: String?, title: String) async throws -> SessionInfo {
+    func createSession(directory: String?, title: String, model: ModelRef? = nil) async throws -> SessionInfo {
         var body: [String: Any] = ["title": title]
         if let directory {
             body["location"] = ["directory": directory]
+        }
+        if let model {
+            body["model"] = modelBody(model)
         }
 
         let response: SessionCreateResponse = try await send(
@@ -159,8 +170,72 @@ struct OpenCodeClient {
         return response.data
     }
 
-    func createDefaultSession(title: String) async throws -> SessionInfo {
-        try await createSession(directory: nil, title: title)
+    func switchModel(sessionID: String, model: ModelRef) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/model",
+            method: "POST",
+            query: [],
+            body: ["model": modelBody(model)]
+        )
+    }
+
+    func fetchAllSessions() async throws -> [SessionInfo] {
+        let response: SessionsResponse = try await get(
+            "/api/session",
+            query: [
+                URLQueryItem(name: "limit", value: "1000"),
+                URLQueryItem(name: "order", value: "desc")
+            ]
+        )
+        return response.data.filter { $0.parentID == nil }
+    }
+
+    func fetchPermissions(sessionID: String) async throws -> [PermissionRequest] {
+        let response: PermissionsResponse = try await get("/api/session/\(sessionID)/permission")
+        return response.data
+    }
+
+    func replyPermission(sessionID: String, requestID: String, decision: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/permission/\(requestID)/reply",
+            method: "POST",
+            query: [],
+            body: ["decision": decision]
+        )
+    }
+
+    func interruptSession(sessionID: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/interrupt",
+            method: "POST",
+            query: [],
+            body: nil
+        )
+    }
+
+    func exportSession(sessionID: String) async throws -> [String: Any] {
+        let data = try await perform(
+            path: "/api/experimental/session/\(sessionID)/export",
+            method: "GET",
+            query: [],
+            body: nil
+        )
+
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard let payload = object?["data"] as? [String: Any] else {
+            throw OpenCodeError.decoding
+        }
+
+        return payload
+    }
+
+    func importSession(_ payload: [String: Any]) async throws {
+        _ = try await perform(
+            path: "/api/experimental/session/import",
+            method: "POST",
+            query: [],
+            body: payload
+        )
     }
 
     func fetchMessages(sessionID: String) async throws -> [OpenCodeMessage] {
@@ -217,6 +292,22 @@ struct OpenCodeClient {
             query: [],
             body: ["key": key]
         )
+    }
+
+    private func locationQuery(_ directory: String?) -> [URLQueryItem] {
+        guard let directory, !directory.isEmpty else { return [] }
+        return [URLQueryItem(name: "location[directory]", value: directory)]
+    }
+
+    private func modelBody(_ model: ModelRef) -> [String: Any] {
+        var body: [String: Any] = [
+            "id": model.id,
+            "providerID": model.providerID
+        ]
+        if let variant = model.variant {
+            body["variant"] = variant
+        }
+        return body
     }
 
     private func makeURL(path: String, query: [URLQueryItem]) -> URL? {
@@ -287,6 +378,10 @@ struct OpenCodeClient {
 
         if http.statusCode == 401 {
             throw OpenCodeError.unauthorized
+        }
+
+        if http.statusCode == 409 {
+            throw OpenCodeError.conflict
         }
 
         guard (200..<300).contains(http.statusCode) else {

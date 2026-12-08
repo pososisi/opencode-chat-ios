@@ -10,6 +10,18 @@ struct PairingLink {
     let code: String
 }
 
+struct ModelRef: Decodable, Hashable {
+    let id: String
+    let providerID: String
+    let variant: String?
+
+    init(id: String, providerID: String, variant: String? = nil) {
+        self.id = id
+        self.providerID = providerID
+        self.variant = variant
+    }
+}
+
 struct ServerInfo: Decodable {
     let version: String
     let urls: [String]?
@@ -17,6 +29,10 @@ struct ServerInfo: Decodable {
 
 struct ModelsResponse: Decodable {
     let data: [ModelInfo]
+}
+
+struct DefaultModelResponse: Decodable {
+    let data: ModelInfo?
 }
 
 struct ModelInfo: Decodable, Identifiable, Hashable {
@@ -82,6 +98,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     let parentID: String?
     let projectID: String?
     let title: String?
+    let model: ModelRef?
     let time: TimeInfo?
     let location: Location?
 
@@ -108,6 +125,11 @@ struct MessagesResponse: Decodable {
     let data: [OpenCodeMessage]
 }
 
+struct MessageError: Decodable, Hashable {
+    let type: String?
+    let message: String?
+}
+
 struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     struct MessageTime: Decodable, Hashable {
         let created: Double?
@@ -119,11 +141,6 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         let text: String?
     }
 
-    struct ModelRef: Decodable, Hashable {
-        let id: String?
-        let providerID: String?
-    }
-
     let id: String
     let type: String?
     let text: String?
@@ -131,6 +148,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     let time: MessageTime?
     let model: ModelRef?
     let finish: String?
+    let error: MessageError?
 
     var isUser: Bool { type == "user" }
     var isAssistant: Bool { type == "assistant" }
@@ -145,7 +163,13 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
                 guard part.type == "text", let text = part.text, !text.isEmpty else { return nil }
                 return text
             }
-            return parts.joined(separator: "\n\n")
+            if !parts.isEmpty {
+                return parts.joined(separator: "\n\n")
+            }
+            if let message = error?.message, !message.isEmpty {
+                return message
+            }
+            return ""
         }
 
         return text ?? ""
@@ -160,9 +184,26 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         finish != nil || time?.completed != nil
     }
 
-    var isVisible: Bool {
-        (isUser || isAssistant) && !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var isError: Bool {
+        error != nil
     }
+
+    var isVisible: Bool {
+        guard isUser || isAssistant else { return false }
+        return error != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct PermissionRequest: Decodable, Identifiable, Hashable {
+    let id: String
+    let sessionID: String
+    let action: String
+    let resources: [String]
+    let message: String?
+}
+
+struct PermissionsResponse: Decodable {
+    let data: [PermissionRequest]
 }
 
 struct IntegrationsResponse: Decodable {
@@ -185,5 +226,28 @@ struct IntegrationInfo: Decodable, Identifiable, Hashable {
 
     var keyLabel: String {
         methods.first { $0.type == "key" }?.label ?? "API key"
+    }
+}
+
+struct MemoryImportResult {
+    let imported: Int
+    let skipped: Int
+    let total: Int
+}
+
+enum MemoryError: LocalizedError {
+    case notConnected
+    case invalidFile
+    case emptyExport
+
+    var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "Сначала подключитесь к серверу OpenCode."
+        case .invalidFile:
+            return "Файл памяти в MEGA повреждён или имеет неизвестный формат."
+        case .emptyExport:
+            return "Не удалось экспортировать ни одного чата."
+        }
     }
 }

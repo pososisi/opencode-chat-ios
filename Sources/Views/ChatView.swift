@@ -10,6 +10,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var isRenaming = false
     @State private var newName = ""
+    @State private var showModelPicker = false
 
     private var currentSession: SessionInfo {
         store.session(id: session.id) ?? session
@@ -21,6 +22,18 @@ struct ChatView: View {
 
     private var isBusy: Bool {
         store.busySessions.contains(session.id)
+    }
+
+    private var pendingPermissions: [PermissionRequest] {
+        store.pendingPermissions[session.id] ?? []
+    }
+
+    private var modelName: String {
+        guard let ref = currentSession.model else { return "Модель не выбрана" }
+        if let match = store.models.first(where: { $0.providerID == ref.providerID && $0.modelID == ref.id }) {
+            return match.name
+        }
+        return ref.id
     }
 
     var body: some View {
@@ -52,13 +65,45 @@ struct ChatView: View {
         }
         .background(AppTheme.chatBackground)
         .safeAreaInset(edge: .bottom) {
-            composer
+            VStack(spacing: 0) {
+                if let permission = pendingPermissions.first {
+                    PermissionCard(
+                        request: permission,
+                        extraCount: pendingPermissions.count - 1,
+                        onReply: { decision in
+                            Task { @MainActor in
+                                await store.replyPermission(
+                                    sessionID: session.id,
+                                    requestID: permission.id,
+                                    decision: decision
+                                )
+                            }
+                        }
+                    )
+                }
+                composer
+            }
         }
         .navigationTitle(currentSession.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    showModelPicker = true
+                } label: {
+                    Image(systemName: "cpu")
+                }
+                .accessibilityLabel("Модель: \(modelName)")
+            }
+
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    Button {
+                        showModelPicker = true
+                    } label: {
+                        Label("Модель: \(modelName)", systemImage: "cpu")
+                    }
+
                     Button {
                         newName = currentSession.displayTitle
                         isRenaming = true
@@ -83,6 +128,9 @@ struct ChatView: View {
                 rename()
             }
         }
+        .sheet(isPresented: $showModelPicker) {
+            ModelPickerView(session: currentSession)
+        }
         .task {
             await store.loadMessages(sessionID: session.id)
         }
@@ -97,6 +145,10 @@ struct ChatView: View {
             Text(currentSession.displayTitle)
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
+
+            Text("Модель: \(modelName)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Text("Напишите сообщение — OpenCode продолжит этот чат.")
                 .font(.subheadline)
@@ -117,6 +169,14 @@ struct ChatView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("Остановить") {
+                        Task { @MainActor in
+                            await store.interrupt(sessionID: session.id)
+                        }
+                    }
+                    .font(.caption2)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.red)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -190,6 +250,63 @@ struct ChatView: View {
     }
 }
 
+private struct PermissionCard: View {
+    let request: PermissionRequest
+    let extraCount: Int
+    let onReply: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield")
+                    .foregroundStyle(.orange)
+                Text("OpenCode просит разрешение")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(request.action)
+                .font(.footnote.weight(.medium))
+
+            if !request.resources.isEmpty {
+                Text(request.resources.joined(separator: "\n"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+
+            HStack(spacing: 10) {
+                Button("Разрешить") {
+                    onReply("once")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+
+                Button("Всегда") {
+                    onReply("always")
+                }
+                .buttonStyle(.bordered)
+
+                Button("Отклонить", role: .destructive) {
+                    onReply("reject")
+                }
+                .buttonStyle(.borderless)
+
+                Spacer()
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+    }
+}
+
 private struct MessageBubble: View {
     let message: OpenCodeMessage
 
@@ -199,20 +316,39 @@ private struct MessageBubble: View {
                 Spacer(minLength: 50)
             }
 
-            Text(message.displayText)
-                .font(.body)
-                .foregroundStyle(message.isUser ? Color.white : Color.primary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(message.isUser ? AppTheme.bubbleUser : AppTheme.bubbleAssistant)
-                )
+            HStack(alignment: .top, spacing: 6) {
+                if message.isError {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .padding(.top, 3)
+                }
+
+                Text(message.displayText)
+                    .font(.body)
+                    .foregroundStyle(message.isUser ? Color.white : Color.primary)
+                    .textSelection(.enabled)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(bubbleColor)
+            )
 
             if !message.isUser {
                 Spacer(minLength: 50)
             }
         }
+    }
+
+    private var bubbleColor: Color {
+        if message.isUser {
+            return AppTheme.bubbleUser
+        }
+        if message.isError {
+            return Color.orange.opacity(0.16)
+        }
+        return AppTheme.bubbleAssistant
     }
 }

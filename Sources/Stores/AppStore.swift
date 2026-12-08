@@ -11,12 +11,13 @@ final class AppStore: ObservableObject {
     @Published var projects: [Project] = []
     @Published var models: [ModelInfo] = []
     @Published var providers: [ProviderInfo] = []
+    @Published var defaultModel: ModelInfo?
     @Published var sessionsByProject: [String: [SessionInfo]] = [:]
     @Published var messagesBySession: [String: [OpenCodeMessage]] = [:]
+    @Published var pendingPermissions: [String: [PermissionRequest]] = [:]
     @Published var busySessions: Set<String> = []
     @Published var isLoading = false
     @Published var errorMessage: String?
-    @Published var cloudEnabled = false
 
     private let serverURLKey = "opencode.server.url"
     private let tokenKey = "opencode.server.token"
@@ -26,7 +27,6 @@ final class AppStore: ObservableObject {
            let token = KeychainStore.read(tokenKey) {
             connection = OpenCodeConnection(baseURL: url, password: token)
         }
-        cloudEnabled = UserDefaults.standard.bool(forKey: "opencode.cloud.enabled")
     }
 
     private var client: OpenCodeClient? {
@@ -72,8 +72,10 @@ final class AppStore: ObservableObject {
         projects = []
         models = []
         providers = []
+        defaultModel = nil
         sessionsByProject = [:]
         messagesBySession = [:]
+        pendingPermissions = [:]
         busySessions = []
         errorMessage = nil
     }
@@ -90,6 +92,7 @@ final class AppStore: ObservableObject {
             projects = try await client.fetchProjects()
             providers = try await client.fetchProviders()
             models = try await client.fetchModels()
+            defaultModel = try? await client.fetchDefaultModel()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -120,9 +123,11 @@ final class AppStore: ObservableObject {
         errorMessage = nil
 
         do {
+            let model = try? await client.fetchDefaultModel(directory: project?.canonical)
             let session = try await client.createSession(
                 directory: project?.canonical,
-                title: "Новый чат"
+                title: "Новый чат",
+                model: model.map(modelRef)
             )
 
             if let project {
@@ -152,6 +157,8 @@ final class AppStore: ObservableObject {
             }
             errorMessage = error.localizedDescription
         }
+
+        await refreshPermissions(sessionID: sessionID)
     }
 
     func sendPrompt(_ text: String, in sessionID: String) async {
@@ -159,6 +166,8 @@ final class AppStore: ObservableObject {
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        guard await ensureModel(for: sessionID) else { return }
 
         errorMessage = nil
         busySessions.insert(sessionID)
@@ -174,26 +183,62 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func waitForReply(sessionID: String, baseline: Int) async {
+    func interrupt(sessionID: String) async {
         guard let client else { return }
 
-        for _ in 0..<100 {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if Task.isCancelled { return }
+        do {
+            try await client.interruptSession(sessionID: sessionID)
+            busySessions.remove(sessionID)
+            pendingPermissions[sessionID] = []
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 
-            do {
-                let messages = try await client.fetchMessages(sessionID: sessionID)
-                messagesBySession[sessionID] = messages
+    func replyPermission(sessionID: String, requestID: String, decision: String) async {
+        guard let client else { return }
 
-                if let last = messages.last,
-                   last.isAssistant,
-                   last.isFinished,
-                   messages.count > baseline {
-                    return
-                }
-            } catch {
-                return
+        do {
+            try await client.replyPermission(sessionID: sessionID, requestID: requestID, decision: decision)
+            pendingPermissions[sessionID]?.removeAll { $0.id == requestID }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshPermissions(sessionID: String) async {
+        guard let client else { return }
+        do {
+            let requests = try await client.fetchPermissions(sessionID: sessionID)
+            pendingPermissions[sessionID] = requests
+        } catch {
+            pendingPermissions[sessionID] = pendingPermissions[sessionID] ?? []
+        }
+    }
+
+    func modelsForSession(_ session: SessionInfo) async -> [ModelInfo] {
+        guard let client else { return [] }
+        do {
+            return try await client.fetchModels(directory: session.location?.directory)
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
+        }
+    }
+
+    func switchModel(sessionID: String, to model: ModelInfo) async -> Bool {
+        guard let client else { return false }
+        errorMessage = nil
+
+        do {
+            try await client.switchModel(sessionID: sessionID, model: modelRef(model))
+            if let projectID = projectID(containing: sessionID) {
+                await loadSessions(projectID: projectID)
             }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -268,6 +313,73 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func makeMemoryBackup() async throws -> String {
+        guard let client else { throw MemoryError.notConnected }
+
+        let sessions = try await client.fetchAllSessions()
+        var transfers: [[String: Any]] = []
+
+        for session in sessions {
+            if let transfer = try? await client.exportSession(sessionID: session.id) {
+                transfers.append(transfer)
+            }
+        }
+
+        if !sessions.isEmpty && transfers.isEmpty {
+            throw MemoryError.emptyExport
+        }
+
+        let envelope: [String: Any] = [
+            "app": "OpenCodeChat",
+            "version": 1,
+            "createdAt": ISO8601DateFormatter().string(from: Date()),
+            "serverVersion": serverInfo?.version ?? "",
+            "sessions": transfers
+        ]
+
+        let data = try JSONSerialization.data(withJSONObject: envelope, options: [.prettyPrinted, .sortedKeys])
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw MemoryError.invalidFile
+        }
+        return text
+    }
+
+    func restoreMemory(from text: String) async throws -> MemoryImportResult {
+        guard let client else { throw MemoryError.notConnected }
+
+        guard let data = text.data(using: .utf8),
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["app"] as? String == "OpenCodeChat",
+              let sessions = root["sessions"] as? [[String: Any]]
+        else {
+            throw MemoryError.invalidFile
+        }
+
+        var imported = 0
+        var skipped = 0
+
+        for transfer in sessions {
+            var payload = transfer
+            guard let info = payload["info"] as? [String: Any] else {
+                skipped += 1
+                continue
+            }
+            if payload["location"] == nil, let location = info["location"] {
+                payload["location"] = location
+            }
+
+            do {
+                try await client.importSession(payload)
+                imported += 1
+            } catch {
+                skipped += 1
+            }
+        }
+
+        await refreshAll()
+        return MemoryImportResult(imported: imported, skipped: skipped, total: sessions.count)
+    }
+
     func session(id: String) -> SessionInfo? {
         for sessions in sessionsByProject.values {
             if let session = sessions.first(where: { $0.id == id }) {
@@ -290,10 +402,61 @@ final class AppStore: ObservableObject {
         errorMessage = nil
     }
 
+    private func ensureModel(for sessionID: String) async -> Bool {
+        guard let client, let session = session(id: sessionID) else { return false }
+        if session.model != nil { return true }
+
+        do {
+            if let model = try await client.fetchDefaultModel(directory: session.location?.directory) {
+                try await client.switchModel(sessionID: sessionID, model: modelRef(model))
+                if let projectID = projectID(containing: sessionID) {
+                    await loadSessions(projectID: projectID)
+                }
+                return true
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+
+        errorMessage = "Для чата не выбрана модель. Нажмите на иконку модели и выберите её."
+        return false
+    }
+
+    private func waitForReply(sessionID: String, baseline: Int) async {
+        guard let client else { return }
+
+        for _ in 0..<100 {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if Task.isCancelled || !busySessions.contains(sessionID) { return }
+
+            do {
+                let messages = try await client.fetchMessages(sessionID: sessionID)
+                messagesBySession[sessionID] = messages
+                await refreshPermissions(sessionID: sessionID)
+
+                if let last = messages.last,
+                   last.isAssistant,
+                   last.isFinished,
+                   messages.count > baseline {
+                    return
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func modelRef(_ model: ModelInfo) -> ModelRef {
+        ModelRef(id: model.modelID, providerID: model.providerID)
+    }
+
     private func removeSessionLocally(sessionID: String) {
         sessionsByProject = sessionsByProject.mapValues { sessions in
             sessions.filter { $0.id != sessionID }
         }
         messagesBySession.removeValue(forKey: sessionID)
+        pendingPermissions.removeValue(forKey: sessionID)
+        busySessions.remove(sessionID)
     }
 }

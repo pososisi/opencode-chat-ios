@@ -30,6 +30,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Verify bundled resources
+        run: |
+          test -f build/dd/Build/Products/Release-iphoneos/OpenCodeChat.app/mega-bridge.html
+          test -f build/dd/Build/Products/Release-iphoneos/OpenCodeChat.app/megajs.browser.js
+
       - name: Package unsigned IPA
         run: |
           mkdir -p build/ipa/Payload
