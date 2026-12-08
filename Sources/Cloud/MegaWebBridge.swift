@@ -47,7 +47,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         let id = UUID().uuidString
         let argsData = try JSONSerialization.data(withJSONObject: arguments)
         let argsString = String(data: argsData, encoding: .utf8) ?? "[]"
-        let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString)));"
+        let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString))); true;"
 
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
@@ -61,6 +61,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let error else { return }
                 DispatchQueue.main.async {
+                    guard self?.pending[id] != nil else { return }
                     self?.finish(id: id, result: .failure(MegaBridgeError.message(error.localizedDescription)))
                 }
             }
@@ -86,6 +87,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let userContent = WKUserContentController()
         userContent.add(WeakHandler(target: self), name: "mega")

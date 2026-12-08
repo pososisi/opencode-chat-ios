@@ -132,12 +132,6 @@ private struct ProjectRow: View {
 
             Spacer()
 
-            if let updated = project.updatedAt {
-                Text(updated, style: .relative)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
             Image(systemName: "chevron.right")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)

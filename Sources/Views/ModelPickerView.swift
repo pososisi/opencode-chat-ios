@@ -10,20 +10,50 @@ struct ModelPickerView: View {
     @State private var isLoading = true
     @State private var search = ""
     @State private var switchingID: String?
+    @State private var apiProvider: ProviderInfo?
+
+    private struct ProviderGroup: Identifiable {
+        let provider: ProviderInfo
+        let models: [ModelInfo]
+
+        var id: String { provider.id }
+    }
 
     private var current: ModelRef? {
         store.session(id: session.id)?.model ?? session.model
     }
 
+    private var availableModels: [ModelInfo] {
+        models.filter { model in
+            (model.enabled ?? true) && store.isModelEnabled(model)
+        }
+    }
+
     private var filtered: [ModelInfo] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let available = models.filter { $0.enabled ?? true }
-        guard !query.isEmpty else { return available }
+        guard !query.isEmpty else { return availableModels }
 
-        return available.filter { model in
+        return availableModels.filter { model in
             model.name.localizedCaseInsensitiveContains(query)
                 || model.modelID.localizedCaseInsensitiveContains(query)
                 || model.providerID.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var groups: [ProviderGroup] {
+        let providerByID = Dictionary(uniqueKeysWithValues: store.providers.map { ($0.id, $0) })
+        let grouped = Dictionary(grouping: filtered, by: \.providerID)
+
+        return grouped.compactMap { providerID, items in
+            let provider = providerByID[providerID]
+                ?? ProviderInfo(id: providerID, name: providerID)
+            let sorted = items.sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            return ProviderGroup(provider: provider, models: sorted)
+        }
+        .sorted {
+            $0.provider.name.localizedCaseInsensitiveCompare($1.provider.name) == .orderedAscending
         }
     }
 
@@ -36,22 +66,36 @@ struct ModelPickerView: View {
                         Text("Загружаем модели…")
                             .foregroundStyle(.secondary)
                     }
-                } else if filtered.isEmpty {
-                    Text("Для этой папки модели не найдены.")
-                        .foregroundStyle(.secondary)
+                } else if groups.isEmpty {
+                    emptyState
                 } else {
-                    ForEach(filtered) { model in
-                        Button {
-                            choose(model)
-                        } label: {
-                            ModelChoiceRow(
-                                model: model,
-                                isCurrent: isCurrent(model),
-                                isSwitching: switchingID == model.id
-                            )
+                    ForEach(groups) { group in
+                        Section {
+                            ProviderAPIRow(provider: group.provider) {
+                                apiProvider = group.provider
+                            }
+
+                            ForEach(group.models) { model in
+                                Button {
+                                    choose(model)
+                                } label: {
+                                    ModelChoiceRow(
+                                        model: model,
+                                        isCurrent: isCurrent(model),
+                                        isSwitching: switchingID == model.id
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(switchingID != nil)
+                            }
+                        } header: {
+                            HStack {
+                                Text(group.provider.name)
+                                Spacer()
+                                Text("\(group.models.count)")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(switchingID != nil)
                     }
                 }
             }
@@ -67,10 +111,44 @@ struct ModelPickerView: View {
                 }
             }
             .task {
-                models = await store.modelsForSession(session)
-                isLoading = false
+                await loadModels()
+            }
+            .refreshable {
+                await loadModels()
+            }
+            .sheet(item: $apiProvider, onDismiss: {
+                Task { @MainActor in
+                    await loadModels()
+                }
+            }) { provider in
+                NavigationStack {
+                    ProviderAPIsView(provider: provider, showsCloseButton: true)
+                        .environmentObject(store)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(models.isEmpty ? "Для этой папки модели не найдены." : "Все модели скрыты.")
+                .font(.subheadline.weight(.medium))
+            Text(models.isEmpty
+                 ? "Проверьте провайдеров в настройках OpenCode."
+                 : "Верните провайдера или модель в Настройках → Провайдеры и агенты.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func loadModels() async {
+        isLoading = true
+        models = await store.modelsForSession(session)
+        isLoading = false
     }
 
     private func isCurrent(_ model: ModelInfo) -> Bool {

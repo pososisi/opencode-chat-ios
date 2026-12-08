@@ -82,7 +82,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenCodeChat/0.2", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.4", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -243,19 +243,48 @@ struct OpenCodeClient {
             "/api/session/\(sessionID)/message",
             query: [
                 URLQueryItem(name: "limit", value: "200"),
-                URLQueryItem(name: "order", value: "asc")
+                URLQueryItem(name: "order", value: "desc")
             ]
         )
-        return response.data
+        return response.data.sorted {
+            ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast)
+        }
     }
 
-    func sendPrompt(sessionID: String, text: String) async throws {
-        _ = try await perform(
+    func sendPrompt(sessionID: String, text: String, attachments: [PromptAttachment] = []) async throws -> PromptReceipt {
+        var body: [String: Any] = ["text": text]
+        if !attachments.isEmpty {
+            var files: [[String: Any]] = []
+            for attachment in attachments {
+                guard attachment.data.count <= 20 * 1024 * 1024 else {
+                    throw OpenCodeError.server("Файл «\(attachment.name)» больше 20 МБ.")
+                }
+                files.append([
+                    "data": attachment.data.base64EncodedString(),
+                    "mime": attachment.mimeType,
+                    "name": attachment.name,
+                    "source": ["type": "inline"]
+                ])
+            }
+            body["files"] = files
+        }
+
+        let data = try await perform(
             path: "/api/session/\(sessionID)/prompt",
             method: "POST",
             query: [],
-            body: ["text": text]
+            body: body,
+            timeout: 120
         )
+
+        if let response = try? JSONDecoder().decode(PromptReceiptResponse.self, from: data) {
+            let createdAt = response.data.time?.created.map {
+                Date(timeIntervalSince1970: $0 / 1000)
+            } ?? Date()
+            return PromptReceipt(id: response.data.id, createdAt: createdAt)
+        }
+
+        return PromptReceipt(id: UUID().uuidString, createdAt: Date())
     }
 
     func renameSession(sessionID: String, title: String) async throws {
@@ -285,12 +314,70 @@ struct OpenCodeClient {
         )
     }
 
-    func connectKey(integrationID: String, key: String) async throws {
+    func connectKey(integrationID: String, key: String, label: String? = nil) async throws {
+        var body: [String: Any] = ["key": key]
+        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["label"] = label
+        }
         _ = try await perform(
             path: "/api/integration/\(integrationID)/connect/key",
             method: "POST",
             query: [],
-            body: ["key": key]
+            body: body
+        )
+    }
+
+    func fetchCredentials() async throws -> [CredentialInfo] {
+        let response: CredentialsResponse = try await get("/api/credential")
+        return response.data
+    }
+
+    func createCredential(
+        integrationID: String,
+        label: String,
+        key: String,
+        activate: Bool = true
+    ) async throws -> CredentialInfo {
+        let response: CredentialResponse = try await send(
+            "/api/credential",
+            method: "POST",
+            body: [
+                "integrationID": integrationID,
+                "label": label,
+                "value": [
+                    "type": "key",
+                    "key": key
+                ],
+                "activate": activate
+            ]
+        )
+        return response.data
+    }
+
+    func activateCredential(id: String) async throws {
+        _ = try await perform(
+            path: "/api/credential/\(id)/activate",
+            method: "POST",
+            query: [],
+            body: nil
+        )
+    }
+
+    func updateCredentialLabel(id: String, label: String) async throws {
+        _ = try await perform(
+            path: "/api/credential/\(id)",
+            method: "PATCH",
+            query: [],
+            body: ["label": label]
+        )
+    }
+
+    func deleteCredential(id: String) async throws {
+        _ = try await perform(
+            path: "/api/credential/\(id)",
+            method: "DELETE",
+            query: [],
+            body: nil
         )
     }
 
@@ -344,7 +431,8 @@ struct OpenCodeClient {
         path: String,
         method: String,
         query: [URLQueryItem],
-        body: [String: Any]?
+        body: [String: Any]?,
+        timeout: TimeInterval = 30
     ) async throws -> Data {
         guard let url = makeURL(path: path, query: query) else {
             throw OpenCodeError.unreachable
@@ -352,10 +440,10 @@ struct OpenCodeClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 30
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenCodeChat/0.2", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.4", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
