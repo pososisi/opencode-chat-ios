@@ -31,7 +31,8 @@
           email: email,
           password: password,
           keepalive: false,
-          autoload: true
+          autoload: true,
+          userAgent: null
         };
         if (secondFactorCode) options.secondFactorCode = secondFactorCode;
 
@@ -51,10 +52,14 @@
 
       async function doSave(name, text) {
         if (!storage) throw new Error("MEGA: нет активной сессии");
+        const tempName = name + ".tmp";
         const existing = storage.find(name);
+        const staleTemp = storage.find(tempName);
+        if (staleTemp) await staleTemp.delete(true);
+        const uploaded = await storage.upload(tempName, text).complete;
         if (existing) await existing.delete(true);
-        const uploaded = await storage.upload(name, text).complete;
-        return { name: uploaded.name || name, size: uploaded.size || text.length };
+        await uploaded.rename(name);
+        return { name: name, size: uploaded.size || text.length };
       }
 
       async function doLoad(name) {
