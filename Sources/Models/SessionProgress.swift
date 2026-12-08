@@ -180,7 +180,7 @@ struct SessionProgress: Identifiable, Equatable {
                             startedAt: message.createdAt,
                             finishedAt: message.completedAt,
                             isRunning: !finished,
-                            isFailed: message.error != nil
+                            isFailed: message.isTerminalError
                         )
                     )
 
@@ -224,9 +224,9 @@ struct SessionProgress: Identifiable, Equatable {
             return
         }
 
-        if assistant.error != nil {
-            phase = "Произошла ошибка"
-            detail = assistant.error?.message
+        if let errorText = assistant.errorText {
+            phase = assistant.isTerminalError ? "Произошла ошибка" : "Повторяю запрос…"
+            detail = errorText
             return
         }
 

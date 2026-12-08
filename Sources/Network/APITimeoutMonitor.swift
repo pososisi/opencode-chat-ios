@@ -50,9 +50,9 @@ enum APITimeoutMonitor {
     static func mentionsTimeout(_ text: String) -> Bool {
         let lower = text.lowercased()
         let markers = [
-            "timeout", "timed out", "rate limit", "ratelimit", "quota", "too many requests",
-            "retry", "try again", "reset", "cooldown", "usage limit", "limit reached",
-            "overloaded", "temporarily unavailable", "429", "503",
+            "timeout", "timed out", "rate limit", "ratelimit", "rate_limit", "quota", "too many requests",
+            "retry", "retry_after", "retry-after", "try again", "reset", "resets", "reset_at", "resets_at",
+            "cooldown", "usage limit", "limit reached", "overloaded", "temporarily unavailable", "429", "503",
             "таймаут", "лимит", "квота", "повтори", "попробуй", "подожд", "сброс",
             "недоступ", "перегруз", "превыш"
         ]
@@ -132,13 +132,22 @@ enum APITimeoutMonitor {
 
         if total > 0 { return total }
 
-        let millisecondsPattern = #"(?:retry[-_ ]?after|retry[-_ ]?in|reset[-_ ]?in|timeout)[-_ ]?(?:ms|milliseconds?)\s*[:=]?\s*(\d+(?:\.\d+)?)"#
-        if let match = firstMatch(millisecondsPattern, in: lower), let milliseconds = Double(match) {
+        let millisecondsKey = #"(?:retry[-_ ]?after|retry[-_ ]?in|reset[-_ ]?in|timeout)[-_ ]?(?:ms|milliseconds?)"#
+        let millisecondsValue = #"\s*["']?\s*[:=]\s*["']?\s*(\d+(?:\.\d+)?)(?![\d.])(?!\s*:)"#
+        if let match = firstMatch("(?:" + millisecondsKey + ")" + millisecondsValue, in: lower),
+           let milliseconds = Double(match) {
             return milliseconds / 1000
         }
 
-        let headerPattern = #"(?:retry[-_ ]?after|retry[-_ ]?in|reset[s]?[-_ ]?(?:in|after|at)|resets?[-_ ]?in|available[-_ ]?in|try[-_ ]?again[-_ ]?in|timeout)\s*[:=]?\s*(\d+(?:\.\d+)?)"#
-        if let match = firstMatch(headerPattern, in: lower), let seconds = Double(match) {
+        let headerKey = #"(?:retry[-_ ]?after|retry[-_ ]?in|reset[s]?[-_ ]?(?:in|after|at)|available[-_ ]?in|try[-_ ]?again[-_ ]?in|timeout)(?:[-_ ]?(?:seconds?|secs?))?"#
+        let headerValue = #"\s*["']?\s*[:=]\s*["']?\s*(\d+(?:\.\d+)?)(?![\d.])(?!\s*:)"#
+        if let match = firstMatch("(?:" + headerKey + ")" + headerValue, in: lower),
+           let seconds = Double(match) {
+            return seconds
+        }
+
+        let plainPattern = #"(?:retry[-_ ]?after|retry[-_ ]?in|reset[s]?[-_ ]?(?:in|after|at)|available[-_ ]?in|try[-_ ]?again[-_ ]?in|timeout)\s+(?:about\s+)?(\d+(?:\.\d+)?)(?![\d.])(?!\s*:)(?!\s*(?:minute|minutes|hour|hours|second|seconds|day|days|мин|час|сек|дн))"#
+        if let match = firstMatch(plainPattern, in: lower), let seconds = Double(match) {
             return seconds
         }
 

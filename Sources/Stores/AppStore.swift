@@ -792,11 +792,19 @@ final class AppStore: ObservableObject {
                 return created >= startedAt.addingTimeInterval(-5)
             }
 
-            if let assistantError = newMessages.last(where: { $0.isAssistant && $0.error != nil }) {
-                hadError = true
-                let message = assistantError.error?.message ?? "Модель вернула ошибку."
-                recordAPIError(providerID: providerID, message: message)
-                if !reportedErrorIDs.contains(assistantError.id) {
+            let assistants = newMessages
+                .filter(\.isAssistant)
+                .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+
+            if let assistantError = assistants.last, let apiError = assistantError.effectiveError {
+                hadError = assistantError.isTerminalError
+                let message = apiError.message ?? "Модель вернула ошибку."
+                recordAPIError(
+                    providerID: providerID,
+                    message: message,
+                    retryAfterMs: apiError.retryAfterMs
+                )
+                if assistantError.isTerminalError, !reportedErrorIDs.contains(assistantError.id) {
                     reportedErrorIDs.insert(assistantError.id)
                     if var progress = progressBySession[sessionID], progress.errorText == nil {
                         progress.errorText = message
@@ -810,8 +818,12 @@ final class AppStore: ObservableObject {
             }) {
                 if idle.outcome == "failed" {
                     hadError = true
-                    if let message = idle.error?.message, !message.isEmpty {
-                        recordAPIError(providerID: providerID, message: message)
+                    if let message = idle.errorText, !message.isEmpty {
+                        recordAPIError(
+                            providerID: providerID,
+                            message: message,
+                            retryAfterMs: idle.effectiveError?.retryAfterMs
+                        )
                         if var progress = progressBySession[sessionID] {
                             progress.errorText = message
                             progressBySession[sessionID] = progress
@@ -820,10 +832,6 @@ final class AppStore: ObservableObject {
                 }
                 return hadError
             }
-
-            let assistants = newMessages
-                .filter(\.isAssistant)
-                .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
 
             guard let last = assistants.last else { continue }
 
@@ -874,13 +882,19 @@ final class AppStore: ObservableObject {
         messagesBySession[sessionID] = messages
     }
 
-    private func recordAPIError(providerID: String?, message: String) {
+    private func recordAPIError(providerID: String?, message: String, retryAfterMs: Double? = nil) {
         guard let integrationID = integrationID(forProviderID: providerID) else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let key = "\(integrationID)|\(String(trimmed.prefix(500)))"
         let now = Date()
+        if let retryAfterMs, retryAfterMs > 0, retryAfterMs < 60 * 60 * 24 * 31 * 1000 {
+            apiTimeouts[integrationID] = now.addingTimeInterval(retryAfterMs / 1000)
+            persistTimeouts()
+            return
+        }
+
+        let key = "\(integrationID)|\(String(trimmed.prefix(500)))"
         let previous = apiErrorHistory[key]
         let count = previous.map {
             now.timeIntervalSince($0.at) < 120 ? $0.count + 1 : 1

@@ -255,8 +255,15 @@ struct MessagesResponse: Decodable {
 }
 
 struct MessageError: Decodable, Hashable {
+    struct ErrorResponse: Decodable, Hashable {
+        let body: String?
+    }
+
     let type: String?
     let message: String?
+    let status: Int?
+    let retryAfterMs: Double?
+    let response: ErrorResponse?
 }
 
 struct MessageFile: Decodable, Hashable {
@@ -422,6 +429,12 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         }
     }
 
+    struct RetryInfo: Decodable, Hashable {
+        let attempt: Int?
+        let at: Double?
+        let error: MessageError?
+    }
+
     let id: String
     let type: String?
     let text: String?
@@ -432,6 +445,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     let finish: String?
     let outcome: String?
     let error: MessageError?
+    let retry: RetryInfo?
 
     var isUser: Bool { type == "user" }
     var isAssistant: Bool { type == "assistant" }
@@ -450,7 +464,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
             if !parts.isEmpty {
                 return parts.joined(separator: "\n\n")
             }
-            if let message = error?.message, !message.isEmpty {
+            if let message = effectiveError?.message, !message.isEmpty {
                 return message
             }
             return ""
@@ -478,18 +492,34 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         return finish != nil || time?.completed != nil
     }
 
+    var effectiveError: MessageError? {
+        error ?? retry?.error
+    }
+
+    var errorText: String? {
+        guard let message = effectiveError?.message, !message.isEmpty else { return nil }
+        return message
+    }
+
+    var isTerminalError: Bool {
+        error != nil || finish == "error" || (content ?? []).contains { $0.isFailedTool }
+    }
+
     var isError: Bool {
-        error != nil || (content ?? []).contains { $0.isFailedTool }
+        if isTerminalError { return true }
+        guard effectiveError != nil else { return false }
+        let textParts = (content ?? []).compactMap { $0.text }
+        return textParts.allSatisfy { $0.isEmpty }
     }
 
     var isVisible: Bool {
         guard isUser || isAssistant else { return false }
         if isUser {
-            return error != nil
+            return effectiveError != nil
                 || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !(files ?? []).isEmpty
         }
-        return error != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return effectiveError != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 
