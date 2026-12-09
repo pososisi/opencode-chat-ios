@@ -13,6 +13,13 @@
       function errorText(error) {
         if (!error) return "Неизвестная ошибка MEGA";
         if (typeof error === "string") return error;
+
+        const code = typeof error.code === "number" ? error.code : null;
+        if (code === -26) return "MEGA просит код двухфакторной аутентификации. Введите его в поле «Код 2FA».";
+        if (code === -9) return "MEGA: неверный e-mail или пароль.";
+        if (code === -6) return "MEGA временно заблокировала вход. Подождите и попробуйте снова.";
+        if (code === -4) return "В аккаунте MEGA закончилось свободное место.";
+
         if (error.message) return String(error.message);
         try { return JSON.stringify(error); } catch (_) { return String(error); }
       }
@@ -27,17 +34,28 @@
           storage = null;
         }
 
+        if (typeof mega === "undefined" || typeof mega.Storage !== "function") {
+          throw new Error("MEGA-модуль не загрузился. Перезапустите приложение.");
+        }
+
         const options = {
           email: email,
           password: password,
           keepalive: false,
           autoload: true,
+          autologin: true,
           userAgent: null
         };
         if (secondFactorCode) options.secondFactorCode = secondFactorCode;
 
         storage = new mega.Storage(options);
-        await storage.ready;
+        try {
+          await storage.ready;
+        } catch (error) {
+          try { storage.close(); } catch (_) {}
+          storage = null;
+          throw error;
+        }
 
         let info = null;
         try { info = await storage.getAccountInfo(); } catch (_) {}
