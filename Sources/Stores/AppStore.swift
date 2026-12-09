@@ -77,7 +77,11 @@ final class AppStore: ObservableObject {
         errorMessage = nil
 
         guard let parsed = OpenCodeClient.parsePairingLink(link) else {
-            errorMessage = OpenCodeError.invalidLink.localizedDescription
+            if let url = OpenCodeClient.normalizeBaseURL(link), url.path.isEmpty || url.path == "/" {
+                errorMessage = "Это адрес сервера, а не ссылка opencode pair. Выберите «Адрес и пароль» и введите пароль OPENCODE_PASSWORD."
+            } else {
+                errorMessage = OpenCodeError.invalidLink.localizedDescription
+            }
             return false
         }
 
@@ -87,6 +91,35 @@ final class AppStore: ObservableObject {
         do {
             let connection = try await OpenCodeClient.redeem(parsed)
             self.connection = connection
+            await refreshAll()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func connect(baseURL: String, password: String) async -> Bool {
+        errorMessage = nil
+
+        if OpenCodeClient.parsePairingLink(baseURL) != nil {
+            errorMessage = "Это одноразовая ссылка opencode pair. Выберите вкладку «Ссылка opencode pair»."
+            return false
+        }
+
+        guard let url = OpenCodeClient.normalizeBaseURL(baseURL) else {
+            errorMessage = "Не удалось разобрать адрес сервера. Укажите ссылку вида https://4096-….docker.com или http://192.168.1.5:4096."
+            return false
+        }
+
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let candidate = OpenCodeClient(baseURL: url, password: password)
+            let info = try await candidate.fetchInfo()
+            connection = OpenCodeConnection(baseURL: url.absoluteString, password: password)
+            serverInfo = info
             await refreshAll()
             return true
         } catch {
