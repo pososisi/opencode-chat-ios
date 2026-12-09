@@ -10,7 +10,7 @@ struct PairingLink {
     let code: String
 }
 
-struct ModelRef: Decodable, Hashable {
+struct ModelRef: Codable, Hashable {
     let id: String
     let providerID: String
     let variant: String?
@@ -53,6 +53,135 @@ struct ProviderInfo: Decodable, Identifiable, Hashable {
     let name: String
     let activation: String?
     let package: String?
+    let integrationID: String?
+    let canonical: String?
+
+    init(
+        id: String,
+        name: String,
+        activation: String? = nil,
+        package: String? = nil,
+        integrationID: String? = nil,
+        canonical: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.activation = activation
+        self.package = package
+        self.integrationID = integrationID
+        self.canonical = canonical
+    }
+
+    var apiIntegrationID: String {
+        let value = integrationID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? id : value
+    }
+}
+
+struct CredentialsResponse: Decodable {
+    let data: [CredentialInfo]
+}
+
+struct CredentialResponse: Decodable {
+    let data: CredentialInfo
+}
+
+struct CredentialInfo: Decodable, Identifiable, Hashable {
+    struct Value: Decodable, Hashable {
+        let type: String?
+        let key: String?
+        let methodID: String?
+    }
+
+    let id: String
+    let integrationID: String
+    let label: String
+    let active: Bool
+    let value: Value?
+
+    var kind: String {
+        value?.type ?? "key"
+    }
+}
+
+enum APISource: String, Hashable {
+    case server
+    case local
+}
+
+struct APIProfile: Identifiable, Hashable {
+    let id: String
+    let integrationID: String
+    let label: String
+    let kind: String
+    let isActive: Bool
+    let source: APISource
+
+    var kindTitle: String {
+        switch kind {
+        case "oauth":
+            return "OAuth"
+        case "external":
+            return "Внешний вход"
+        default:
+            return source == .local ? "API-ключ · на устройстве" : "API-ключ"
+        }
+    }
+
+    var displayLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "API" : trimmed
+    }
+}
+
+struct StoredAPIProfile: Codable, Identifiable, Hashable {
+    var id: String
+    var integrationID: String
+    var label: String
+    var key: String
+
+    init(id: String = UUID().uuidString, integrationID: String, label: String, key: String) {
+        self.id = id
+        self.integrationID = integrationID
+        self.label = label
+        self.key = key
+    }
+}
+
+struct PromptAttachment: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let mimeType: String
+    let data: Data
+
+    init(id: UUID = UUID(), name: String, mimeType: String, data: Data) {
+        self.id = id
+        self.name = name
+        self.mimeType = mimeType
+        self.data = data
+    }
+
+    var byteCount: Int {
+        data.count
+    }
+}
+
+struct PromptReceipt {
+    let id: String
+    let createdAt: Date
+}
+
+struct PromptReceiptResponse: Decodable {
+    struct Payload: Decodable {
+        struct TimeInfo: Decodable {
+            let created: Double?
+        }
+
+        let id: String
+        let time: TimeInfo?
+    }
+
+    let data: Payload
 }
 
 struct Project: Decodable, Identifiable, Hashable {
@@ -126,8 +255,125 @@ struct MessagesResponse: Decodable {
 }
 
 struct MessageError: Decodable, Hashable {
+    struct ErrorResponse: Decodable, Hashable {
+        let body: String?
+    }
+
     let type: String?
     let message: String?
+    let status: Int?
+    let retryAfterMs: Double?
+    let response: ErrorResponse?
+}
+
+struct MessageFile: Decodable, Hashable {
+    struct Source: Decodable, Hashable {
+        let type: String?
+        let uri: String?
+    }
+
+    let name: String?
+    let mime: String?
+    let uri: String?
+    let source: Source?
+
+    var displayName: String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        if let uri, !uri.isEmpty {
+            return URL(string: uri)?.lastPathComponent ?? uri
+        }
+        return "Файл"
+    }
+}
+
+enum JSONValue: Decodable, Hashable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            self = .null
+        }
+    }
+
+    var stringValue: String? {
+        switch self {
+        case .string(let value):
+            return value
+        case .number(let value):
+            if value.rounded() == value {
+                return String(Int(value))
+            }
+            return String(value)
+        case .bool(let value):
+            return value ? "true" : "false"
+        case .null:
+            return nil
+        case .object, .array:
+            return nil
+        }
+    }
+
+    var displayText: String {
+        switch self {
+        case .string(let value):
+            return value
+        case .number(let value):
+            if value.rounded() == value {
+                return String(Int(value))
+            }
+            return String(value)
+        case .bool(let value):
+            return value ? "true" : "false"
+        case .null:
+            return ""
+        case .object(let value):
+            return compactJSON(value)
+        case .array(let value):
+            return compactJSON(value)
+        }
+    }
+
+    func firstString(_ keys: [String]) -> String? {
+        guard case .object(let object) = self else { return nil }
+        for key in keys {
+            if let value = object[key]?.stringValue, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func compactJSON(_ object: [String: JSONValue]) -> String {
+        let pairs = object.keys.sorted().compactMap { key -> String? in
+            guard let value = object[key] else { return nil }
+            let text = value.stringValue ?? ""
+            return text.isEmpty ? nil : "\(key): \(text)"
+        }
+        return pairs.joined(separator: ", ")
+    }
+
+    private func compactJSON(_ array: [JSONValue]) -> String {
+        array.compactMap { $0.stringValue }.joined(separator: ", ")
+    }
 }
 
 struct OpenCodeMessage: Decodable, Identifiable, Hashable {
@@ -136,22 +382,74 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         let completed: Double?
     }
 
+    struct ContentTime: Decodable, Hashable {
+        let created: Double?
+        let completed: Double?
+        let ran: Double?
+    }
+
+    struct ToolState: Decodable, Hashable {
+        let status: String?
+        let input: [String: JSONValue]?
+        let error: JSONValue?
+    }
+
     struct ContentPart: Decodable, Hashable {
+        let id: String?
         let type: String?
         let text: String?
+        let name: String?
+        let tool: String?
+        let executed: Bool?
+        let state: ToolState?
+        let time: ContentTime?
+
+        var toolName: String {
+            let value = name ?? tool ?? ""
+            return value.isEmpty ? "инструмент" : value
+        }
+
+        var isTool: Bool {
+            type == "tool"
+        }
+
+        var isRunningTool: Bool {
+            guard isTool, let status = state?.status else { return false }
+            return status == "running" || status == "streaming"
+        }
+
+        var isFailedTool: Bool {
+            guard isTool, let status = state?.status else { return false }
+            return status == "error"
+        }
+
+        var isCompletedTool: Bool {
+            guard isTool, let status = state?.status else { return false }
+            return status == "completed"
+        }
+    }
+
+    struct RetryInfo: Decodable, Hashable {
+        let attempt: Int?
+        let at: Double?
+        let error: MessageError?
     }
 
     let id: String
     let type: String?
     let text: String?
+    let files: [MessageFile]?
     let content: [ContentPart]?
     let time: MessageTime?
     let model: ModelRef?
     let finish: String?
+    let outcome: String?
     let error: MessageError?
+    let retry: RetryInfo?
 
     var isUser: Bool { type == "user" }
     var isAssistant: Bool { type == "assistant" }
+    var isIdle: Bool { type == "idle" }
 
     var displayText: String {
         if isUser {
@@ -166,7 +464,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
             if !parts.isEmpty {
                 return parts.joined(separator: "\n\n")
             }
-            if let message = error?.message, !message.isEmpty {
+            if let message = effectiveError?.message, !message.isEmpty {
                 return message
             }
             return ""
@@ -180,17 +478,48 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         return Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
+    var completedAt: Date? {
+        guard let milliseconds = time?.completed else { return nil }
+        return Date(timeIntervalSince1970: milliseconds / 1000)
+    }
+
+    var hasRunningTool: Bool {
+        (content ?? []).contains { $0.isRunningTool }
+    }
+
     var isFinished: Bool {
-        finish != nil || time?.completed != nil
+        if isIdle { return true }
+        return finish != nil || time?.completed != nil
+    }
+
+    var effectiveError: MessageError? {
+        error ?? retry?.error
+    }
+
+    var errorText: String? {
+        guard let message = effectiveError?.message, !message.isEmpty else { return nil }
+        return message
+    }
+
+    var isTerminalError: Bool {
+        error != nil || finish == "error" || (content ?? []).contains { $0.isFailedTool }
     }
 
     var isError: Bool {
-        error != nil
+        if isTerminalError { return true }
+        guard effectiveError != nil else { return false }
+        let textParts = (content ?? []).compactMap { $0.text }
+        return textParts.allSatisfy { $0.isEmpty }
     }
 
     var isVisible: Bool {
         guard isUser || isAssistant else { return false }
-        return error != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isUser {
+            return effectiveError != nil
+                || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !(files ?? []).isEmpty
+        }
+        return effectiveError != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

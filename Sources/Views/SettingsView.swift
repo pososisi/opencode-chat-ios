@@ -14,6 +14,41 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Чат") {
+                    NavigationLink {
+                        ProviderPreferencesView()
+                            .environmentObject(store)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(AppTheme.accent.opacity(0.12))
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .frame(width: 32, height: 32)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Провайдеры и агенты")
+                                    .font(.body.weight(.medium))
+                                Text("Скрывать модели и управлять API")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            let hidden = store.hiddenProviderCount() + store.hiddenModelCount()
+                            if hidden > 0 {
+                                Text("Скрыто: \(hidden)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("Сервер OpenCode") {
                     if let connection = store.connection {
                         LabeledContent("Адрес") {
@@ -53,7 +88,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.3.0")
+                        Text("0.4.0")
                             .foregroundStyle(.secondary)
                     }
 

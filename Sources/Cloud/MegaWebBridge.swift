@@ -33,7 +33,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
     private var webView: WKWebView?
     private var isReady = false
-    private var readyContinuation: CheckedContinuation<Void, Error>?
+    private var readyContinuations: [CheckedContinuation<Void, Error>] = []
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var timeouts: [String: Task<Void, Never>] = [:]
 
@@ -47,7 +47,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         let id = UUID().uuidString
         let argsData = try JSONSerialization.data(withJSONObject: arguments)
         let argsString = String(data: argsData, encoding: .utf8) ?? "[]"
-        let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString)));"
+        let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString))); true;"
 
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
@@ -61,6 +61,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let error else { return }
                 DispatchQueue.main.async {
+                    guard self?.pending[id] != nil else { return }
                     self?.finish(id: id, result: .failure(MegaBridgeError.message(error.localizedDescription)))
                 }
             }
@@ -75,7 +76,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         if isReady { return }
 
         try await withCheckedThrowingContinuation { continuation in
-            readyContinuation = continuation
+            readyContinuations.append(continuation)
         }
     }
 
@@ -86,6 +87,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let userContent = WKUserContentController()
         userContent.add(WeakHandler(target: self), name: "mega")
@@ -97,7 +99,17 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         view.backgroundColor = .clear
         webView = view
 
-        view.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+        if let html = try? String(contentsOf: htmlURL, encoding: .utf8),
+           let scriptURL = Bundle.main.url(forResource: "megajs.browser", withExtension: "js"),
+           let script = try? String(contentsOf: scriptURL, encoding: .utf8) {
+            let inline = html.replacingOccurrences(
+                of: "<script src=\"megajs.browser.js\"></script>",
+                with: "<script>\(script)</script>"
+            )
+            view.loadHTMLString(inline, baseURL: URL(string: "https://mega.nz/"))
+        } else {
+            view.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+        }
     }
 
     private func finish(id: String, result: Result<[String: Any], Error>) {
@@ -130,8 +142,9 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isReady = true
-        readyContinuation?.resume()
-        readyContinuation = nil
+        let continuations = readyContinuations
+        readyContinuations = []
+        continuations.forEach { $0.resume() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -143,7 +156,10 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
 
     private func failLoading(_ error: Error) {
-        readyContinuation?.resume(throwing: MegaBridgeError.message(error.localizedDescription))
-        readyContinuation = nil
+        let continuations = readyContinuations
+        readyContinuations = []
+        continuations.forEach {
+            $0.resume(throwing: MegaBridgeError.message(error.localizedDescription))
+        }
     }
 }
