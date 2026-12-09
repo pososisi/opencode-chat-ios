@@ -6,7 +6,8 @@
 
 iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собственным интерфейсом в стиле ChatGPT.
 Репозиторий: `pososisi/opencode-chat-ios` (private). UI на русском.
-Поток: пользователь вставляет ссылку из `opencode pair` → токен → проекты → чаты → сообщения/модели.
+Поток: пользователь вводит адрес сервера и пароль `OPENCODE_PASSWORD` либо вставляет ссылку из
+`opencode pair` → токен → проекты → чаты → сообщения/модели.
 MEGA — облачный архив памяти (экспорт/импорт сессий OpenCode).
 
 ## Сборка и проверка
@@ -54,9 +55,11 @@ MEGA — облачный архив памяти (экспорт/импорт �
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
 
-## Состояние 0.4.0
+## Состояние 0.4.1
 
-- Готово: onboarding по ссылке, Keychain, проекты→чаты→сообщения, отправка промпта с polling,
+- Готово: подключение по адресу и паролю (`OPENCODE_PASSWORD`, HTTP Basic `opencode:<пароль>`,
+  `normalizeBaseURL` добавляет схему: локальные адреса → http, остальные → https) и onboarding по ссылке
+  `opencode pair`; Keychain, проекты→чаты→сообщения, отправка промпта с polling,
   создание/переименование/удаление чатов, переименование проекта, модели/провайдеры,
   выбор модели/дефолтная модель, permission-карточка, остановка генерации.
 - Исправлен залипающий loading: baseline — ID сообщений до prompt, завершение по `idle`/финальному assistant,
@@ -85,7 +88,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   Страница грузится через `loadHTMLString` с `baseURL https://mega.nz`, а `megajs.browser.js`
   инлайнится в HTML: с `file://` WKWebView блокировал fetch к `g.api.mega.co.nz`.
   Ошибки MEGA (-9, -26, -6, -4) переводятся в понятные сообщения; пароль не сохраняется.
-- `project.yml`: MARKETING_VERSION 0.4.0, build 4.
+- `project.yml`: MARKETING_VERSION 0.4.1, build 5.
 
 ## Дальше
 

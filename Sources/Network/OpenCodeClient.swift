@@ -16,7 +16,7 @@ enum OpenCodeError: LocalizedError {
         case .expiredLink:
             return "Ссылка уже использована или истекла. Получите новую через opencode pair."
         case .unauthorized:
-            return "Подключение больше не действительно. Введите новую ссылку."
+            return "Сервер отклонил пароль или токен. Проверьте пароль OpenCode (OPENCODE_PASSWORD) или получите новую ссылку через opencode pair."
         case .unreachable:
             return "Сервер OpenCode недоступен. Проверьте адрес и сеть."
         case .server(let message):
@@ -41,6 +41,49 @@ struct OpenCodeClient {
         let raw = "opencode:\(password)"
         let encoded = Data(raw.utf8).base64EncodedString()
         return "Basic \(encoded)"
+    }
+
+    /// Accepts `https://host[:port][/path]`, `host:port` and bare hosts.
+    /// Scheme-less local addresses default to `http`, everything else to `https`.
+    static func normalizeBaseURL(_ value: String) -> URL? {
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if !trimmed.contains("://") {
+            let authority = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
+            let host = authority.split(separator: ":").first.map(String.init) ?? authority
+            trimmed = (isLocalHost(host) ? "http://" : "https://") + trimmed
+        }
+
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host,
+              !host.isEmpty
+        else { return nil }
+
+        components.scheme = scheme
+        components.query = nil
+        components.fragment = nil
+        if components.path == "/" {
+            components.path = ""
+        } else if components.path.hasSuffix("/") {
+            components.path = String(components.path.dropLast())
+        }
+        return components.url
+    }
+
+    private static func isLocalHost(_ value: String) -> Bool {
+        let host = value.lowercased()
+        if host == "localhost" || host.hasSuffix(".local") { return true }
+        if host.hasPrefix("127.") || host.hasPrefix("10.") || host.hasPrefix("192.168.") { return true }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
     }
 
     static func parsePairingLink(_ value: String) -> PairingLink? {
@@ -82,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenCodeChat/0.4", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.4.1", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -443,7 +486,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenCodeChat/0.4", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.4.1", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
