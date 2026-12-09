@@ -82,7 +82,9 @@ MEGA — облачный архив памяти (экспорт/импорт �
 - MEGA: `WKWebView` + bundled megajs UMD; вход e-mail/пароль (+2FA), файл `opencode-chat-memory.json`.
   Исправлен мост: `evaluateJavaScript` теперь получает `true`, а не Promise async-функции —
   это и давало «JavaScript execution returned a result of an unsupported type».
-  Пароль не сохраняется.
+  Страница грузится через `loadHTMLString` с `baseURL https://mega.nz`, а `megajs.browser.js`
+  инлайнится в HTML: с `file://` WKWebView блокировал fetch к `g.api.mega.co.nz`.
+  Ошибки MEGA (-9, -26, -6, -4) переводятся в понятные сообщения; пароль не сохраняется.
 - `project.yml`: MARKETING_VERSION 0.4.0, build 4.
 
 ## Дальше
