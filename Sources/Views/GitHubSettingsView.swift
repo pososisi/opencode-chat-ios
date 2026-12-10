@@ -27,7 +27,10 @@ struct GitHubSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Как это работает", systemImage: "lock.shield")
                         .font(.footnote.weight(.semibold))
-                    Text("Токен хранится в Keychain на устройстве и не уходит никуда, кроме api.github.com. Для агента лучше завести отдельный аккаунт GitHub и выдать ему доступ только к нужным репозиториям.")
+                    Text("Токен хранится в Keychain на устройстве. Приложение отправляет его только на api.github.com, чтобы показать файлы, изменения и историю репозитория. Агенту токен не передаётся.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("Пуш делает не приложение, а git на сервере OpenCode. Чтобы агент мог пушить, настройте там git-доступ: SSH-ключ или credential helper с отдельным GitHub-аккаунтом. Этот токен нужен только для чтения в интерфейсе.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

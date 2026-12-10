@@ -150,7 +150,7 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Connect Codemagic")
                                     .font(.body.weight(.medium))
-                                Text(codemagic.isConfigured ? codemagic.displayName : "Сборки из чата")
+                                Text(codemagic.isConnected ? "Проектов: \(codemagic.configs.count)" : "Сборки из чата")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -166,7 +166,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.7.0")
+                        Text("0.8.0")
                             .foregroundStyle(.secondary)
                     }
 
@@ -198,7 +198,7 @@ struct SettingsView: View {
                 }
                 Button("Отмена", role: .cancel) {}
             } message: {
-                Text("Чаты из архива будут добавлены в OpenCode. Уже существующие с теми же ID будут пропущены.")
+                Text("Будут восстановлены чаты, настройки, привязки GitHub/Codemagic и токены. Уже существующие чаты с теми же ID будут пропущены.")
             }
             .sheet(isPresented: $showMegaLogin) {
                 MegaLoginView(controller: mega)
@@ -236,7 +236,7 @@ struct SettingsView: View {
             Button {
                 backup()
             } label: {
-                Label("Сохранить память в MEGA", systemImage: "icloud.and.arrow.up")
+                Label("Сохранить всё в MEGA (зашифровано)", systemImage: "icloud.and.arrow.up")
             }
             .disabled(cloudBusy || store.isLoading)
 
@@ -261,7 +261,7 @@ struct SettingsView: View {
                 Label("Войти в MEGA", systemImage: "cloud")
             }
 
-            Text("Вход по e-mail и паролю MEGA. Архив чатов шифруется и хранится в вашем облаке.")
+            Text("Вход по e-mail и паролю MEGA. В архив попадают все данные: чаты, настройки, привязки проектов, GitHub и Codemagic (включая токены), ссылки на сборки. Файлы шифруются AES-256-GCM ключом из пароля MEGA; в облаке не остаётся открытых токенов или текстов чатов. Если сменить пароль MEGA, старые копии этим паролем уже не расшифруются — сначала сохраните новую копию.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -291,14 +291,14 @@ struct SettingsView: View {
 
         cloudBusy = true
         cloudError = nil
-        cloudStatus = "Готовим архив чатов…"
+        cloudStatus = "Готовим архив: чаты, GitHub, Codemagic, настройки…"
 
         Task { @MainActor in
             do {
-                let text = try await store.makeMemoryBackup()
-                cloudStatus = "Загружаем в MEGA…"
+                let bundle = try await store.makeMemoryBackupBundle()
+                cloudStatus = "Шифруем и загружаем в MEGA…"
 
-                if await mega.upload(text) {
+                if await mega.upload(bundle) {
                     cloudStatus = mega.statusText ?? "Память сохранена в MEGA"
                 } else {
                     cloudError = mega.errorMessage
@@ -321,16 +321,16 @@ struct SettingsView: View {
 
         Task { @MainActor in
             do {
-                guard let text = await mega.download() else {
-                    cloudError = mega.errorMessage ?? "Не удалось скачать файл памяти."
+                guard let bundle = await mega.downloadBundle() else {
+                    cloudError = mega.errorMessage ?? "Не удалось скачать резервную копию."
                     mega.errorMessage = nil
                     cloudBusy = false
                     return
                 }
 
-                cloudStatus = "Импортируем чаты в OpenCode…"
-                let result = try await store.restoreMemory(from: text)
-                cloudStatus = "Импортировано: \(result.imported), пропущено: \(result.skipped), всего: \(result.total)"
+                cloudStatus = "Расшифровываем и импортируем чаты, GitHub и Codemagic…"
+                let result = try await store.restoreMemory(bundle: bundle)
+                cloudStatus = "Импортировано чатов: \(result.imported), пропущено: \(result.skipped), всего: \(result.total). Интеграции и настройки восстановлены."
             } catch {
                 cloudError = error.localizedDescription
             }

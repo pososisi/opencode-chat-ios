@@ -107,6 +107,18 @@ final class ThemeStore: ObservableObject {
         UserDefaults.standard.set(Self.customID, forKey: storageKey)
     }
 
+    func restore(accentID: String, customHex: String?) {
+        if let customHex, Self.color(hex: customHex) != nil {
+            self.customHex = customHex
+            UserDefaults.standard.set(customHex, forKey: customKey)
+        }
+        let resolved = (accentID == Self.customID && self.customHex == nil) ? "iris" : accentID
+        if resolved == Self.customID || Self.presets.contains(where: { $0.id == resolved }) {
+            self.accentID = resolved
+            UserDefaults.standard.set(resolved, forKey: storageKey)
+        }
+    }
+
     func resetCustom() {
         customHex = nil
         UserDefaults.standard.removeObject(forKey: customKey)

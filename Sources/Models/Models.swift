@@ -150,6 +150,28 @@ struct StoredAPIProfile: Codable, Identifiable, Hashable {
     }
 }
 
+struct RemoteFileEntry: Decodable, Identifiable, Hashable {
+    let path: String
+    let type: String
+
+    var id: String { path }
+    var isDirectory: Bool { type == "directory" }
+
+    var name: String {
+        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return URL(fileURLWithPath: trimmed).lastPathComponent
+    }
+
+    var depth: Int {
+        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return max(0, trimmed.split(separator: "/").count - 1)
+    }
+}
+
+struct RemoteFileListResponse: Decodable {
+    let data: [RemoteFileEntry]
+}
+
 struct PromptAttachment: Identifiable, Hashable {
     let id: UUID
     let name: String

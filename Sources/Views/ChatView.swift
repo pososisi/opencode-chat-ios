@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
@@ -19,7 +20,11 @@ struct ChatView: View {
     @State private var isLoadingAttachments = false
     @State private var isPreparingSession = false
     @State private var isDropTargeted = false
-    @State private var showFileImporter = false
+    @State private var showAttachmentMenu = false
+    @State private var showDocumentPicker = false
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var showModelPicker = false
@@ -29,9 +34,10 @@ struct ChatView: View {
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
 
-    init(session: SessionInfo) {
+    init(session: SessionInfo, initialAttachments: [PromptAttachment] = []) {
         _draftSession = State(initialValue: session)
         _activeID = State(initialValue: session.id)
+        _attachments = State(initialValue: initialAttachments)
     }
 
     private var currentSession: SessionInfo {
@@ -167,6 +173,7 @@ struct ChatView: View {
             }
             .onChange(of: store.messagesBySession[activeID]) { updated in
                 purgeOutgoing(with: updated)
+                rememberWorkflowIDs(in: updated)
             }
         }
         .background(AppTheme.chatBackground)
@@ -210,7 +217,7 @@ struct ChatView: View {
                         Label("\(providerName) | \(modelName)", systemImage: "cpu")
                     }
 
-                    if codemagic.isConfigured {
+                    if codemagic.isConfigured(for: project) {
                         Button {
                             runBuild()
                         } label: {
@@ -266,12 +273,52 @@ struct ChatView: View {
                 GitHubRepoView(repo: gitRepo)
             }
         }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.data, .image, .pdf, .plainText, .movie, .audio],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImport(result)
+        .confirmationDialog("Прикрепить", isPresented: $showAttachmentMenu, titleVisibility: .visible) {
+            Button {
+                showPhotoPicker = true
+            } label: {
+                Label("Фото из галереи", systemImage: "photo.on.rectangle")
+            }
+
+            Button {
+                showDocumentPicker = true
+            } label: {
+                Label("Файлы", systemImage: "folder")
+            }
+
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button {
+                    showCamera = true
+                } label: {
+                    Label("Камера", systemImage: "camera")
+                }
+            }
+
+            Button("Отмена", role: .cancel) {}
+        }
+        .sheet(isPresented: $showDocumentPicker) {
+            DocumentPicker { urls in
+                showDocumentPicker = false
+                handlePickedURLs(urls)
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showCamera) {
+            CameraPicker { image in
+                showCamera = false
+                handleCameraImage(image)
+            }
+            .ignoresSafeArea()
+        }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $photoItems,
+            maxSelectionCount: 6,
+            matching: .images
+        )
+        .onChange(of: photoItems) { items in
+            guard !items.isEmpty else { return }
+            loadPhotos(items)
         }
         .task {
             if isDraft {
@@ -365,7 +412,7 @@ struct ChatView: View {
 
             HStack(alignment: .bottom, spacing: 9) {
                 Button {
-                    showFileImporter = true
+                    showAttachmentMenu = true
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 16, weight: .semibold))
@@ -648,6 +695,7 @@ struct ChatView: View {
         draft = ""
         attachments = []
         attachmentError = nil
+        rememberWorkflowIDs(in: text)
         AppHaptics.light()
 
         performSend(text: text, files: files)
@@ -701,7 +749,7 @@ struct ChatView: View {
     private func runBuild() {
         Task { @MainActor in
             do {
-                _ = try await codemagic.startBuild(sessionID: activeID)
+                _ = try await codemagic.startBuild(project: project, sessionID: activeID)
                 AppHaptics.medium()
             } catch {
                 store.errorMessage = error.localizedDescription
@@ -956,33 +1004,100 @@ struct ChatView: View {
         }
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard !urls.isEmpty else {
-                attachmentError = "Файл не выбран или недоступен. Попробуйте выбрать его из «На iPhone» или iCloud Drive."
-                isLoadingAttachments = false
-                return
-            }
-            isLoadingAttachments = true
-
-            Task { @MainActor in
-                var loaded: [PromptAttachment] = []
-                var errors: [String] = []
-                for url in urls {
-                    do {
-                        loaded.append(try Self.readAttachment(at: url))
-                    } catch {
-                        errors.append(error.localizedDescription)
-                    }
-                }
-                appendAttachments(loaded, errors: errors)
-                isLoadingAttachments = false
-            }
-
-        case .failure(let error):
+    private func handlePickedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            attachmentError = nil
             isLoadingAttachments = false
-            attachmentError = error.localizedDescription
+            return
+        }
+
+        isLoadingAttachments = true
+        Task { @MainActor in
+            var loaded: [PromptAttachment] = []
+            var errors: [String] = []
+            for url in urls {
+                do {
+                    loaded.append(try Self.readAttachment(at: url))
+                } catch {
+                    errors.append(error.localizedDescription)
+                }
+            }
+            appendAttachments(loaded, errors: errors)
+            isLoadingAttachments = false
+        }
+    }
+
+    private func loadPhotos(_ items: [PhotosPickerItem]) {
+        isLoadingAttachments = true
+        photoItems = []
+
+        Task { @MainActor in
+            var loaded: [PromptAttachment] = []
+            var errors: [String] = []
+
+            for (index, item) in items.enumerated() {
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    errors.append("Не удалось прочитать фото №\(index + 1).")
+                    continue
+                }
+                let type = item.supportedContentTypes.first
+                let ext = type?.preferredFilenameExtension ?? "jpg"
+                loaded.append(
+                    PromptAttachment(
+                        name: "photo-\(index + 1).\(ext)",
+                        mimeType: type?.preferredMIMEType ?? "image/jpeg",
+                        data: data
+                    )
+                )
+            }
+
+            appendAttachments(loaded, errors: errors)
+            isLoadingAttachments = false
+        }
+    }
+
+    private func handleCameraImage(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.85) else {
+            attachmentError = "Не удалось обработать снимок камеры."
+            return
+        }
+        let attachment = PromptAttachment(
+            name: "camera-\(Int(Date().timeIntervalSince1970)).jpg",
+            mimeType: "image/jpeg",
+            data: data
+        )
+        appendAttachments([attachment], errors: [])
+    }
+
+    private func rememberWorkflowIDs(in text: String) {
+        guard !text.isEmpty, let project else { return }
+
+        let patterns = [
+            #"workflows\.([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
+            #"workflow(?:_id)?\s*[:=]\s*[\"']?([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
+            #"workflows:\s*\n\s+([A-Za-z0-9_][A-Za-z0-9_.-]*):"#
+        ]
+
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, options: [], range: range) {
+                guard match.numberOfRanges > 1,
+                      let capture = Range(match.range(at: 1), in: text) else { continue }
+                let candidate = String(text[capture]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard candidate.count >= 2 else { continue }
+                codemagic.rememberWorkflow(candidate, for: project)
+            }
+        }
+    }
+
+    private func rememberWorkflowIDs(in messages: [OpenCodeMessage]) {
+        var seen: Set<String> = []
+        for message in messages {
+            let text = message.displayText
+            guard !text.isEmpty, !seen.contains(text) else { continue }
+            seen.insert(text)
+            rememberWorkflowIDs(in: text)
         }
     }
 
@@ -1189,29 +1304,15 @@ private struct WorkingBubble: View {
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(phase)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(
-                                LinearGradient(
-                                    colors: [AppTheme.working, AppTheme.workingWarm],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
+                    Text(phase)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [AppTheme.working, AppTheme.workingWarm],
+                                startPoint: .leading,
+                                endPoint: .trailing
                             )
-
-                        if let progress {
-                            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                                Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.secondary.opacity(0.1)))
-                            }
-                        }
-                    }
+                        )
 
                     Text(detail ?? "OpenCode работает над ответом")
                         .font(.caption)
@@ -1236,10 +1337,12 @@ private struct WorkingBubble: View {
 
                 if let progress {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(AppFormat.elapsed(progress.elapsed()))
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        TimelineView(.periodic(from: Date(), by: 1)) { context in
+                            Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                         Image(systemName: "ellipsis")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
