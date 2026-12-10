@@ -182,7 +182,8 @@ final class CodemagicStore: ObservableObject {
         }
 
         let previous = configs[key]
-        let workflow = previous?.workflowID.isEmpty == false
+        let sameApp = previous?.appID == app.id
+        let workflow = (sameApp && previous?.workflowID.isEmpty == false)
             ? previous?.workflowID
             : rememberedWorkflows[key]
         configs[key] = CodemagicProjectConfig(

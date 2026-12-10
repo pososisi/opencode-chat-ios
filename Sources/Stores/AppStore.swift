@@ -1061,6 +1061,7 @@ final class AppStore: ObservableObject {
            !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             connection = OpenCodeConnection(baseURL: url, password: token)
+            persistConnection()
         }
 
         let accentID = settings["accentID"] as? String ?? "iris"

@@ -8,7 +8,7 @@ iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собствен
 Репозиторий: `pososisi/opencode-chat-ios` (private). UI на русском.
 Поток: пользователь вводит адрес сервера и пароль `OPENCODE_PASSWORD` либо вставляет ссылку из
 `opencode pair` → токен → проекты → чаты → сообщения/модели.
-MEGA — облачный архив памяти (экспорт/импорт сессий OpenCode).
+MEGA — зашифрованный облачный архив всех данных приложения (чаты, настройки, GitHub, Codemagic).
 
 ## Сборка и проверка
 
@@ -137,6 +137,46 @@ MEGA — облачный архив памяти (экспорт/импорт �
   `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`.
 - MEGA: новый файл `opened-chat-memory.json`, чтение сначала нового, затем legacy
   `opencode-chat-memory.json`; тег памяти `OpenedChat` (старый `OpenCodeChat` тоже принимается).
+
+## Состояние 0.8.0
+
+- Терминология: «сессии» в интерфейсе заменены на «проекты»; главный экран — чаты проекта.
+- Главный экран: под селектором проекта переключатель «Чаты / Файлы»; навигационный заголовок
+  без `refreshable` (он на списке). Меню «…»: обновить, подключить GitHub, подключить Codemagic,
+  удалить проект.
+- «Удалить проект»: OpenCode не умеет удалять проекты, поэтому удаляются все чаты проекта
+  (`DELETE /api/session/{id}`) и снимаются привязки GitHub/Codemagic; сам проект остаётся.
+- Строки чатов полностью нажимаемые (`Button` + `contentShape(Rectangle())`), не только текст.
+- `ProjectFilesView`: дерево проекта через `GET /api/fs/list?location[directory]=…&path=…`,
+  файл — `GET /api/fs/read/<path>?location[directory]=…`; файл можно сохранить (share sheet)
+  или отправить агенту — открывается новый чат с `PromptAttachment`.
+  `RemoteFileEntry` в `Models.swift`, обёртки `AppStore.listFiles/readProjectFile`.
+- Вложения: вместо `.fileImporter` — `AttachmentPickerModifier` (confirmationDialog):
+  PhotosPicker, `UIDocumentPickerViewController` (`DocumentPicker`), камера (`CameraPicker`).
+  Info.plist: `NSPhotoLibraryUsageDescription`, `NSCameraUsageDescription`.
+- Дубликат таймера убран: в `WorkingBubble` остался один живой таймер в правом углу
+  (`TimelineView`), в фазе — только текст.
+- `ProcessSummaryView`: каждый шаг — `NavigationLink` на `ProcessStepDetailView` (вид, статус,
+  время, длительность, детали).
+- Codemagic per-project: `CodemagicStore` хранит `[canonical: CodemagicProjectConfig]`
+  (`appID/appName/workflowID/branch`), кэш приложений и `workflowsByApp`, `rememberedWorkflows`.
+  `CodemagicClient.apps()` листает пагинацию, `workflows(appID:)` — `GET /api/v3/apps/{id}/workflows`.
+  `CodemagicSettingsView`: сначала только токен → список приложений → выбор приложения для проекта
+  → workflow из списка или вручную → ветка. Создание приложения — ссылка на codemagic.io/apps.
+- Workflow ID из переписки: `ChatView.rememberWorkflowIDs` ищет `workflows.<id>`,
+  `workflow[_id]: <id>`, YAML-ключ workflow и пишет в `rememberedWorkflows` проекта.
+- MEGA v2: `makeMemoryBackupBundle` собирает `chats/<project>/<session>.json`, `github.json`,
+  `codemagic.json`, `settings.json`; `MegaCloudController` шифрует каждый файл
+  AES-256-GCM (`BackupCrypto`, ключ HKDF-SHA256 из `email:password`) и кладёт в
+  `OpenedChat/backups/<id>/...`, `latest.json` и открытый `manifest.json`; `README.txt` поясняет формат.
+  Восстановление: `downloadBundle` → `restoreMemory(bundle:)` (чаты импортом, настройки,
+  GitHub/Codemagic токены и привязки). Legacy `opened-chat-memory.json` читается.
+- Мост MEGA: `savePath`, `loadPath`, `loadPaths`, `resolveFolder` (создание вложенных папок,
+  замена через `.tmp` + rename).
+- `GitHubSettingsView`: честный текст — токен только для чтения на api.github.com, агенту
+  не передаётся; push делает git на сервере (SSH/credential helper).
+- `project.yml`: 0.8.0, build 9.
+- CI: parse-проверка локально + `ios-build.yml`; сборка зелёная.
 
 ## Дальше
 
