@@ -180,6 +180,7 @@ struct ChatView: View {
                     }
                 }
                 .onChange(of: store.messagesBySession[activeID]) { updated in
+                    guard let updated else { return }
                     purgeOutgoing(with: updated)
                     rememberWorkflowIDs(in: updated)
                 }
