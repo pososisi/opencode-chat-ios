@@ -8,7 +8,6 @@ struct ProjectDetailView: View {
 
     @State private var isRenaming = false
     @State private var newName = ""
-    @State private var isCreating = false
 
     private var currentProject: Project {
         store.projects.first { $0.id == project.id } ?? project
@@ -92,15 +91,7 @@ struct ProjectDetailView: View {
     }
 
     private func createSession() {
-        guard !isCreating else { return }
-        isCreating = true
-
-        Task { @MainActor in
-            if let session = await store.createSession(in: project) {
-                path.append(.session(session))
-            }
-            isCreating = false
-        }
+        path.append(.session(store.draftSession(project: currentProject)))
     }
 
     private func delete(_ session: SessionInfo) {

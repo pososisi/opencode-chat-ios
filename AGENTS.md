@@ -55,7 +55,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
 
-## Состояние 0.4.1
+## Состояние 0.5.0
 
 - Готово: подключение по адресу и паролю (`OPENCODE_PASSWORD`, HTTP Basic `opencode:<пароль>`,
   `normalizeBaseURL` добавляет схему: локальные адреса → http, остальные → https) и onboarding по ссылке
@@ -72,11 +72,26 @@ MEGA — облачный архив памяти (экспорт/импорт �
 - Вложения: `PromptAttachment` → base64 → `files` в prompt; отображение имён файлов в user bubble.
 - Несколько API: `CredentialInfo`, `APIProfile`; server credential API + Keychain fallback
   (`StoredAPIProfile`) и переключение через `connect/key`. UI `ProviderAPIsView` / `AddAPIKeyView`.
-- Модели: `ModelPickerView` и `ModelsView` группируют по провайдерам и сортируют по имени;
-  в каждой секции есть `ProviderAPIRow` («Выбрать API»).
-- Настройки: `ProviderPreferencesView` — тумблеры провайдеров и моделей. Скрытые остаются серыми,
-  не попадают в выбор модели. Списки в `UserDefaults` (`opencode.disabled.providers`,
-  `opencode.disabled.models`).
+- Модели: `ModelsView` теперь единственное место для тумблеров провайдеров/моделей, выбора API
+  и «Custom key»; `ModelPickerView` группирует по провайдерам и сортирует по имени.
+  Скрытые модели остаются серыми и не попадают в выбор. Списки в `UserDefaults`
+  (`opencode.disabled.providers`, `opencode.disabled.models`). `ProviderPreferencesView` удалён.
+- Custom key: `CustomProviderView` + `AppStore.createCustomProvider` пишут провайдера
+  (`package: aisdk:@ai-sdk/openai-compatible`, `settings.apiKey/baseURL`, `models`) в
+  `opencode.json` через `GET /api/config` → `POST /api/experimental/fs/write?path=…` →
+  `POST /api/location/reload`, затем создают credential и ждут появления моделей.
+- Тема: `ThemeStore` (UserDefaults `opencode.accent.preset`) + палитра пресетов; `AppTheme.accent`
+  читает текущий пресет. Тумблеры зелёные (`AppTheme.toggleOn`). RootView перестраивает TabView
+  по `.id(theme.accentID)`, сохраняя выбранную вкладку.
+- Соединение: `ConnectionPulse` — Canvas-осциллограф, цвет зелёный→красный по
+  `ConnectionQuality`; `AppStore.startConnectionMonitor()` пингует `/api/info` каждые 5 c.
+  Кнопка «Проверить соединение» убрана.
+- Чат: новый чат открывается черновиком без сетевого запроса и создаётся при первой отправке;
+  `sendPrompt` больше не возвращает тихий nil — есть оптимистичный пузырь, `SendOutcome`,
+  ошибка «Не отправлено · Повторить», `ensureModel` с fallback. `ToolState.input` декодируется
+  как `JSONValue`, поэтому streaming-инструменты (`input` строкой) не ломают всю историю.
+- Отправка не блокируется 900-мс опросом: `setMessages` публикует только изменения,
+  `createSession` использует кэш модели без лишнего `fetchDefaultModel`.
 - Таймауты API: `APITimeoutMonitor` парсит `retryAfterMs`, `retry_after*`, ISO, Unix, `in/after`,
   `HH:MM:SS`, `at 15:30`; `AppStore` хранит до `Date` в UserDefaults и показывает `APITimeoutBadge`
   рядом с активным API/провайдером.
@@ -88,7 +103,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   Страница грузится через `loadHTMLString` с `baseURL https://mega.nz`, а `megajs.browser.js`
   инлайнится в HTML: с `file://` WKWebView блокировал fetch к `g.api.mega.co.nz`.
   Ошибки MEGA (-9, -26, -6, -4) переводятся в понятные сообщения; пароль не сохраняется.
-- `project.yml`: MARKETING_VERSION 0.4.1, build 5.
+- `project.yml`: MARKETING_VERSION 0.5.0, build 6.
 
 ## Дальше
 

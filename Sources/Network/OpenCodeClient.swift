@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenCodeChat/0.4.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.5.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -477,6 +477,25 @@ struct OpenCodeClient {
         body: [String: Any]?,
         timeout: TimeInterval = 30
     ) async throws -> Data {
+        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await performRaw(
+            path: path,
+            method: method,
+            query: query,
+            body: data,
+            contentType: data == nil ? nil : "application/json",
+            timeout: timeout
+        )
+    }
+
+    private func performRaw(
+        path: String,
+        method: String,
+        query: [URLQueryItem],
+        body: Data?,
+        contentType: String?,
+        timeout: TimeInterval = 30
+    ) async throws -> Data {
         guard let url = makeURL(path: path, query: query) else {
             throw OpenCodeError.unreachable
         }
@@ -486,11 +505,11 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenCodeChat/0.4.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenCodeChat/0.5.0", forHTTPHeaderField: "User-Agent")
 
         if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
         }
 
         let data: Data
@@ -525,5 +544,46 @@ struct OpenCodeClient {
         }
 
         return data
+    }
+
+    func fetchConfigDocuments() async throws -> [ConfigDocumentInfo] {
+        try await get("/api/config")
+    }
+
+    func readTextFile(path: String) async throws -> String {
+        let data = try await performRaw(
+            path: "/api/fs/read/" + path,
+            method: "GET",
+            query: [],
+            body: nil,
+            contentType: nil,
+            timeout: 20
+        )
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw OpenCodeError.decoding
+        }
+        return text
+    }
+
+    func writeTextFile(path: String, text: String) async throws {
+        _ = try await performRaw(
+            path: "/api/experimental/fs/write",
+            method: "POST",
+            query: [URLQueryItem(name: "path", value: path)],
+            body: Data(text.utf8),
+            contentType: "application/octet-stream",
+            timeout: 30
+        )
+    }
+
+    func reloadLocations() async throws {
+        _ = try await performRaw(
+            path: "/api/location/reload",
+            method: "POST",
+            query: [],
+            body: nil,
+            contentType: nil,
+            timeout: 60
+        )
     }
 }

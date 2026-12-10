@@ -23,6 +23,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
     @Published private(set) var apiTimeouts: [String: Date] = [:]
+    @Published private(set) var connectionQuality: ConnectionQuality = .unknown
+    @Published private(set) var latencyMilliseconds: Int?
+    @Published private(set) var lastConnectionCheck: Date?
     @Published var isLoading = false
     @Published var errorMessage: String?
 
@@ -34,6 +37,8 @@ final class AppStore: ObservableObject {
     private let localActiveAPIsKey = "opencode.local.api.active"
     private let apiTimeoutsKey = "opencode.api.timeouts"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
+    private var monitorTask: Task<Void, Never>?
+    private var latencySamples: [Int] = []
 
     init() {
         if let url = UserDefaults.standard.string(forKey: serverURLKey),
@@ -129,6 +134,7 @@ final class AppStore: ObservableObject {
     }
 
     func disconnect() {
+        stopConnectionMonitor()
         connection = nil
         serverInfo = nil
         projects = []
@@ -144,6 +150,10 @@ final class AppStore: ObservableObject {
         credentialsAvailable = false
         apiTimeouts = [:]
         apiErrorHistory = [:]
+        latencySamples = []
+        latencyMilliseconds = nil
+        connectionQuality = .unknown
+        lastConnectionCheck = nil
         errorMessage = nil
     }
 
@@ -152,19 +162,31 @@ final class AppStore: ObservableObject {
 
         isLoading = true
         errorMessage = nil
+        let startedAt = Date()
         defer { isLoading = false }
 
+        async let infoTask = client.fetchInfo()
+        async let projectsTask = client.fetchProjects()
+        async let providersTask = client.fetchProviders()
+        async let modelsTask = client.fetchModels()
+        async let defaultTask: ModelInfo? = try? await client.fetchDefaultModel()
+
         do {
-            serverInfo = try await client.fetchInfo()
-            projects = try await client.fetchProjects()
-            providers = try await client.fetchProviders()
-            models = try await client.fetchModels()
-            defaultModel = try? await client.fetchDefaultModel()
+            let (info, loadedProjects, loadedProviders, loadedModels) =
+                try await (infoTask, projectsTask, providersTask, modelsTask)
+            serverInfo = info
+            projects = loadedProjects
+            providers = loadedProviders
+            models = loadedModels
+            self.defaultModel = await defaultTask
+            recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
             errorMessage = error.localizedDescription
+            connectionQuality = .offline
         }
 
         await refreshCredentials()
+        startConnectionMonitor()
     }
 
     func refreshProjects() async {
@@ -179,9 +201,14 @@ final class AppStore: ObservableObject {
     func refreshCatalog() async {
         guard let client else { return }
         do {
-            providers = try await client.fetchProviders()
-            models = try await client.fetchModels()
-            defaultModel = try? await client.fetchDefaultModel()
+            async let providersTask = client.fetchProviders()
+            async let modelsTask = client.fetchModels()
+            async let defaultTask: ModelInfo? = try? await client.fetchDefaultModel()
+            let (loadedProviders, loadedModels) =
+                try await (providersTask, modelsTask)
+            providers = loadedProviders
+            models = loadedModels
+            self.defaultModel = await defaultTask
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -202,26 +229,42 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func createSession(in project: Project?) async -> SessionInfo? {
-        guard let client else { return nil }
+    func draftSession(project: Project?) -> SessionInfo {
+        let model = defaultModel ?? models.first { isModelEnabled($0) }
+        return SessionInfo.draft(
+            projectID: project?.id,
+            directory: project?.canonical,
+            model: model
+        )
+    }
+
+    func createSession(
+        in project: Project?,
+        directory: String? = nil,
+        model: ModelRef? = nil
+    ) async -> SessionInfo? {
+        guard let client else {
+            errorMessage = "Нет подключения к серверу OpenCode."
+            return nil
+        }
         errorMessage = nil
 
+        let directoryValue = directory ?? project?.canonical
+        let modelRef = model ?? cachedModelRef(directory: directoryValue)
+
         do {
-            let model = try? await client.fetchDefaultModel(directory: project?.canonical)
             let session = try await client.createSession(
-                directory: project?.canonical,
+                directory: directoryValue,
                 title: "Новый чат",
-                model: model.map(modelRef)
+                model: modelRef
             )
 
-            if let project {
-                var sessions = sessionsByProject[project.id] ?? []
+            if let projectID = session.projectID ?? project?.id {
+                var sessions = sessionsByProject[projectID] ?? []
+                sessions.removeAll { $0.id == session.id }
                 sessions.insert(session, at: 0)
-                sessionsByProject[project.id] = sessions
-            } else {
-                await refreshAll()
+                sessionsByProject[projectID] = sessions
             }
-
             return session
         } catch {
             errorMessage = error.localizedDescription
@@ -233,7 +276,8 @@ final class AppStore: ObservableObject {
         guard let client else { return }
 
         do {
-            messagesBySession[sessionID] = try await client.fetchMessages(sessionID: sessionID)
+            let messages = try await client.fetchMessages(sessionID: sessionID)
+            setMessages(messages, for: sessionID)
         } catch {
             if messagesBySession[sessionID] == nil {
                 messagesBySession[sessionID] = []
@@ -244,22 +288,41 @@ final class AppStore: ObservableObject {
         await refreshPermissions(sessionID: sessionID)
     }
 
-    func sendPrompt(_ text: String, attachments: [PromptAttachment] = [], in sessionID: String) async {
-        guard let client else { return }
+    func sendPrompt(
+        _ text: String,
+        attachments: [PromptAttachment] = [],
+        in session: SessionInfo
+    ) async -> SendOutcome {
+        let sessionID = session.id
+
+        guard let client else {
+            return .failed("Нет подключения к серверу OpenCode. Проверьте адрес и пароль.")
+        }
+
+        guard !session.isDraft else {
+            return .failed("Чат ещё не создан на сервере. Попробуйте отправить сообщение ещё раз.")
+        }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let outgoing = trimmed.isEmpty && !attachments.isEmpty
             ? "Посмотри приложенные файлы."
             : trimmed
-        guard !outgoing.isEmpty else { return }
-        guard !busySessions.contains(sessionID) else { return }
+        guard !outgoing.isEmpty else {
+            return .failed("Сообщение пустое.")
+        }
+        guard !busySessions.contains(sessionID) else {
+            return .failed("Этот чат уже отправляет сообщение. Дождитесь ответа или нажмите «Остановить».")
+        }
 
-        guard await ensureModel(for: sessionID) else { return }
+        if let message = await ensureModel(for: session) {
+            return .failed(message)
+        }
 
         errorMessage = nil
         let baseline = Set((messagesBySession[sessionID] ?? []).map(\.id))
         let startedAt = Date()
-        let providerID = session(id: sessionID)?.model?.providerID
+        let resolvedSession = self.session(id: sessionID) ?? session
+        let providerID = resolvedSession.model?.providerID
         let integrationID = integrationID(forProviderID: providerID)
 
         busySessions.insert(sessionID)
@@ -268,6 +331,20 @@ final class AppStore: ObservableObject {
             baselineIDs: baseline,
             startedAt: startedAt
         )
+
+        let receipt: PromptReceipt
+        do {
+            receipt = try await client.sendPrompt(
+                sessionID: sessionID,
+                text: outgoing,
+                attachments: attachments
+            )
+        } catch {
+            busySessions.remove(sessionID)
+            progressBySession.removeValue(forKey: sessionID)
+            recordAPIError(providerID: providerID, message: error.localizedDescription)
+            return .failed(error.localizedDescription)
+        }
 
         defer {
             busySessions.remove(sessionID)
@@ -278,23 +355,11 @@ final class AppStore: ObservableObject {
         }
 
         do {
-            let receipt = try await client.sendPrompt(
-                sessionID: sessionID,
-                text: outgoing,
-                attachments: attachments
-            )
-
-            var fetched: [OpenCodeMessage] = []
-            do {
-                fetched = try await client.fetchMessages(sessionID: sessionID)
-                messagesBySession[sessionID] = fetched
-            } catch {
-                fetched = messagesBySession[sessionID] ?? []
+            if let fresh = try? await client.fetchMessages(sessionID: sessionID) {
+                setMessages(fresh, for: sessionID)
             }
 
             await refreshPermissions(sessionID: sessionID)
-            updateProgress(sessionID: sessionID, messages: fetched)
-            scrollSafeMessages(sessionID: sessionID, messages: fetched)
 
             let hadError = try await waitForReply(
                 sessionID: sessionID,
@@ -304,13 +369,6 @@ final class AppStore: ObservableObject {
                 receipt: receipt,
                 providerID: providerID
             )
-
-            if var progress = progressBySession[sessionID] {
-                if progress.state == .running || progress.state == .finished {
-                    progress.finish(state: hadError ? .failed : .finished)
-                    progressBySession[sessionID] = progress
-                }
-            }
 
             if hadError {
                 if let message = progressBySession[sessionID]?.errorText, !message.isEmpty {
@@ -325,8 +383,9 @@ final class AppStore: ObservableObject {
                 progress.finish(state: .failed, errorText: error.localizedDescription)
                 progressBySession[sessionID] = progress
             }
-            errorMessage = error.localizedDescription
         }
+
+        return .sent
     }
 
     func interrupt(sessionID: String) async {
@@ -360,9 +419,13 @@ final class AppStore: ObservableObject {
         guard let client else { return }
         do {
             let requests = try await client.fetchPermissions(sessionID: sessionID)
-            pendingPermissions[sessionID] = requests
+            if pendingPermissions[sessionID] != requests {
+                pendingPermissions[sessionID] = requests
+            }
         } catch {
-            pendingPermissions[sessionID] = pendingPermissions[sessionID] ?? []
+            if pendingPermissions[sessionID] == nil {
+                pendingPermissions[sessionID] = []
+            }
         }
     }
 
@@ -477,6 +540,95 @@ final class AppStore: ObservableObject {
         do {
             try await client.connectKey(integrationID: integrationID, key: trimmedKey, label: profileLabel)
             saveLocalAPI(integrationID: integrationID, label: profileLabel, key: trimmedKey)
+            await finishCredentialChange()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func createCustomProvider(_ input: CustomProviderInput) async -> Bool {
+        guard let client else {
+            errorMessage = "Нет подключения к серверу OpenCode."
+            return false
+        }
+
+        errorMessage = nil
+        let providerID = input.providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = input.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelIDs = input.modelIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !providerID.isEmpty, !name.isEmpty, !baseURL.isEmpty, !apiKey.isEmpty, !modelIDs.isEmpty else {
+            errorMessage = "Заполните название, ID, адрес API, модели и ключ."
+            return false
+        }
+
+        do {
+            let documents = try await client.fetchConfigDocuments()
+            let documentPath = documents.last { $0.type == "document" }?.path
+            let directoryPath = documents.last { $0.type == "directory" }?.path
+            guard let targetPath = documentPath ?? directoryPath.map({ $0 + "/opencode.json" }) else {
+                errorMessage = "Не удалось найти конфиг OpenCode на сервере."
+                return false
+            }
+
+            var root: [String: Any] = [:]
+            if let text = try? await client.readTextFile(path: targetPath),
+               let data = text.data(using: .utf8),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                root = object
+            }
+            if root["$schema"] == nil {
+                root["$schema"] = "https://opencode.ai/config.json"
+            }
+
+            var providers = root["providers"] as? [String: Any] ?? [:]
+            var entry = providers[providerID] as? [String: Any] ?? [:]
+            entry["name"] = name
+            entry["package"] = "aisdk:@ai-sdk/openai-compatible"
+
+            var settings = entry["settings"] as? [String: Any] ?? [:]
+            settings["baseURL"] = baseURL
+            settings["apiKey"] = apiKey
+            entry["settings"] = settings
+
+            var models = entry["models"] as? [String: Any] ?? [:]
+            for modelID in modelIDs {
+                var modelEntry = models[modelID] as? [String: Any] ?? [:]
+                if (modelEntry["name"] as? String)?.isEmpty != false {
+                    modelEntry["name"] = modelID
+                }
+                models[modelID] = modelEntry
+            }
+            entry["models"] = models
+            providers[providerID] = entry
+            root["providers"] = providers
+
+            let data = try JSONSerialization.data(
+                withJSONObject: root,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            guard let text = String(data: data, encoding: .utf8) else {
+                errorMessage = "Не удалось собрать конфиг OpenCode."
+                return false
+            }
+
+            try await client.writeTextFile(path: targetPath, text: text)
+            try await client.reloadLocations()
+
+            _ = try? await client.createCredential(
+                integrationID: providerID,
+                label: name,
+                key: apiKey,
+                activate: true
+            )
+
+            await waitForProvider(providerID: providerID, client: client)
             await finishCredentialChange()
             return true
         } catch {
@@ -644,7 +796,6 @@ final class AppStore: ObservableObject {
         } else {
             disabledProviderIDs.insert(providerID)
         }
-        objectWillChange.send()
         UserDefaults.standard.set(Array(disabledProviderIDs).sorted(), forKey: disabledProvidersKey)
     }
 
@@ -664,7 +815,6 @@ final class AppStore: ObservableObject {
         } else {
             disabledModelKeys.insert(key)
         }
-        objectWillChange.send()
         UserDefaults.standard.set(Array(disabledModelKeys).sorted(), forKey: disabledModelsKey)
     }
 
@@ -708,6 +858,12 @@ final class AppStore: ObservableObject {
 
     func clearError() {
         errorMessage = nil
+    }
+
+    func prepareDraftMessages(sessionID: String) {
+        if messagesBySession[sessionID] == nil {
+            messagesBySession[sessionID] = []
+        }
     }
 
     func makeMemoryBackup() async throws -> String {
@@ -777,6 +933,79 @@ final class AppStore: ObservableObject {
         return MemoryImportResult(imported: imported, skipped: skipped, total: sessions.count)
     }
 
+    func startConnectionMonitor() {
+        guard connection != nil else {
+            connectionQuality = .offline
+            latencyMilliseconds = nil
+            return
+        }
+        monitorTask?.cancel()
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.ping()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
+    func stopConnectionMonitor() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        connectionQuality = .unknown
+    }
+
+    func ping() async {
+        guard let client else {
+            connectionQuality = .offline
+            latencyMilliseconds = nil
+            lastConnectionCheck = Date()
+            return
+        }
+
+        let startedAt = Date()
+        do {
+            _ = try await client.fetchInfo()
+            recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
+            lastConnectionCheck = Date()
+        } catch {
+            connectionQuality = .offline
+            latencyMilliseconds = nil
+            lastConnectionCheck = Date()
+        }
+    }
+
+    private func recordLatency(milliseconds: Int) {
+        latencyMilliseconds = max(0, milliseconds)
+        lastConnectionCheck = Date()
+
+        latencySamples.append(max(0, milliseconds))
+        if latencySamples.count > 5 {
+            latencySamples.removeFirst(latencySamples.count - 5)
+        }
+        let average = latencySamples.reduce(0, +) / max(1, latencySamples.count)
+
+        switch average {
+        case ..<300:
+            connectionQuality = .excellent
+        case ..<700:
+            connectionQuality = .good
+        case ..<1400:
+            connectionQuality = .fair
+        default:
+            connectionQuality = .poor
+        }
+    }
+
+    private func waitForProvider(providerID: String, client: OpenCodeClient) async {
+        for _ in 0..<24 {
+            if let models = try? await client.fetchModels(),
+               models.contains(where: { $0.providerID == providerID }) {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+    }
+
     private func waitForReply(
         sessionID: String,
         client: OpenCodeClient,
@@ -797,7 +1026,7 @@ final class AppStore: ObservableObject {
                 return hadError
             }
 
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            try? await Task.sleep(nanoseconds: 700_000_000)
 
             if Task.isCancelled || !busySessions.contains(sessionID) {
                 return hadError
@@ -809,13 +1038,13 @@ final class AppStore: ObservableObject {
                 consecutiveFailures = 0
             } catch {
                 consecutiveFailures += 1
-                if consecutiveFailures >= 10 {
+                if consecutiveFailures >= 6 {
                     throw error
                 }
                 continue
             }
 
-            messagesBySession[sessionID] = messages
+            setMessages(messages, for: sessionID)
             await refreshPermissions(sessionID: sessionID)
             updateProgress(sessionID: sessionID, messages: messages)
 
@@ -910,9 +1139,10 @@ final class AppStore: ObservableObject {
         progressBySession[sessionID] = progress
     }
 
-    private func scrollSafeMessages(sessionID: String, messages: [OpenCodeMessage]) {
-        guard !messages.isEmpty else { return }
-        messagesBySession[sessionID] = messages
+    private func setMessages(_ messages: [OpenCodeMessage], for sessionID: String) {
+        if messagesBySession[sessionID] != messages {
+            messagesBySession[sessionID] = messages
+        }
     }
 
     private func recordAPIError(providerID: String?, message: String, retryAfterMs: Double? = nil) {
@@ -997,13 +1227,7 @@ final class AppStore: ObservableObject {
             localAPIs = loadLocalAPIs()
         }
 
-        do {
-            providers = try await client.fetchProviders()
-            models = try await client.fetchModels()
-            defaultModel = try? await client.fetchDefaultModel()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        await refreshCatalog()
     }
 
     private func loadLocalAPIs() -> [StoredAPIProfile] {
@@ -1048,25 +1272,44 @@ final class AppStore: ObservableObject {
         objectWillChange.send()
     }
 
-    private func ensureModel(for sessionID: String) async -> Bool {
-        guard let client, let session = session(id: sessionID) else { return false }
-        if session.model != nil { return true }
+    private func ensureModel(for session: SessionInfo) async -> String? {
+        guard let client else {
+            return "Нет подключения к серверу OpenCode."
+        }
+        if session.model != nil { return nil }
 
-        do {
-            if let model = try await client.fetchDefaultModel(directory: session.location?.directory) {
-                try await client.switchModel(sessionID: sessionID, model: modelRef(model))
-                if let projectID = projectID(containing: sessionID) {
-                    await loadSessions(projectID: projectID)
-                }
-                return true
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
+        let directory = session.location?.directory
+        var ref: ModelRef?
+
+        if let model = try? await client.fetchDefaultModel(directory: directory) {
+            ref = modelRef(model)
+        } else if let fallback = defaultModel ?? models.first(where: { isModelEnabled($0) }) {
+            ref = modelRef(fallback)
         }
 
-        errorMessage = "Для чата не выбрана модель. Нажмите на иконку модели и выберите её."
-        return false
+        guard let ref else {
+            return "Для чата не выбрана модель. Нажмите на иконку модели и выберите её."
+        }
+
+        do {
+            try await client.switchModel(sessionID: session.id, model: ref)
+            if let projectID = projectID(containing: session.id) {
+                await loadSessions(projectID: projectID)
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func cachedModelRef(directory: String?) -> ModelRef? {
+        if let defaultModel {
+            return modelRef(defaultModel)
+        }
+        if let model = models.first(where: { isModelEnabled($0) }) {
+            return modelRef(model)
+        }
+        return nil
     }
 
     private func modelRef(_ model: ModelInfo) -> ModelRef {

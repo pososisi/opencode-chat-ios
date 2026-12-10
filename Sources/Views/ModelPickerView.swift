@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ModelPickerView: View {
     let session: SessionInfo
+    var onPick: ((ModelInfo) -> Void)?
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -75,14 +76,14 @@ struct ModelPickerView: View {
                                 apiProvider = group.provider
                             }
 
-                            ForEach(group.models) { model in
+                            ForEach(group.models, id: \.uniqueKey) { model in
                                 Button {
                                     choose(model)
                                 } label: {
                                     ModelChoiceRow(
                                         model: model,
                                         isCurrent: isCurrent(model),
-                                        isSwitching: switchingID == model.id
+                                        isSwitching: switchingID == model.uniqueKey
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -137,7 +138,7 @@ struct ModelPickerView: View {
                 .font(.subheadline.weight(.medium))
             Text(models.isEmpty
                  ? "Проверьте провайдеров в настройках OpenCode."
-                 : "Верните провайдера или модель в Настройках → Провайдеры и агенты.")
+                 : "Включите провайдера или модель во вкладке «Модели».")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -158,7 +159,12 @@ struct ModelPickerView: View {
 
     private func choose(_ model: ModelInfo) {
         guard switchingID == nil else { return }
-        switchingID = model.id
+        if let onPick {
+            onPick(model)
+            dismiss()
+            return
+        }
+        switchingID = model.uniqueKey
 
         Task { @MainActor in
             let success = await store.switchModel(sessionID: session.id, to: model)

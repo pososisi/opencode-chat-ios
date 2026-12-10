@@ -3,16 +3,19 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ChatView: View {
-    let session: SessionInfo
-
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var draftSession: SessionInfo
+    @State private var activeID: String
     @State private var draft = ""
     @State private var attachments: [PromptAttachment] = []
+    @State private var outgoing: [OutgoingMessage] = []
+    @State private var failures: [FailedMessage] = []
     @State private var attachmentError: String?
     @State private var isLoadingAttachments = false
+    @State private var isPreparingSession = false
     @State private var isDropTargeted = false
     @State private var showFileImporter = false
     @State private var isRenaming = false
@@ -23,24 +26,33 @@ struct ChatView: View {
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
 
+    init(session: SessionInfo) {
+        _draftSession = State(initialValue: session)
+        _activeID = State(initialValue: session.id)
+    }
+
     private var currentSession: SessionInfo {
-        store.session(id: session.id) ?? session
+        store.session(id: activeID) ?? draftSession
+    }
+
+    private var isDraft: Bool {
+        currentSession.isDraft
     }
 
     private var messages: [OpenCodeMessage] {
-        (store.messagesBySession[session.id] ?? []).filter { $0.isVisible }
+        (store.messagesBySession[activeID] ?? []).filter { $0.isVisible }
     }
 
     private var isBusy: Bool {
-        store.busySessions.contains(session.id)
+        store.busySessions.contains(activeID)
     }
 
     private var progress: SessionProgress? {
-        store.progress(for: session.id)
+        store.progress(for: activeID)
     }
 
     private var pendingPermissions: [PermissionRequest] {
-        store.pendingPermissions[session.id] ?? []
+        store.pendingPermissions[activeID] ?? []
     }
 
     private var modelName: String {
@@ -55,11 +67,11 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if store.messagesBySession[session.id] == nil {
+                    if store.messagesBySession[activeID] == nil && !isDraft {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
-                    } else if messages.isEmpty && !isBusy {
+                    } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
                         emptyState
                     }
 
@@ -76,6 +88,20 @@ struct ChatView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .id(message.id)
+                    }
+
+                    ForEach(outgoing) { item in
+                        OutgoingBubble(message: item)
+                            .id(item.id)
+                    }
+
+                    ForEach(failures) { item in
+                        FailedBubble(message: item) {
+                            retry(item)
+                        } onDelete: {
+                            failures.removeAll { $0.id == item.id }
+                        }
+                        .id(item.id)
                     }
 
                     if isBusy {
@@ -100,6 +126,12 @@ struct ChatView: View {
             .onChange(of: messages.last?.displayText) { _ in
                 scrollToBottom(proxy)
             }
+            .onChange(of: outgoing.count) { _ in
+                scrollToBottom(proxy)
+            }
+            .onChange(of: failures.count) { _ in
+                scrollToBottom(proxy)
+            }
             .onChange(of: isBusy) { busy in
                 if busy {
                     scrollToWorking(proxy)
@@ -112,6 +144,9 @@ struct ChatView: View {
                     scrollToWorking(proxy)
                 }
             }
+            .onChange(of: store.messagesBySession[activeID]) { updated in
+                purgeOutgoing(with: updated)
+            }
         }
         .background(AppTheme.chatBackground)
         .safeAreaInset(edge: .bottom) {
@@ -123,7 +158,7 @@ struct ChatView: View {
                         onReply: { decision in
                             Task { @MainActor in
                                 await store.replyPermission(
-                                    sessionID: session.id,
+                                    sessionID: activeID,
                                     requestID: permission.id,
                                     decision: decision
                                 )
@@ -160,12 +195,14 @@ struct ChatView: View {
                     } label: {
                         Label("Переименовать чат", systemImage: "pencil")
                     }
+                    .disabled(isDraft)
 
                     Button(role: .destructive) {
                         deleteSession()
                     } label: {
                         Label("Удалить чат", systemImage: "trash")
                     }
+                    .disabled(isDraft)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -179,11 +216,14 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showModelPicker) {
-            ModelPickerView(session: currentSession)
+            ModelPickerView(
+                session: currentSession,
+                onPick: isDraft ? { model in draftPick(model) } : nil
+            )
                 .environmentObject(store)
         }
         .sheet(isPresented: $showProcess) {
-            ProcessSummaryView(sessionID: session.id)
+            ProcessSummaryView(sessionID: activeID)
                 .environmentObject(store)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -196,7 +236,11 @@ struct ChatView: View {
             handleImport(result)
         }
         .task {
-            await store.loadMessages(sessionID: session.id)
+            if isDraft {
+                store.prepareDraftMessages(sessionID: activeID)
+            } else {
+                await store.loadMessages(sessionID: activeID)
+            }
         }
     }
 
@@ -286,7 +330,11 @@ struct ChatView: View {
                                 y: 3
                             )
 
-                        if isBusy {
+                        if isPreparingSession {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        } else if isBusy {
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
                                 .fill(Color.white)
                                 .frame(width: 12, height: 12)
@@ -296,10 +344,10 @@ struct ChatView: View {
                                 .foregroundStyle(.white)
                         }
                     }
-                    .opacity(isBusy || canSend ? 1 : 0.55)
+                    .opacity(isBusy || isPreparingSession || canSend ? 1 : 0.55)
                 }
                 .buttonStyle(.plain)
-                .disabled(!isBusy && !canSend)
+                .disabled((!isBusy && !canSend) || isPreparingSession)
                 .accessibilityLabel(isBusy ? "Остановить ответ" : "Отправить сообщение")
             }
             .padding(.leading, 5)
@@ -451,7 +499,7 @@ struct ChatView: View {
                 endPoint: .bottomTrailing
             ))
         }
-        if canSend {
+        if canSend || isPreparingSession {
             return AnyShapeStyle(LinearGradient(
                 colors: [AppTheme.accentBright, AppTheme.accent],
                 startPoint: .topLeading,
@@ -470,6 +518,7 @@ struct ChatView: View {
 
     private var canSend: Bool {
         !isBusy
+            && !isPreparingSession
             && !isLoadingAttachments
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
@@ -496,14 +545,78 @@ struct ChatView: View {
         attachments = []
         attachmentError = nil
 
+        performSend(text: text, files: files)
+    }
+
+    private func performSend(text: String, files: [PromptAttachment]) {
+        let echo = OutgoingMessage(text: text, files: files)
+        outgoing.append(echo)
+
+        let pendingSession = currentSession
+        isPreparingSession = pendingSession.isDraft
+
         Task { @MainActor in
-            await store.sendPrompt(text, attachments: files, in: session.id)
+            var session = pendingSession
+
+            if session.isDraft {
+                let project = store.projects.first { $0.id == session.projectID }
+                guard let created = await store.createSession(
+                    in: project,
+                    directory: session.location?.directory,
+                    model: session.model
+                ) else {
+                    let message = store.errorMessage ?? "Не удалось создать чат на сервере."
+                    store.clearError()
+                    outgoing.removeAll { $0.id == echo.id }
+                    failures.append(FailedMessage(text: text, attachments: files, message: message))
+                    isPreparingSession = false
+                    return
+                }
+                draftSession = created
+                activeID = created.id
+                session = created
+            }
+
+            isPreparingSession = false
+            let outcome = await store.sendPrompt(text, attachments: files, in: session)
+
+            switch outcome {
+            case .sent:
+                purgeOutgoing(with: store.messagesBySession[session.id])
+            case .failed(let message):
+                outgoing.removeAll { $0.id == echo.id }
+                failures.append(FailedMessage(text: text, attachments: files, message: message))
+            }
         }
+    }
+
+    private func retry(_ item: FailedMessage) {
+        failures.removeAll { $0.id == item.id }
+        performSend(text: item.text, files: item.attachments)
+    }
+
+    private func purgeOutgoing(with updated: [OpenCodeMessage]?) {
+        guard let updated, !outgoing.isEmpty else { return }
+        let userTexts = Set(
+            updated
+                .filter(\.isUser)
+                .map { $0.displayText.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
+        guard !userTexts.isEmpty else { return }
+        outgoing.removeAll { item in
+            userTexts.contains(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    private func draftPick(_ model: ModelInfo) {
+        draftSession = draftSession.withModel(
+            ModelRef(id: model.modelID, providerID: model.providerID)
+        )
     }
 
     private func stop() {
         Task { @MainActor in
-            await store.interrupt(sessionID: session.id)
+            await store.interrupt(sessionID: activeID)
         }
     }
 
@@ -523,6 +636,18 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        if let last = outgoing.last {
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+            return
+        }
+        if let last = failures.last {
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+            return
+        }
         guard let last = messages.last else { return }
         withAnimation(.easeOut(duration: 0.2)) {
             proxy.scrollTo(last.id, anchor: .bottom)
@@ -718,6 +843,122 @@ private struct AttachmentError: LocalizedError {
 
     var errorDescription: String? {
         message
+    }
+}
+
+private struct OutgoingMessage: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let files: [PromptAttachment]
+}
+
+private struct FailedMessage: Identifiable {
+    let id = UUID()
+    let text: String
+    let attachments: [PromptAttachment]
+    let message: String
+}
+
+private struct OutgoingBubble: View {
+    let message: OutgoingMessage
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Spacer(minLength: 50)
+
+            VStack(alignment: .leading, spacing: 8) {
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                }
+
+                if !message.files.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(message.files) { file in
+                            HStack(spacing: 5) {
+                                Image(systemName: "paperclip")
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text(file.name)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color.white.opacity(0.82))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(AppTheme.bubbleUser.opacity(0.72))
+            )
+        }
+    }
+}
+
+private struct FailedBubble: View {
+    let message: FailedMessage
+    let onRetry: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Spacer(minLength: 30)
+
+            VStack(alignment: .leading, spacing: 8) {
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.body)
+                }
+
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                    Text("Не отправлено")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(AppTheme.danger)
+
+                Text(message.message)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+
+                HStack(spacing: 14) {
+                    Button {
+                        onRetry()
+                    } label: {
+                        Label("Повторить", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+
+                    Button {
+                        onDelete()
+                    } label: {
+                        Label("Удалить", systemImage: "trash")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 320, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(AppTheme.danger.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(AppTheme.danger.opacity(0.28), lineWidth: 1)
+            )
+        }
     }
 }
 

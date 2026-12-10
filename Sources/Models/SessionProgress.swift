@@ -404,8 +404,8 @@ struct SessionProgress: Identifiable, Equatable {
         }
     }
 
-    private func toolDetail(_ input: [String: JSONValue]?) -> String? {
-        guard let input else { return nil }
+    private func toolDetail(_ input: JSONValue?) -> String? {
+        guard let input = input?.objectValue else { return nil }
         let keys = ["command", "filePath", "file_path", "path", "pattern", "query", "url", "description", "prompt", "task"]
         for key in keys {
             if let value = input[key]?.stringValue, !value.isEmpty {

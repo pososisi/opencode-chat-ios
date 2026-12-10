@@ -97,11 +97,7 @@ struct ProjectsView: View {
     }
 
     private func createDefaultChat() {
-        Task { @MainActor in
-            if let session = await store.createSession(in: nil) {
-                path.append(.session(session))
-            }
-        }
+        path.append(.session(store.draftSession(project: nil)))
     }
 }
 

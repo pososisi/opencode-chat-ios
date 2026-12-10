@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @StateObject private var mega = MegaCloudController()
+    @ObservedObject private var theme = ThemeStore.shared
 
     @State private var confirmDisconnect = false
     @State private var showMegaLogin = false
@@ -14,37 +15,26 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Чат") {
-                    NavigationLink {
-                        ProviderPreferencesView()
-                            .environmentObject(store)
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(AppTheme.accent.opacity(0.12))
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(AppTheme.accent)
-                            }
-                            .frame(width: 32, height: 32)
+                Section("Оформление") {
+                    accentPicker
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Провайдеры и агенты")
-                                    .font(.body.weight(.medium))
-                                Text("Скрывать модели и управлять API")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(AppTheme.toggleOn.opacity(0.14))
+                            Image(systemName: "switch.2")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(AppTheme.toggleOn)
+                        }
+                        .frame(width: 32, height: 32)
 
-                            Spacer()
-
-                            let hidden = store.hiddenProviderCount() + store.hiddenModelCount()
-                            if hidden > 0 {
-                                Text("Скрыто: \(hidden)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Зелёные переключатели")
+                                .font(.body.weight(.medium))
+                            Text("Модели, провайдеры и API включаются зелёными тумблерами")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -68,10 +58,34 @@ struct SettingsView: View {
                     }
 
                     Button {
-                        Task { await store.refreshAll() }
+                        Task { await store.ping() }
                     } label: {
-                        Label("Проверить соединение", systemImage: "arrow.clockwise")
+                        HStack(spacing: 12) {
+                            ConnectionPulse(
+                                quality: store.connectionQuality,
+                                latency: store.latencyMilliseconds,
+                                compact: true
+                            )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.connectionQuality.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(connectionDetail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            Image(systemName: "hand.tap")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
 
                     Button(role: .destructive) {
                         confirmDisconnect = true
@@ -88,7 +102,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.4.1")
+                        Text("0.5.0")
                             .foregroundStyle(.secondary)
                     }
 
@@ -126,6 +140,78 @@ struct SettingsView: View {
                 MegaLoginView(controller: mega)
             }
         }
+    }
+
+    private var connectionDetail: String {
+        if let latency = store.latencyMilliseconds, store.connectionQuality != .offline {
+            return "\(latency) мс · обновляется автоматически"
+        }
+        if store.connectionQuality == .offline {
+            return "Сервер не отвечает — нажмите для проверки"
+        }
+        return "Измеряем задержку…"
+    }
+
+    private var accentPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(AppTheme.accent.opacity(0.16))
+                    Image(systemName: "paintpalette.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                }
+                .frame(width: 32, height: 32)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Акцентный цвет")
+                        .font(.body.weight(.medium))
+                    Text("Кнопки, иконки, пузыри сообщений и вкладки")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 12) {
+                ForEach(ThemeStore.presets) { preset in
+                    Button {
+                        theme.select(preset.id)
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [preset.bright, preset.base],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 34, height: 34)
+                                .shadow(color: preset.base.opacity(0.35), radius: 4, y: 2)
+
+                            if theme.accentID == preset.id {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    theme.accentID == preset.id ? Color.primary.opacity(0.35) : Color.clear,
+                                    lineWidth: 2
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(preset.name)
+                }
+
+                Spacer()
+            }
+        }
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder

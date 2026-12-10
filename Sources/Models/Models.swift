@@ -42,6 +42,8 @@ struct ModelInfo: Decodable, Identifiable, Hashable {
     let name: String
     let enabled: Bool?
     let status: String?
+
+    var uniqueKey: String { "\(providerID)/\(modelID)" }
 }
 
 struct ProvidersResponse: Decodable {
@@ -236,6 +238,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         return trimmed.isEmpty ? "Новый чат" : trimmed
     }
 
+    var isDraft: Bool { id.hasPrefix("draft-") }
+
     var updatedAt: Date? {
         guard let milliseconds = time?.updated ?? time?.created else { return nil }
         return Date(timeIntervalSince1970: milliseconds / 1000)
@@ -243,6 +247,30 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 
     var isArchived: Bool {
         time?.archived != nil
+    }
+
+    static func draft(projectID: String?, directory: String?, model: ModelInfo?) -> SessionInfo {
+        SessionInfo(
+            id: "draft-\(UUID().uuidString)",
+            parentID: nil,
+            projectID: projectID,
+            title: "Новый чат",
+            model: model.map { ModelRef(id: $0.modelID, providerID: $0.providerID) },
+            time: nil,
+            location: Location(directory: directory)
+        )
+    }
+
+    func withModel(_ model: ModelRef?) -> SessionInfo {
+        SessionInfo(
+            id: id,
+            parentID: parentID,
+            projectID: projectID,
+            title: title,
+            model: model,
+            time: time,
+            location: location
+        )
     }
 }
 
@@ -332,6 +360,11 @@ enum JSONValue: Decodable, Hashable {
         }
     }
 
+    var objectValue: [String: JSONValue]? {
+        guard case .object(let value) = self else { return nil }
+        return value
+    }
+
     var displayText: String {
         switch self {
         case .string(let value):
@@ -390,7 +423,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
 
     struct ToolState: Decodable, Hashable {
         let status: String?
-        let input: [String: JSONValue]?
+        let input: JSONValue?
         let error: JSONValue?
     }
 
@@ -562,6 +595,50 @@ struct MemoryImportResult {
     let imported: Int
     let skipped: Int
     let total: Int
+}
+
+enum ConnectionQuality: Equatable {
+    case unknown
+    case excellent
+    case good
+    case fair
+    case poor
+    case offline
+
+    var title: String {
+        switch self {
+        case .unknown:
+            return "Проверяем…"
+        case .excellent:
+            return "Отличное"
+        case .good:
+            return "Хорошее"
+        case .fair:
+            return "Среднее"
+        case .poor:
+            return "Слабое"
+        case .offline:
+            return "Нет связи"
+        }
+    }
+}
+
+enum SendOutcome {
+    case sent
+    case failed(String)
+}
+
+struct CustomProviderInput {
+    var name: String
+    var providerID: String
+    var baseURL: String
+    var modelIDs: [String]
+    var apiKey: String
+}
+
+struct ConfigDocumentInfo: Decodable {
+    let type: String
+    let path: String
 }
 
 enum MemoryError: LocalizedError {
