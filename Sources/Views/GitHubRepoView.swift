@@ -27,7 +27,7 @@ struct GitStatusBar: View {
                         .lineLimit(1)
 
                     if let summary {
-                        Text("\(summary.openChanges) изменений · \(summary.fileCount) файлов · \(summary.repo.defaultBranch)")
+                        Text(summaryLine(summary))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -68,6 +68,11 @@ struct GitStatusBar: View {
         .task(id: repo) {
             await load()
         }
+    }
+
+    private func summaryLine(_ summary: GitHubRepoSummary) -> String {
+        let changes = summary.openChanges.map { "\($0) изменений" } ?? "изменения недоступны"
+        return "\(changes) · \(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
     }
 
     private func load() async {
@@ -177,7 +182,7 @@ struct GitHubRepoView: View {
                     .lineLimit(1)
                 Spacer()
                 if let summary {
-                    Text("\(summary.openChanges) изменений")
+                    Text(summary.openChanges.map { "\($0) изменений" } ?? "изменения недоступны")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 8)
@@ -268,6 +273,11 @@ struct GitHubRepoView: View {
         default:
             return "doc"
         }
+    }
+
+    private func summaryLine(_ summary: GitHubRepoSummary) -> String {
+        let changes = summary.openChanges.map { "\($0) изменений" } ?? "изменения недоступны"
+        return "\(changes) · \(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
     }
 
     private func load() async {

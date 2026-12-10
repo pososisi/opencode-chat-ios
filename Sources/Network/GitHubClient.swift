@@ -106,7 +106,7 @@ struct GitHubPullRequest: Decodable {
 
 struct GitHubRepoSummary {
     let repo: GitHubRepo
-    let openChanges: Int
+    let openChanges: Int?
     let treeEntries: [GitHubTreeEntry]
 
     var fileCount: Int {
@@ -149,9 +149,10 @@ struct GitHubClient {
 
     func summary(fullName: String) async throws -> GitHubRepoSummary {
         let repo = try await repo(fullName: fullName)
-        async let pullsTask = openPullCount(fullName: fullName)
-        async let treeTask = tree(fullName: fullName, branch: repo.defaultBranch)
-        let (changes, entries) = try await (pullsTask, treeTask)
+        async let entriesTask = tree(fullName: fullName, branch: repo.defaultBranch)
+        async let changesTask = openPullCount(fullName: fullName)
+        let entries = try await entriesTask
+        let changes = try? await changesTask
         return GitHubRepoSummary(repo: repo, openChanges: changes, treeEntries: entries)
     }
 
