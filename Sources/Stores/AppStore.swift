@@ -883,7 +883,7 @@ final class AppStore: ObservableObject {
         }
 
         let envelope: [String: Any] = [
-            "app": "OpenCodeChat",
+            "app": "OpenedChat",
             "version": 1,
             "createdAt": ISO8601DateFormatter().string(from: Date()),
             "serverVersion": serverInfo?.version ?? "",
@@ -902,7 +902,7 @@ final class AppStore: ObservableObject {
 
         guard let data = text.data(using: .utf8),
               let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              root["app"] as? String == "OpenCodeChat",
+              ["OpenedChat", "OpenCodeChat"].contains(root["app"] as? String ?? ""),
               let sessions = root["sessions"] as? [[String: Any]]
         else {
             throw MemoryError.invalidFile

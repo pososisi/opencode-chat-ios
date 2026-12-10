@@ -16,7 +16,8 @@ final class MegaCloudController: ObservableObject {
     @Published var statusText: String?
 
     private let bridge = MegaWebBridge()
-    private let fileName = "opencode-chat-memory.json"
+    private let fileName = "opened-chat-memory.json"
+    private let legacyFileName = "opencode-chat-memory.json"
     private let defaults = UserDefaults.standard
     private let emailKey = "mega.account.email"
 
@@ -104,6 +105,11 @@ final class MegaCloudController: ObservableObject {
             await refreshAccount()
             return text
         } catch {
+            if let legacy = try? await bridge.call(method: "load", arguments: [legacyFileName]),
+               let text = legacy["text"] as? String {
+                await refreshAccount()
+                return text
+            }
             errorMessage = error.localizedDescription
             return nil
         }

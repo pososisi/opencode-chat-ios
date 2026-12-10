@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ModelsView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var showAddProvider = false
     @State private var showCustomProvider = false
@@ -112,6 +113,12 @@ struct ModelsView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") {
+                        dismiss()
+                    }
+                }
+
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {

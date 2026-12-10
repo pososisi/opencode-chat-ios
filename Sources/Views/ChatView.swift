@@ -63,6 +63,11 @@ struct ChatView: View {
         return ref.id
     }
 
+    private var providerName: String {
+        guard let ref = currentSession.model else { return "Провайдер не выбран" }
+        return store.providers.first(where: { $0.id == ref.providerID })?.name ?? ref.providerID
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -171,23 +176,17 @@ struct ChatView: View {
         }
         .navigationTitle(currentSession.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button {
-                    showModelPicker = true
-                } label: {
-                    Image(systemName: "cpu")
-                }
-                .accessibilityLabel("Модель: \(modelName)")
-            }
-
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
                         showModelPicker = true
                     } label: {
-                        Label("Модель: \(modelName)", systemImage: "cpu")
+                        Label("\(providerName) | \(modelName)", systemImage: "cpu")
                     }
+
+                    Divider()
 
                     Button {
                         newName = currentSession.displayTitle
@@ -204,8 +203,10 @@ struct ChatView: View {
                     }
                     .disabled(isDraft)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 18, weight: .semibold))
                 }
+                .accessibilityLabel("Ещё")
             }
         }
         .alert("Название чата", isPresented: $isRenaming) {
@@ -245,30 +246,52 @@ struct ChatView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(AppTheme.accent)
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [AppTheme.accentBright.opacity(0.95), AppTheme.accent],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 64, height: 64)
+                    .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
+
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                    .frame(width: 64, height: 64)
+
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
 
             Text(currentSession.displayTitle)
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
 
-            Text("Модель: \(modelName)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(spacing: 3) {
+                Text("Модель: \(modelName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Провайдер: \(providerName)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
 
-            Text("Напишите сообщение — OpenCode продолжит этот чат.")
+            Text("Напишите сообщение, чтобы начать диалог.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 60)
+        .padding(.top, 54)
     }
 
     private var composer: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             if isDropTargeted {
                 Label("Отпустите файл, чтобы прикрепить", systemImage: "arrow.down.doc.fill")
                     .font(.caption.weight(.semibold))
@@ -291,15 +314,23 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
             }
 
-            HStack(alignment: .bottom, spacing: 7) {
+            HStack(alignment: .bottom, spacing: 9) {
                 Button {
                     showFileImporter = true
                 } label: {
                     Image(systemName: "paperclip")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, height: 36)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.66))
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(controlCircleFill))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50),
+                                    lineWidth: 0.7
+                                )
+                        )
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Прикрепить файл")
@@ -309,8 +340,8 @@ struct ChatView: View {
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
                     .focused($composerFocused)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 36, alignment: .center)
+                    .padding(.vertical, 9)
+                    .frame(minHeight: 40, alignment: .center)
 
                 Button {
                     if isBusy {
@@ -321,39 +352,33 @@ struct ChatView: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(actionButtonFill)
-                            .frame(width: 36, height: 36)
-                            .shadow(
-                                color: actionButtonShadow,
-                                radius: 7,
-                                x: 0,
-                                y: 3
-                            )
+                            .fill(sendCircleFill)
+                            .frame(width: 40, height: 40)
+                            .shadow(color: sendCircleShadow, radius: 6, x: 0, y: 3)
 
                         if isPreparingSession {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(.white)
+                                .tint(Color.black.opacity(0.65))
                         } else if isBusy {
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Color.white)
+                                .fill(Color.black.opacity(0.76))
                                 .frame(width: 12, height: 12)
                         } else {
                             Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(sendArrowColor)
                         }
                     }
-                    .opacity(isBusy || isPreparingSession || canSend ? 1 : 0.55)
+                    .opacity(isBusy || isPreparingSession || canSend ? 1 : 0.9)
                 }
                 .buttonStyle(.plain)
                 .disabled((!isBusy && !canSend) || isPreparingSession)
                 .accessibilityLabel(isBusy ? "Остановить ответ" : "Отправить сообщение")
             }
-            .padding(.leading, 5)
-            .padding(.trailing, 5)
-            .padding(.vertical, 5)
-            .background(glassComposerBackground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .background(liquidGlassComposer)
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
@@ -361,11 +386,19 @@ struct ChatView: View {
                         lineWidth: 2
                     )
             )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        composerFocused ? AppTheme.accent.opacity(0.40) : Color.clear,
+                        lineWidth: 1.1
+                    )
+                    .animation(.easeInOut(duration: 0.2), value: composerFocused)
+            )
             .overlay(alignment: .trailing) {
                 if isLoadingAttachments {
                     ProgressView()
                         .controlSize(.small)
-                        .padding(.trailing, 48)
+                        .padding(.trailing, 58)
                 }
             }
             .onDrop(
@@ -377,17 +410,11 @@ struct ChatView: View {
             .animation(.easeInOut(duration: 0.18), value: isDropTargeted)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 7)
-        .padding(.bottom, 5)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 0.5)
-        }
+        .padding(.top, 2)
+        .padding(.bottom, 2)
     }
 
-    private var glassComposerBackground: some View {
+    private var liquidGlassComposer: some View {
         Capsule(style: .continuous)
             .fill(.ultraThinMaterial)
             .overlay(
@@ -396,14 +423,14 @@ struct ChatView: View {
                         LinearGradient(
                             colors: colorScheme == .dark
                             ? [
-                                Color.white.opacity(0.055),
-                                Color(uiColor: .systemGray5).opacity(0.42),
-                                Color.black.opacity(0.08)
+                                Color.white.opacity(0.10),
+                                Color.white.opacity(0.015),
+                                Color.white.opacity(0.045)
                             ]
                             : [
-                                Color.white.opacity(0.68),
-                                Color(uiColor: .systemGray5).opacity(0.58),
-                                Color.white.opacity(0.14)
+                                Color.white.opacity(0.46),
+                                Color.white.opacity(0.06),
+                                Color.white.opacity(0.16)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -415,9 +442,9 @@ struct ChatView: View {
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55),
-                                AppTheme.glassStroke,
-                                Color.black.opacity(colorScheme == .dark ? 0.16 : 0.05)
+                                Color.white.opacity(colorScheme == .dark ? 0.22 : 0.78),
+                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.22),
+                                Color.black.opacity(colorScheme == .dark ? 0.34 : 0.06)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -425,7 +452,53 @@ struct ChatView: View {
                         lineWidth: 1
                     )
             )
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.10), radius: 12, x: 0, y: 5)
+            .overlay(alignment: .top) {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.13 : 0.44),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(height: 16)
+                    .blur(radius: 3)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 1)
+            }
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.13),
+                radius: 20,
+                x: 0,
+                y: 8
+            )
+    }
+
+    private var controlCircleFill: Color {
+        colorScheme == .dark
+            ? Color(uiColor: .systemGray4).opacity(0.82)
+            : Color(uiColor: .systemGray5)
+    }
+
+    private var sendCircleFill: Color {
+        isBusy || isPreparingSession || canSend
+            ? Color.white
+            : controlCircleFill
+    }
+
+    private var sendArrowColor: Color {
+        isBusy || isPreparingSession || canSend
+            ? Color.black.opacity(0.82)
+            : Color.primary.opacity(0.34)
+    }
+
+    private var sendCircleShadow: Color {
+        isBusy || isPreparingSession || canSend
+            ? Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16)
+            : Color.clear
     }
 
     private var attachmentStrip: some View {
@@ -491,31 +564,6 @@ struct ChatView: View {
         .frame(maxWidth: 230)
     }
 
-    private var actionButtonFill: AnyShapeStyle {
-        if isBusy {
-            return AnyShapeStyle(LinearGradient(
-                colors: [Color(red: 0.93, green: 0.32, blue: 0.36), AppTheme.danger],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ))
-        }
-        if canSend || isPreparingSession {
-            return AnyShapeStyle(LinearGradient(
-                colors: [AppTheme.accentBright, AppTheme.accent],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ))
-        }
-        return AnyShapeStyle(Color.secondary.opacity(0.28))
-    }
-
-    private var actionButtonShadow: Color {
-        if isBusy {
-            return AppTheme.danger.opacity(0.28)
-        }
-        return canSend ? AppTheme.accent.opacity(0.32) : Color.clear
-    }
-
     private var canSend: Bool {
         !isBusy
             && !isPreparingSession
@@ -544,6 +592,7 @@ struct ChatView: View {
         draft = ""
         attachments = []
         attachmentError = nil
+        AppHaptics.light()
 
         performSend(text: text, files: files)
     }
@@ -615,6 +664,7 @@ struct ChatView: View {
     }
 
     private func stop() {
+        AppHaptics.medium()
         Task { @MainActor in
             await store.interrupt(sessionID: activeID)
         }
@@ -1180,6 +1230,15 @@ private struct MessageBubble: View {
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(bubbleColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(
+                        message.isUser
+                        ? Color.white.opacity(0.14)
+                        : AppTheme.glassStroke,
+                        lineWidth: 0.7
+                    )
             )
 
             if !message.isUser {

@@ -20,8 +20,8 @@ jobs:
       - name: Build unsigned app
         run: |
           xcodebuild \
-            -project OpenCodeChat.xcodeproj \
-            -scheme OpenCodeChat \
+            -project OpenedChat.xcodeproj \
+            -scheme OpenedChat \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/dd \
@@ -32,17 +32,17 @@ jobs:
 
       - name: Verify bundled resources
         run: |
-          test -f build/dd/Build/Products/Release-iphoneos/OpenCodeChat.app/mega-bridge.html
-          test -f build/dd/Build/Products/Release-iphoneos/OpenCodeChat.app/megajs.browser.js
+          test -f build/dd/Build/Products/Release-iphoneos/OpenedChat.app/mega-bridge.html
+          test -f build/dd/Build/Products/Release-iphoneos/OpenedChat.app/megajs.browser.js
 
       - name: Package unsigned IPA
         run: |
           mkdir -p build/ipa/Payload
-          cp -R build/dd/Build/Products/Release-iphoneos/OpenCodeChat.app build/ipa/Payload/
+          cp -R build/dd/Build/Products/Release-iphoneos/OpenedChat.app build/ipa/Payload/
           cd build/ipa
-          zip -qry OpenCodeChat.ipa.zip Payload
+          zip -qry OpenedChat.ipa.zip Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenCodeChat-ipa
-          path: build/ipa/OpenCodeChat.ipa.zip
+          name: OpenedChat-ipa
+          path: build/ipa/OpenedChat.ipa.zip
