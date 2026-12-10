@@ -84,12 +84,12 @@ final class MegaCloudController: ObservableObject {
         defer { isBusy = false }
 
         do {
-            let backupRoot = "\\(rootFolder)/backups/\\(bundle.id)"
+            let backupRoot = "\(rootFolder)/backups/\(bundle.id)"
             for (path, text) in bundle.files.sorted(by: { $0.key < $1.key }) {
                 let sealed = try crypto.seal(text)
                 _ = try await bridge.call(
                     method: "savePath",
-                    arguments: ["\\(backupRoot)/\\(path).enc", sealed]
+                    arguments: ["\(backupRoot)/\(path).enc", sealed]
                 )
             }
 
@@ -110,14 +110,14 @@ final class MegaCloudController: ObservableObject {
             let manifestText = Self.jsonString(manifest)
             _ = try await bridge.call(
                 method: "savePath",
-                arguments: ["\\(backupRoot)/manifest.json", manifestText]
+                arguments: ["\(backupRoot)/manifest.json", manifestText]
             )
 
             let latest: [String: Any] = [
                 "app": "OpenedChat",
                 "version": 2,
                 "backupID": bundle.id,
-                "manifest": "\\(backupRoot)/manifest.json"
+                "manifest": "\(backupRoot)/manifest.json"
             ]
             _ = try await bridge.call(
                 method: "savePath",
@@ -187,8 +187,8 @@ final class MegaCloudController: ObservableObject {
                 return nil
             }
 
-            let backupRoot = "\\(rootFolder)/backups/\\(backupID)"
-            let encryptedPaths = relativeFiles.map { "\\(backupRoot)/\\($0).enc" }
+            let backupRoot = "\(rootFolder)/backups/\(backupID)"
+            let encryptedPaths = relativeFiles.map { "\(backupRoot)/\($0).enc" }
             let loaded = try await bridge.call(method: "loadPaths", arguments: [encryptedPaths])
             guard let rawFiles = loaded["files"] as? [String: Any] else {
                 errorMessage = "MEGA не вернула файлы резервной копии."
@@ -197,7 +197,7 @@ final class MegaCloudController: ObservableObject {
 
             var files: [String: String] = [:]
             for relative in relativeFiles {
-                let encryptedPath = "\\(backupRoot)/\\(relative).enc"
+                let encryptedPath = "\(backupRoot)/\(relative).enc"
                 guard let base64 = rawFiles[encryptedPath] as? String else {
                     throw BackupCryptoError.decryptionFailed
                 }

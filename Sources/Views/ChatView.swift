@@ -86,6 +86,72 @@ struct ChatView: View {
     }
 
     var body: some View {
+        mainContent
+            .modifier(
+                AttachmentPickerModifier(
+                    showMenu: $showAttachmentMenu,
+                    showDocuments: $showDocumentPicker,
+                    showCamera: $showCamera,
+                    showPhotos: $showPhotoPicker,
+                    photoItems: $photoItems,
+                    onPickURLs: handlePickedURLs,
+                    onCameraImage: handleCameraImage,
+                    onPhotos: loadPhotos
+                )
+            )
+            .task {
+                if isDraft {
+                    store.prepareDraftMessages(sessionID: activeID)
+                } else {
+                    await store.loadMessages(sessionID: activeID)
+                }
+            }
+    }
+
+    private var mainContent: some View {
+        scrollingMessages
+            .background(AppTheme.chatBackground)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                topInset
+            }
+            .safeAreaInset(edge: .bottom) {
+                bottomInset
+            }
+            .navigationTitle(currentSession.displayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .toolbar {
+                toolbarContent
+            }
+            .alert("Название чата", isPresented: $isRenaming) {
+                TextField("Название", text: $newName)
+                Button("Отмена", role: .cancel) {}
+                Button("Сохранить") {
+                    rename()
+                }
+            }
+            .sheet(isPresented: $showModelPicker) {
+                ModelPickerView(
+                    session: currentSession,
+                    onPick: isDraft ? { model in draftPick(model) } : nil
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showProcess) {
+                ProcessSummaryView(sessionID: activeID)
+                    .environmentObject(store)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showGit) {
+                if let gitRepo {
+                    GitHubRepoView(repo: gitRepo)
+                }
+            }
+    }
+
+    private var scrollingMessages: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -176,156 +242,77 @@ struct ChatView: View {
                 rememberWorkflowIDs(in: updated)
             }
         }
-        .background(AppTheme.chatBackground)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let gitRepo {
-                GitStatusBar(repo: gitRepo) {
-                    showGit = true
-                }
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                if let permission = pendingPermissions.first {
-                    PermissionCard(
-                        request: permission,
-                        extraCount: pendingPermissions.count - 1,
-                        onReply: { decision in
-                            Task { @MainActor in
-                                await store.replyPermission(
-                                    sessionID: activeID,
-                                    requestID: permission.id,
-                                    decision: decision
-                                )
-                            }
-                        }
-                    )
-                }
-                composer
-            }
-        }
-        .navigationTitle(currentSession.displayTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button {
-                        showModelPicker = true
-                    } label: {
-                        Label("\(providerName) | \(modelName)", systemImage: "cpu")
-                    }
+    }
 
-                    if codemagic.isConfigured(for: project) {
-                        Button {
-                            runBuild()
-                        } label: {
-                            Label("Собрать в Codemagic", systemImage: "hammer")
+    @ViewBuilder
+    private var topInset: some View {
+        if let gitRepo {
+            GitStatusBar(repo: gitRepo) {
+                showGit = true
+            }
+        }
+    }
+
+    private var bottomInset: some View {
+        VStack(spacing: 0) {
+            if let permission = pendingPermissions.first {
+                PermissionCard(
+                    request: permission,
+                    extraCount: pendingPermissions.count - 1,
+                    onReply: { decision in
+                        Task { @MainActor in
+                            await store.replyPermission(
+                                sessionID: activeID,
+                                requestID: permission.id,
+                                decision: decision
+                            )
                         }
                     }
-
-                    Divider()
-
-                    Button {
-                        newName = currentSession.displayTitle
-                        isRenaming = true
-                    } label: {
-                        Label("Переименовать чат", systemImage: "pencil")
-                    }
-                    .disabled(isDraft)
-
-                    Button(role: .destructive) {
-                        deleteSession()
-                    } label: {
-                        Label("Удалить чат", systemImage: "trash")
-                    }
-                    .disabled(isDraft)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .semibold))
-                }
-                .accessibilityLabel("Ещё")
+                )
             }
+            composer
         }
-        .alert("Название чата", isPresented: $isRenaming) {
-            TextField("Название", text: $newName)
-            Button("Отмена", role: .cancel) {}
-            Button("Сохранить") {
-                rename()
-            }
-        }
-        .sheet(isPresented: $showModelPicker) {
-            ModelPickerView(
-                session: currentSession,
-                onPick: isDraft ? { model in draftPick(model) } : nil
-            )
-                .environmentObject(store)
-        }
-        .sheet(isPresented: $showProcess) {
-            ProcessSummaryView(sessionID: activeID)
-                .environmentObject(store)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showGit) {
-            if let gitRepo {
-                GitHubRepoView(repo: gitRepo)
-            }
-        }
-        .confirmationDialog("Прикрепить", isPresented: $showAttachmentMenu, titleVisibility: .visible) {
-            Button {
-                showPhotoPicker = true
-            } label: {
-                Label("Фото из галереи", systemImage: "photo.on.rectangle")
-            }
+    }
 
-            Button {
-                showDocumentPicker = true
-            } label: {
-                Label("Файлы", systemImage: "folder")
-            }
-
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
                 Button {
-                    showCamera = true
+                    showModelPicker = true
                 } label: {
-                    Label("Камера", systemImage: "camera")
+                    Label("\(providerName) | \(modelName)", systemImage: "cpu")
                 }
-            }
 
-            Button("Отмена", role: .cancel) {}
-        }
-        .sheet(isPresented: $showDocumentPicker) {
-            DocumentPicker { urls in
-                showDocumentPicker = false
-                handlePickedURLs(urls)
+                if codemagic.isConfigured(for: project) {
+                    Button {
+                        runBuild()
+                    } label: {
+                        Label("Собрать в Codemagic", systemImage: "hammer")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    newName = currentSession.displayTitle
+                    isRenaming = true
+                } label: {
+                    Label("Переименовать чат", systemImage: "pencil")
+                }
+                .disabled(isDraft)
+
+                Button(role: .destructive) {
+                    deleteSession()
+                } label: {
+                    Label("Удалить чат", systemImage: "trash")
+                }
+                .disabled(isDraft)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
             }
-            .ignoresSafeArea()
-        }
-        .sheet(isPresented: $showCamera) {
-            CameraPicker { image in
-                showCamera = false
-                handleCameraImage(image)
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(
-            isPresented: $showPhotoPicker,
-            selection: $photoItems,
-            maxSelectionCount: 6,
-            matching: .images
-        )
-        .onChange(of: photoItems) { items in
-            guard !items.isEmpty else { return }
-            loadPhotos(items)
-        }
-        .task {
-            if isDraft {
-                store.prepareDraftMessages(sessionID: activeID)
-            } else {
-                await store.loadMessages(sessionID: activeID)
-            }
+            .accessibilityLabel("Ещё")
         }
     }
 

@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -74,5 +75,68 @@ struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             picker.dismiss(animated: true)
         }
+    }
+}
+
+struct AttachmentPickerModifier: ViewModifier {
+    @Binding var showMenu: Bool
+    @Binding var showDocuments: Bool
+    @Binding var showCamera: Bool
+    @Binding var showPhotos: Bool
+    @Binding var photoItems: [PhotosPickerItem]
+
+    var onPickURLs: ([URL]) -> Void
+    var onCameraImage: (UIImage) -> Void
+    var onPhotos: ([PhotosPickerItem]) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Прикрепить", isPresented: $showMenu, titleVisibility: .visible) {
+                Button {
+                    showPhotos = true
+                } label: {
+                    Label("Фото из галереи", systemImage: "photo.on.rectangle")
+                }
+
+                Button {
+                    showDocuments = true
+                } label: {
+                    Label("Файлы", systemImage: "folder")
+                }
+
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button {
+                        showCamera = true
+                    } label: {
+                        Label("Камера", systemImage: "camera")
+                    }
+                }
+
+                Button("Отмена", role: .cancel) {}
+            }
+            .sheet(isPresented: $showDocuments) {
+                DocumentPicker { urls in
+                    showDocuments = false
+                    onPickURLs(urls)
+                }
+                .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showCamera) {
+                CameraPicker { image in
+                    showCamera = false
+                    onCameraImage(image)
+                }
+                .ignoresSafeArea()
+            }
+            .photosPicker(
+                isPresented: $showPhotos,
+                selection: $photoItems,
+                maxSelectionCount: 6,
+                matching: .images
+            )
+            .onChange(of: photoItems) { items in
+                guard !items.isEmpty else { return }
+                onPhotos(items)
+            }
     }
 }

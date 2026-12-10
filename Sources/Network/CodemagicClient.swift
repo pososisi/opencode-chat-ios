@@ -23,7 +23,7 @@ enum CodemagicError: LocalizedError {
     }
 }
 
-struct CodemagicApp: Decodable, Identifiable, Hashable {
+struct CodemagicApp: Codable, Identifiable, Hashable {
     let id: String
     let name: String
 }
