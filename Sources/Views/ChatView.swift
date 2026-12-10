@@ -267,13 +267,6 @@ struct ChatView: View {
                 GitHubRepoView(repo: gitRepo)
             }
         }
-        .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
-            Button("OK") {
-                attachmentError = nil
-            }
-        } message: {
-            Text(attachmentError ?? "")
-        }
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: [.item],
@@ -345,6 +338,18 @@ struct ChatView: View {
                     .padding(.vertical, 5)
                     .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if isLoadingAttachments {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Прикрепляю файл…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
             }
 
             if !attachments.isEmpty {
@@ -457,6 +462,13 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 2)
+        .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
+            Button("OK") {
+                attachmentError = nil
+            }
+        } message: {
+            Text(attachmentError ?? "")
+        }
     }
 
     private var liquidGlassComposer: some View {

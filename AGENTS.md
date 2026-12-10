@@ -55,7 +55,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
 
-## Состояние 0.6.0
+## Состояние 0.7.0
 
 - Готово: подключение по адресу и паролю (`OPENCODE_PASSWORD`, HTTP Basic `opencode:<пароль>`,
   `normalizeBaseURL` добавляет схему: локальные адреса → http, остальные → https) и onboarding по ссылке
@@ -82,7 +82,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   `POST /api/location/reload`, затем создают credential и ждут появления моделей.
 - Тема: `ThemeStore` (UserDefaults `opencode.accent.preset`) + палитра пресетов; `AppTheme.accent`
   читает текущий пресет. Тумблеры зелёные (`AppTheme.toggleOn`). RootView перестраивает
-  ProjectsView по `.id(theme.accentID)`.
+  ChatsView по `.id(theme.accentID)`.
 - Соединение: `ConnectionPulse` — Canvas-осциллограф, цвет зелёный→красный по
   `ConnectionQuality`; `AppStore.startConnectionMonitor()` пингует `/api/info` каждые 5 c.
   Кнопка «Проверить соединение» убрана.
@@ -103,11 +103,29 @@ MEGA — облачный архив памяти (экспорт/импорт �
   Страница грузится через `loadHTMLString` с `baseURL https://mega.nz`, а `megajs.browser.js`
   инлайнится в HTML: с `file://` WKWebView блокировал fetch к `g.api.mega.co.nz`.
   Ошибки MEGA (-9, -26, -6, -4) переводятся в понятные сообщения; пароль не сохраняется.
-- `project.yml`: MARKETING_VERSION 0.6.0, build 7; target/scheme/проект переименованы в `OpenedChat`,
+- `project.yml`: MARKETING_VERSION 0.7.0, build 8; target/scheme/проект переименованы в `OpenedChat`,
   display name — «Opened chat»; bundle id прежний.
-- 0.6.0 UI: нижний `TabView` убран; «Модели» и «Настройки» открываются sheet-ами из меню «…»
-  на экране проектов. В чате верхняя кнопка модели убрана, в меню «…» показывается
+- 0.7.0 UI: нижний `TabView` возвращён (`ChatsView`, `ModelsView`, `SettingsView`) и скрывается
+  внутри `ChatView` через `.toolbar(.hidden, for: .tabBar)`. Главный экран — чаты выбранной
+  сессии, сверху `Menu` выбора проекта/сессии и создания чата; `ProjectsView` заменён на
+  `ChatsView`. В чате верхняя кнопка модели убрана, в меню «…» показывается
   `Провайдер | Модель`, в пустом состоянии — модель и провайдер отдельными строками.
+- GitHub: `Sources/Network/GitHubClient.swift`, `Sources/Stores/GitHubStore.swift`,
+  `Sources/Views/GitHubSettingsView.swift`, `Sources/Views/GitHubRepoView.swift`.
+  Токен в Keychain `github.token`, label `github.token.label`, привязка проектов
+  `github.project.repos` (ключ — canonical проекта). В настройках — предупреждение
+  «ТОЛЬКО ДЛЯ ОПЫТНЫХ ПОЛЬЗОВАТЕЛЕЙ» со ссылками на classic/fine-grained токены и советом
+  завести отдельный аккаунт. В чате `GitStatusBar` + sheet с файлами/историей; при 401/403/404
+  пишется «Нет разрешения в «label»». «Число изменений» = открытые PR.
+- Codemagic: `Sources/Network/CodemagicClient.swift`, `Sources/Stores/CodemagicStore.swift`,
+  `Sources/Views/CodemagicSettingsView.swift`; токен `codemagic.token`, App ID/workflow/branch
+  в UserDefaults. `POST /api/v3/apps/{id}/builds` с `x-auth-token`, `workflow_id` + `branch`.
+  В меню чата — «Собрать в Codemagic», результат локальной карточкой `BuildBubble`.
+- Вложения: `readAttachment` теперь читает через security-scoped URL + `NSFileCoordinator`
+  (fallback `Data(contentsOf:)`), пустой результат выбора и ошибки показываются alert-ом;
+  во время чтения виден статус «Прикрепляю файл…».
+- Названия чатов: после первой успешной отправки `AppStore.autoTitleSession` переименовывает
+  «Новый чат» в первые ~52 символа сообщения; пустые черновики на сервере не создаются.
 - Композер: убран серый фон, настоящая слоистая glass-пилюля (material + градиентные блики,
   внутренняя кромка, тень), поле ниже к безопасной зоне; скрепка и неактивная отправка —
   в серых кружках, активная отправка — белая с чёрной стрелкой; тактильный отклик.
