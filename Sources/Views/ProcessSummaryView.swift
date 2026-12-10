@@ -190,7 +190,12 @@ struct ProcessSummaryView: View {
                     .padding(.bottom, 16)
             } else {
                 ForEach(Array(progress.steps.enumerated()), id: \.element.id) { index, step in
-                    stepRow(step, isLast: index == progress.steps.count - 1)
+                    NavigationLink {
+                        ProcessStepDetailView(step: step)
+                    } label: {
+                        stepRow(step, isLast: index == progress.steps.count - 1)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -256,8 +261,14 @@ struct ProcessSummaryView: View {
                 }
             }
             .padding(.bottom, isLast ? 2 : 14)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 7)
         }
         .padding(.horizontal, 14)
+        .contentShape(Rectangle())
     }
 
     private func timeText(_ start: Date, finishedAt: Date?) -> String {
@@ -328,6 +339,115 @@ struct ProcessSummaryView: View {
         case .interrupted:
             return "Генерация остановлена"
         }
+    }
+}
+
+struct ProcessStepDetailView: View {
+    let step: SessionProgress.Step
+
+    private var kindTitle: String {
+        switch step.kind {
+        case .request:
+            return "Запрос"
+        case .reasoning:
+            return "Размышление"
+        case .tool:
+            return "Инструмент"
+        case .answer:
+            return "Ответ"
+        }
+    }
+
+    private var statusTitle: String {
+        if step.isFailed { return "Ошибка" }
+        if step.isRunning { return "Выполняется" }
+        return "Завершён"
+    }
+
+    private var statusColor: Color {
+        if step.isFailed { return AppTheme.warning }
+        if step.isRunning { return AppTheme.working }
+        return AppTheme.success
+    }
+
+    private var durationText: String? {
+        guard let startedAt = step.startedAt else { return nil }
+        let end = step.finishedAt ?? Date()
+        return AppFormat.elapsed(max(0, end.timeIntervalSince(startedAt)))
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(statusColor.opacity(0.14))
+                        Image(systemName: step.isFailed ? "exclamationmark" : step.icon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(statusColor)
+                    }
+                    .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(step.title)
+                            .font(.headline)
+                            .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
+                        Text(kindTitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Text(statusTitle)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(statusColor.opacity(0.12)))
+                }
+                .padding(.vertical, 4)
+            }
+
+            if let subtitle = step.subtitle, !subtitle.isEmpty {
+                Section("Что произошло") {
+                    Text(subtitle)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Section("Время") {
+                if let startedAt = step.startedAt {
+                    LabeledContent("Начало") {
+                        Text(startedAt, style: .time)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let finishedAt = step.finishedAt {
+                    LabeledContent("Конец") {
+                        Text(finishedAt, style: .time)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let durationText {
+                    LabeledContent("Длительность") {
+                        Text(durationText)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                LabeledContent("Состояние") {
+                    Text(step.isRunning ? "Ещё выполняется" : (step.isFailed ? "Завершён с ошибкой" : "Завершён успешно"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Процесс")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -114,6 +114,41 @@ final class GitHubStore: ObservableObject {
         UserDefaults.standard.set(projectRepos, forKey: mapKey)
     }
 
+    func backupJSON() -> [String: Any] {
+        [
+            "token": token ?? "",
+            "tokenLabel": tokenLabel,
+            "login": login ?? "",
+            "projectRepos": projectRepos
+        ]
+    }
+
+    func restore(from payload: [String: Any]) {
+        let restoredToken = (payload["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !restoredToken.isEmpty {
+            token = restoredToken
+            KeychainStore.save(restoredToken, for: tokenKey)
+        }
+        let label = (payload["tokenLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !label.isEmpty {
+            tokenLabel = label
+            UserDefaults.standard.set(label, forKey: labelKey)
+        }
+        let restoredLogin = (payload["login"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !restoredLogin.isEmpty {
+            login = restoredLogin
+            UserDefaults.standard.set(restoredLogin, forKey: loginKey)
+        }
+        if let repos = payload["projectRepos"] as? [String: String] {
+            projectRepos = repos
+            UserDefaults.standard.set(repos, forKey: mapKey)
+        }
+    }
+
+    func unbind(project: Project) {
+        bind(project: project, repo: nil)
+    }
+
     func summary(for fullName: String) async throws -> GitHubRepoSummary {
         guard let client else { throw GitHubError.notConfigured }
         return try await client.summary(fullName: fullName)

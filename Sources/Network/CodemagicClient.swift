@@ -23,9 +23,20 @@ enum CodemagicError: LocalizedError {
     }
 }
 
-struct CodemagicApp: Decodable, Identifiable, Hashable {
+struct CodemagicApp: Codable, Identifiable, Hashable {
     let id: String
     let name: String
+}
+
+struct CodemagicWorkflow: Decodable, Identifiable, Hashable {
+    let id: String
+    let source: String?
+    let name: String?
+
+    var displayName: String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? id : "\(trimmed) · \(id)"
+    }
 }
 
 struct CodemagicBuildLink: Identifiable, Hashable {
@@ -35,6 +46,18 @@ struct CodemagicBuildLink: Identifiable, Hashable {
 
 private struct CodemagicAppsResponse: Decodable {
     let data: [CodemagicApp]
+    let currentPage: Int?
+    let totalPages: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case data
+        case currentPage = "current_page"
+        case totalPages = "total_pages"
+    }
+}
+
+private struct CodemagicWorkflowsResponse: Decodable {
+    let data: [CodemagicWorkflow]
 }
 
 private struct CodemagicStartResponse: Decodable {
@@ -53,15 +76,34 @@ struct CodemagicClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.codemagic.io")!
-    private static let userAgent = "OpenedChat/0.7.0"
+    private static let userAgent = "OpenedChat/0.8.0"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func apps() async throws -> [CodemagicApp] {
-        let response: CodemagicAppsResponse = try await request(
-            path: "/api/v3/user/apps",
+        var all: [CodemagicApp] = []
+        var page = 1
+        var total = 1
+
+        repeat {
+            let response: CodemagicAppsResponse = try await request(
+                path: "/api/v3/user/apps?page=\(page)&page_size=100",
+                method: "GET",
+                body: nil
+            )
+            all.append(contentsOf: response.data)
+            total = max(1, response.totalPages ?? 1)
+            page += 1
+        } while page <= total
+
+        return all
+    }
+
+    func workflows(appID: String) async throws -> [CodemagicWorkflow] {
+        let response: CodemagicWorkflowsResponse = try await request(
+            path: "/api/v3/apps/\(appID)/workflows",
             method: "GET",
             body: nil
         )

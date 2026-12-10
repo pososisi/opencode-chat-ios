@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
@@ -19,7 +20,11 @@ struct ChatView: View {
     @State private var isLoadingAttachments = false
     @State private var isPreparingSession = false
     @State private var isDropTargeted = false
-    @State private var showFileImporter = false
+    @State private var showAttachmentMenu = false
+    @State private var showDocumentPicker = false
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var showModelPicker = false
@@ -29,9 +34,10 @@ struct ChatView: View {
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
 
-    init(session: SessionInfo) {
+    init(session: SessionInfo, initialAttachments: [PromptAttachment] = []) {
         _draftSession = State(initialValue: session)
         _activeID = State(initialValue: session.id)
+        _attachments = State(initialValue: initialAttachments)
     }
 
     private var currentSession: SessionInfo {
@@ -80,205 +86,256 @@ struct ChatView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if store.messagesBySession[activeID] == nil && !isDraft {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
-                        emptyState
-                    }
-
-                    ForEach(messages) { message in
-                        VStack(alignment: .leading, spacing: 7) {
-                            if shouldShowProcessPill(for: message), let progress {
-                                ProcessPill(progress: progress) {
-                                    showProcess = true
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-
-                            MessageBubble(message: message)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(message.id)
-                    }
-
-                    ForEach(outgoing) { item in
-                        OutgoingBubble(message: item)
-                            .id(item.id)
-                    }
-
-                    ForEach(failures) { item in
-                        FailedBubble(message: item) {
-                            retry(item)
-                        } onDelete: {
-                            failures.removeAll { $0.id == item.id }
-                        }
-                        .id(item.id)
-                    }
-
-                    ForEach(codemagic.builds(for: activeID)) { record in
-                        BuildBubble(record: record)
-                            .id(record.id)
-                    }
-
-                    if isBusy {
-                        WorkingBubble(progress: progress) {
-                            showProcess = true
-                        }
-                        .id("working")
-                    } else if let progress, shouldShowDetachedProcessPill(progress) {
-                        ProcessPill(progress: progress) {
-                            showProcess = true
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 18)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: messages.last?.displayText) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: outgoing.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: failures.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: isBusy) { busy in
-                if busy {
-                    scrollToWorking(proxy)
+        mainContent
+            .modifier(
+                AttachmentPickerModifier(
+                    showMenu: $showAttachmentMenu,
+                    showDocuments: $showDocumentPicker,
+                    showCamera: $showCamera,
+                    showPhotos: $showPhotoPicker,
+                    photoItems: $photoItems,
+                    onPickURLs: handlePickedURLs,
+                    onCameraImage: handleCameraImage,
+                    onPhotos: loadPhotos
+                )
+            )
+            .task {
+                if isDraft {
+                    store.prepareDraftMessages(sessionID: activeID)
                 } else {
+                    await store.loadMessages(sessionID: activeID)
+                }
+            }
+    }
+
+    private var mainContent: some View {
+        scrollingMessages
+            .background(AppTheme.chatBackground)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                topInset
+            }
+            .safeAreaInset(edge: .bottom) {
+                bottomInset
+            }
+            .navigationTitle(currentSession.displayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .toolbar {
+                toolbarContent
+            }
+            .alert("Название чата", isPresented: $isRenaming) {
+                TextField("Название", text: $newName)
+                Button("Отмена", role: .cancel) {}
+                Button("Сохранить") {
+                    rename()
+                }
+            }
+            .sheet(isPresented: $showModelPicker) {
+                ModelPickerView(
+                    session: currentSession,
+                    onPick: isDraft ? { model in draftPick(model) } : nil
+                )
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showProcess) {
+                ProcessSummaryView(sessionID: activeID)
+                    .environmentObject(store)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showGit) {
+                if let gitRepo {
+                    GitHubRepoView(repo: gitRepo)
+                }
+            }
+    }
+
+    private var scrollingMessages: some View {
+        ScrollViewReader { proxy in
+            messageScroll
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
                 }
-            }
-            .onChange(of: progress?.phase) { _ in
-                if isBusy {
-                    scrollToWorking(proxy)
+                .onChange(of: messages.last?.displayText) { _ in
+                    scrollToBottom(proxy)
                 }
+                .onChange(of: outgoing.count) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: failures.count) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: isBusy) { busy in
+                    if busy {
+                        scrollToWorking(proxy)
+                    } else {
+                        scrollToBottom(proxy)
+                    }
+                }
+                .onChange(of: progress?.phase) { _ in
+                    if isBusy {
+                        scrollToWorking(proxy)
+                    }
+                }
+                .onChange(of: store.messagesBySession[activeID]) { updated in
+                    guard let updated else { return }
+                    purgeOutgoing(with: updated)
+                    rememberWorkflowIDs(in: updated)
+                }
+        }
+    }
+
+    private var messageScroll: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                messageListContent
             }
-            .onChange(of: store.messagesBySession[activeID]) { updated in
-                purgeOutgoing(with: updated)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 18)
+        }
+    }
+
+    @ViewBuilder
+    private var messageListContent: some View {
+        if store.messagesBySession[activeID] == nil && !isDraft {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.top, 40)
+        } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
+            emptyState
+        }
+
+        ForEach(messages) { message in
+            messageRow(message)
+                .id(message.id)
+        }
+
+        ForEach(outgoing) { item in
+            OutgoingBubble(message: item)
+                .id(item.id)
+        }
+
+        ForEach(failures) { item in
+            failedRow(item)
+                .id(item.id)
+        }
+
+        ForEach(codemagic.builds(for: activeID)) { record in
+            BuildBubble(record: record)
+                .id(record.id)
+        }
+
+        bottomStatusRow
+    }
+
+    private func messageRow(_ message: OpenCodeMessage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if shouldShowProcessPill(for: message), let progress {
+                ProcessPill(progress: progress) {
+                    showProcess = true
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            MessageBubble(message: message)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func failedRow(_ item: FailedMessage) -> some View {
+        FailedBubble(message: item) {
+            retry(item)
+        } onDelete: {
+            failures.removeAll { $0.id == item.id }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomStatusRow: some View {
+        if isBusy {
+            WorkingBubble(progress: progress) {
+                showProcess = true
+            }
+            .id("working")
+        } else if let progress, shouldShowDetachedProcessPill(progress) {
+            ProcessPill(progress: progress) {
+                showProcess = true
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var topInset: some View {
+        if let gitRepo {
+            GitStatusBar(repo: gitRepo) {
+                showGit = true
             }
         }
-        .background(AppTheme.chatBackground)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let gitRepo {
-                GitStatusBar(repo: gitRepo) {
-                    showGit = true
-                }
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                if let permission = pendingPermissions.first {
-                    PermissionCard(
-                        request: permission,
-                        extraCount: pendingPermissions.count - 1,
-                        onReply: { decision in
-                            Task { @MainActor in
-                                await store.replyPermission(
-                                    sessionID: activeID,
-                                    requestID: permission.id,
-                                    decision: decision
-                                )
-                            }
+    }
+
+    private var bottomInset: some View {
+        VStack(spacing: 0) {
+            if let permission = pendingPermissions.first {
+                PermissionCard(
+                    request: permission,
+                    extraCount: pendingPermissions.count - 1,
+                    onReply: { decision in
+                        Task { @MainActor in
+                            await store.replyPermission(
+                                sessionID: activeID,
+                                requestID: permission.id,
+                                decision: decision
+                            )
                         }
-                    )
-                }
-                composer
+                    }
+                )
             }
+            composer
         }
-        .navigationTitle(currentSession.displayTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button {
-                        showModelPicker = true
-                    } label: {
-                        Label("\(providerName) | \(modelName)", systemImage: "cpu")
-                    }
+    }
 
-                    if codemagic.isConfigured {
-                        Button {
-                            runBuild()
-                        } label: {
-                            Label("Собрать в Codemagic", systemImage: "hammer")
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        newName = currentSession.displayTitle
-                        isRenaming = true
-                    } label: {
-                        Label("Переименовать чат", systemImage: "pencil")
-                    }
-                    .disabled(isDraft)
-
-                    Button(role: .destructive) {
-                        deleteSession()
-                    } label: {
-                        Label("Удалить чат", systemImage: "trash")
-                    }
-                    .disabled(isDraft)
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button {
+                    showModelPicker = true
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .semibold))
+                    Label("\(providerName) | \(modelName)", systemImage: "cpu")
                 }
-                .accessibilityLabel("Ещё")
+
+                if codemagic.isConfigured(for: project) {
+                    Button {
+                        runBuild()
+                    } label: {
+                        Label("Собрать в Codemagic", systemImage: "hammer")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    newName = currentSession.displayTitle
+                    isRenaming = true
+                } label: {
+                    Label("Переименовать чат", systemImage: "pencil")
+                }
+                .disabled(isDraft)
+
+                Button(role: .destructive) {
+                    deleteSession()
+                } label: {
+                    Label("Удалить чат", systemImage: "trash")
+                }
+                .disabled(isDraft)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
             }
-        }
-        .alert("Название чата", isPresented: $isRenaming) {
-            TextField("Название", text: $newName)
-            Button("Отмена", role: .cancel) {}
-            Button("Сохранить") {
-                rename()
-            }
-        }
-        .sheet(isPresented: $showModelPicker) {
-            ModelPickerView(
-                session: currentSession,
-                onPick: isDraft ? { model in draftPick(model) } : nil
-            )
-                .environmentObject(store)
-        }
-        .sheet(isPresented: $showProcess) {
-            ProcessSummaryView(sessionID: activeID)
-                .environmentObject(store)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showGit) {
-            if let gitRepo {
-                GitHubRepoView(repo: gitRepo)
-            }
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.data, .image, .pdf, .plainText, .movie, .audio],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImport(result)
-        }
-        .task {
-            if isDraft {
-                store.prepareDraftMessages(sessionID: activeID)
-            } else {
-                await store.loadMessages(sessionID: activeID)
-            }
+            .accessibilityLabel("Ещё")
         }
     }
 
@@ -365,7 +422,7 @@ struct ChatView: View {
 
             HStack(alignment: .bottom, spacing: 9) {
                 Button {
-                    showFileImporter = true
+                    showAttachmentMenu = true
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 16, weight: .semibold))
@@ -648,6 +705,7 @@ struct ChatView: View {
         draft = ""
         attachments = []
         attachmentError = nil
+        rememberWorkflowIDs(in: text)
         AppHaptics.light()
 
         performSend(text: text, files: files)
@@ -701,7 +759,7 @@ struct ChatView: View {
     private func runBuild() {
         Task { @MainActor in
             do {
-                _ = try await codemagic.startBuild(sessionID: activeID)
+                _ = try await codemagic.startBuild(project: project, sessionID: activeID)
                 AppHaptics.medium()
             } catch {
                 store.errorMessage = error.localizedDescription
@@ -956,33 +1014,100 @@ struct ChatView: View {
         }
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard !urls.isEmpty else {
-                attachmentError = "Файл не выбран или недоступен. Попробуйте выбрать его из «На iPhone» или iCloud Drive."
-                isLoadingAttachments = false
-                return
-            }
-            isLoadingAttachments = true
-
-            Task { @MainActor in
-                var loaded: [PromptAttachment] = []
-                var errors: [String] = []
-                for url in urls {
-                    do {
-                        loaded.append(try Self.readAttachment(at: url))
-                    } catch {
-                        errors.append(error.localizedDescription)
-                    }
-                }
-                appendAttachments(loaded, errors: errors)
-                isLoadingAttachments = false
-            }
-
-        case .failure(let error):
+    private func handlePickedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            attachmentError = nil
             isLoadingAttachments = false
-            attachmentError = error.localizedDescription
+            return
+        }
+
+        isLoadingAttachments = true
+        Task { @MainActor in
+            var loaded: [PromptAttachment] = []
+            var errors: [String] = []
+            for url in urls {
+                do {
+                    loaded.append(try Self.readAttachment(at: url))
+                } catch {
+                    errors.append(error.localizedDescription)
+                }
+            }
+            appendAttachments(loaded, errors: errors)
+            isLoadingAttachments = false
+        }
+    }
+
+    private func loadPhotos(_ items: [PhotosPickerItem]) {
+        isLoadingAttachments = true
+        photoItems = []
+
+        Task { @MainActor in
+            var loaded: [PromptAttachment] = []
+            var errors: [String] = []
+
+            for (index, item) in items.enumerated() {
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    errors.append("Не удалось прочитать фото №\(index + 1).")
+                    continue
+                }
+                let type = item.supportedContentTypes.first
+                let ext = type?.preferredFilenameExtension ?? "jpg"
+                loaded.append(
+                    PromptAttachment(
+                        name: "photo-\(index + 1).\(ext)",
+                        mimeType: type?.preferredMIMEType ?? "image/jpeg",
+                        data: data
+                    )
+                )
+            }
+
+            appendAttachments(loaded, errors: errors)
+            isLoadingAttachments = false
+        }
+    }
+
+    private func handleCameraImage(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.85) else {
+            attachmentError = "Не удалось обработать снимок камеры."
+            return
+        }
+        let attachment = PromptAttachment(
+            name: "camera-\(Int(Date().timeIntervalSince1970)).jpg",
+            mimeType: "image/jpeg",
+            data: data
+        )
+        appendAttachments([attachment], errors: [])
+    }
+
+    private func rememberWorkflowIDs(in text: String) {
+        guard !text.isEmpty, let project else { return }
+
+        let patterns = [
+            #"workflows\.([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
+            #"workflow(?:_id)?\s*[:=]\s*[\"']?([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
+            #"workflows:\s*\n\s+([A-Za-z0-9_][A-Za-z0-9_.-]*):"#
+        ]
+
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, options: [], range: range) {
+                guard match.numberOfRanges > 1,
+                      let capture = Range(match.range(at: 1), in: text) else { continue }
+                let candidate = String(text[capture]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard candidate.count >= 2 else { continue }
+                codemagic.rememberWorkflow(candidate, for: project)
+            }
+        }
+    }
+
+    private func rememberWorkflowIDs(in messages: [OpenCodeMessage]) {
+        var seen: Set<String> = []
+        for message in messages {
+            let text = message.displayText
+            guard !text.isEmpty, !seen.contains(text) else { continue }
+            seen.insert(text)
+            rememberWorkflowIDs(in: text)
         }
     }
 
@@ -1189,29 +1314,15 @@ private struct WorkingBubble: View {
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(phase)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(
-                                LinearGradient(
-                                    colors: [AppTheme.working, AppTheme.workingWarm],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
+                    Text(phase)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [AppTheme.working, AppTheme.workingWarm],
+                                startPoint: .leading,
+                                endPoint: .trailing
                             )
-
-                        if let progress {
-                            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                                Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.secondary.opacity(0.1)))
-                            }
-                        }
-                    }
+                        )
 
                     Text(detail ?? "OpenCode работает над ответом")
                         .font(.caption)
@@ -1236,10 +1347,12 @@ private struct WorkingBubble: View {
 
                 if let progress {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(AppFormat.elapsed(progress.elapsed()))
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        TimelineView(.periodic(from: Date(), by: 1)) { context in
+                            Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                         Image(systemName: "ellipsis")
                             .font(.caption)
                             .foregroundStyle(.tertiary)

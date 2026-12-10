@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.7.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.8.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -505,7 +505,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.7.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.8.0", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -548,6 +548,32 @@ struct OpenCodeClient {
 
     func fetchConfigDocuments() async throws -> [ConfigDocumentInfo] {
         try await get("/api/config")
+    }
+
+    func listFiles(directory: String, path: String = "") async throws -> [RemoteFileEntry] {
+        var query = [URLQueryItem(name: "location[directory]", value: directory)]
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            query.append(URLQueryItem(name: "path", value: trimmed))
+        }
+        let response: RemoteFileListResponse = try await get("/api/fs/list", query: query)
+        return response.data
+    }
+
+    func readFileData(directory: String, path: String) async throws -> Data {
+        let clean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encoded = clean
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+        return try await performRaw(
+            path: "/api/fs/read/" + encoded,
+            method: "GET",
+            query: [URLQueryItem(name: "location[directory]", value: directory)],
+            body: nil,
+            contentType: nil,
+            timeout: 45
+        )
     }
 
     func readTextFile(path: String) async throws -> String {

@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -471,6 +472,43 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func listFiles(project: Project, path: String) async throws -> [RemoteFileEntry] {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.listFiles(directory: project.canonical, path: path)
+    }
+
+    func readProjectFile(project: Project, path: String) async throws -> Data {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.readFileData(directory: project.canonical, path: path)
+    }
+
+    func deleteChats(in project: Project) async -> (deleted: Int, failed: Int) {
+        guard let client else { return (0, 0) }
+        var deleted = 0
+        var failed = 0
+
+        let sessions: [SessionInfo]
+        do {
+            sessions = try await client.fetchSessions(projectID: project.id)
+        } catch {
+            errorMessage = error.localizedDescription
+            return (0, 0)
+        }
+
+        for session in sessions {
+            do {
+                try await client.deleteSession(sessionID: session.id)
+                removeSessionLocally(sessionID: session.id)
+                deleted += 1
+            } catch {
+                failed += 1
+            }
+        }
+
+        await loadSessions(projectID: project.id)
+        return (deleted, failed)
+    }
+
     func deleteSession(_ session: SessionInfo) async -> Bool {
         guard let client else { return false }
         errorMessage = nil
@@ -895,6 +933,203 @@ final class AppStore: ObservableObject {
         if messagesBySession[sessionID] == nil {
             messagesBySession[sessionID] = []
         }
+    }
+
+    func makeMemoryBackupBundle() async throws -> MemoryBackupBundle {
+        guard let client else { throw MemoryError.notConnected }
+
+        let sessions = try await client.fetchAllSessions()
+        var files: [String: String] = [:]
+        var projectKeys: Set<String> = []
+        var exported = 0
+
+        for session in sessions {
+            guard let transfer = try? await client.exportSession(sessionID: session.id) else { continue }
+            let info = transfer["info"] as? [String: Any]
+            let location = (transfer["location"] as? [String: Any])
+                ?? (info?["location"] as? [String: Any])
+            let directory = location?["directory"] as? String
+            let projectID = info?["projectID"] as? String
+            let projectKey = projectID ?? directory ?? "unknown-project"
+            projectKeys.insert(projectKey)
+
+            let folder = Self.backupFolderName(projectKey: projectKey, directory: directory)
+            let sessionFile = Self.safeComponent(session.id)
+            guard let data = try? JSONSerialization.data(withJSONObject: transfer, options: [.prettyPrinted, .sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) else {
+                continue
+            }
+            files["chats/\(folder)/\(sessionFile).json"] = text
+            exported += 1
+        }
+
+        files["github.json"] = Self.jsonString(GitHubStore.shared.backupJSON())
+        files["codemagic.json"] = Self.jsonString(CodemagicStore.shared.backupJSON())
+        files["settings.json"] = Self.jsonString(backupSettings())
+
+        let formatter = ISO8601DateFormatter()
+        let identifier = formatter.string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        return MemoryBackupBundle(
+            id: identifier,
+            createdAt: Date(),
+            files: files,
+            sessionCount: exported,
+            projectCount: projectKeys.count
+        )
+    }
+
+    func restoreMemory(bundle: MemoryBackupBundle) async throws -> MemoryImportResult {
+        if let legacy = bundle.files["legacy-memory.json"] {
+            return try await restoreMemory(from: legacy)
+        }
+
+        if let settingsText = bundle.files["settings.json"],
+           let data = settingsText.data(using: .utf8),
+           let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            applyBackupSettings(settings)
+        }
+
+        if let githubText = bundle.files["github.json"],
+           let data = githubText.data(using: .utf8),
+           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            GitHubStore.shared.restore(from: payload)
+        }
+
+        if let codemagicText = bundle.files["codemagic.json"],
+           let data = codemagicText.data(using: .utf8),
+           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            CodemagicStore.shared.restore(from: payload)
+        }
+
+        var transfers: [[String: Any]] = []
+        for (path, text) in bundle.files where path.hasPrefix("chats/") {
+            guard let data = text.data(using: .utf8),
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            transfers.append(payload)
+        }
+
+        guard !transfers.isEmpty else {
+            await refreshAll()
+            return MemoryImportResult(imported: 0, skipped: 0, total: 0)
+        }
+
+        let envelope: [String: Any] = [
+            "app": "OpenedChat",
+            "version": 2,
+            "createdAt": ISO8601DateFormatter().string(from: bundle.createdAt),
+            "sessions": transfers
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: envelope),
+              let text = String(data: data, encoding: .utf8) else {
+            throw MemoryError.invalidFile
+        }
+        return try await restoreMemory(from: text)
+    }
+
+    private func backupSettings() -> [String: Any] {
+        var settings: [String: Any] = [
+            "backupVersion": 2,
+            "accentID": ThemeStore.shared.accentID,
+            "accentCustom": ThemeStore.shared.customHex ?? "",
+            "selectedProject": UserDefaults.standard.string(forKey: "openedchat.selected.project") ?? "",
+            "disabledProviders": Array(disabledProviderIDs).sorted(),
+            "disabledModels": Array(disabledModelKeys).sorted(),
+            "localAPIs": localAPIs.map { profile in
+                [
+                    "id": profile.id,
+                    "integrationID": profile.integrationID,
+                    "label": profile.label,
+                    "key": profile.key
+                ]
+            },
+            "localActiveAPIs": UserDefaults.standard.dictionary(forKey: localActiveAPIsKey) ?? [:]
+        ]
+
+        if let connection {
+            settings["serverURL"] = connection.baseURL
+            settings["serverToken"] = connection.password
+        }
+        return settings
+    }
+
+    private func applyBackupSettings(_ settings: [String: Any]) {
+        if let url = settings["serverURL"] as? String,
+           let token = settings["serverToken"] as? String,
+           !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            connection = OpenCodeConnection(baseURL: url, password: token)
+            persistConnection()
+        }
+
+        let accentID = settings["accentID"] as? String ?? "iris"
+        let custom = (settings["accentCustom"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ThemeStore.shared.restore(accentID: accentID, customHex: custom)
+
+        if let selected = settings["selectedProject"] as? String {
+            UserDefaults.standard.set(selected, forKey: "openedchat.selected.project")
+        }
+
+        if let providers = settings["disabledProviders"] as? [String] {
+            disabledProviderIDs = Set(providers)
+            UserDefaults.standard.set(providers, forKey: disabledProvidersKey)
+        }
+        if let models = settings["disabledModels"] as? [String] {
+            disabledModelKeys = Set(models)
+            UserDefaults.standard.set(models, forKey: disabledModelsKey)
+        }
+
+        if let rawProfiles = settings["localAPIs"] as? [[String: Any]] {
+            let profiles = rawProfiles.compactMap { item -> StoredAPIProfile? in
+                guard let integrationID = item["integrationID"] as? String,
+                      let key = item["key"] as? String else { return nil }
+                return StoredAPIProfile(
+                    id: item["id"] as? String ?? UUID().uuidString,
+                    integrationID: integrationID,
+                    label: item["label"] as? String ?? "API",
+                    key: key
+                )
+            }
+            localAPIs = profiles
+            if let data = try? JSONEncoder().encode(profiles),
+               let text = String(data: data, encoding: .utf8) {
+                KeychainStore.save(text, for: localAPIsKey)
+            }
+        }
+
+        if let active = settings["localActiveAPIs"] as? [String: String] {
+            UserDefaults.standard.set(active, forKey: localActiveAPIsKey)
+        }
+    }
+
+    private static func backupFolderName(projectKey: String, directory: String?) -> String {
+        let digest = SHA256.hash(data: Data(projectKey.utf8))
+        let suffix = digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        let leaf = URL(fileURLWithPath: directory ?? projectKey).lastPathComponent
+        let base = safeComponent(leaf.isEmpty ? "project" : leaf)
+        return "\(base)-\(suffix)"
+    }
+
+    private static func safeComponent(_ value: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        var result = ""
+        for scalar in value.unicodeScalars {
+            result.append(allowed.contains(scalar) ? Character(scalar) : "_")
+        }
+        if result.count > 72 {
+            result = String(result.prefix(72))
+        }
+        return result.isEmpty ? "item" : result
+    }
+
+    private static func jsonString(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
     }
 
     func makeMemoryBackup() async throws -> String {
