@@ -153,94 +153,116 @@ struct ChatView: View {
 
     private var scrollingMessages: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if store.messagesBySession[activeID] == nil && !isDraft {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
-                        emptyState
-                    }
-
-                    ForEach(messages) { message in
-                        VStack(alignment: .leading, spacing: 7) {
-                            if shouldShowProcessPill(for: message), let progress {
-                                ProcessPill(progress: progress) {
-                                    showProcess = true
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-
-                            MessageBubble(message: message)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(message.id)
-                    }
-
-                    ForEach(outgoing) { item in
-                        OutgoingBubble(message: item)
-                            .id(item.id)
-                    }
-
-                    ForEach(failures) { item in
-                        FailedBubble(message: item) {
-                            retry(item)
-                        } onDelete: {
-                            failures.removeAll { $0.id == item.id }
-                        }
-                        .id(item.id)
-                    }
-
-                    ForEach(codemagic.builds(for: activeID)) { record in
-                        BuildBubble(record: record)
-                            .id(record.id)
-                    }
-
-                    if isBusy {
-                        WorkingBubble(progress: progress) {
-                            showProcess = true
-                        }
-                        .id("working")
-                    } else if let progress, shouldShowDetachedProcessPill(progress) {
-                        ProcessPill(progress: progress) {
-                            showProcess = true
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 18)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: messages.last?.displayText) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: outgoing.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: failures.count) { _ in
-                scrollToBottom(proxy)
-            }
-            .onChange(of: isBusy) { busy in
-                if busy {
-                    scrollToWorking(proxy)
-                } else {
+            messageScroll
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
                 }
-            }
-            .onChange(of: progress?.phase) { _ in
-                if isBusy {
-                    scrollToWorking(proxy)
+                .onChange(of: messages.last?.displayText) { _ in
+                    scrollToBottom(proxy)
                 }
+                .onChange(of: outgoing.count) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: failures.count) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: isBusy) { busy in
+                    if busy {
+                        scrollToWorking(proxy)
+                    } else {
+                        scrollToBottom(proxy)
+                    }
+                }
+                .onChange(of: progress?.phase) { _ in
+                    if isBusy {
+                        scrollToWorking(proxy)
+                    }
+                }
+                .onChange(of: store.messagesBySession[activeID]) { updated in
+                    purgeOutgoing(with: updated)
+                    rememberWorkflowIDs(in: updated)
+                }
+        }
+    }
+
+    private var messageScroll: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                messageListContent
             }
-            .onChange(of: store.messagesBySession[activeID]) { updated in
-                purgeOutgoing(with: updated)
-                rememberWorkflowIDs(in: updated)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 18)
+        }
+    }
+
+    @ViewBuilder
+    private var messageListContent: some View {
+        if store.messagesBySession[activeID] == nil && !isDraft {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.top, 40)
+        } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
+            emptyState
+        }
+
+        ForEach(messages) { message in
+            messageRow(message)
+                .id(message.id)
+        }
+
+        ForEach(outgoing) { item in
+            OutgoingBubble(message: item)
+                .id(item.id)
+        }
+
+        ForEach(failures) { item in
+            failedRow(item)
+                .id(item.id)
+        }
+
+        ForEach(codemagic.builds(for: activeID)) { record in
+            BuildBubble(record: record)
+                .id(record.id)
+        }
+
+        bottomStatusRow
+    }
+
+    private func messageRow(_ message: OpenCodeMessage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if shouldShowProcessPill(for: message), let progress {
+                ProcessPill(progress: progress) {
+                    showProcess = true
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            MessageBubble(message: message)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func failedRow(_ item: FailedMessage) -> some View {
+        FailedBubble(message: item) {
+            retry(item)
+        } onDelete: {
+            failures.removeAll { $0.id == item.id }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomStatusRow: some View {
+        if isBusy {
+            WorkingBubble(progress: progress) {
+                showProcess = true
+            }
+            .id("working")
+        } else if let progress, shouldShowDetachedProcessPill(progress) {
+            ProcessPill(progress: progress) {
+                showProcess = true
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
