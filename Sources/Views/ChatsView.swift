@@ -286,10 +286,18 @@ private struct SessionRow: View {
                     }
 
                     if let gitRepo {
-                        Label(gitRepo, systemImage: "arrow.triangle.branch")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(AppTheme.accent)
-                            .lineLimit(1)
+                        HStack(spacing: 3) {
+                            Text("git")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(AppTheme.accent))
+                            Text(gitRepo)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
