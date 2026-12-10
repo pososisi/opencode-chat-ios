@@ -5,9 +5,9 @@ workflows:
     environment:
       xcode: latest
       vars:
-        APP_NAME: OpenCodeChat
-        XCODE_PROJECT: OpenCodeChat.xcodeproj
-        XCODE_SCHEME: OpenCodeChat
+        APP_NAME: OpenedChat
+        XCODE_PROJECT: OpenedChat.xcodeproj
+        XCODE_SCHEME: OpenedChat
     scripts:
       - name: Generate Xcode project
         script: |

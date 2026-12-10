@@ -1,10 +1,10 @@
-# AGENTS.md — OpenCode Chat
+# AGENTS.md — Opened chat
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
 ## Суть
 
-iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собственным интерфейсом в стиле ChatGPT.
+iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собственным спокойным интерфейсом и Liquid Glass.
 Репозиторий: `pososisi/opencode-chat-ios` (private). UI на русском.
 Поток: пользователь вводит адрес сервера и пароль `OPENCODE_PASSWORD` либо вставляет ссылку из
 `opencode pair` → токен → проекты → чаты → сообщения/модели.
@@ -13,7 +13,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
 ## Сборка и проверка
 
 - XcodeGen из `project.yml`; `.xcodeproj` и `Support/Info.plist` не коммитятся.
-- Основной путь: Codemagic, workflow `ios-unsigned` → артефакт `build/ipa/OpenCodeChat.ipa.zip`.
+- Основной путь: Codemagic, workflow `ios-unsigned` → артефакт `build/ipa/OpenedChat.ipa.zip`.
 - Резерв/проверка: GitHub Actions `.github/workflows/ios-build.yml` (workflow_dispatch).
 - Локально Xcode нет. Проверка компиляции:
   `gh workflow run ios-build.yml --ref <branch>`, затем `gh run watch <id> --exit-status`.
@@ -55,7 +55,7 @@ MEGA — облачный архив памяти (экспорт/импорт �
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
 
-## Состояние 0.5.0
+## Состояние 0.6.0
 
 - Готово: подключение по адресу и паролю (`OPENCODE_PASSWORD`, HTTP Basic `opencode:<пароль>`,
   `normalizeBaseURL` добавляет схему: локальные адреса → http, остальные → https) и onboarding по ссылке
@@ -81,8 +81,8 @@ MEGA — облачный архив памяти (экспорт/импорт �
   `opencode.json` через `GET /api/config` → `POST /api/experimental/fs/write?path=…` →
   `POST /api/location/reload`, затем создают credential и ждут появления моделей.
 - Тема: `ThemeStore` (UserDefaults `opencode.accent.preset`) + палитра пресетов; `AppTheme.accent`
-  читает текущий пресет. Тумблеры зелёные (`AppTheme.toggleOn`). RootView перестраивает TabView
-  по `.id(theme.accentID)`, сохраняя выбранную вкладку.
+  читает текущий пресет. Тумблеры зелёные (`AppTheme.toggleOn`). RootView перестраивает
+  ProjectsView по `.id(theme.accentID)`.
 - Соединение: `ConnectionPulse` — Canvas-осциллограф, цвет зелёный→красный по
   `ConnectionQuality`; `AppStore.startConnectionMonitor()` пингует `/api/info` каждые 5 c.
   Кнопка «Проверить соединение» убрана.
@@ -97,13 +97,27 @@ MEGA — облачный архив памяти (экспорт/импорт �
   рядом с активным API/провайдером.
 - Провайдер-поиск в AddProvider всегда виден; выбранный провайдер можно поменять.
 - Из главного списка проектов убрано относительное время («секунды»).
-- MEGA: `WKWebView` + bundled megajs UMD; вход e-mail/пароль (+2FA), файл `opencode-chat-memory.json`.
+- MEGA: `WKWebView` + bundled megajs UMD; вход e-mail/пароль (+2FA), файл `opened-chat-memory.json` (legacy читается).
   Исправлен мост: `evaluateJavaScript` теперь получает `true`, а не Promise async-функции —
   это и давало «JavaScript execution returned a result of an unsupported type».
   Страница грузится через `loadHTMLString` с `baseURL https://mega.nz`, а `megajs.browser.js`
   инлайнится в HTML: с `file://` WKWebView блокировал fetch к `g.api.mega.co.nz`.
   Ошибки MEGA (-9, -26, -6, -4) переводятся в понятные сообщения; пароль не сохраняется.
-- `project.yml`: MARKETING_VERSION 0.5.0, build 6.
+- `project.yml`: MARKETING_VERSION 0.6.0, build 7; target/scheme/проект переименованы в `OpenedChat`,
+  display name — «Opened chat»; bundle id прежний.
+- 0.6.0 UI: нижний `TabView` убран; «Модели» и «Настройки» открываются sheet-ами из меню «…»
+  на экране проектов. В чате верхняя кнопка модели убрана, в меню «…» показывается
+  `Провайдер | Модель`, в пустом состоянии — модель и провайдер отдельными строками.
+- Композер: убран серый фон, настоящая слоистая glass-пилюля (material + градиентные блики,
+  внутренняя кромка, тень), поле ниже к безопасной зоне; скрепка и неактивная отправка —
+  в серых кружках, активная отправка — белая с чёрной стрелкой; тактильный отклик.
+- Навигация чата: фон верхнего бара скрыт (`.toolbarBackground(.hidden)`), кнопка «…» без фона.
+- Акцент: отдельный экран `AccentColorView` (пресеты + `ColorPicker`, кастомный hex в UserDefaults
+  `opencode.accent.custom`); строка про зелёные тумблеры удалена.
+- Иконка: `Resources/Assets.xcassets/AppIcon.appiconset` (сгенерирована PNG, все размеры + 1024);
+  `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`.
+- MEGA: новый файл `opened-chat-memory.json`, чтение сначала нового, затем legacy
+  `opencode-chat-memory.json`; тег памяти `OpenedChat` (старый `OpenCodeChat` тоже принимается).
 
 ## Дальше
 

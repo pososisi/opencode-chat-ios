@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct OpenCodeChatApp: App {
+struct OpenedChatApp: App {
     @StateObject private var store = AppStore()
 
     var body: some Scene {

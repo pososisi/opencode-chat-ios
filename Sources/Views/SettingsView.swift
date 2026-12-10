@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var mega = MegaCloudController()
     @ObservedObject private var theme = ThemeStore.shared
 
@@ -16,25 +17,39 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("Оформление") {
-                    accentPicker
+                    NavigationLink {
+                        AccentColorView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [theme.accentBright, theme.accent],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "paintpalette.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
 
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(AppTheme.toggleOn.opacity(0.14))
-                            Image(systemName: "switch.2")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(AppTheme.toggleOn)
-                        }
-                        .frame(width: 32, height: 32)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Акцентный цвет")
+                                    .font(.body.weight(.medium))
+                                Text(theme.preset.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Зелёные переключатели")
-                                .font(.body.weight(.medium))
-                            Text("Модели, провайдеры и API включаются зелёными тумблерами")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+
+                            Circle()
+                                .fill(theme.accent)
+                                .frame(width: 12, height: 12)
+                                .shadow(color: theme.accent.opacity(0.35), radius: 3)
                         }
                     }
                 }
@@ -102,16 +117,23 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.5.0")
+                        Text("0.6.0")
                             .foregroundStyle(.secondary)
                     }
 
-                    Text("OpenCode Chat — мобильный клиент к вашему серверу OpenCode: проекты, чаты, модели, провайдеры и облачная память.")
+                    Text("Opened chat — спокойный мобильный клиент к вашему серверу OpenCode: проекты, диалоги, модели, провайдеры и облачная память.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Настройки")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") {
+                        dismiss()
+                    }
+                }
+            }
             .confirmationDialog(
                 "Отключиться от OpenCode?",
                 isPresented: $confirmDisconnect,
@@ -150,68 +172,6 @@ struct SettingsView: View {
             return "Сервер не отвечает — нажмите для проверки"
         }
         return "Измеряем задержку…"
-    }
-
-    private var accentPicker: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(AppTheme.accent.opacity(0.16))
-                    Image(systemName: "paintpalette.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                }
-                .frame(width: 32, height: 32)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Акцентный цвет")
-                        .font(.body.weight(.medium))
-                    Text("Кнопки, иконки, пузыри сообщений и вкладки")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 12) {
-                ForEach(ThemeStore.presets) { preset in
-                    Button {
-                        theme.select(preset.id)
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [preset.bright, preset.base],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 34, height: 34)
-                                .shadow(color: preset.base.opacity(0.35), radius: 4, y: 2)
-
-                            if theme.accentID == preset.id {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    theme.accentID == preset.id ? Color.primary.opacity(0.35) : Color.clear,
-                                    lineWidth: 2
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(preset.name)
-                }
-
-                Spacer()
-            }
-        }
-        .padding(.vertical, 3)
     }
 
     @ViewBuilder
