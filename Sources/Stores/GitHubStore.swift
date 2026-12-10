@@ -1,0 +1,131 @@
+import Foundation
+
+@MainActor
+final class GitHubStore: ObservableObject {
+    static let shared = GitHubStore()
+
+    @Published private(set) var token: String?
+    @Published private(set) var tokenLabel: String
+    @Published private(set) var login: String?
+    @Published private(set) var repos: [GitHubRepo] = []
+    @Published private(set) var projectRepos: [String: String] = [:]
+    @Published var isBusy = false
+    @Published var errorMessage: String?
+
+    private let tokenKey = "github.token"
+    private let labelKey = "github.token.label"
+    private let loginKey = "github.login"
+    private let mapKey = "github.project.repos"
+
+    private init() {
+        token = KeychainStore.read(tokenKey)
+        tokenLabel = UserDefaults.standard.string(forKey: labelKey) ?? "GitHub token"
+        login = UserDefaults.standard.string(forKey: loginKey)
+        projectRepos = UserDefaults.standard.dictionary(forKey: mapKey) as? [String: String] ?? [:]
+    }
+
+    var isConnected: Bool {
+        token != nil
+    }
+
+    var isConfigured: Bool {
+        guard let token else { return false }
+        return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var permissionMessage: String {
+        "Нет разрешения в «\(tokenLabel)»"
+    }
+
+    private var client: GitHubClient? {
+        guard let token else { return nil }
+        return GitHubClient(token: token)
+    }
+
+    func connect(token rawToken: String, label: String) async -> Bool {
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "Вставьте GitHub token."
+            return false
+        }
+
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLabel = name.isEmpty ? "GitHub token" : name
+        let candidate = GitHubClient(token: trimmed)
+
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        do {
+            let user = try await candidate.user()
+            let loadedRepos = try await candidate.repos()
+            token = trimmed
+            tokenLabel = resolvedLabel
+            login = user.login
+            repos = loadedRepos
+            KeychainStore.save(trimmed, for: tokenKey)
+            UserDefaults.standard.set(resolvedLabel, forKey: labelKey)
+            UserDefaults.standard.set(user.login, forKey: loginKey)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func disconnect() {
+        token = nil
+        login = nil
+        repos = []
+        projectRepos = [:]
+        errorMessage = nil
+        KeychainStore.delete(tokenKey)
+        UserDefaults.standard.removeObject(forKey: labelKey)
+        UserDefaults.standard.removeObject(forKey: loginKey)
+        UserDefaults.standard.removeObject(forKey: mapKey)
+    }
+
+    func refreshRepos() async {
+        guard let client else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        do {
+            repos = try await client.repos()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func repo(for project: Project?) -> String? {
+        guard let project else { return nil }
+        return projectRepos[project.canonical] ?? projectRepos[project.id]
+    }
+
+    func bind(project: Project, repo: String?) {
+        if let repo, !repo.isEmpty {
+            projectRepos[project.canonical] = repo
+        } else {
+            projectRepos.removeValue(forKey: project.canonical)
+            projectRepos.removeValue(forKey: project.id)
+        }
+        UserDefaults.standard.set(projectRepos, forKey: mapKey)
+    }
+
+    func summary(for fullName: String) async throws -> GitHubRepoSummary {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.summary(fullName: fullName)
+    }
+
+    func tree(for fullName: String, branch: String) async throws -> [GitHubTreeEntry] {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.tree(fullName: fullName, branch: branch)
+    }
+
+    func commits(for fullName: String, branch: String) async throws -> [GitHubCommit] {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.commits(fullName: fullName, branch: branch)
+    }
+}

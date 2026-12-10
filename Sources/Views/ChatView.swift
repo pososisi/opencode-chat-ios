@@ -6,6 +6,8 @@ struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var codemagic = CodemagicStore.shared
 
     @State private var draftSession: SessionInfo
     @State private var activeID: String
@@ -22,6 +24,7 @@ struct ChatView: View {
     @State private var newName = ""
     @State private var showModelPicker = false
     @State private var showProcess = false
+    @State private var showGit = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -68,6 +71,14 @@ struct ChatView: View {
         return store.providers.first(where: { $0.id == ref.providerID })?.name ?? ref.providerID
     }
 
+    private var project: Project? {
+        store.project(for: currentSession)
+    }
+
+    private var gitRepo: String? {
+        github.repo(for: project)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -107,6 +118,11 @@ struct ChatView: View {
                             failures.removeAll { $0.id == item.id }
                         }
                         .id(item.id)
+                    }
+
+                    ForEach(codemagic.builds(for: activeID)) { record in
+                        BuildBubble(record: record)
+                            .id(record.id)
                     }
 
                     if isBusy {
@@ -154,6 +170,13 @@ struct ChatView: View {
             }
         }
         .background(AppTheme.chatBackground)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let gitRepo {
+                GitStatusBar(repo: gitRepo) {
+                    showGit = true
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 if let permission = pendingPermissions.first {
@@ -177,6 +200,7 @@ struct ChatView: View {
         .navigationTitle(currentSession.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -184,6 +208,14 @@ struct ChatView: View {
                         showModelPicker = true
                     } label: {
                         Label("\(providerName) | \(modelName)", systemImage: "cpu")
+                    }
+
+                    if codemagic.isConfigured {
+                        Button {
+                            runBuild()
+                        } label: {
+                            Label("Собрать в Codemagic", systemImage: "hammer")
+                        }
                     }
 
                     Divider()
@@ -229,9 +261,14 @@ struct ChatView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showGit) {
+            if let gitRepo {
+                GitHubRepoView(repo: gitRepo)
+            }
+        }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
+            allowedContentTypes: [.data, .image, .pdf, .plainText, .movie, .audio],
             allowsMultipleSelection: true
         ) { result in
             handleImport(result)
@@ -300,6 +337,18 @@ struct ChatView: View {
                     .padding(.vertical, 5)
                     .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if isLoadingAttachments {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Прикрепляю файл…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
             }
 
             if !attachments.isEmpty {
@@ -412,6 +461,13 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 2)
+        .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
+            Button("OK") {
+                attachmentError = nil
+            }
+        } message: {
+            Text(attachmentError ?? "")
+        }
     }
 
     private var liquidGlassComposer: some View {
@@ -632,9 +688,23 @@ struct ChatView: View {
             switch outcome {
             case .sent:
                 purgeOutgoing(with: store.messagesBySession[session.id])
+                let seed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let titleSeed = seed.isEmpty ? (files.first?.name ?? "") : seed
+                await store.autoTitleSession(session, firstMessage: titleSeed)
             case .failed(let message):
                 outgoing.removeAll { $0.id == echo.id }
                 failures.append(FailedMessage(text: text, attachments: files, message: message))
+            }
+        }
+    }
+
+    private func runBuild() {
+        Task { @MainActor in
+            do {
+                _ = try await codemagic.startBuild(sessionID: activeID)
+                AppHaptics.medium()
+            } catch {
+                store.errorMessage = error.localizedDescription
             }
         }
     }
@@ -708,6 +778,17 @@ struct ChatView: View {
         withAnimation(.easeOut(duration: 0.25)) {
             proxy.scrollTo("working", anchor: .bottom)
         }
+    }
+
+    private var attachmentErrorBinding: Binding<Bool> {
+        Binding(
+            get: { attachmentError != nil },
+            set: { newValue in
+                if !newValue {
+                    attachmentError = nil
+                }
+            }
+        )
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -809,15 +890,15 @@ struct ChatView: View {
             }
         }
 
-        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-        if values.isDirectory == true {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        if values?.isDirectory == true {
             throw AttachmentError("Папки пока нельзя прикреплять.")
         }
-        if let size = values.fileSize, size > 20 * 1024 * 1024 {
+        if let size = values?.fileSize, size > 20 * 1024 * 1024 {
             throw AttachmentError("Файл больше 20 МБ.")
         }
 
-        let data = try Data(contentsOf: url)
+        let data = try readCoordinatedData(at: url)
         guard data.count <= 20 * 1024 * 1024 else {
             throw AttachmentError("Файл больше 20 МБ.")
         }
@@ -825,6 +906,32 @@ struct ChatView: View {
         let type = UTType(filenameExtension: url.pathExtension)
         let mime = type?.preferredMIMEType ?? "application/octet-stream"
         return PromptAttachment(name: url.lastPathComponent, mimeType: mime, data: data)
+    }
+
+    private static func readCoordinatedData(at url: URL) throws -> Data {
+        var coordinatorError: NSError?
+        var result: Result<Data, Error>?
+
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readURL in
+            do {
+                result = .success(try Data(contentsOf: readURL, options: [.mappedIfSafe]))
+            } catch {
+                result = .failure(error)
+            }
+        }
+
+        if let coordinatorError {
+            throw coordinatorError
+        }
+        guard let result else {
+            throw AttachmentError("Не удалось прочитать файл. Попробуйте выбрать его из «На iPhone» или iCloud Drive.")
+        }
+
+        do {
+            return try result.get()
+        } catch {
+            return try Data(contentsOf: url, options: [.mappedIfSafe])
+        }
     }
 
     private func appendAttachments(_ newItems: [PromptAttachment], errors: [String]) {
@@ -852,7 +959,11 @@ struct ChatView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard !urls.isEmpty else { return }
+            guard !urls.isEmpty else {
+                attachmentError = "Файл не выбран или недоступен. Попробуйте выбрать его из «На iPhone» или iCloud Drive."
+                isLoadingAttachments = false
+                return
+            }
             isLoadingAttachments = true
 
             Task { @MainActor in
@@ -870,6 +981,7 @@ struct ChatView: View {
             }
 
         case .failure(let error):
+            isLoadingAttachments = false
             attachmentError = error.localizedDescription
         }
     }
@@ -881,6 +993,50 @@ struct ChatView: View {
         if mime.contains("pdf") { return "doc.richtext" }
         if mime.contains("json") || mime.hasPrefix("text/") { return "doc.text" }
         return "doc"
+    }
+}
+
+private struct BuildBubble: View {
+    let record: CodemagicBuildRecord
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Spacer(minLength: 20)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Сборка Codemagic запущена", systemImage: "hammer.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+
+                Text("build \(record.id)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Text(record.createdAt, style: .relative)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                if let url = record.url {
+                    Link(destination: url) {
+                        Label("Открыть сборку", systemImage: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: 320, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(AppTheme.accent.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 1)
+            )
+        }
     }
 }
 

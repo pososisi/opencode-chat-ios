@@ -1,0 +1,221 @@
+import Foundation
+
+enum GitHubError: LocalizedError {
+    case notConfigured
+    case unauthorized(String)
+    case api(Int, String)
+    case unreachable
+    case decoding
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured:
+            return "GitHub не подключён."
+        case .unauthorized(let message):
+            return message.isEmpty ? "GitHub не разрешил доступ к этому репозиторию." : message
+        case .api(_, let message):
+            return message
+        case .unreachable:
+            return "Не удалось связаться с GitHub. Проверьте сеть."
+        case .decoding:
+            return "Не удалось разобрать ответ GitHub."
+        }
+    }
+}
+
+struct GitHubUser: Decodable, Hashable {
+    let login: String
+    let name: String?
+}
+
+struct GitHubRepo: Decodable, Identifiable, Hashable {
+    let id: Int
+    let fullName: String
+    let name: String
+    let isPrivate: Bool
+    let defaultBranch: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fullName = "full_name"
+        case name
+        case isPrivate = "private"
+        case defaultBranch = "default_branch"
+    }
+
+    var displayName: String { fullName }
+}
+
+struct GitHubTreeEntry: Decodable, Identifiable, Hashable {
+    let path: String
+    let type: String
+    let size: Int?
+
+    var id: String { path }
+    var isDirectory: Bool { type == "tree" }
+    var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
+    var depth: Int { path.split(separator: "/").count - 1 }
+}
+
+struct GitHubTreeResponse: Decodable {
+    let tree: [GitHubTreeEntry]
+    let truncated: Bool?
+}
+
+struct GitHubCommit: Decodable, Identifiable, Hashable {
+    struct Author: Decodable, Hashable {
+        let name: String?
+        let date: String?
+    }
+
+    struct Info: Decodable, Hashable {
+        let message: String
+        let author: Author?
+    }
+
+    let sha: String
+    let commit: Info
+
+    var id: String { sha }
+    var shortSHA: String { String(sha.prefix(7)) }
+
+    var title: String {
+        let first = commit.message.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? commit.message
+        return first.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var authorName: String {
+        let value = commit.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? "автор неизвестен" : value
+    }
+
+    var date: Date? {
+        guard let raw = commit.author?.date else { return nil }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: raw) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: raw)
+    }
+}
+
+struct GitHubPullRequest: Decodable {
+    let number: Int
+}
+
+struct GitHubRepoSummary {
+    let repo: GitHubRepo
+    let openChanges: Int?
+    let treeEntries: [GitHubTreeEntry]
+
+    var fileCount: Int {
+        treeEntries.filter { !$0.isDirectory }.count
+    }
+}
+
+private struct GitHubAPIError: Decodable {
+    let message: String?
+}
+
+struct GitHubClient {
+    let token: String
+
+    private static let apiBase = URL(string: "https://api.github.com")!
+    private static let userAgent = "OpenedChat/0.7.0"
+
+    var isConfigured: Bool {
+        !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func user() async throws -> GitHubUser {
+        try await decode(path: "/user")
+    }
+
+    func repos() async throws -> [GitHubRepo] {
+        try await decode(
+            path: "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member"
+        )
+    }
+
+    func repo(fullName: String) async throws -> GitHubRepo {
+        try await decode(path: "/repos/\(fullName)")
+    }
+
+    func openPullCount(fullName: String) async throws -> Int {
+        let pulls: [GitHubPullRequest] = try await decode(path: "/repos/\(fullName)/pulls?state=open&per_page=100")
+        return pulls.count
+    }
+
+    func summary(fullName: String) async throws -> GitHubRepoSummary {
+        let repo = try await repo(fullName: fullName)
+        async let entriesTask = tree(fullName: fullName, branch: repo.defaultBranch)
+        async let changesTask = openPullCount(fullName: fullName)
+        let entries = try await entriesTask
+        let changes = try? await changesTask
+        return GitHubRepoSummary(repo: repo, openChanges: changes, treeEntries: entries)
+    }
+
+    func tree(fullName: String, branch: String) async throws -> [GitHubTreeEntry] {
+        let response: GitHubTreeResponse = try await decode(
+            path: "/repos/\(fullName)/git/trees/\(encodePath(branch))?recursive=1"
+        )
+        return response.tree
+    }
+
+    func commits(fullName: String, branch: String) async throws -> [GitHubCommit] {
+        try await decode(
+            path: "/repos/\(fullName)/commits?sha=\(encodePath(branch))&per_page=30"
+        )
+    }
+
+    private func encodePath(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func decode<T: Decodable>(path: String) async throws -> T {
+        guard isConfigured else { throw GitHubError.notConfigured }
+        guard let url = URL(string: path, relativeTo: Self.apiBase) else {
+            throw GitHubError.unreachable
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw GitHubError.unreachable
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw GitHubError.unreachable
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let apiMessage = (try? JSONDecoder().decode(GitHubAPIError.self, from: data))?.message ?? ""
+            if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+                throw GitHubError.unauthorized(apiMessage)
+            }
+            throw GitHubError.api(
+                http.statusCode,
+                apiMessage.isEmpty ? "GitHub ответил кодом \(http.statusCode)." : apiMessage
+            )
+        }
+
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw GitHubError.decoding
+        }
+    }
+}
