@@ -1,5 +1,16 @@
 import Foundation
 
+struct CodemagicBuildRecord: Codable, Identifiable, Hashable {
+    let id: String
+    let sessionID: String
+    let appID: String
+    let createdAt: Date
+
+    var url: URL? {
+        CodemagicClient.buildURL(appID: appID, buildID: id)
+    }
+}
+
 @MainActor
 final class CodemagicStore: ObservableObject {
     static let shared = CodemagicStore()
@@ -10,6 +21,7 @@ final class CodemagicStore: ObservableObject {
     @Published private(set) var workflowID: String
     @Published private(set) var branch: String
     @Published private(set) var apps: [CodemagicApp] = []
+    @Published private(set) var buildsBySession: [String: [CodemagicBuildRecord]] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
 
@@ -18,6 +30,7 @@ final class CodemagicStore: ObservableObject {
     private let appNameKey = "codemagic.app.name"
     private let workflowKey = "codemagic.workflow.id"
     private let branchKey = "codemagic.branch"
+    private let buildsKey = "codemagic.builds"
 
     private init() {
         token = KeychainStore.read(tokenKey)
@@ -25,6 +38,10 @@ final class CodemagicStore: ObservableObject {
         appName = UserDefaults.standard.string(forKey: appNameKey) ?? ""
         workflowID = UserDefaults.standard.string(forKey: workflowKey) ?? ""
         branch = UserDefaults.standard.string(forKey: branchKey) ?? "main"
+        if let data = UserDefaults.standard.data(forKey: buildsKey),
+           let decoded = try? JSONDecoder().decode([String: [CodemagicBuildRecord]].self, from: data) {
+            buildsBySession = decoded
+        }
     }
 
     var isConfigured: Bool {
@@ -124,15 +141,37 @@ final class CodemagicStore: ObservableObject {
         workflowID = ""
         branch = "main"
         apps = []
+        buildsBySession = [:]
         errorMessage = nil
         KeychainStore.delete(tokenKey)
         UserDefaults.standard.removeObject(forKey: appIDKey)
         UserDefaults.standard.removeObject(forKey: appNameKey)
         UserDefaults.standard.removeObject(forKey: workflowKey)
         UserDefaults.standard.removeObject(forKey: branchKey)
+        UserDefaults.standard.removeObject(forKey: buildsKey)
     }
 
-    func startBuild() async throws -> CodemagicBuildLink {
+    func builds(for sessionID: String) -> [CodemagicBuildRecord] {
+        buildsBySession[sessionID] ?? []
+    }
+
+    private func recordBuild(sessionID: String, buildID: String) {
+        let record = CodemagicBuildRecord(
+            id: buildID,
+            sessionID: sessionID,
+            appID: appID,
+            createdAt: Date()
+        )
+        buildsBySession[sessionID, default: []].append(record)
+        persistBuilds()
+    }
+
+    private func persistBuilds() {
+        guard let data = try? JSONEncoder().encode(buildsBySession) else { return }
+        UserDefaults.standard.set(data, forKey: buildsKey)
+    }
+
+    func startBuild(sessionID: String? = nil) async throws -> CodemagicBuildLink {
         guard isConfigured, let client else {
             throw CodemagicError.notConfigured
         }
@@ -142,6 +181,9 @@ final class CodemagicStore: ObservableObject {
             workflowID: workflowID,
             branch: branch
         )
+        if let sessionID, !sessionID.isEmpty {
+            recordBuild(sessionID: sessionID, buildID: buildID)
+        }
         return CodemagicBuildLink(
             id: buildID,
             url: CodemagicClient.buildURL(appID: appID, buildID: buildID)

@@ -120,7 +120,8 @@ MEGA — облачный архив памяти (экспорт/импорт �
 - Codemagic: `Sources/Network/CodemagicClient.swift`, `Sources/Stores/CodemagicStore.swift`,
   `Sources/Views/CodemagicSettingsView.swift`; токен `codemagic.token`, App ID/workflow/branch
   в UserDefaults. `POST /api/v3/apps/{id}/builds` с `x-auth-token`, `workflow_id` + `branch`.
-  В меню чата — «Собрать в Codemagic», результат локальной карточкой `BuildBubble`.
+  В меню чата — «Собрать в Codemagic»; карточка `BuildBubble` со ссылкой сохраняется
+  в UserDefaults по session ID (`codemagic.builds`) и переживает переоткрытие чата.
 - Вложения: `readAttachment` теперь читает через security-scoped URL + `NSFileCoordinator`
   (fallback `Data(contentsOf:)`), пустой результат выбора и ошибки показываются alert-ом;
   во время чтения виден статус «Прикрепляю файл…».

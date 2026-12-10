@@ -25,7 +25,6 @@ struct ChatView: View {
     @State private var showModelPicker = false
     @State private var showProcess = false
     @State private var showGit = false
-    @State private var buildCards: [BuildCard] = []
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -121,9 +120,9 @@ struct ChatView: View {
                         .id(item.id)
                     }
 
-                    ForEach(buildCards) { card in
-                        BuildBubble(card: card)
-                            .id(card.id)
+                    ForEach(codemagic.builds(for: activeID)) { record in
+                        BuildBubble(record: record)
+                            .id(record.id)
                     }
 
                     if isBusy {
@@ -702,8 +701,7 @@ struct ChatView: View {
     private func runBuild() {
         Task { @MainActor in
             do {
-                let link = try await codemagic.startBuild()
-                buildCards.append(BuildCard(link: link))
+                _ = try await codemagic.startBuild(sessionID: activeID)
                 AppHaptics.medium()
             } catch {
                 store.errorMessage = error.localizedDescription
@@ -998,13 +996,8 @@ struct ChatView: View {
     }
 }
 
-private struct BuildCard: Identifiable {
-    let id = UUID()
-    let link: CodemagicBuildLink
-}
-
 private struct BuildBubble: View {
-    let card: BuildCard
+    let record: CodemagicBuildRecord
 
     var body: some View {
         HStack(alignment: .top) {
@@ -1015,13 +1008,17 @@ private struct BuildBubble: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
 
-                Text("build \(card.link.id)")
+                Text("build \(record.id)")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let url = card.link.url {
+                Text(record.createdAt, style: .relative)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                if let url = record.url {
                     Link(destination: url) {
                         Label("Открыть сборку", systemImage: "arrow.up.right.square")
                             .font(.caption.weight(.semibold))
