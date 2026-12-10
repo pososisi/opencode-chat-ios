@@ -226,7 +226,8 @@ final class MegaCloudController: ObservableObject {
     }
 
     private func downloadLegacy() async throws -> MemoryBackupBundle? {
-        guard let text = try await loadText(at: legacyFileName) else {
+        guard let result = try? await bridge.call(method: "load", arguments: [legacyFileName]),
+              let text = result["text"] as? String else {
             errorMessage = "В MEGA нет резервной копии Opened chat."
             return nil
         }
