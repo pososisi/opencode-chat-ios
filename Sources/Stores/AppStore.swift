@@ -856,6 +856,37 @@ final class AppStore: ObservableObject {
         return nil
     }
 
+    func project(for session: SessionInfo) -> Project? {
+        if let projectID = session.projectID,
+           let match = projects.first(where: { $0.id == projectID }) {
+            return match
+        }
+        if let directory = session.location?.directory {
+            return projects.first { $0.canonical == directory }
+        }
+        return nil
+    }
+
+    func autoTitleSession(_ session: SessionInfo, firstMessage: String) async {
+        let current = self.session(id: session.id) ?? session
+        let existing = current.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard existing.isEmpty || existing == "Новый чат" else { return }
+
+        let seed = firstMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !seed.isEmpty else { return }
+
+        let firstLine = seed.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? seed
+        let cleaned = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        let limit = 52
+        var title = String(cleaned.prefix(limit))
+        if cleaned.count > limit {
+            title += "…"
+        }
+        await renameSession(current, title: title)
+    }
+
     func clearError() {
         errorMessage = nil
     }

@@ -2,9 +2,10 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
     @StateObject private var mega = MegaCloudController()
     @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var codemagic = CodemagicStore.shared
 
     @State private var confirmDisconnect = false
     @State private var showMegaLogin = false
@@ -109,6 +110,54 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Интеграции") {
+                    NavigationLink {
+                        GitHubSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Connect GitHub")
+                                    .font(.body.weight(.medium))
+                                Text(github.isConnected ? (github.login ?? github.tokenLabel) : "Personal access token")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        CodemagicSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(AppTheme.accent.opacity(0.14))
+                                Image(systemName: "hammer.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Connect Codemagic")
+                                    .font(.body.weight(.medium))
+                                Text(codemagic.isConfigured ? codemagic.displayName : "Сборки из чата")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("Облачная память") {
                     megaSection
                 }
@@ -117,7 +166,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.6.0")
+                        Text("0.7.0")
                             .foregroundStyle(.secondary)
                     }
 
@@ -127,13 +176,6 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Настройки")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
-                        dismiss()
-                    }
-                }
-            }
             .confirmationDialog(
                 "Отключиться от OpenCode?",
                 isPresented: $confirmDisconnect,
