@@ -269,7 +269,7 @@ struct ChatView: View {
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
+            allowedContentTypes: [.data, .image, .pdf, .plainText, .movie, .audio],
             allowsMultipleSelection: true
         ) { result in
             handleImport(result)
