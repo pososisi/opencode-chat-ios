@@ -2,6 +2,17 @@ import Combine
 import CryptoKit
 import Foundation
 
+enum ProjectAdminError: LocalizedError {
+    case invalidFolderName
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidFolderName:
+            return "Название папки не должно быть пустым или содержать «/»."
+        }
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var connection: OpenCodeConnection? {
@@ -24,6 +35,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
     @Published private(set) var apiTimeouts: [String: Date] = [:]
+    @Published private(set) var closedProjectIDs: Set<String> = []
     @Published private(set) var connectionQuality: ConnectionQuality = .unknown
     @Published private(set) var latencyMilliseconds: Int?
     @Published private(set) var lastConnectionCheck: Date?
@@ -37,6 +49,7 @@ final class AppStore: ObservableObject {
     private let localAPIsKey = "opencode.local.api.profiles"
     private let localActiveAPIsKey = "opencode.local.api.active"
     private let apiTimeoutsKey = "opencode.api.timeouts"
+    private let closedProjectsKey = "openedchat.closed.projects"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
     private var monitorTask: Task<Void, Never>?
     private var latencySamples: [Int] = []
@@ -54,6 +67,8 @@ final class AppStore: ObservableObject {
            let stored = try? JSONDecoder().decode([StoredAPIProfile].self, from: data) {
             localAPIs = stored
         }
+
+        closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
 
         if let raw = UserDefaults.standard.dictionary(forKey: apiTimeoutsKey) as? [String: Double] {
             let now = Date().timeIntervalSince1970
@@ -475,6 +490,102 @@ final class AppStore: ObservableObject {
     func listFiles(project: Project, path: String) async throws -> [RemoteFileEntry] {
         guard let client else { throw OpenCodeError.unreachable }
         return try await client.listFiles(directory: project.canonical, path: path)
+    }
+
+    func listServerFiles(directory: String, path: String) async throws -> [RemoteFileEntry] {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.listFiles(directory: directory, path: path)
+    }
+
+    func readServerFile(directory: String, path: String) async throws -> Data {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.readFileData(directory: directory, path: path)
+    }
+
+    func createDirectory(parent: String, name: String) async throws -> String {
+        guard let client else { throw OpenCodeError.unreachable }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ProjectAdminError.invalidFolderName }
+        guard !trimmed.contains("/") else { throw ProjectAdminError.invalidFolderName }
+
+        let base = parent.hasSuffix("/") ? String(parent.dropLast()) : parent
+        let target = base.isEmpty ? "/" + trimmed : base + "/" + trimmed
+
+        let quoted = target.replacingOccurrences(of: "'", with: "'\\''")
+        try await client.runShell(
+            directory: parent.isEmpty ? "/" : parent,
+            command: "mkdir -p -- '\(quoted)'"
+        )
+
+        for _ in 0..<10 {
+            if (try? await client.listFiles(directory: target, path: "")) != nil {
+                return target
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return target
+    }
+
+    var visibleProjects: [Project] {
+        projects.filter { !closedProjectIDs.contains($0.id) }
+    }
+
+    func closeProject(_ project: Project) {
+        closedProjectIDs.insert(project.id)
+        persistClosedProjects()
+    }
+
+    func reopenProject(_ project: Project) {
+        closedProjectIDs.remove(project.id)
+        closedProjectIDs.remove(project.canonical)
+        persistClosedProjects()
+    }
+
+    private func persistClosedProjects() {
+        UserDefaults.standard.set(Array(closedProjectIDs), forKey: closedProjectsKey)
+    }
+
+    func syncRepoInstruction(sessionID: String, session: SessionInfo?) async {
+        guard let client else { return }
+        let project = session.flatMap { self.project(for: $0) }
+            ?? projects.first { $0.canonical == session?.location?.directory }
+
+        guard let project, let repo = GitHubStore.shared.repo(for: project) else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "github-repo")
+            return
+        }
+
+        let url = "https://github.com/\(repo)"
+        let text = """
+        GitHub repository connected to this project: \(repo)
+        URL: \(url)
+        Project directory: \(project.canonical)
+
+        Use this repository as the source of truth for GitHub-related work. \
+        Git access (clone/pull/push) must be configured on the OpenCode server itself; \
+        the mobile app only displays repository data.
+        """
+        try? await client.putInstruction(sessionID: sessionID, key: "github-repo", value: text)
+    }
+
+    func createProject(directory: String) async throws -> Project {
+        guard let client else { throw OpenCodeError.unreachable }
+
+        let existing = projects.first { $0.canonical == directory }
+        if let existing {
+            reopenProject(existing)
+            return existing
+        }
+
+        let probe = try await client.createSession(directory: directory, title: "Новый проект")
+        try? await client.deleteSession(sessionID: probe.id)
+        await refreshProjects()
+
+        guard let created = projects.first(where: { $0.canonical == directory }) else {
+            throw OpenCodeError.unreachable
+        }
+        reopenProject(created)
+        return created
     }
 
     func readProjectFile(project: Project, path: String) async throws -> Data {

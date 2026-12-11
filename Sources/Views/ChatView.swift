@@ -104,6 +104,7 @@ struct ChatView: View {
                     store.prepareDraftMessages(sessionID: activeID)
                 } else {
                     await store.loadMessages(sessionID: activeID)
+                    await store.syncRepoInstruction(sessionID: activeID, session: currentSession)
                 }
             }
     }
@@ -738,6 +739,7 @@ struct ChatView: View {
                 draftSession = created
                 activeID = created.id
                 session = created
+                await store.syncRepoInstruction(sessionID: created.id, session: created)
             }
 
             isPreparingSession = false
@@ -1303,76 +1305,54 @@ private struct WorkingBubble: View {
         progress?.phase ?? "Думаю…"
     }
 
-    private var detail: String? {
-        progress?.detail
-    }
-
     var body: some View {
         Button(action: onTap) {
-            HStack(alignment: .top, spacing: 12) {
-                ThinkingGlyph(size: 24)
-                    .padding(.top, 1)
+            HStack(spacing: 7) {
+                ThinkingGlyph(size: 15)
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(phase)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [AppTheme.working, AppTheme.workingWarm],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
+                Text(phase)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [AppTheme.working, AppTheme.workingWarm],
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
+                    )
+                    .lineLimit(1)
 
-                    Text(detail ?? "OpenCode работает над ответом")
-                        .font(.caption)
+                if let progress, !progress.steps.isEmpty {
+                    Text("· \(progress.steps.count)")
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    HStack(spacing: 5) {
-                        if let progress, !progress.steps.isEmpty {
-                            Text("Шагов: \(progress.steps.count)")
-                            Text("·")
-                        }
-                        Text("Сводка процессов")
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(AppTheme.accent)
+                        .monospacedDigit()
                 }
-
-                Spacer(minLength: 8)
 
                 if let progress {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        TimelineView(.periodic(from: Date(), by: 1)) { context in
-                            Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Image(systemName: "ellipsis")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                    TimelineView(.periodic(from: Date(), by: 1)) { context in
+                        Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 1)
                 }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(AppTheme.accent)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: 340, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(AppTheme.cardBackground.opacity(0.9))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        Capsule(style: .continuous)
                             .fill(
                                 LinearGradient(
                                     colors: [
-                                        AppTheme.working.opacity(0.09),
-                                        AppTheme.workingWarm.opacity(0.04)
+                                        AppTheme.working.opacity(0.08),
+                                        AppTheme.workingWarm.opacity(0.03)
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
@@ -1380,10 +1360,10 @@ private struct WorkingBubble: View {
                             )
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(AppTheme.working.opacity(0.18), lineWidth: 1)
+                        Capsule(style: .continuous)
+                            .strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1)
                     )
-                    .shadow(color: AppTheme.working.opacity(pulse ? 0.16 : 0.07), radius: pulse ? 12 : 6, y: 3)
+                    .shadow(color: AppTheme.working.opacity(pulse ? 0.12 : 0.05), radius: pulse ? 8 : 4, y: 2)
             )
         }
         .buttonStyle(.plain)
@@ -1472,10 +1452,15 @@ private struct MessageBubble: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.displayText.isEmpty {
-                        Text(message.displayText)
-                            .font(.body)
-                            .foregroundStyle(message.isUser ? Color.white : Color.primary)
-                            .textSelection(.enabled)
+                        if message.isUser {
+                            Text(message.displayText)
+                                .font(.body)
+                                .foregroundStyle(Color.white)
+                                .textSelection(.enabled)
+                        } else {
+                            MarkdownText(text: message.displayText)
+                                .tint(.blue)
+                        }
                     }
 
                     if let files = message.files, !files.isEmpty {

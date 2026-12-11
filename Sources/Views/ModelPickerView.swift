@@ -203,6 +203,8 @@ private struct ModelChoiceRow: View {
                     .foregroundStyle(AppTheme.accent)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .padding(.vertical, 2)
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ProcessSummaryView: View {
     let sessionID: String
@@ -410,12 +411,9 @@ struct ProcessStepDetailView: View {
                 .padding(.vertical, 4)
             }
 
-            if let subtitle = step.subtitle, !subtitle.isEmpty {
+            if let detail = step.detail ?? step.subtitle, !detail.isEmpty {
                 Section("Что произошло") {
-                    Text(subtitle)
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    detailView(detail)
                 }
             }
 
@@ -448,6 +446,41 @@ struct ProcessStepDetailView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Процесс")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if let detail = step.detail ?? step.subtitle, !detail.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = detail
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .accessibilityLabel("Скопировать")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailView(_ text: String) -> some View {
+        if step.kind == .tool {
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+        } else {
+            Text(text)
+                .font(step.kind == .answer ? .body : .system(.body, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

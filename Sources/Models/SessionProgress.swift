@@ -20,6 +20,7 @@ struct SessionProgress: Identifiable, Equatable {
         let kind: Kind
         let title: String
         let subtitle: String?
+        let detail: String?
         let icon: String
         let startedAt: Date?
         let finishedAt: Date?
@@ -59,6 +60,7 @@ struct SessionProgress: Identifiable, Equatable {
                 kind: .request,
                 title: "Запрос отправлен",
                 subtitle: "OpenCode принял сообщение",
+                detail: "OpenCode принял сообщение и начал обработку.",
                 icon: "paperplane.fill",
                 startedAt: startedAt,
                 finishedAt: startedAt,
@@ -95,6 +97,7 @@ struct SessionProgress: Identifiable, Equatable {
                 kind: .request,
                 title: "Запрос отправлен",
                 subtitle: "OpenCode принял сообщение",
+                detail: "OpenCode принял сообщение и начал обработку.",
                 icon: "paperplane.fill",
                 startedAt: startedAt,
                 finishedAt: startedAt.addingTimeInterval(0.2),
@@ -129,6 +132,7 @@ struct SessionProgress: Identifiable, Equatable {
                             kind: .reasoning,
                             title: running ? "Размышляю…" : "Размышление",
                             subtitle: running ? "Анализ задачи и контекста" : durationText(created, completed),
+                            detail: running ? "Модель анализирует задачу и контекст." : durationText(created, completed),
                             icon: "brain.head.profile",
                             startedAt: created,
                             finishedAt: completed,
@@ -157,6 +161,7 @@ struct SessionProgress: Identifiable, Equatable {
                             kind: .tool,
                             title: presentation.title,
                             subtitle: presentation.detail,
+                            detail: toolDetailFull(part.state?.input) ?? presentation.detail,
                             icon: presentation.icon,
                             startedAt: created,
                             finishedAt: completed,
@@ -176,6 +181,7 @@ struct SessionProgress: Identifiable, Equatable {
                             kind: .answer,
                             title: finished ? "Ответ готов" : "Пишу ответ…",
                             subtitle: "\(text.count) симв.",
+                            detail: text,
                             icon: "text.bubble",
                             startedAt: message.createdAt,
                             finishedAt: message.completedAt,
@@ -281,6 +287,7 @@ struct SessionProgress: Identifiable, Equatable {
                 kind: step.kind,
                 title: step.title,
                 subtitle: step.subtitle,
+                detail: step.detail,
                 icon: step.icon,
                 startedAt: step.startedAt,
                 finishedAt: state == .finished ? now : step.finishedAt,
@@ -413,6 +420,30 @@ struct SessionProgress: Identifiable, Equatable {
             }
         }
         return nil
+    }
+
+    private func toolDetailFull(_ input: JSONValue?) -> String? {
+        guard let object = input?.objectValue else { return input?.stringValue }
+        let keys = [
+            "command", "filePath", "file_path", "path", "pattern", "query", "url",
+            "description", "prompt", "task", "content", "oldString", "newString", "diff"
+        ]
+        var chunks: [String] = []
+        var used: Set<String> = []
+        for key in keys {
+            guard let value = object[key] else { continue }
+            let text = value.stringValue ?? value.displayText
+            guard !text.isEmpty else { continue }
+            chunks.append("\(key):\n\(text)")
+            used.insert(key)
+        }
+        for key in object.keys.sorted() where !used.contains(key) {
+            guard let value = object[key] else { continue }
+            let text = value.stringValue ?? value.displayText
+            guard !text.isEmpty else { continue }
+            chunks.append("\(key):\n\(text)")
+        }
+        return chunks.isEmpty ? nil : chunks.joined(separator: "\n\n")
     }
 
     private func clipped(_ value: String) -> String {

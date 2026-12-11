@@ -69,14 +69,42 @@ private struct CodemagicStartResponse: Decodable {
 }
 
 private struct CodemagicErrorResponse: Decodable {
+    let statusCode: Int?
     let detail: String?
+    let errors: [CodemagicErrorItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case statusCode = "status_code"
+        case detail
+        case errors
+    }
+
+    var message: String? {
+        if let detail, !detail.isEmpty { return detail }
+        guard let errors, !errors.isEmpty else { return nil }
+        return errors.map(\.text).joined(separator: "\n")
+    }
+}
+
+private struct CodemagicErrorItem: Decodable {
+    let message: String?
+    let key: String?
+    let source: String?
+
+    var text: String {
+        let parts = [key ?? source, message].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+        return parts.isEmpty ? "Неизвестная ошибка" : parts.joined(separator: ": ")
+    }
 }
 
 struct CodemagicClient {
     let token: String
 
-    private static let apiBase = URL(string: "https://api.codemagic.io")!
-    private static let userAgent = "OpenedChat/0.8.0"
+    private static let apiBase = URL(string: "https://codemagic.io")!
+    private static let userAgent = "OpenedChat/0.9.0"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -160,7 +188,7 @@ struct CodemagicClient {
         }
 
         guard (200..<300).contains(http.statusCode) else {
-            let detail = (try? JSONDecoder().decode(CodemagicErrorResponse.self, from: data))?.detail ?? ""
+            let detail = (try? JSONDecoder().decode(CodemagicErrorResponse.self, from: data))?.message ?? ""
             if http.statusCode == 401 || http.statusCode == 403 {
                 throw CodemagicError.unauthorized
             }
