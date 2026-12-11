@@ -13,6 +13,9 @@ struct FilesTabView: View {
     @State private var busyPath: String?
     @State private var sharePayload: FileSharePayload?
     @State private var askChoices: RemoteFileEntry?
+    @State private var showNewFolder = false
+    @State private var newFolderName = ""
+    @State private var isCreatingFolder = false
 
     private var current: String {
         history.last ?? ""
@@ -29,10 +32,6 @@ struct FilesTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                if current.isEmpty {
-                    projectsSection
-                }
-
                 Section {
                     breadcrumb
                 }
@@ -49,35 +48,24 @@ struct FilesTabView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            history = [""]
-                        } label: {
-                            Label("Корень сервера", systemImage: "externaldrive")
-                        }
-
-                        Divider()
-
-                        ForEach(store.projects) { project in
-                            Button {
-                                history = [relativePath(for: project.canonical)]
-                            } label: {
-                                Label(project.displayName, systemImage: "square.stack.3d.up")
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            Task { await load() }
-                        } label: {
-                            Label("Обновить", systemImage: "arrow.clockwise")
-                        }
+                    Button {
+                        newFolderName = ""
+                        showNewFolder = true
                     } label: {
-                        Image(systemName: "ellipsis")
+                        Image(systemName: "folder.badge.plus")
                     }
-                    .accessibilityLabel("Ещё")
+                    .disabled(isCreatingFolder)
+                    .accessibilityLabel("Создать папку")
                 }
+            }
+            .alert("Новая папка", isPresented: $showNewFolder) {
+                TextField("Название папки", text: $newFolderName)
+                Button("Отмена", role: .cancel) {}
+                Button("Создать") {
+                    createFolder()
+                }
+            } message: {
+                Text(current.isEmpty ? "Папка появится в корне сервера." : "Папка появится внутри «\(folderTitle)».")
             }
             .sheet(item: $sharePayload) { payload in
                 ActivityView(items: [payload.url])
@@ -101,47 +89,6 @@ struct FilesTabView: View {
             } message: {
                 Text("Файл будет прикреплён к новому чату выбранного проекта.")
             }
-        }
-    }
-
-    private var projectsSection: some View {
-        Section {
-            if store.projects.isEmpty {
-                Text("Проекты OpenCode ещё не загружены.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.projects) { project in
-                    Button {
-                        history = [relativePath(for: project.canonical)]
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(width: 22)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(project.displayName)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Text(project.canonical)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        } header: {
-            Text("Проекты")
         }
     }
 
@@ -180,7 +127,7 @@ struct FilesTabView: View {
 
             Spacer(minLength: 6)
 
-            if isLoading {
+            if isLoading || isCreatingFolder {
                 ProgressView()
                     .controlSize(.mini)
             }
@@ -319,10 +266,6 @@ struct FilesTabView: View {
         isLoading = false
     }
 
-    private func relativePath(for canonical: String) -> String {
-        canonical.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
     private func project(for path: String) -> Project? {
         let clean = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         return store.projects
@@ -330,6 +273,22 @@ struct FilesTabView: View {
                 clean == project.canonical || clean.hasPrefix(project.canonical + "/")
             }
             .max { $0.canonical.count < $1.canonical.count }
+    }
+
+    private func createFolder() {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isCreatingFolder = true
+        Task { @MainActor in
+            defer { isCreatingFolder = false }
+            do {
+                let created = try await store.createDirectory(parent: absolutePath, name: name)
+                let relative = created.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                history.append(relative)
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 
     private func ask(file entry: RemoteFileEntry) {

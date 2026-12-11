@@ -192,7 +192,7 @@ struct ChatsView: View {
 
             Menu {
                 Button {
-                    codemagic.bind(project: selectedProject, app: nil)
+                    bindCodemagic(nil)
                 } label: {
                     Label("Не выбран", systemImage: "minus.circle")
                 }
@@ -206,7 +206,7 @@ struct ChatsView: View {
                 } else {
                     ForEach(codemagic.apps) { app in
                         Button {
-                            codemagic.bind(project: selectedProject, app: app)
+                            bindCodemagic(app)
                         } label: {
                             if codemagicConfig?.appID == app.id {
                                 Label(app.name, systemImage: "checkmark")
@@ -459,6 +459,13 @@ struct ChatsView: View {
     private func bindRepo(_ fullName: String?) {
         guard let project = selectedProject else { return }
         github.bind(project: project, repo: fullName)
+        Task { await store.syncProjectInstructions(project: project) }
+    }
+
+    private func bindCodemagic(_ app: CodemagicApp?) {
+        guard let project = selectedProject else { return }
+        codemagic.bind(project: project, app: app)
+        Task { await store.syncProjectInstructions(project: project) }
     }
 
     private func closeSelectedProject() {
@@ -512,6 +519,7 @@ struct ChatsView: View {
     private func loadSelected() async {
         guard let selectedProject else { return }
         await store.loadSessions(projectID: selectedProject.id)
+        await store.loadCatalog(directory: selectedProject.canonical)
     }
 
     private func newChat() {

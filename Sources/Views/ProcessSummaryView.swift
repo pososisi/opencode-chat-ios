@@ -463,14 +463,15 @@ struct ProcessStepDetailView: View {
     @ViewBuilder
     private func detailView(_ text: String) -> some View {
         if step.kind == .tool {
-            ScrollView(.horizontal, showsIndicators: true) {
+            ScrollView(.vertical, showsIndicators: true) {
                 Text(text)
                     .font(.system(size: 12, design: .monospaced))
                     .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
             }
+            .frame(maxHeight: 440)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemGroupedBackground))

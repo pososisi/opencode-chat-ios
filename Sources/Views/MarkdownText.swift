@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MarkdownText: View {
     let text: String
@@ -46,6 +47,7 @@ struct MarkdownText: View {
                 .font(.system(heading.level <= 2 ? .title3 : .headline, weight: .bold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .padding(.top, heading.level <= 2 ? 4 : 2)
         } else if let bullet = Self.bullet(trimmed) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -55,6 +57,7 @@ struct MarkdownText: View {
                     .frame(minWidth: 14, alignment: .trailing)
                 Text(Self.inline(bullet.text))
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
             .padding(.leading, 2)
         } else if trimmed.hasPrefix("> ") {
@@ -65,6 +68,7 @@ struct MarkdownText: View {
                 Text(Self.inline(String(trimmed.dropFirst(2))))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
             .padding(.vertical, 1)
         } else {
@@ -76,24 +80,40 @@ struct MarkdownText: View {
 
     private func codeBlock(language: String, code: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !language.isEmpty {
-                Text(language)
+            HStack(spacing: 8) {
+                Text(language.isEmpty ? "code" : language)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.05))
-            }
+                    .lineLimit(1)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+                Spacer(minLength: 6)
+
+                Button {
+                    UIPasteboard.general.string = code
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Скопировать код")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05))
+
+            ScrollView(.vertical, showsIndicators: true) {
                 Text(code)
                     .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
             }
+            .frame(maxHeight: 360)
         }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

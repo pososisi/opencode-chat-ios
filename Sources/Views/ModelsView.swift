@@ -68,6 +68,8 @@ struct ModelsView: View {
                 } else {
                     ForEach(groups) { group in
                         Section {
+                            providerHeader(group)
+
                             ProviderAPIRow(provider: group.provider) {
                                 apiProvider = group.provider
                             }
@@ -82,8 +84,6 @@ struct ModelsView: View {
                                     }
                                 )
                             }
-                        } header: {
-                            providerHeader(group)
                         } footer: {
                             if !store.isProviderEnabled(group.provider.id) {
                                 Text("Провайдер выключен — его модели скрыты в выборе модели в чате.")
@@ -165,6 +165,8 @@ struct ModelsView: View {
                 .labelsHidden()
                 .tint(AppTheme.toggleOn)
         }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
     }
 
     private var emptyState: some View {

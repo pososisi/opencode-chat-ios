@@ -104,7 +104,7 @@ struct ChatView: View {
                     store.prepareDraftMessages(sessionID: activeID)
                 } else {
                     await store.loadMessages(sessionID: activeID)
-                    await store.syncRepoInstruction(sessionID: activeID, session: currentSession)
+                    await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
             }
     }
@@ -739,7 +739,7 @@ struct ChatView: View {
                 draftSession = created
                 activeID = created.id
                 session = created
-                await store.syncRepoInstruction(sessionID: created.id, session: created)
+                await store.syncProjectInstructions(sessionID: created.id, session: created)
             }
 
             isPreparingSession = false
