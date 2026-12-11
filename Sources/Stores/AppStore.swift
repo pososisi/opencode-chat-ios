@@ -4,11 +4,17 @@ import Foundation
 
 enum ProjectAdminError: LocalizedError {
     case invalidFolderName
+    case folderCreationFailed(String)
+    case directoryMissing(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidFolderName:
             return "Название папки не должно быть пустым или содержать «/»."
+        case .folderCreationFailed(let path):
+            return "Не удалось создать папку \(path). Проверьте права на сервере и попробуйте другую папку."
+        case .directoryMissing(let path):
+            return "Папка \(path) не найдена на сервере. Создайте её заново или выберите существующую."
         }
     }
 }
@@ -227,6 +233,21 @@ final class AppStore: ObservableObject {
             self.defaultModel = await defaultTask
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadCatalog(directory: String?) async {
+        guard let client else { return }
+        do {
+            async let providersTask = client.fetchProviders(directory: directory)
+            async let modelsTask = client.fetchModels(directory: directory)
+            async let defaultTask: ModelInfo? = try? await client.fetchDefaultModel(directory: directory)
+            let (loadedProviders, loadedModels) = try await (providersTask, modelsTask)
+            providers = loadedProviders
+            models = loadedModels
+            defaultModel = await defaultTask
+        } catch {
+            // Keep the last known catalog if a project directory was removed.
         }
     }
 
@@ -517,13 +538,15 @@ final class AppStore: ObservableObject {
             command: "mkdir -p -- '\(quoted)'"
         )
 
-        for _ in 0..<10 {
+        for attempt in 0..<12 {
             if (try? await client.listFiles(directory: target, path: "")) != nil {
                 return target
             }
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            if attempt < 11 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
         }
-        return target
+        throw ProjectAdminError.folderCreationFailed(target)
     }
 
     var visibleProjects: [Project] {
@@ -545,27 +568,59 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(Array(closedProjectIDs), forKey: closedProjectsKey)
     }
 
-    func syncRepoInstruction(sessionID: String, session: SessionInfo?) async {
+    func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
         let project = session.flatMap { self.project(for: $0) }
             ?? projects.first { $0.canonical == session?.location?.directory }
 
-        guard let project, let repo = GitHubStore.shared.repo(for: project) else {
+        guard let project else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "github-repo")
+            try? await client.deleteInstruction(sessionID: sessionID, key: "codemagic")
             return
         }
 
-        let url = "https://github.com/\(repo)"
-        let text = """
-        GitHub repository connected to this project: \(repo)
-        URL: \(url)
-        Project directory: \(project.canonical)
+        if let repo = GitHubStore.shared.repo(for: project) {
+            let url = "https://github.com/\(repo)"
+            let folder = URL(fileURLWithPath: repo).lastPathComponent
+            let text = """
+            GitHub repository connected to this project: \(repo)
+            URL: \(url)
+            Project directory: \(project.canonical)
 
-        Use this repository as the source of truth for GitHub-related work. \
-        Git access (clone/pull/push) must be configured on the OpenCode server itself; \
-        the mobile app only displays repository data.
-        """
-        try? await client.putInstruction(sessionID: sessionID, key: "github-repo", value: text)
+            Use this repository as the source of truth for GitHub-related work. \
+            If the project directory is not a git checkout, clone the repository into \
+            \(project.canonical)/\(folder) and work there. \
+            Git access (clone/pull/push) is performed by git on the OpenCode server; \
+            the mobile app only displays repository data.
+            """
+            try? await client.putInstruction(sessionID: sessionID, key: "github-repo", value: text)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "github-repo")
+        }
+
+        if let config = CodemagicStore.shared.config(for: project),
+           !config.appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let name = config.appName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = """
+            Codemagic application connected to this project: \(name.isEmpty ? config.appID : name)
+            App ID: \(config.appID)
+            Workflow: \(config.workflowID.isEmpty ? "не выбран" : config.workflowID)
+            Branch: \(config.branch.isEmpty ? "не выбрана" : config.branch)
+
+            Builds are started from the mobile app. The Codemagic API token is stored on the \
+            device and is not available to the agent.
+            """
+            try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "codemagic")
+        }
+    }
+
+    func syncProjectInstructions(project: Project) async {
+        let sessions = sessionsByProject[project.id] ?? []
+        for session in sessions {
+            await syncProjectInstructions(sessionID: session.id, session: session)
+        }
     }
 
     func createProject(directory: String) async throws -> Project {
@@ -574,7 +629,12 @@ final class AppStore: ObservableObject {
         let existing = projects.first { $0.canonical == directory }
         if let existing {
             reopenProject(existing)
+            await loadCatalog(directory: existing.canonical)
             return existing
+        }
+
+        guard (try? await client.listFiles(directory: directory, path: "")) != nil else {
+            throw ProjectAdminError.directoryMissing(directory)
         }
 
         let probe = try await client.createSession(directory: directory, title: "Новый проект")
@@ -585,6 +645,7 @@ final class AppStore: ObservableObject {
             throw OpenCodeError.unreachable
         }
         reopenProject(created)
+        await loadCatalog(directory: created.canonical)
         return created
     }
 

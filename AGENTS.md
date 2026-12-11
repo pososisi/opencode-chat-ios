@@ -215,6 +215,33 @@ MEGA — зашифрованный облачный архив всех дан�
   `contentShape(Rectangle())` — нажимается целиком, как строки чатов.
 - `project.yml`: 0.9.0, build 10. User-Agent всех клиентов — `OpenedChat/0.9.0`.
 
+## Состояние 0.9.1
+
+- Причина «проект создался, а провайдеров нет»: OpenCode регистрирует проект даже для
+  несуществующей папки (`POST /api/session` с `location.directory`), но затем
+  `GET /api/provider|model?location[directory]=…` отдаёт 404 `Directory not found`.
+  `AppStore.createDirectory` теперь проверяет папку через `GET /api/fs/list` и бросает
+  ошибку, а `createProject` проверяет выбранную папку до probe-сессии. Битые проекты
+  больше не создаются.
+- `AppStore.loadCatalog(directory:)` перечитывает providers/models/default для выбранного
+  проекта; `ChatsView.loadSelected` вызывает его вместе с сессиями. Это убирает расхождение
+  каталога между проектами.
+- Инструкции агента объединены в `syncProjectInstructions`: `github-repo` и `codemagic`.
+  Codemagic-контекст: имя приложения, App ID, workflow, ветка; API-токен не передаётся.
+  Инструкции обновляются при выборе repo/app в меню для уже загруженных сессий.
+- GitHub push на этом сервере: `gh auth login --with-token` + `gh auth setup-git`,
+  репозиторий склонирован в `/home/agent/.config/opencode/opencode-chat-ios`; remote чистый,
+  `git push --dry-run` проходит. Токен не логировать.
+- Файлы: из `FilesTabView` убран список проектов и меню «…»; в тулбаре — создание папки
+  в текущем каталоге, после создания сразу переход внутрь.
+- Детали процесса: вместо горизонтального `ScrollView` — перенос по ширине и вертикальный
+  скролл с ограничением 440 pt.
+- Markdown: `.textSelection(.enabled)` на заголовках, списках, цитатах и коде; у блока кода
+  своя кнопка копирования; код переносится по ширине (высота до 360 pt).
+- `ModelsView`: заголовок провайдера с тумблером стал первой строкой секции, поэтому
+  название, API-строка и модели выглядят одной скруглённой карточкой.
+- `project.yml`: 0.9.1, build 11.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
