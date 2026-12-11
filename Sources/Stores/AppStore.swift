@@ -247,7 +247,11 @@ final class AppStore: ObservableObject {
             models = loadedModels
             defaultModel = await defaultTask
         } catch {
-            // Keep the last known catalog if a project directory was removed.
+            // Keep the last known catalog, but tell the user why the project
+            // has no providers instead of silently showing an empty model list.
+            if let directory {
+                errorMessage = "Не удалось загрузить модели проекта \(directory): \(error.localizedDescription)"
+            }
         }
     }
 
@@ -626,15 +630,15 @@ final class AppStore: ObservableObject {
     func createProject(directory: String) async throws -> Project {
         guard let client else { throw OpenCodeError.unreachable }
 
+        guard (try? await client.listFiles(directory: directory, path: "")) != nil else {
+            throw ProjectAdminError.directoryMissing(directory)
+        }
+
         let existing = projects.first { $0.canonical == directory }
         if let existing {
             reopenProject(existing)
             await loadCatalog(directory: existing.canonical)
             return existing
-        }
-
-        guard (try? await client.listFiles(directory: directory, path: "")) != nil else {
-            throw ProjectAdminError.directoryMissing(directory)
         }
 
         let probe = try await client.createSession(directory: directory, title: "Новый проект")

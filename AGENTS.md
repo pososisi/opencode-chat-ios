@@ -222,10 +222,14 @@ MEGA — зашифрованный облачный архив всех дан�
   `GET /api/provider|model?location[directory]=…` отдаёт 404 `Directory not found`.
   `AppStore.createDirectory` теперь проверяет папку через `GET /api/fs/list` и бросает
   ошибку, а `createProject` проверяет выбранную папку до probe-сессии. Битые проекты
-  больше не создаются.
+  больше не создаются. Проверено: `GET /api/fs/list` и `GET /api/provider|model` для
+  несуществующей папки возвращают 404 `LocationNotFoundError` и проект не регистрируют;
+  проект создаёт только `POST /api/session` с `location.directory`, поэтому проверка
+  папки до создания сессии обязательна.
 - `AppStore.loadCatalog(directory:)` перечитывает providers/models/default для выбранного
   проекта; `ChatsView.loadSelected` вызывает его вместе с сессиями. Это убирает расхождение
-  каталога между проектами.
+  каталога между проектами. Если папка проекта недоступна, показывается ошибка с путём,
+  а не пустой список моделей.
 - Инструкции агента объединены в `syncProjectInstructions`: `github-repo` и `codemagic`.
   Codemagic-контекст: имя приложения, App ID, workflow, ветка; API-токен не передаётся.
   Инструкции обновляются при выборе repo/app в меню для уже загруженных сессий.
