@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.8.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.0", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -348,6 +348,34 @@ struct OpenCodeClient {
         )
     }
 
+    func runShell(directory: String, command: String) async throws {
+        _ = try await perform(
+            path: "/api/shell",
+            method: "POST",
+            query: [URLQueryItem(name: "location[directory]", value: directory)],
+            body: ["command": command],
+            timeout: 45
+        )
+    }
+
+    func putInstruction(sessionID: String, key: String, value: String) async throws {
+        _ = try await perform(
+            path: "/api/experimental/session/\(sessionID)/instructions/entries/\(key)",
+            method: "PUT",
+            query: [],
+            body: ["value": value]
+        )
+    }
+
+    func deleteInstruction(sessionID: String, key: String) async throws {
+        _ = try await perform(
+            path: "/api/experimental/session/\(sessionID)/instructions/entries/\(key)",
+            method: "DELETE",
+            query: [],
+            body: nil
+        )
+    }
+
     func renameProject(projectID: String, name: String) async throws {
         _ = try await perform(
             path: "/api/project/\(projectID)",
@@ -505,7 +533,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.8.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.0", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")

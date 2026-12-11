@@ -173,7 +173,8 @@ final class CodemagicStore: ObservableObject {
         }
     }
 
-    func bind(project: Project, app: CodemagicApp?) {
+    func bind(project: Project?, app: CodemagicApp?) {
+        guard let project else { return }
         let key = project.canonical
         guard let app else {
             configs.removeValue(forKey: key)

@@ -51,6 +51,12 @@ MEGA — зашифрованный облачный архив всех дан�
   - `POST /api/session/{id}/model`, PATCH/DELETE session, PATCH project.
   - `GET /api/session/{id}/permission`, `POST .../permission/{rid}/reply {"decision":"once|always|reject"}`.
   - `POST /api/session/{id}/interrupt`.
+  - `POST /api/shell?location[directory]=… {command}` → запуск команды в папке
+    (`{location,data:{id,status,…}}`); используется для `mkdir -p`.
+  - `GET/PUT/DELETE /api/experimental/session/{id}/instructions/entries[/key]` →
+    API-инструкции сессии (`{data:[{key,value}]}`); ключ `^[a-z0-9][a-z0-9._-]*$`.
+  - `GET /api/fs/list?location[directory]=…[&path=…]` работает и с `directory=/`,
+    пути в ответе root-relative; `GET /api/fs/read/<path>?location[directory]=…`.
   - `GET /api/experimental/session/{id}/export` → `{data:{info,messages}}`.
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
@@ -177,6 +183,37 @@ MEGA — зашифрованный облачный архив всех дан�
   не передаётся; push делает git на сервере (SSH/credential helper).
 - `project.yml`: 0.8.0, build 9.
 - CI: parse-проверка локально + `ios-build.yml`; сборка зелёная.
+
+## Состояние 0.9.0
+
+- Codemagic: v3 живёт на `https://codemagic.io`, а не `https://api.codemagic.io`
+  (там только legacy `/apps`, `/builds`). 404 при валидном токене был именно из-за хоста.
+  Ошибки v3 `{status_code, detail, errors:[{message,key,source}]}` декодируются в текст.
+- Главное меню «…»: репозиторий GitHub и приложение Codemagic выбираются вложенными меню
+  на месте, без перехода в настройки. При отсутствии подключения пункты `.disabled`
+  и показывают «GitHub не подключён» / «Codemagic не подключён»; настройка — отдельными
+  пунктами ниже.
+- Репозиторий для агента: при открытии/создании сессии `AppStore.syncRepoInstruction`
+  пишет `PUT /api/experimental/session/{id}/instructions/entries/github-repo` с именем
+  репозитория, URL и canonical проекта; при отвязке — `DELETE`. Git-доступ остаётся на сервере.
+- Файлы: вкладка `FilesTabView` между «Моделями» и «Настройками» (`RootView`, `AppRouter`).
+  Показывает корень сервера и полное дерево всех проектов; открывает папки, сохраняет файл
+  через share sheet, может открыть новый чат с файлом (`AppRouter.pendingChat`).
+  `DirectoryPickerView` — выбор/создание папки для нового проекта.
+- Проекты: API v2.5.0 не умеет создавать/удалять проекты. «Закрыть проект» — клиентское
+  состояние `AppStore.closedProjectIDs` (UserDefaults `openedchat.closed.projects`),
+  проект и чаты на сервере не трогаются; закрытые возвращаются из меню селектора.
+  «Новый проект»: `mkdir -p` через `/api/shell`, затем probe-сессия
+  `POST /api/session {location:{directory}}` + её удаление, затем `GET /api/project`;
+  имя проекта — имя папки (`Project.displayName`).
+- Кнопка «Новый чат» под списком проектов заменена на «Новый проект».
+- Чат: markdown-рендер `MarkdownText` (fenced code, заголовки, списки, цитаты, inline-code,
+  ссылки синие/подчёркнутые); `WorkingBubble` стал компактной капсулой с числом шагов;
+  `ProcessStepDetailView` показывает полный `Step.detail` (input инструмента без обрезки),
+  горизонтальный скролл для кода и копирование.
+- `ModelPickerView`: строка модели растянута на всю ширину и имеет
+  `contentShape(Rectangle())` — нажимается целиком, как строки чатов.
+- `project.yml`: 0.9.0, build 10. User-Agent всех клиентов — `OpenedChat/0.9.0`.
 
 ## Дальше
 

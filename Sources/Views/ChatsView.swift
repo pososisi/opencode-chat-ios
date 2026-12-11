@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum ProjectRoute: Hashable {
@@ -6,32 +7,30 @@ enum ProjectRoute: Hashable {
     case sessionWithFile(SessionInfo, PromptAttachment)
 }
 
-private enum MainSection: String, CaseIterable, Identifiable {
-    case chats = "Чаты"
-    case files = "Файлы"
-
-    var id: String { rawValue }
-}
-
 struct ChatsView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
+    @ObservedObject private var router = AppRouter.shared
 
     @State private var path: [ProjectRoute] = []
-    @State private var mode: MainSection = .chats
     @State private var showGitHubSettings = false
     @State private var showCodemagicSettings = false
+    @State private var showNewProject = false
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
 
     @AppStorage("openedchat.selected.project") private var selectedProjectID = ""
 
+    private var visibleProjects: [Project] {
+        store.visibleProjects
+    }
+
     private var selectedProject: Project? {
-        if let match = store.projects.first(where: { $0.id == selectedProjectID }) {
+        if let match = visibleProjects.first(where: { $0.id == selectedProjectID }) {
             return match
         }
-        return store.projects.first
+        return visibleProjects.first
     }
 
     private var sessions: [SessionInfo] {
@@ -43,11 +42,21 @@ struct ChatsView: View {
         github.repo(for: selectedProject)
     }
 
+    private var codemagicConfig: CodemagicProjectConfig? {
+        codemagic.config(for: selectedProject)
+    }
+
+    private var codemagicAppName: String? {
+        guard let name = codemagicConfig?.appName.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 header
-                content
+                chatsList
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Opened chat")
@@ -59,6 +68,11 @@ struct ChatsView: View {
             }
             .onChange(of: store.projects) { _ in
                 ensureSelection()
+            }
+            .onReceive(router.$pendingChat.compactMap { $0 }) { pending in
+                selectedProjectID = pending.project.id
+                path = [.sessionWithFile(store.draftSession(project: pending.project), pending.attachment)]
+                router.pendingChat = nil
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -72,38 +86,7 @@ struct ChatsView: View {
                 }
 
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            Task { await refresh() }
-                        } label: {
-                            Label("Обновить", systemImage: "arrow.clockwise")
-                        }
-
-                        Button {
-                            showGitHubSettings = true
-                        } label: {
-                            Label("Подключить репозиторий GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-
-                        Button {
-                            showCodemagicSettings = true
-                        } label: {
-                            Label("Подключить проект Codemagic", systemImage: "hammer")
-                        }
-
-                        Divider()
-
-                        Button(role: .destructive) {
-                            confirmDeleteProject = true
-                        } label: {
-                            Label("Удалить проект", systemImage: "trash")
-                        }
-                        .disabled(selectedProject == nil)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 18, weight: .semibold))
-                    }
-                    .accessibilityLabel("Ещё")
+                    mainMenu
                 }
             }
             .navigationDestination(for: ProjectRoute.self) { route in
@@ -125,6 +108,17 @@ struct ChatsView: View {
             .sheet(isPresented: $showCodemagicSettings) {
                 NavigationStack {
                     CodemagicSettingsView()
+                }
+                .environmentObject(store)
+            }
+            .sheet(isPresented: $showNewProject) {
+                DirectoryPickerView(
+                    title: "Новый проект",
+                    initialDirectory: commonProjectsParent,
+                    confirmTitle: "Создать проект"
+                ) { directory in
+                    showNewProject = false
+                    createProject(at: directory)
                 }
                 .environmentObject(store)
             }
@@ -150,48 +144,128 @@ struct ChatsView: View {
         }
     }
 
-    private var header: some View {
-        VStack(spacing: 10) {
-            projectSelector
-
-            Picker("Раздел", selection: $mode) {
-                ForEach(MainSection.allCases) { section in
-                    Text(section.rawValue).tag(section)
-                }
+    private var mainMenu: some View {
+        Menu {
+            Button {
+                Task { await refresh() }
+            } label: {
+                Label("Обновить", systemImage: "arrow.clockwise")
             }
-            .pickerStyle(.segmented)
+
+            Divider()
+
+            Menu {
+                Button {
+                    bindRepo(nil)
+                } label: {
+                    Label("Не выбран", systemImage: "minus.circle")
+                }
+
+                if github.isConfigured {
+                    if github.repos.isEmpty {
+                        Button {
+                            Task { await github.refreshRepos() }
+                        } label: {
+                            Label("Загрузить список репозиториев", systemImage: "arrow.clockwise")
+                        }
+                    } else {
+                        ForEach(github.repos) { repo in
+                            Button {
+                                bindRepo(repo.fullName)
+                            } label: {
+                                if gitRepo == repo.fullName {
+                                    Label(repo.fullName, systemImage: "checkmark")
+                                } else {
+                                    Text(repo.fullName)
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    gitRepo ?? (github.isConfigured ? "Репозиторий GitHub" : "GitHub не подключён"),
+                    systemImage: "arrow.triangle.branch"
+                )
+            }
+            .disabled(!github.isConfigured || selectedProject == nil)
+
+            Menu {
+                Button {
+                    codemagic.bind(project: selectedProject, app: nil)
+                } label: {
+                    Label("Не выбран", systemImage: "minus.circle")
+                }
+
+                if codemagic.apps.isEmpty && codemagic.isConnected {
+                    Button {
+                        Task { await codemagic.refreshApps() }
+                    } label: {
+                        Label("Загрузить список приложений", systemImage: "arrow.clockwise")
+                    }
+                } else {
+                    ForEach(codemagic.apps) { app in
+                        Button {
+                            codemagic.bind(project: selectedProject, app: app)
+                        } label: {
+                            if codemagicConfig?.appID == app.id {
+                                Label(app.name, systemImage: "checkmark")
+                            } else {
+                                Text(app.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    codemagicAppName ?? (codemagic.isConnected ? "Проект Codemagic" : "Codemagic не подключён"),
+                    systemImage: "hammer"
+                )
+            }
+            .disabled(!codemagic.isConnected || selectedProject == nil)
+
+            Divider()
+
+            Button {
+                showGitHubSettings = true
+            } label: {
+                Label("Настроить GitHub…", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+
+            Button {
+                showCodemagicSettings = true
+            } label: {
+                Label("Настроить Codemagic…", systemImage: "gearshape.2")
+            }
+
+            Divider()
+
+            Button {
+                closeSelectedProject()
+            } label: {
+                Label("Закрыть проект", systemImage: "xmark.circle")
+            }
+            .disabled(selectedProject == nil)
+
+            Button(role: .destructive) {
+                confirmDeleteProject = true
+            } label: {
+                Label("Удалить все чаты…", systemImage: "trash")
+            }
+            .disabled(selectedProject == nil)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 18, weight: .semibold))
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityLabel("Ещё")
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if mode == .chats {
-            chatsList
-        } else if let selectedProject {
-            ProjectFilesView(project: selectedProject) { attachment in
-                mode = .chats
-                path.append(.sessionWithFile(store.draftSession(project: selectedProject), attachment))
-            }
-            .environmentObject(store)
-        } else {
-            VStack(spacing: 10) {
-                Spacer()
-                Image(systemName: "folder")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("Сначала выберите проект")
-                    .font(.headline)
-                Text("Файлы появятся, когда OpenCode загрузит проекты.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity)
-        }
+    private var header: some View {
+        projectSelector
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var chatsList: some View {
@@ -230,6 +304,8 @@ struct ChatsView: View {
                 if let selectedProject {
                     Text(selectedProject.canonical)
                         .font(.caption2)
+                } else if visibleProjects.isEmpty {
+                    Text("Все проекты закрыты. Откройте проект в меню сверху.")
                 } else {
                     Text("Проекты создаются в OpenCode. Выберите проект сверху, чтобы увидеть его чаты.")
                 }
@@ -243,10 +319,10 @@ struct ChatsView: View {
 
     private var projectSelector: some View {
         Menu {
-            if store.projects.isEmpty {
-                Text("Проекты OpenCode ещё не загружены")
+            if visibleProjects.isEmpty {
+                Text("Нет открытых проектов")
             } else {
-                ForEach(store.projects) { project in
+                ForEach(visibleProjects) { project in
                     Button {
                         selectedProjectID = project.id
                     } label: {
@@ -262,11 +338,26 @@ struct ChatsView: View {
             Divider()
 
             Button {
-                newChat()
+                showNewProject = true
             } label: {
-                Label("Новый чат", systemImage: "plus.bubble")
+                Label("Новый проект", systemImage: "folder.badge.plus")
             }
-            .disabled(selectedProject == nil)
+
+            if !store.closedProjectIDs.isEmpty {
+                Divider()
+                Menu {
+                    ForEach(store.projects.filter { store.closedProjectIDs.contains($0.id) }) { project in
+                        Button {
+                            store.reopenProject(project)
+                            selectedProjectID = project.id
+                        } label: {
+                            Label(project.displayName, systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                } label: {
+                    Label("Закрытые проекты", systemImage: "archivebox")
+                }
+            }
         } label: {
             HStack(spacing: 12) {
                 ZStack {
@@ -329,7 +420,7 @@ struct ChatsView: View {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text("В этом проекте пока нет чатов")
+            Text(visibleProjects.isEmpty ? "Нет открытых проектов" : "В этом проекте пока нет чатов")
                 .font(.headline)
             Text("Напишите первое сообщение — чат создастся сам и получит название после начала диалога.")
                 .font(.footnote)
@@ -365,9 +456,36 @@ struct ChatsView: View {
         )
     }
 
+    private func bindRepo(_ fullName: String?) {
+        guard let project = selectedProject else { return }
+        github.bind(project: project, repo: fullName)
+    }
+
+    private func closeSelectedProject() {
+        guard let project = selectedProject else { return }
+        store.closeProject(project)
+        ensureSelection()
+        Task { await loadSelected() }
+    }
+
+    private func createProject(at directory: String) {
+        Task { @MainActor in
+            do {
+                let project = try await store.createProject(directory: directory)
+                selectedProjectID = project.id
+                await loadSelected()
+            } catch {
+                deleteSummary = error.localizedDescription
+            }
+        }
+    }
+
     private func bootstrap() async {
         if store.projects.isEmpty {
             await store.refreshAll()
+        }
+        if github.isConfigured && github.repos.isEmpty {
+            await github.refreshRepos()
         }
         ensureSelection()
         await loadSelected()
@@ -375,15 +493,19 @@ struct ChatsView: View {
 
     private func refresh() async {
         await store.refreshAll()
-        await github.refreshRepos()
-        await codemagic.refreshApps()
+        if github.isConfigured {
+            await github.refreshRepos()
+        }
+        if codemagic.isConnected {
+            await codemagic.refreshApps()
+        }
         ensureSelection()
         await loadSelected()
     }
 
     private func ensureSelection() {
-        if !store.projects.contains(where: { $0.id == selectedProjectID }) {
-            selectedProjectID = store.projects.first?.id ?? ""
+        if !visibleProjects.contains(where: { $0.id == selectedProjectID }) {
+            selectedProjectID = visibleProjects.first?.id ?? ""
         }
     }
 
@@ -419,6 +541,23 @@ struct ChatsView: View {
                 deleteSummary = "Удалено чатов: \(result.deleted)."
             }
         }
+    }
+
+    private var commonProjectsParent: String {
+        let parents = store.projects.map {
+            URL(fileURLWithPath: $0.canonical).deletingLastPathComponent().path
+        }
+        guard let first = parents.first else { return "/" }
+        var components = first.split(separator: "/").map(String.init)
+        for parent in parents.dropFirst() {
+            let other = parent.split(separator: "/").map(String.init)
+            var shared: [String] = []
+            for (lhs, rhs) in zip(components, other) where lhs == rhs {
+                shared.append(lhs)
+            }
+            components = shared
+        }
+        return components.isEmpty ? "/" : "/" + components.joined(separator: "/")
     }
 }
 

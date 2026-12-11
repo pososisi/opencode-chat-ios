@@ -3,14 +3,14 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var theme = ThemeStore.shared
-    @State private var selectedTab = 0
+    @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
         Group {
             if store.connection == nil {
                 LinkServerView()
             } else {
-                TabView(selection: $selectedTab) {
+                TabView(selection: $router.selectedTab) {
                     ChatsView()
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill")
@@ -23,11 +23,17 @@ struct RootView: View {
                         }
                         .tag(1)
 
+                    FilesTabView()
+                        .tabItem {
+                            Label("Файлы", systemImage: "folder.fill")
+                        }
+                        .tag(2)
+
                     SettingsView()
                         .tabItem {
                             Label("Настройки", systemImage: "slider.horizontal.3")
                         }
-                        .tag(2)
+                        .tag(3)
                 }
                 .id(theme.accentID)
                 .tint(AppTheme.accent)
