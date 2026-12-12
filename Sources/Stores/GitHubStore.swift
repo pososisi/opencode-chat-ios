@@ -46,6 +46,9 @@ final class GitHubStore: ObservableObject {
     @Published private(set) var projectRepos: [String: String] = [:]
     @Published private(set) var workflowRunsBySession: [String: [GitHubWorkflowRunRecord]] = [:]
     @Published private(set) var runCache: [String: GitHubWorkflowRun] = [:]
+    /// Artifact lists of finished workflows. They never change, so keeping them
+    /// in memory avoids reloading and resizing the card when a row is recreated.
+    private var artifactCacheByRecord: [String: [GitHubArtifact]] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
 
@@ -128,6 +131,7 @@ final class GitHubStore: ObservableObject {
         projectRepos = [:]
         workflowRunsBySession = [:]
         runCache = [:]
+        artifactCacheByRecord = [:]
         errorMessage = nil
         notifiedRuns = []
         KeychainStore.delete(tokenKey)
@@ -415,7 +419,17 @@ final class GitHubStore: ObservableObject {
     func artifacts(for record: GitHubWorkflowRunRecord) async throws -> [GitHubArtifact] {
         guard let client else { throw GitHubError.notConfigured }
         guard let runID = record.runID else { return [] }
-        return try await client.artifacts(fullName: record.repo, runID: runID)
+        let items = try await client.artifacts(fullName: record.repo, runID: runID)
+        artifactCacheByRecord[record.id] = items
+        return items
+    }
+
+    func cachedArtifacts(for record: GitHubWorkflowRunRecord) -> [GitHubArtifact]? {
+        artifactCacheByRecord[record.id]
+    }
+
+    func rememberArtifacts(_ items: [GitHubArtifact], forRecordID id: String) {
+        artifactCacheByRecord[id] = items
     }
 
     func startMonitoring() {
