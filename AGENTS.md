@@ -455,6 +455,45 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.10, build 20. User-Agent всех клиентов — `OpenedChat/0.9.10`.
 - Проверка: только `ios-build.yml`; на устройстве не прогонялось.
 
+## Состояние 0.9.11
+
+- **Прокрутка.** `MarkdownText.composed` кэширует `NSAttributedString` по ключу
+  `accent|hex|text` (NSCache, 160 записей). `SelectableText.sizeThatFits` не измеряет
+  дважды длинные сообщения (>160 символов): они всегда занимают ширину пузыря.
+  Невидимый слой `MarkdownText(targetText)` остаётся только у сообщения, которое печатается
+  сейчас; история рисует один слой. Автопрокрутка при стриме — без анимации, не чаще 0.3 с
+  (`lastAutoScroll`).
+- **Выделение.** `SelectableText.updateUIView` сначала сравнивает строку и, если новый текст
+  продолжает текущий, дописывает только дельту в `textStorage` (дельту берём из входящего
+  attributed string, без копирования всего сообщения). Полная замена `attributedText` —
+  только когда текст изменился не в хвосте. `textViewDidChangeSelection` возвращает фокус
+  текстовому view, пока выделение непустое, поэтому системное меню не закрывается.
+- **Клавиатура.** Тап по ленте (`simultaneousGesture(TapGesture)`) и по тексту сообщения
+  снимает фокус с композера. Меню «…» и скрепка клавиатуру не трогают.
+- **Хром.** `Sources/Views/ToolbarGlass.swift` — `glassHiddenIfAvailable()` прячет
+  общий Liquid Glass у `ToolbarItem` на iOS 26 (`.sharedBackgroundVisibility(.hidden)`).
+  В `ChatView` своя стрелка назад (`navigationBarBackButtonHidden(true)`);
+  `Sources/Views/InteractivePopGesture.swift` возвращает свайп от края. `GitStatusBar`
+  без `.ultraThinMaterial`, разделителя и кружка с иконкой.
+- **Вложения.** Центральный `confirmationDialog` удалён. Скрепка — `Menu` с «Фото из
+  галереи», «Файлы», «Камера»; `AttachmentPickerModifier` теперь только листы и PhotosPicker.
+- **MEGA.** Выгрузка собирает `bundle.files` в JSON и шифрует одним `bundle.enc`
+  (manifest v3 с полем `bundle`), затем пишет manifest и latest. При чтении поддерживаются
+  и новый `bundle.enc`, и старые отдельные `.enc`. У `MegaWebBridge.call` есть таймаут
+  на каждый вызов; по таймауту вызов падает, но WebView **не** пересоздаётся, чтобы
+  не терять вход. В JS `withTimeout` стоит на login (45 с), upload (100 с) и download (120 с).
+  `MegaCloudController` держит пароль только в памяти (`credentials`) и после потери
+  сессии (`needsRelogin`) сам логинится перед следующей операцией. Есть `cancel()`
+  и кнопка «Отменить» в настройках.
+- **Проекты.** `OpenCodeClient.createSession` ждёт 90 с. `AppStore.probeProject` после
+  ошибки/таймаута перечитывает `/api/project` и, если проект уже зарегистрирован, не
+  показывает ошибку; при `unreachable` — одна повторная попытка через 1 с.
+  `loadCatalog` больше не пишет в глобальный `errorMessage`, а в `catalogError`;
+  `ChatsView` показывает его строкой с «Повторить». После создания проекта каталог
+  грузится до трёх раз с паузами.
+- `project.yml`: 0.9.11, build 21. User-Agent всех клиентов — `OpenedChat/0.9.11`.
+- Проверка: только `ios-build.yml`; на устройстве не прогонялось.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
