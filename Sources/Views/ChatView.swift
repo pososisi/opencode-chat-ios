@@ -540,7 +540,9 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            MessageBubble(message: message)
+            if hasVisibleMessageContent(message) {
+                MessageBubble(message: message)
+            }
 
             if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
@@ -573,6 +575,21 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func hasVisibleMessageContent(_ message: OpenCodeMessage) -> Bool {
+        if let files = message.files, !files.isEmpty {
+            return true
+        }
+
+        if message.isUser {
+            return !message.displayText.isEmpty
+        }
+
+        let text = AgentActionMarker.containsAny(in: message.displayText)
+            ? AgentActionMarker.stripping(from: message.displayText)
+            : message.displayText
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func failedRow(_ item: FailedMessage) -> some View {
