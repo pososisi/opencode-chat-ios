@@ -34,6 +34,7 @@ final class AppStore: ObservableObject {
     @Published var messagesBySession: [String: [OpenCodeMessage]] = [:]
     @Published var pendingPermissions: [String: [PermissionRequest]] = [:]
     @Published var pendingQuestions: [String: [QuestionRequest]] = [:]
+    @Published var pendingForms: [String: [FormRequest]] = [:]
     @Published var busySessions: Set<String> = []
     @Published var progressBySession: [String: SessionProgress] = [:]
     @Published private(set) var credentials: [CredentialInfo] = []
@@ -168,6 +169,7 @@ final class AppStore: ObservableObject {
         messagesBySession = [:]
         pendingPermissions = [:]
         pendingQuestions = [:]
+        pendingForms = [:]
         busySessions = []
         progressBySession = [:]
         credentials = []
@@ -459,6 +461,7 @@ final class AppStore: ObservableObject {
             busySessions.remove(sessionID)
             pendingPermissions[sessionID] = []
             pendingQuestions[sessionID] = []
+            pendingForms[sessionID] = []
             if var progress = progressBySession[sessionID], progress.state == .running {
                 progress.finish(state: .interrupted)
                 progressBySession[sessionID] = progress
@@ -495,6 +498,22 @@ final class AppStore: ObservableObject {
 
     func refreshQuestions(sessionID: String) async {
         guard let client else { return }
+
+        do {
+            let forms = try await client.fetchForms(sessionID: sessionID)
+            if pendingForms[sessionID] != forms {
+                pendingForms[sessionID] = forms
+            }
+            if !forms.isEmpty, pendingQuestions[sessionID]?.isEmpty == false {
+                pendingQuestions[sessionID] = []
+            }
+            return
+        } catch {
+            if pendingForms[sessionID] == nil {
+                pendingForms[sessionID] = []
+            }
+        }
+
         do {
             let requests = try await client.fetchQuestions(sessionID: sessionID)
             if pendingQuestions[sessionID] != requests {
@@ -504,6 +523,28 @@ final class AppStore: ObservableObject {
             if pendingQuestions[sessionID] == nil {
                 pendingQuestions[sessionID] = []
             }
+        }
+    }
+
+    func replyForm(sessionID: String, formID: String, answer: [String: Any]) async {
+        guard let client else { return }
+
+        do {
+            try await client.replyForm(sessionID: sessionID, formID: formID, answer: answer)
+            pendingForms[sessionID]?.removeAll { $0.id == formID }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cancelForm(sessionID: String, formID: String) async {
+        guard let client else { return }
+
+        do {
+            try await client.cancelForm(sessionID: sessionID, formID: formID)
+            pendingForms[sessionID]?.removeAll { $0.id == formID }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -1996,6 +2037,7 @@ final class AppStore: ObservableObject {
         messagesBySession.removeValue(forKey: sessionID)
         pendingPermissions.removeValue(forKey: sessionID)
         pendingQuestions.removeValue(forKey: sessionID)
+        pendingForms.removeValue(forKey: sessionID)
         busySessions.remove(sessionID)
         progressBySession.removeValue(forKey: sessionID)
     }
