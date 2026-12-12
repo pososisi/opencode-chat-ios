@@ -31,9 +31,10 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.askAgentAction) private var askAgentAction
     @Environment(\.selectionStateAction) private var selectionStateAction
 
-    private static let heightCache: NSCache<NSString, NSNumber> = {
-        let cache = NSCache<NSString, NSNumber>()
-        cache.countLimit = 400
+    private static let heightCache: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
+        cache.countLimit = 1200
+        cache.totalCostLimit = 4 * 1024 * 1024
         return cache
     }()
 
@@ -156,6 +157,16 @@ struct SelectableText: UIViewRepresentable {
             return CGSize(width: 0, height: 0)
         }
 
+        // Look the measured size up before touching TextKit: even
+        // `boundingRect` for short messages adds up when every visible bubble
+        // re-renders while scrolling. The key is the content itself, so the
+        // size is reused for every row that shows the same text at the same
+        // width and font.
+        let cacheKey = "\(Int(maxWidth.rounded()))|\(font.pointSize)|\(attributed.length)|\(attributed.string.hashValue)" as NSString
+        if let cached = Self.heightCache.object(forKey: cacheKey) {
+            return cached.cgSizeValue
+        }
+
         // Long messages always wrap to the bubble width. Measuring them twice
         // (boundingRect + UITextView) is expensive and shows up as scroll hitches.
         let width: CGFloat
@@ -172,16 +183,11 @@ struct SelectableText: UIViewRepresentable {
             width = maxWidth
         }
 
-        let cacheKey = "\(Int(width.rounded()))|\(font.pointSize)|\(attributed.length)|\(attributed.string.hashValue)" as NSString
-        if let cached = Self.heightCache.object(forKey: cacheKey) {
-            return CGSize(width: width, height: CGFloat(cached.doubleValue))
-        }
-
         let height = uiView.sizeThatFits(
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
         let size = CGSize(width: width, height: ceil(height))
-        Self.heightCache.setObject(NSNumber(value: Double(size.height)), forKey: cacheKey)
+        Self.heightCache.setObject(NSValue(cgSize: size), forKey: cacheKey, cost: 96)
         return size
     }
 

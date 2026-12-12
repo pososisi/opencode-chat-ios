@@ -45,7 +45,7 @@ struct ChatView: View {
     @State private var showGitHubWorkflow = false
     @State private var lastAutoScroll = Date.distantPast
     @State private var isTextSelected = false
-    @StateObject private var chatScroll = ChatScrollState()
+    @State private var chatScroll = ChatScrollState()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
     @State private var agentDraftID: String?
@@ -525,31 +525,14 @@ struct ChatView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !chatScroll.isFollowingBottom {
-                        Button {
-                            chatScroll.follow()
-                            scrollToBottom(proxy, animated: true, force: true)
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(Color.primary)
-                                .frame(width: 38, height: 38)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                                )
-                                .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Вниз")
-                        .padding(.trailing, 16)
-                        .padding(.bottom, 12)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    ChatScrollToBottomButton(state: chatScroll) {
+                        // A tap during inertia must win over the coasting
+                        // scroll view, otherwise the button looks dead.
+                        chatScroll.cancelInertia()
+                        chatScroll.follow()
+                        scrollToBottom(proxy, animated: true, force: true)
                     }
                 }
-                .animation(.easeOut(duration: 0.15), value: chatScroll.isFollowingBottom)
         }
     }
 
@@ -1739,7 +1722,9 @@ struct ChatView: View {
 
         func scroll(to id: AnyHashable) {
             if animated {
-                withAnimation(.easeOut(duration: 0.2)) {
+                // 0.2 s covered a long history in a dozen frames and read as a
+                // jump. A slower ease gives the eye something to follow.
+                withAnimation(.easeInOut(duration: 0.45)) {
                     proxy.scrollTo(id, anchor: .bottom)
                 }
             } else {
@@ -2945,6 +2930,40 @@ private struct RevealedMarkdown: View {
         if visible != newValue {
             visible = newValue
         }
+    }
+}
+
+/// Owns its own subscription to the scroll state so flipping
+/// `isFollowingBottom` re-renders only this small overlay instead of the whole
+/// chat with every visible text view.
+private struct ChatScrollToBottomButton: View {
+    @ObservedObject var state: ChatScrollState
+    let onTap: () -> Void
+
+    var body: some View {
+        Group {
+            if !state.isFollowingBottom {
+                Button(action: onTap) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Вниз")
+                .padding(.trailing, 16)
+                .padding(.bottom, 12)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: state.isFollowingBottom)
     }
 }
 

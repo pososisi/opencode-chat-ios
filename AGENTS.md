@@ -705,6 +705,27 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.22, build 33. User-Agent всех клиентов — `OpenedChat/0.9.22`.
 - Проверка: `ios-build.yml`; ощущения на устройстве ждём от пользователя.
 
+## Состояние 0.9.23
+
+- **Стрелка «вниз» при инерции.** `ChatScrollState.cancelInertia()` выключает и тут же
+  включает `UIScrollView.isScrollEnabled`, если лента ещё тормозит: установка
+  `contentOffset` в это время игнорируется. Кнопка вызывает это до `scrollTo`.
+- **Плавный возврат.** `scrollToBottom(animated:)` теперь `easeInOut` 0.45 с вместо
+  `easeOut` 0.2 с: 0.2 с читались как прыжок в несколько кадров.
+- **Кэш размеров.** `SelectableText.heightCache` хранит `CGSize` (`NSValue`) и проверяется
+  до `boundingRect`/`sizeThatFits`, ключ — ширина|шрифт|длина|хеш текста; `countLimit`
+  1200, `totalCostLimit` 4 МБ. Раньше для коротких сообщений `boundingRect` считался
+  до кэша, то есть на каждой перерисовке. Память: десятки-сотни килобайт на записи.
+- **Изоляция стрелки.** `chatScroll` снова `@State` (без подписки), стрелка вынесена в
+  `ChatScrollToBottomButton` с `@ObservedObject`. Переключение «у низа / не у низа»
+  больше не перерисовывает весь чат со всеми `UITextView`.
+- **Свайп назад.** `InteractivePopGesture` теперь ищет навигационный контроллер по цепочке
+  `parent`, ставит delegate и включает `interactivePopGestureRecognizer` в
+  `viewWillAppear`/`viewDidAppear`/`viewDidLayoutSubviews`/`updateUIViewController` и ещё
+  раз с задержкой 0.25 с — SwiftUI отключает жест уже после появления экрана.
+- `project.yml`: 0.9.23, build 34. User-Agent всех клиентов — `OpenedChat/0.9.23`.
+- Проверка: `ios-build.yml`; поведение на устройстве ждёт подтверждения.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
