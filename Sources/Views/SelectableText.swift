@@ -42,6 +42,14 @@ struct SelectableText: UIViewRepresentable {
             .foregroundColor: UIColor.systemBlue,
             .underlineStyle: NSUnderlineStyle.single.rawValue
         ]
+
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.dismissKeyboard)
+        )
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         return view
     }
 
@@ -55,12 +63,34 @@ struct SelectableText: UIViewRepresentable {
             view.textColor = color
         }
 
-        let prepared = Self.applyingColor(color, to: text)
         guard let current = view.attributedText else {
-            view.attributedText = prepared
+            view.attributedText = Self.applyingColor(color, to: text)
             return
         }
-        guard !current.isEqual(to: prepared) else { return }
+
+        // The composed string already carries its colors. Avoid copying the
+        // whole message on every SwiftUI update (this is the common case).
+        if current.isEqual(to: text) { return }
+
+        // Streaming appends text at the end. Appending to textStorage keeps the
+        // selection and the system edit menu alive; resetting attributedText
+        // closes the menu even when selectedRange is restored afterwards.
+        // The delta is taken from the incoming string directly so a growing
+        // answer costs O(delta) instead of copying the whole message.
+        if text.length > current.length,
+           (text.string as NSString).hasPrefix(current.string) {
+            let deltaRange = NSRange(
+                location: current.length,
+                length: text.length - current.length
+            )
+            view.textStorage.beginEditing()
+            view.textStorage.append(text.attributedSubstring(from: deltaRange))
+            view.textStorage.endEditing()
+            return
+        }
+
+        let prepared = Self.applyingColor(color, to: text)
+        if current.isEqual(to: prepared) { return }
 
         let selection = view.selectedRange
         let selectsEverything = selection.location == 0
@@ -92,15 +122,22 @@ struct SelectableText: UIViewRepresentable {
             return CGSize(width: 0, height: 0)
         }
 
-        let measured = attributed.boundingRect(
-            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
-        )
+        // Long messages always wrap to the bubble width. Measuring them twice
+        // (boundingRect + UITextView) is expensive and shows up as scroll hitches.
+        let width: CGFloat
+        if attributed.length <= 160 {
+            let measured = attributed.boundingRect(
+                with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            // Short text should hug its content instead of taking the full bubble width.
+            let idealWidth = ceil(measured.width)
+            width = idealWidth < maxWidth ? min(maxWidth, idealWidth + 1) : maxWidth
+        } else {
+            width = maxWidth
+        }
 
-        // Short text should hug its content instead of taking the full bubble width.
-        let idealWidth = ceil(measured.width)
-        let width = idealWidth < maxWidth ? min(maxWidth, idealWidth + 1) : maxWidth
         let height = uiView.sizeThatFits(
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
@@ -122,12 +159,38 @@ struct SelectableText: UIViewRepresentable {
         return result
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var askAgent: ((String) -> Void)?
 
         init(askAgent: ((String) -> Void)?) {
             self.askAgent = askAgent
             super.init()
+        }
+
+        @objc func dismissKeyboard() {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil,
+                from: nil,
+                for: nil
+            )
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            // Let links, text selection and the edit menu keep working while
+            // the tap-to-dismiss recognizer also fires.
+            true
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard textView.selectedRange.length > 0,
+                  !textView.isFirstResponder,
+                  textView.window != nil
+            else { return }
+            textView.becomeFirstResponder()
         }
 
         func textView(

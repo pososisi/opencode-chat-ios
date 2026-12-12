@@ -24,12 +24,55 @@ final class MegaCloudController: ObservableObject {
     private let rootFolder = "OpenedChat"
     private let latestPath = "OpenedChat/latest.json"
     private let readmePath = "OpenedChat/README.txt"
+    private var operation = 0
+
+    private struct Credentials {
+        let email: String
+        let password: String
+        let secondFactor: String
+    }
+
+    /// Kept in memory only, so a WebView restart can silently sign in again
+    /// without asking the user to retype the MEGA password.
+    private var credentials: Credentials?
+    private var needsRelogin = false
 
     var rememberedEmail: String {
         defaults.string(forKey: emailKey) ?? ""
     }
 
+    func cancel() {
+        operation &+= 1
+        needsRelogin = true
+        bridge.cancelAll()
+        isBusy = false
+        statusText = nil
+        errorMessage = "Операция с MEGA отменена."
+    }
+
+    private func noteSessionFailure(_ error: Error) {
+        if let bridgeError = error as? MegaBridgeError, bridgeError.isSessionFailure {
+            needsRelogin = true
+        }
+    }
+
+    private func renewSessionIfNeeded() async throws {
+        guard needsRelogin else { return }
+        guard let credentials else {
+            throw MegaBridgeError.message("Сессия MEGA истекла. Войдите в MEGA заново.")
+        }
+
+        _ = try await bridge.call(
+            method: "login",
+            arguments: [credentials.email, credentials.password, credentials.secondFactor],
+            timeout: 60
+        )
+        needsRelogin = false
+    }
+
     func login(email: String, password: String, secondFactorCode: String) async -> Bool {
+        operation &+= 1
+        let current = operation
         isBusy = true
         errorMessage = nil
         statusText = nil
@@ -38,8 +81,10 @@ final class MegaCloudController: ObservableObject {
         do {
             let result = try await bridge.call(
                 method: "login",
-                arguments: [email, password, secondFactorCode]
+                arguments: [email, password, secondFactorCode],
+                timeout: 60
             )
+            guard current == operation else { return false }
 
             let name = result["name"] as? String ?? ""
             let spaceUsed = (result["spaceUsed"] as? NSNumber)?.int64Value ?? 0
@@ -52,18 +97,29 @@ final class MegaCloudController: ObservableObject {
                 spaceTotal: spaceTotal
             )
             crypto = BackupCrypto.derive(email: email, password: password)
+            credentials = Credentials(
+                email: email,
+                password: password,
+                secondFactor: secondFactorCode
+            )
+            needsRelogin = false
             defaults.set(email, forKey: emailKey)
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            if current == operation {
+                noteSessionFailure(error)
+                errorMessage = error.localizedDescription
+            }
             return false
         }
     }
 
     func logout() async {
-        _ = try? await bridge.call(method: "logout")
+        _ = try? await bridge.call(method: "logout", timeout: 30)
         account = nil
         crypto = nil
+        credentials = nil
+        needsRelogin = false
         statusText = nil
         errorMessage = nil
     }
@@ -78,31 +134,46 @@ final class MegaCloudController: ObservableObject {
             return false
         }
 
+        operation &+= 1
+        let current = operation
         isBusy = true
         errorMessage = nil
         statusText = nil
         defer { isBusy = false }
 
         do {
-            let backupRoot = "\(rootFolder)/backups/\(bundle.id)"
-            let entries = bundle.files.sorted { $0.key < $1.key }
-            let total = entries.count
+            try await renewSessionIfNeeded()
+            guard current == operation else { return false }
 
-            for (index, entry) in entries.enumerated() {
-                statusText = "Шифруем и загружаем \(index + 1) из \(total): \(entry.key)"
-                let sealed = try crypto.seal(entry.value)
-                _ = try await bridge.call(
-                    method: "savePath",
-                    arguments: ["\(backupRoot)/\(entry.key).enc", sealed]
-                )
-            }
+            let backupRoot = "\(rootFolder)/backups/\(bundle.id)"
+            let files = bundle.files.keys.sorted()
+
+            // One encrypted archive is much faster and more reliable than a
+            // separate MEGA upload for every chat. It also means a single
+            // timeout instead of a queue that can stall on the first file.
+            statusText = "Шифруем \(files.count) файлов в один архив…"
+            let payload = try JSONSerialization.data(
+                withJSONObject: bundle.files,
+                options: [.sortedKeys]
+            )
+            let sealed = try crypto.seal(payload)
+            guard current == operation else { return false }
+
+            statusText = "Отправляем архив в MEGA…"
+            _ = try await bridge.call(
+                method: "savePath",
+                arguments: ["\(backupRoot)/bundle.enc", sealed],
+                timeout: 150
+            )
+            guard current == operation else { return false }
 
             statusText = "Записываем manifest и указатель на копию…"
-            let files = bundle.files.keys.sorted()
             let manifest: [String: Any] = [
                 "app": "OpenedChat",
                 "format": "openedchat-backup",
-                "version": 2,
+                "version": 3,
+                "formatVersion": 3,
+                "bundle": "bundle.enc",
                 "backupID": bundle.id,
                 "createdAt": ISO8601DateFormatter().string(from: bundle.createdAt),
                 "encryption": "AES-256-GCM",
@@ -112,22 +183,25 @@ final class MegaCloudController: ObservableObject {
                 "fileCount": files.count,
                 "files": files
             ]
-            let manifestText = Self.jsonString(manifest)
             _ = try await bridge.call(
                 method: "savePath",
-                arguments: ["\(backupRoot)/manifest.json", manifestText]
+                arguments: ["\(backupRoot)/manifest.json", Self.jsonString(manifest)],
+                timeout: 60
             )
+            guard current == operation else { return false }
 
             let latest: [String: Any] = [
                 "app": "OpenedChat",
-                "version": 2,
+                "version": 3,
                 "backupID": bundle.id,
                 "manifest": "\(backupRoot)/manifest.json"
             ]
             _ = try await bridge.call(
                 method: "savePath",
-                arguments: [latestPath, Self.jsonString(latest)]
+                arguments: [latestPath, Self.jsonString(latest)],
+                timeout: 60
             )
+            guard current == operation else { return false }
 
             let readme = """
             Opened chat — резервная копия
@@ -139,23 +213,31 @@ final class MegaCloudController: ObservableObject {
             Структура:
               OpenedChat/latest.json              — указатель на последнюю копию (открытый)
               OpenedChat/backups/<id>/manifest.json — список файлов (открытый)
-              OpenedChat/backups/<id>/chats/...    — зашифрованные чаты
-              OpenedChat/backups/<id>/github.json.enc
-              OpenedChat/backups/<id>/codemagic.json.enc
-              OpenedChat/backups/<id>/settings.json.enc
+              OpenedChat/backups/<id>/bundle.enc   — один зашифрованный архив всех данных
 
-            Все файлы с данными зашифрованы AES-256-GCM. Ключ выводится из пароля
-            MEGA через HKDF-SHA256 и не хранится в облаке. Без того же пароля MEGA
+            bundle.enc зашифрован AES-256-GCM. Ключ выводится из пароля MEGA
+            через HKDF-SHA256 и не хранится в облаке. Без того же пароля MEGA
             расшифровать копию нельзя. manifest.json и latest.json не содержат
             текстов чатов или токенов и остаются открытыми для навигации.
+
+            Старые копии с отдельными .enc-файлами по-прежнему читаются.
             """
-            _ = try await bridge.call(method: "savePath", arguments: [readmePath, readme])
+            _ = try await bridge.call(
+                method: "savePath",
+                arguments: [readmePath, readme],
+                timeout: 60
+            )
+            guard current == operation else { return false }
 
             await refreshAccount()
+            guard current == operation else { return false }
             statusText = "Сохранено в MEGA: \(bundle.sessionCount) чатов, \(files.count) файлов, всё зашифровано"
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            if current == operation {
+                noteSessionFailure(error)
+                errorMessage = error.localizedDescription
+            }
             return false
         }
     }
@@ -170,12 +252,17 @@ final class MegaCloudController: ObservableObject {
             return nil
         }
 
+        operation &+= 1
+        let current = operation
         isBusy = true
         errorMessage = nil
         statusText = nil
         defer { isBusy = false }
 
         do {
+            try await renewSessionIfNeeded()
+            guard current == operation else { return nil }
+
             guard let latestText = try await loadText(at: latestPath),
                   let latestData = latestText.data(using: .utf8),
                   let latest = try? JSONSerialization.jsonObject(with: latestData) as? [String: Any],
@@ -183,30 +270,55 @@ final class MegaCloudController: ObservableObject {
                   let manifestPath = latest["manifest"] as? String else {
                 return try await downloadLegacy()
             }
+            guard current == operation else { return nil }
 
             guard let manifestText = try await loadText(at: manifestPath),
                   let manifestData = manifestText.data(using: .utf8),
-                  let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
-                  let relativeFiles = manifest["files"] as? [String] else {
+                  let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any] else {
                 errorMessage = "В MEGA не найден manifest резервной копии."
                 return nil
             }
 
             let backupRoot = "\(rootFolder)/backups/\(backupID)"
-            let encryptedPaths = relativeFiles.map { "\(backupRoot)/\($0).enc" }
-            let loaded = try await bridge.call(method: "loadPaths", arguments: [encryptedPaths])
-            guard let rawFiles = loaded["files"] as? [String: Any] else {
-                errorMessage = "MEGA не вернула файлы резервной копии."
-                return nil
-            }
-
+            let relativeFiles = manifest["files"] as? [String] ?? []
             var files: [String: String] = [:]
-            for relative in relativeFiles {
-                let encryptedPath = "\(backupRoot)/\(relative).enc"
-                guard let base64 = rawFiles[encryptedPath] as? String else {
-                    throw BackupCryptoError.decryptionFailed
+
+            if let bundleName = manifest["bundle"] as? String {
+                guard let sealed = try await loadText(at: "\(backupRoot)/\(bundleName)") else {
+                    errorMessage = "В MEGA не найден зашифрованный архив резервной копии."
+                    return nil
                 }
-                files[relative] = try crypto.openText(base64)
+                guard current == operation else { return nil }
+
+                let data = try crypto.open(sealed)
+                guard let decoded = try JSONSerialization.jsonObject(with: data) as? [String: String] else {
+                    throw MegaBridgeError.message("В MEGA повреждён архив резервной копии.")
+                }
+                files = decoded
+            } else {
+                guard !relativeFiles.isEmpty else {
+                    errorMessage = "В MEGA не найден manifest резервной копии."
+                    return nil
+                }
+                let encryptedPaths = relativeFiles.map { "\(backupRoot)/\($0).enc" }
+                let loaded = try await bridge.call(
+                    method: "loadPaths",
+                    arguments: [encryptedPaths],
+                    timeout: 180
+                )
+                guard current == operation else { return nil }
+                guard let rawFiles = loaded["files"] as? [String: Any] else {
+                    errorMessage = "MEGA не вернула файлы резервной копии."
+                    return nil
+                }
+
+                for relative in relativeFiles {
+                    let encryptedPath = "\(backupRoot)/\(relative).enc"
+                    guard let base64 = rawFiles[encryptedPath] as? String else {
+                        throw BackupCryptoError.decryptionFailed
+                    }
+                    files[relative] = try crypto.openText(base64)
+                }
             }
 
             let createdAt = (manifest["createdAt"] as? String)
@@ -216,6 +328,7 @@ final class MegaCloudController: ObservableObject {
             let projectCount = (manifest["projectCount"] as? NSNumber)?.intValue ?? 0
 
             await refreshAccount()
+            guard current == operation else { return nil }
             statusText = "Загружено из MEGA: \(sessionCount) чатов, \(files.count) файлов"
             return MemoryBackupBundle(
                 id: backupID,
@@ -225,13 +338,20 @@ final class MegaCloudController: ObservableObject {
                 projectCount: projectCount
             )
         } catch {
-            errorMessage = error.localizedDescription
+            if current == operation {
+                noteSessionFailure(error)
+                errorMessage = error.localizedDescription
+            }
             return nil
         }
     }
 
     private func downloadLegacy() async throws -> MemoryBackupBundle? {
-        guard let result = try? await bridge.call(method: "load", arguments: [legacyFileName]),
+        guard let result = try? await bridge.call(
+            method: "load",
+            arguments: [legacyFileName],
+            timeout: 120
+        ),
               let text = result["text"] as? String else {
             errorMessage = "В MEGA нет резервной копии Opened chat."
             return nil
@@ -249,8 +369,19 @@ final class MegaCloudController: ObservableObject {
 
     private func loadText(at path: String) async throws -> String? {
         do {
-            let result = try await bridge.call(method: "loadPath", arguments: [path])
+            let result = try await bridge.call(
+                method: "loadPath",
+                arguments: [path],
+                timeout: 150
+            )
             return result["text"] as? String
+        } catch let error as MegaBridgeError {
+            switch error {
+            case .timeout, .cancelled, .unavailable:
+                throw error
+            case .message:
+                return nil
+            }
         } catch {
             return nil
         }
@@ -258,7 +389,7 @@ final class MegaCloudController: ObservableObject {
 
     private func refreshAccount() async {
         guard let account else { return }
-        if let result = try? await bridge.call(method: "account", arguments: []),
+        if let result = try? await bridge.call(method: "account", arguments: [], timeout: 30),
            let spaceUsed = result["spaceUsed"] as? NSNumber,
            let spaceTotal = result["spaceTotal"] as? NSNumber {
             self.account = Account(

@@ -167,7 +167,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.10")
+                        Text("0.9.11")
                             .foregroundStyle(.secondary)
                     }
 
@@ -283,6 +283,16 @@ struct SettingsView: View {
                 Text(mega.statusText ?? cloudStatus ?? "Работаем с MEGA…")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                Spacer(minLength: 4)
+
+                Button("Отменить") {
+                    mega.cancel()
+                    cloudStatus = nil
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
             }
         } else if let cloudStatus {
             Text(cloudStatus)
