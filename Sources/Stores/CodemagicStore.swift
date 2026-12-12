@@ -56,14 +56,20 @@ final class CodemagicStore: ObservableObject {
     @Published private(set) var token: String?
     @Published private(set) var connections: [String: CodemagicProjectConnection] = [:]
     @Published private(set) var buildsBySession: [String: [CodemagicBuildRecord]] = [:]
+    @Published private(set) var buildInfos: [String: CodemagicBuildInfo] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
+
+    private var notifiedBuilds: Set<String>
+    private var monitorTask: Task<Void, Never>?
 
     private let tokenKey = "codemagic.token"
     private let connectionsKey = "codemagic.connections"
     private let buildsKey = "codemagic.builds"
+    private let notifiedKey = "codemagic.notified.builds"
 
     private init() {
+        notifiedBuilds = Set(UserDefaults.standard.stringArray(forKey: notifiedKey) ?? [])
         token = KeychainStore.read(tokenKey)
 
         if let data = UserDefaults.standard.data(forKey: connectionsKey),
@@ -198,7 +204,10 @@ final class CodemagicStore: ObservableObject {
         token = nil
         connections = [:]
         buildsBySession = [:]
+        buildInfos = [:]
         errorMessage = nil
+        notifiedBuilds = []
+        UserDefaults.standard.removeObject(forKey: notifiedKey)
         KeychainStore.delete(tokenKey)
         UserDefaults.standard.removeObject(forKey: connectionsKey)
         UserDefaults.standard.removeObject(forKey: buildsKey)
@@ -247,9 +256,80 @@ final class CodemagicStore: ObservableObject {
         return try await client.build(id: buildID)
     }
 
-    func downloadArtifact(_ artifact: CodemagicArtifact) async throws -> Data {
+    func cachedInfo(for buildID: String) -> CodemagicBuildInfo? {
+        buildInfos[buildID]
+    }
+
+    func isBuildActive(_ buildID: String) -> Bool {
+        buildInfos[buildID]?.isTerminal != true
+    }
+
+    func apply(_ info: CodemagicBuildInfo, buildID: String) {
+        let previous = buildInfos[buildID]
+        if previous != info {
+            buildInfos[buildID] = info
+        }
+        guard info.isTerminal, !notifiedBuilds.contains(buildID) else { return }
+
+        notifiedBuilds.insert(buildID)
+        UserDefaults.standard.set(Array(notifiedBuilds), forKey: notifiedKey)
+
+        guard previous.map({ !$0.isTerminal }) == true else { return }
+
+        let record = buildsBySession.values
+            .flatMap { $0 }
+            .first { $0.id == buildID }
+        let connection = record.flatMap { value in
+            connections.values.first { $0.appID == value.appID }
+        }
+
+        var parts = [info.statusText]
+        if let connection {
+            if !connection.selectedWorkflowID.isEmpty {
+                parts.append(connection.selectedWorkflowID)
+            }
+            if !connection.branch.isEmpty {
+                parts.append(connection.branch)
+            }
+        }
+
+        let succeeded = info.status == "finished"
+        BuildNotifications.shared.notify(
+            title: succeeded ? "Codemagic: сборка готова" : "Codemagic: сборка завершилась",
+            body: parts.joined(separator: " · "),
+            identifier: "codemagic-\(buildID)"
+        )
+    }
+
+    func downloadArtifact(
+        _ artifact: CodemagicArtifact,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
         guard let client else { throw CodemagicError.notConfigured }
-        return try await client.downloadArtifact(artifact)
+        return try await client.downloadArtifact(artifact, progress: progress)
+    }
+
+    func startMonitoring() {
+        guard monitorTask == nil else { return }
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshActiveBuilds()
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            }
+        }
+    }
+
+    private func refreshActiveBuilds() async {
+        guard let client, isConnected else { return }
+        let active = buildsBySession.values
+            .flatMap { $0 }
+            .filter { !notifiedBuilds.contains($0.id) && buildInfos[$0.id]?.isTerminal != true }
+            .sorted { $0.createdAt > $1.createdAt }
+
+        for record in active.prefix(4) {
+            guard let info = try? await client.build(id: record.id) else { continue }
+            apply(info, buildID: record.id)
+        }
     }
 
     func backupJSON() -> [String: Any] {

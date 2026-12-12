@@ -32,6 +32,10 @@ enum BuildArtifactFiles {
     static func sizeText(_ bytes: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
+
+    static func downloadName(_ name: String) -> String {
+        name.lowercased().hasSuffix(".zip") ? name : name + ".zip"
+    }
 }
 
 struct CodemagicBuildBubble: View {
@@ -45,13 +49,14 @@ struct CodemagicBuildBubble: View {
     @State private var info: CodemagicBuildInfo?
     @State private var errorText: String?
     @State private var busyArtifact: String?
+    @State private var downloadProgress: Double?
     @State private var shareItem: BuildShareItem?
     @State private var savedNotice: String?
 
     var body: some View {
         HStack(alignment: .top) {
-            Spacer(minLength: 20)
             bubbleContent
+            Spacer(minLength: 20)
         }
         .task(id: record.id) {
             await poll()
@@ -157,7 +162,7 @@ struct CodemagicBuildBubble: View {
                 Button {
                     handle(artifact, saveToProject: false)
                 } label: {
-                    Label("Скачать", systemImage: "square.and.arrow.down")
+                    Label("Скачать .zip", systemImage: "square.and.arrow.down")
                         .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
@@ -179,35 +184,56 @@ struct CodemagicBuildBubble: View {
                         .controlSize(.mini)
                 }
             }
+
+            if busyArtifact == artifact.id {
+                HStack(spacing: 8) {
+                    ProgressView(value: downloadProgress ?? 0)
+                        .progressViewStyle(.linear)
+                        .frame(maxWidth: 180)
+                    Text("\(Int(((downloadProgress ?? 0) * 100).rounded())) %")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
         }
         .padding(.vertical, 3)
     }
 
     private func handle(_ artifact: CodemagicArtifact, saveToProject: Bool) {
         busyArtifact = artifact.id
+        downloadProgress = 0
         errorText = nil
         savedNotice = nil
 
         Task { @MainActor in
-            defer { busyArtifact = nil }
+            defer {
+                busyArtifact = nil
+                downloadProgress = nil
+            }
             do {
-                let data = try await codemagic.downloadArtifact(artifact)
+                let data = try await codemagic.downloadArtifact(artifact) { value in
+                    Task { @MainActor in
+                        downloadProgress = value
+                    }
+                }
+                let fileName = BuildArtifactFiles.downloadName(artifact.name)
                 if saveToProject {
                     guard let project else { throw BuildArtifactError.noProject }
                     let path = try await store.saveBuildArtifact(
                         project: project,
-                        fileName: artifact.name,
+                        fileName: fileName,
                         data: data
                     )
                     savedNotice = "Сохранено: \(path)"
                     let signal = AgentSignals.artifactSaved(
                         source: "Codemagic",
-                        name: artifact.name,
+                        name: fileName,
                         path: path
                     )
                     Task { await store.notifyAgent(signal, sessionID: sessionID) }
                 } else {
-                    let url = try BuildArtifactFiles.temporaryURL(data: data, name: artifact.name)
+                    let url = try BuildArtifactFiles.temporaryURL(data: data, name: fileName)
                     shareItem = BuildShareItem(url: url)
                 }
             } catch {
@@ -217,6 +243,7 @@ struct CodemagicBuildBubble: View {
     }
 
     private func poll() async {
+        BuildNotifications.shared.requestAuthorization()
         await refresh()
         while !Task.isCancelled, info?.isTerminal != true {
             try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -227,7 +254,9 @@ struct CodemagicBuildBubble: View {
 
     private func refresh() async {
         do {
-            info = try await codemagic.buildInfo(buildID: record.id)
+            let info = try await codemagic.buildInfo(buildID: record.id)
+            self.info = info
+            codemagic.apply(info, buildID: record.id)
         } catch {
             if info == nil {
                 errorText = error.localizedDescription
@@ -247,13 +276,14 @@ struct GitHubRunBubble: View {
     @State private var artifacts: [GitHubArtifact] = []
     @State private var errorText: String?
     @State private var busyArtifact: Int?
+    @State private var downloadProgress: Double?
     @State private var shareItem: BuildShareItem?
     @State private var savedNotice: String?
 
     var body: some View {
         HStack(alignment: .top) {
-            Spacer(minLength: 20)
             bubbleContent
+            Spacer(minLength: 20)
         }
         .task(id: record.id) {
             await poll()
@@ -359,7 +389,7 @@ struct GitHubRunBubble: View {
                 Button {
                     handle(artifact, saveToProject: false)
                 } label: {
-                    Label("Скачать", systemImage: "square.and.arrow.down")
+                    Label("Скачать .zip", systemImage: "square.and.arrow.down")
                         .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
@@ -381,35 +411,56 @@ struct GitHubRunBubble: View {
                         .controlSize(.mini)
                 }
             }
+
+            if busyArtifact == artifact.id {
+                HStack(spacing: 8) {
+                    ProgressView(value: downloadProgress ?? 0)
+                        .progressViewStyle(.linear)
+                        .frame(maxWidth: 180)
+                    Text("\(Int(((downloadProgress ?? 0) * 100).rounded())) %")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
         }
         .padding(.vertical, 3)
     }
 
     private func handle(_ artifact: GitHubArtifact, saveToProject: Bool) {
         busyArtifact = artifact.id
+        downloadProgress = 0
         errorText = nil
         savedNotice = nil
 
         Task { @MainActor in
-            defer { busyArtifact = nil }
+            defer {
+                busyArtifact = nil
+                downloadProgress = nil
+            }
             do {
-                let data = try await github.downloadArtifact(artifact, repo: record.repo)
+                let data = try await github.downloadArtifact(artifact, repo: record.repo) { value in
+                    Task { @MainActor in
+                        downloadProgress = value
+                    }
+                }
+                let fileName = BuildArtifactFiles.downloadName(artifact.fileName)
                 if saveToProject {
                     guard let project else { throw BuildArtifactError.noProject }
                     let path = try await store.saveBuildArtifact(
                         project: project,
-                        fileName: artifact.fileName,
+                        fileName: fileName,
                         data: data
                     )
                     savedNotice = "Сохранено: \(path)"
                     let signal = AgentSignals.artifactSaved(
                         source: "GitHub Actions",
-                        name: artifact.fileName,
+                        name: fileName,
                         path: path
                     )
                     Task { await store.notifyAgent(signal, sessionID: record.sessionID) }
                 } else {
-                    let url = try BuildArtifactFiles.temporaryURL(data: data, name: artifact.fileName)
+                    let url = try BuildArtifactFiles.temporaryURL(data: data, name: fileName)
                     shareItem = BuildShareItem(url: url)
                 }
             } catch {
@@ -419,6 +470,7 @@ struct GitHubRunBubble: View {
     }
 
     private func poll() async {
+        BuildNotifications.shared.requestAuthorization()
         await refresh()
         while !Task.isCancelled, run?.isTerminal != true {
             try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -429,9 +481,13 @@ struct GitHubRunBubble: View {
 
     private func refresh() async {
         do {
-            run = try await github.resolvedRun(for: record)
-            if let run, run.isTerminal {
-                artifacts = try await github.artifacts(repo: record.repo, runID: run.id)
+            let resolved = try await github.resolvedRun(for: record)
+            if let resolved {
+                run = resolved
+                github.apply(resolved, for: record)
+                if resolved.isTerminal {
+                    artifacts = try await github.artifacts(repo: record.repo, runID: resolved.id)
+                }
             }
         } catch {
             if run == nil {

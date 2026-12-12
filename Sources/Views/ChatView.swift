@@ -55,6 +55,63 @@ struct ChatView: View {
         (store.messagesBySession[activeID] ?? []).filter { $0.isVisible && !$0.isAgentEvent }
     }
 
+    private var runningCodemagicBuilds: [CodemagicBuildRecord] {
+        codemagic.builds(for: activeID).filter { codemagic.isBuildActive($0.id) }
+    }
+
+    private var finishedCodemagicBuilds: [CodemagicBuildRecord] {
+        codemagic.builds(for: activeID).filter { !codemagic.isBuildActive($0.id) }
+    }
+
+    private var runningGitHubRuns: [GitHubWorkflowRunRecord] {
+        github.workflowRuns(for: activeID).filter { github.isRunActive($0) }
+    }
+
+    private var finishedGitHubRuns: [GitHubWorkflowRunRecord] {
+        github.workflowRuns(for: activeID).filter { !github.isRunActive($0) }
+    }
+
+    private var timeline: [ChatTimelineEntry] {
+        var entries: [ChatTimelineEntry] = []
+
+        for message in messages {
+            entries.append(
+                ChatTimelineEntry(
+                    id: "message-\(message.id)",
+                    date: message.createdAt ?? .distantPast,
+                    content: .message(message)
+                )
+            )
+        }
+
+        for record in finishedCodemagicBuilds {
+            entries.append(
+                ChatTimelineEntry(
+                    id: "codemagic-\(record.id)",
+                    date: record.createdAt,
+                    content: .codemagic(record)
+                )
+            )
+        }
+
+        for record in finishedGitHubRuns {
+            entries.append(
+                ChatTimelineEntry(
+                    id: "github-\(record.id)",
+                    date: record.createdAt,
+                    content: .github(record)
+                )
+            )
+        }
+
+        return entries.sorted {
+            if $0.date == $1.date {
+                return $0.id < $1.id
+            }
+            return $0.date < $1.date
+        }
+    }
+
     private var isBusy: Bool {
         store.busySessions.contains(activeID)
     }
@@ -196,6 +253,12 @@ struct ChatView: View {
                 .onChange(of: failures.count) { _ in
                     scrollToBottom(proxy)
                 }
+                .onChange(of: codemagic.builds(for: activeID).count) { _ in
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: github.workflowRuns(for: activeID).count) { _ in
+                    scrollToBottom(proxy)
+                }
                 .onChange(of: isBusy) { busy in
                     if busy {
                         scrollToWorking(proxy)
@@ -235,9 +298,15 @@ struct ChatView: View {
             emptyState
         }
 
-        ForEach(messages) { message in
-            messageRow(message)
-                .id(message.id)
+        ForEach(timeline) { entry in
+            switch entry.content {
+            case .message(let message):
+                messageRow(message)
+            case .codemagic(let record):
+                CodemagicBuildBubble(record: record, project: project, sessionID: activeID)
+            case .github(let record):
+                GitHubRunBubble(record: record, project: project)
+            }
         }
 
         ForEach(outgoing) { item in
@@ -250,14 +319,14 @@ struct ChatView: View {
                 .id(item.id)
         }
 
-        ForEach(codemagic.builds(for: activeID)) { record in
+        ForEach(runningCodemagicBuilds) { record in
             CodemagicBuildBubble(record: record, project: project, sessionID: activeID)
-                .id(record.id)
+                .id("running-codemagic-\(record.id)")
         }
 
-        ForEach(github.workflowRuns(for: activeID)) { record in
+        ForEach(runningGitHubRuns) { record in
             GitHubRunBubble(record: record, project: project)
-                .id(record.id)
+                .id("running-github-\(record.id)")
         }
 
         bottomStatusRow
@@ -1159,6 +1228,18 @@ private struct AttachmentError: LocalizedError {
     var errorDescription: String? {
         message
     }
+}
+
+private struct ChatTimelineEntry: Identifiable {
+    enum Content {
+        case message(OpenCodeMessage)
+        case codemagic(CodemagicBuildRecord)
+        case github(GitHubWorkflowRunRecord)
+    }
+
+    let id: String
+    let date: Date
+    let content: Content
 }
 
 private struct OutgoingMessage: Identifiable, Equatable {

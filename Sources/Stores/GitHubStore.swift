@@ -43,16 +43,22 @@ final class GitHubStore: ObservableObject {
     @Published private(set) var repos: [GitHubRepo] = []
     @Published private(set) var projectRepos: [String: String] = [:]
     @Published private(set) var workflowRunsBySession: [String: [GitHubWorkflowRunRecord]] = [:]
+    @Published private(set) var runCache: [String: GitHubWorkflowRun] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
+
+    private var notifiedRuns: Set<String>
+    private var monitorTask: Task<Void, Never>?
 
     private let tokenKey = "github.token"
     private let labelKey = "github.token.label"
     private let loginKey = "github.login"
     private let mapKey = "github.project.repos"
     private let runsKey = "github.workflow.runs"
+    private let notifiedKey = "github.notified.runs"
 
     private init() {
+        notifiedRuns = Set(UserDefaults.standard.stringArray(forKey: notifiedKey) ?? [])
         token = KeychainStore.read(tokenKey)
         tokenLabel = UserDefaults.standard.string(forKey: labelKey) ?? "GitHub token"
         login = UserDefaults.standard.string(forKey: loginKey)
@@ -119,12 +125,15 @@ final class GitHubStore: ObservableObject {
         repos = []
         projectRepos = [:]
         workflowRunsBySession = [:]
+        runCache = [:]
         errorMessage = nil
+        notifiedRuns = []
         KeychainStore.delete(tokenKey)
         UserDefaults.standard.removeObject(forKey: labelKey)
         UserDefaults.standard.removeObject(forKey: loginKey)
         UserDefaults.standard.removeObject(forKey: mapKey)
         UserDefaults.standard.removeObject(forKey: runsKey)
+        UserDefaults.standard.removeObject(forKey: notifiedKey)
     }
 
     func refreshRepos() async {
@@ -361,10 +370,65 @@ final class GitHubStore: ObservableObject {
         return run
     }
 
+    func cachedRun(for record: GitHubWorkflowRunRecord) -> GitHubWorkflowRun? {
+        runCache[record.id]
+    }
+
+    func isRunActive(_ record: GitHubWorkflowRunRecord) -> Bool {
+        runCache[record.id]?.isTerminal != true
+    }
+
+    func apply(_ run: GitHubWorkflowRun, for record: GitHubWorkflowRunRecord) {
+        let previous = runCache[record.id]
+        if previous != run {
+            runCache[record.id] = run
+        }
+        guard run.isTerminal, !notifiedRuns.contains(record.id) else { return }
+
+        notifiedRuns.insert(record.id)
+        UserDefaults.standard.set(Array(notifiedRuns), forKey: notifiedKey)
+
+        guard previous.map({ !$0.isTerminal }) == true else { return }
+
+        let succeeded = run.conclusion == "success"
+        let details = [record.workflowFile, record.branch, run.statusText]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+
+        BuildNotifications.shared.notify(
+            title: succeeded ? "GitHub Actions: workflow готов" : "GitHub Actions: workflow завершён",
+            body: details,
+            identifier: "github-\(record.id)"
+        )
+    }
+
     func artifacts(for record: GitHubWorkflowRunRecord) async throws -> [GitHubArtifact] {
         guard let client else { throw GitHubError.notConfigured }
         guard let runID = record.runID else { return [] }
         return try await client.artifacts(fullName: record.repo, runID: runID)
+    }
+
+    func startMonitoring() {
+        guard monitorTask == nil else { return }
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshActiveRuns()
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            }
+        }
+    }
+
+    private func refreshActiveRuns() async {
+        guard isConfigured else { return }
+        let active = workflowRunsBySession.values
+            .flatMap { $0 }
+            .filter { !notifiedRuns.contains($0.id) && runCache[$0.id]?.isTerminal != true }
+            .sorted { $0.createdAt > $1.createdAt }
+
+        for record in active.prefix(4) {
+            guard let run = try? await resolvedRun(for: record) else { continue }
+            apply(run, for: record)
+        }
     }
 
     func artifacts(repo: String, runID: Int) async throws -> [GitHubArtifact] {
@@ -372,14 +436,17 @@ final class GitHubStore: ObservableObject {
         return try await client.artifacts(fullName: repo, runID: runID)
     }
 
-    func downloadArtifact(_ artifact: GitHubArtifact, for record: GitHubWorkflowRunRecord) async throws -> Data {
+    func downloadArtifact(
+        _ artifact: GitHubArtifact,
+        repo: String,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
         guard let client else { throw GitHubError.notConfigured }
-        return try await client.downloadArtifact(fullName: record.repo, artifactID: artifact.id)
-    }
-
-    func downloadArtifact(_ artifact: GitHubArtifact, repo: String) async throws -> Data {
-        guard let client else { throw GitHubError.notConfigured }
-        return try await client.downloadArtifact(fullName: repo, artifactID: artifact.id)
+        return try await client.downloadArtifact(
+            fullName: repo,
+            artifactID: artifact.id,
+            progress: progress
+        )
     }
 
     private func persistRuns() {
