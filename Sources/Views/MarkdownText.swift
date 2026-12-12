@@ -26,56 +26,97 @@ struct MarkdownText: View {
         }
     }
 
+    private enum Block {
+        case spacer
+        case heading(level: Int, text: String)
+        case bullet(marker: String, text: String)
+        case quote(String)
+        case paragraph(String)
+    }
+
     @ViewBuilder
     private func prose(_ raw: String) -> some View {
-        let lines = raw.components(separatedBy: "\n")
+        let blocks = Self.blocks(raw.components(separatedBy: "\n"))
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                lineView(line)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                blockView(block)
             }
         }
     }
 
     @ViewBuilder
-    private func lineView(_ line: String) -> some View {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-        if trimmed.isEmpty {
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case .spacer:
             Color.clear.frame(height: 3)
-        } else if let heading = Self.heading(trimmed) {
-            Text(Self.inline(heading.text))
-                .font(.system(heading.level <= 2 ? .title3 : .headline, weight: .bold))
+        case .heading(let level, let text):
+            Text(Self.inline(text))
+                .font(.system(level <= 2 ? .title3 : .headline, weight: .bold))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .padding(.top, heading.level <= 2 ? 4 : 2)
-        } else if let bullet = Self.bullet(trimmed) {
+                .padding(.top, level <= 2 ? 4 : 2)
+        case .bullet(let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(bullet.marker)
+                Text(marker)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
                     .frame(minWidth: 14, alignment: .trailing)
-                Text(Self.inline(bullet.text))
+                Text(Self.inline(text))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
             .padding(.leading, 2)
-        } else if trimmed.hasPrefix("> ") {
+        case .quote(let text):
             HStack(alignment: .top, spacing: 8) {
                 Capsule()
                     .fill(AppTheme.accent.opacity(0.5))
                     .frame(width: 3)
-                Text(Self.inline(String(trimmed.dropFirst(2))))
+                Text(Self.inline(text))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
             .padding(.vertical, 1)
-        } else {
-            Text(Self.inline(line))
+        case .paragraph(let text):
+            Text(Self.inline(text))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
+    }
+
+    private static func blocks(_ lines: [String]) -> [Block] {
+        var result: [Block] = []
+        var paragraph: [String] = []
+
+        func flush() {
+            if !paragraph.isEmpty {
+                result.append(.paragraph(paragraph.joined(separator: "\n")))
+                paragraph.removeAll()
+            }
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                flush()
+                result.append(.spacer)
+            } else if let heading = heading(trimmed) {
+                flush()
+                result.append(.heading(level: heading.level, text: heading.text))
+            } else if let bullet = bullet(trimmed) {
+                flush()
+                result.append(.bullet(marker: bullet.marker, text: bullet.text))
+            } else if trimmed.hasPrefix("> ") {
+                flush()
+                result.append(.quote(String(trimmed.dropFirst(2))))
+            } else {
+                paragraph.append(line)
+            }
+        }
+
+        flush()
+        return result
     }
 
     private func codeBlock(language: String, code: String) -> some View {

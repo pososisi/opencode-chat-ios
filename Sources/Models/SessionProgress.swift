@@ -14,6 +14,7 @@ struct SessionProgress: Identifiable, Equatable {
             case reasoning
             case tool
             case answer
+            case event
         }
 
         let id: String
@@ -126,13 +127,16 @@ struct SessionProgress: Identifiable, Equatable {
                     let created = date(from: part.time?.created) ?? message.createdAt
                     let completed = date(from: part.time?.completed)
                     let running = completed == nil && !message.isFinished
+                    let reasoning = part.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     steps.append(
                         Step(
                             id: "\(message.id)-reasoning-\(index)",
                             kind: .reasoning,
                             title: running ? "Размышляю…" : "Размышление",
                             subtitle: running ? "Анализ задачи и контекста" : durationText(created, completed),
-                            detail: running ? "Модель анализирует задачу и контекст." : durationText(created, completed),
+                            detail: reasoning.isEmpty
+                                ? (running ? "Модель анализирует задачу и контекст." : durationText(created, completed))
+                                : reasoning,
                             icon: "brain.head.profile",
                             startedAt: created,
                             finishedAt: completed,

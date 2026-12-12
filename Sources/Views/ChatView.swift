@@ -52,7 +52,7 @@ struct ChatView: View {
     }
 
     private var messages: [OpenCodeMessage] {
-        (store.messagesBySession[activeID] ?? []).filter { $0.isVisible }
+        (store.messagesBySession[activeID] ?? []).filter { $0.isVisible && !$0.isAgentEvent }
     }
 
     private var isBusy: Bool {
@@ -1462,6 +1462,22 @@ private struct MessageBubble: View {
                                 .foregroundStyle(message.isUser ? Color.white.opacity(0.8) : Color.secondary)
                             }
                         }
+                    }
+
+                    if !message.displayText.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = message.displayText
+                            AppHaptics.light()
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(message.isUser ? Color.white.opacity(0.7) : Color.secondary)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityLabel("Копировать сообщение")
                     }
                 }
             }

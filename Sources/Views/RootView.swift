@@ -13,25 +13,29 @@ struct RootView: View {
                 TabView(selection: $router.selectedTab) {
                     ChatsView()
                         .tabItem {
-                            Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill")
+                            Label("Чаты", systemImage: "bubble.left.and.bubble.right")
+                                .symbolVariant(.fill)
                         }
                         .tag(0)
 
                     ModelsView()
                         .tabItem {
                             Label("Модели", systemImage: "cpu")
+                                .symbolVariant(.fill)
                         }
                         .tag(1)
 
                     FilesTabView()
                         .tabItem {
-                            Label("Файлы", systemImage: "folder.fill")
+                            Label("Файлы", systemImage: "folder")
+                                .symbolVariant(.fill)
                         }
                         .tag(2)
 
                     SettingsView()
                         .tabItem {
-                            Label("Настройки", systemImage: "slider.horizontal.3")
+                            Label("Настройки", systemImage: "gearshape")
+                                .symbolVariant(.fill)
                         }
                         .tag(3)
                 }
