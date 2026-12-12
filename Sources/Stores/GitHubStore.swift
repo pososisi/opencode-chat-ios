@@ -10,6 +10,7 @@ struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
     let branch: String
     let runID: Int?
     let createdAt: Date
+    var completedAt: Date?
 
     var url: URL? {
         if let runID {
@@ -28,7 +29,8 @@ struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
             workflowName: workflowName,
             branch: branch,
             runID: value,
-            createdAt: createdAt
+            createdAt: createdAt,
+            completedAt: completedAt
         )
     }
 }
@@ -200,7 +202,8 @@ final class GitHubStore: ObservableObject {
                         "workflowName": record.workflowName,
                         "branch": record.branch,
                         "runID": record.runID ?? 0,
-                        "createdAt": formatter.string(from: record.createdAt)
+                        "createdAt": formatter.string(from: record.createdAt),
+                        "completedAt": record.completedAt.map { formatter.string(from: $0) } ?? ""
                     ] as [String: Any]
                 }
             }
@@ -235,6 +238,7 @@ final class GitHubStore: ObservableObject {
                     guard let id = item["id"] as? String,
                           let repo = item["repo"] as? String else { return nil }
                     let createdAt = (item["createdAt"] as? String).flatMap { formatter.date(from: $0) } ?? Date()
+                    let completedAt = (item["completedAt"] as? String).flatMap { formatter.date(from: $0) }
                     let runID = item["runID"] as? Int
                     return GitHubWorkflowRunRecord(
                         id: id,
@@ -245,7 +249,8 @@ final class GitHubStore: ObservableObject {
                         workflowName: item["workflowName"] as? String ?? "",
                         branch: item["branch"] as? String ?? "main",
                         runID: (runID ?? 0) > 0 ? runID : nil,
-                        createdAt: createdAt
+                        createdAt: createdAt,
+                        completedAt: completedAt
                     )
                 }
             }
@@ -375,13 +380,18 @@ final class GitHubStore: ObservableObject {
     }
 
     func isRunActive(_ record: GitHubWorkflowRunRecord) -> Bool {
-        runCache[record.id]?.isTerminal != true
+        if record.completedAt != nil { return false }
+        if let run = runCache[record.id] { return !run.isTerminal }
+        return Date().timeIntervalSince(record.createdAt) < 7_200
     }
 
     func apply(_ run: GitHubWorkflowRun, for record: GitHubWorkflowRunRecord) {
         let previous = runCache[record.id]
         if previous != run {
             runCache[record.id] = run
+        }
+        if run.isTerminal {
+            markRunCompleted(record.id)
         }
         guard run.isTerminal, !notifiedRuns.contains(record.id) else { return }
 
@@ -447,6 +457,18 @@ final class GitHubStore: ObservableObject {
             artifactID: artifact.id,
             progress: progress
         )
+    }
+
+    private func markRunCompleted(_ id: String) {
+        for (sessionID, records) in workflowRunsBySession {
+            guard let index = records.firstIndex(where: { $0.id == id }) else { continue }
+            guard records[index].completedAt == nil else { return }
+            var updated = records
+            updated[index].completedAt = Date()
+            workflowRunsBySession[sessionID] = updated
+            persistRuns()
+            return
+        }
     }
 
     private func persistRuns() {

@@ -664,6 +664,9 @@ final class AppStore: ObservableObject {
                 on its own line. The client confirms with a Start build button.
                 - The client sends you a chat message after connecting Codemagic and after \
                 starting a build. Build artifacts saved by the client appear in \(project.canonical)/builds/.
+                - codemagic.yaml must always name an iOS artifact with a .zip ending, for example \
+                build/ipa/OpenedChat.ipa.zip. Codemagic cannot serve a bare .ipa; the client renames \
+                the downloaded file back to .ipa.
                 """
                 try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
             } else {
@@ -673,6 +676,9 @@ final class AppStore: ObservableObject {
 
                 If the user is building a mobile app and CI would help, make sure the \
                 repository has a codemagic.yaml with a top-level `workflows:` section. \
+                Always name an iOS artifact with a .zip ending (for example \
+                build/ipa/OpenedChat.ipa.zip): Codemagic cannot serve a bare .ipa, and the \
+                client renames the downloaded file back to .ipa. \
                 Then offer to connect Codemagic and include exactly \(CodemagicConnectMarker.token) \
                 on its own line in your reply. Explain briefly that Codemagic compiles the app \
                 in its cloud, the API token stays on the user's device and is never available \

@@ -56,11 +56,11 @@ struct ChatView: View {
     }
 
     private var runningCodemagicBuilds: [CodemagicBuildRecord] {
-        codemagic.builds(for: activeID).filter { codemagic.isBuildActive($0.id) }
+        codemagic.builds(for: activeID).filter { codemagic.isBuildActive($0) }
     }
 
     private var finishedCodemagicBuilds: [CodemagicBuildRecord] {
-        codemagic.builds(for: activeID).filter { !codemagic.isBuildActive($0.id) }
+        codemagic.builds(for: activeID).filter { !codemagic.isBuildActive($0) }
     }
 
     private var runningGitHubRuns: [GitHubWorkflowRunRecord] {
@@ -88,7 +88,7 @@ struct ChatView: View {
             entries.append(
                 ChatTimelineEntry(
                     id: "codemagic-\(record.id)",
-                    date: record.createdAt,
+                    date: record.completedAt ?? record.createdAt,
                     content: .codemagic(record)
                 )
             )
@@ -98,7 +98,7 @@ struct ChatView: View {
             entries.append(
                 ChatTimelineEntry(
                     id: "github-\(record.id)",
-                    date: record.createdAt,
+                    date: record.completedAt ?? record.createdAt,
                     content: .github(record)
                 )
             )
@@ -341,7 +341,10 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            MessageBubble(message: message)
+            MessageBubble(
+                message: message,
+                typing: !message.isUser && isBusy && message.id == messages.last?.id
+            )
 
             if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
@@ -957,7 +960,7 @@ struct ChatView: View {
         }
         guard let last = messages.last else { return }
         withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo(last.id, anchor: .bottom)
+            proxy.scrollTo("message-\(last.id)", anchor: .bottom)
         }
     }
 
@@ -1498,6 +1501,25 @@ private struct PermissionCard: View {
 
 private struct MessageBubble: View {
     let message: OpenCodeMessage
+    var typing = false
+
+    @State private var revealed: String?
+
+    private var targetText: String {
+        if message.isUser {
+            return message.displayText
+        }
+        return AgentActionMarker.containsAny(in: message.displayText)
+            ? AgentActionMarker.stripping(from: message.displayText)
+            : message.displayText
+    }
+
+    private var shownText: String {
+        if let revealed {
+            return revealed
+        }
+        return typing ? "" : targetText
+    }
 
     var body: some View {
         HStack(alignment: .top) {
@@ -1516,17 +1538,28 @@ private struct MessageBubble: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if !message.displayText.isEmpty {
                         if message.isUser {
-                            Text(message.displayText)
-                                .font(.body)
-                                .foregroundStyle(Color.white)
-                                .textSelection(.enabled)
-                        } else {
-                            MarkdownText(
-                                text: AgentActionMarker.containsAny(in: message.displayText)
-                                    ? AgentActionMarker.stripping(from: message.displayText)
-                                    : message.displayText
+                            SelectableText(
+                                text: NSAttributedString(
+                                    string: message.displayText,
+                                    attributes: [.font: MarkdownText.bodyFont]
+                                ),
+                                font: MarkdownText.bodyFont,
+                                color: .white
                             )
-                            .tint(.blue)
+                        } else {
+                            if typing {
+                                ZStack(alignment: .topLeading) {
+                                    MarkdownText(text: targetText)
+                                        .opacity(0)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                    MarkdownText(text: shownText)
+                                        .tint(.blue)
+                                }
+                            } else {
+                                MarkdownText(text: shownText)
+                                    .tint(.blue)
+                            }
                         }
                     }
 
@@ -1582,6 +1615,68 @@ private struct MessageBubble: View {
                 Spacer(minLength: 50)
             }
         }
+        .task(id: targetText) {
+            await reveal()
+        }
+    }
+
+    @MainActor
+    private func reveal() async {
+        guard !message.isUser else { return }
+
+        if revealed == nil {
+            if typing && !targetText.isEmpty {
+                revealed = ""
+            } else {
+                revealed = targetText
+                return
+            }
+        }
+
+        var value = revealed ?? ""
+        guard targetText.hasPrefix(value) else {
+            revealed = targetText
+            return
+        }
+
+        let delta = String(targetText.dropFirst(value.count))
+        guard !delta.isEmpty else { return }
+
+        for chunk in Self.typingChunks(delta) {
+            if Task.isCancelled { return }
+            value += chunk
+            revealed = value
+            try? await Task.sleep(nanoseconds: 12_000_000)
+        }
+
+        revealed = targetText
+    }
+
+    private static func typingChunks(_ text: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+
+        for character in text {
+            current.append(character)
+            if character == " " || character == "\n" || character == "\t" {
+                tokens.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        guard !tokens.isEmpty else { return [text] }
+
+        let step = max(1, min(6, tokens.count / 80))
+        var chunks: [String] = []
+        var index = 0
+        while index < tokens.count {
+            let end = min(index + step, tokens.count)
+            chunks.append(tokens[index..<end].joined())
+            index = end
+        }
+        return chunks
     }
 
     private var bubbleColor: Color {
