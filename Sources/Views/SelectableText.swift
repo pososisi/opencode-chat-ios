@@ -113,7 +113,18 @@ struct SelectableText: UIViewRepresentable {
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            var actions = suggestedActions
+            var actions: [UIMenuElement] = []
+
+            let copy = UIAction(
+                title: "Копировать",
+                image: UIImage(systemName: "doc.on.doc")
+            ) { [weak textView] _ in
+                guard let textView else { return }
+                let selected = (textView.text as NSString).substring(with: textView.selectedRange)
+                let value = selected.isEmpty ? textView.text : selected
+                UIPasteboard.general.string = value
+            }
+            actions.append(copy)
 
             let selectAll = UIAction(
                 title: "Выбрать все",
