@@ -85,14 +85,19 @@ final class MegaCloudController: ObservableObject {
 
         do {
             let backupRoot = "\(rootFolder)/backups/\(bundle.id)"
-            for (path, text) in bundle.files.sorted(by: { $0.key < $1.key }) {
-                let sealed = try crypto.seal(text)
+            let entries = bundle.files.sorted { $0.key < $1.key }
+            let total = entries.count
+
+            for (index, entry) in entries.enumerated() {
+                statusText = "Шифруем и загружаем \(index + 1) из \(total): \(entry.key)"
+                let sealed = try crypto.seal(entry.value)
                 _ = try await bridge.call(
                     method: "savePath",
-                    arguments: ["\(backupRoot)/\(path).enc", sealed]
+                    arguments: ["\(backupRoot)/\(entry.key).enc", sealed]
                 )
             }
 
+            statusText = "Записываем manifest и указатель на копию…"
             let files = bundle.files.keys.sorted()
             let manifest: [String: Any] = [
                 "app": "OpenedChat",

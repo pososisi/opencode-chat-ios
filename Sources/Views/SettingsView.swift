@@ -167,7 +167,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.2")
+                        Text("0.9.3")
                             .foregroundStyle(.secondary)
                     }
 
@@ -280,7 +280,7 @@ struct SettingsView: View {
         if cloudBusy || mega.isBusy {
             HStack(spacing: 10) {
                 ProgressView()
-                Text(cloudStatus ?? "Работаем с MEGA…")
+                Text(mega.statusText ?? cloudStatus ?? "Работаем с MEGA…")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

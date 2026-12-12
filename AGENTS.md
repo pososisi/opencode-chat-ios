@@ -278,6 +278,20 @@ MEGA — зашифрованный облачный архив всех дан�
 - Проверка: живой Codemagic API-токен и реальное устройство ещё не прогонялись; компиляцию
   подтверждает только `ios-build.yml`.
 
+## Состояние 0.9.3
+
+- Причина падения MEGA: `folder.upload(name, text)` в bundled megajs получает строку и
+  объявляет размер как `text.length` (UTF-16 code units), а шифрующий поток отдаёт UTF-8
+  байты. На русском тексте размеры расходятся (`13 !== 19`), и загрузка падает в конце
+  ошибкой `Specified data size does not match`.
+- Исправление: `Resources/mega-bridge.html` кодирует данные через `TextEncoder` в
+  `Uint8Array` перед `upload` (`payloadBytes`), поэтому размер совпадает с числом байт.
+  Проверено локально на megajs: строка «Привет, MEGA!» даёт 19 байт вместо 13 code units;
+  mock-тест `megaCall("savePath")` подтверждает, что в upload уходит `Uint8Array` длиной 19.
+- `MegaCloudController.upload` показывает прогресс «Шифруем и загружаем N из M: путь»;
+  `SettingsView` во время работы выводит `mega.statusText`.
+- `project.yml`: 0.9.3, build 13. User-Agent всех клиентов — `OpenedChat/0.9.3`.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
