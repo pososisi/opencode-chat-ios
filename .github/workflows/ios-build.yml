@@ -3,6 +3,9 @@ name: iOS build
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -46,3 +49,21 @@ jobs:
         with:
           name: OpenedChat-ipa
           path: build/ipa/OpenedChat.ipa.zip
+
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\(.*\)"/\1/p' project.yml | head -1)
+          BUILD=$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *"\(.*\)"/\1/p' project.yml | head -1)
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/ipa/OpenedChat.ipa.zip \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" build/ipa/OpenedChat.ipa.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "OpenedChat $VERSION (build $BUILD)" \
+              --notes "Незавизированный IPA OpenedChat $VERSION, build $BUILD."
+          fi
