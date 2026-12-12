@@ -12,15 +12,30 @@ extension EnvironmentValues {
     }
 }
 
+private struct SelectionStateActionKey: EnvironmentKey {
+    static let defaultValue: ((Bool) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var selectionStateAction: ((Bool) -> Void)? {
+        get { self[SelectionStateActionKey.self] }
+        set { self[SelectionStateActionKey.self] = newValue }
+    }
+}
+
 struct SelectableText: UIViewRepresentable {
     let text: NSAttributedString
     var font: UIFont = UIFont.preferredFont(forTextStyle: .body)
     var color: UIColor = .label
 
     @Environment(\.askAgentAction) private var askAgentAction
+    @Environment(\.selectionStateAction) private var selectionStateAction
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(askAgent: askAgentAction)
+        Coordinator(
+            askAgent: askAgentAction,
+            selectionState: selectionStateAction
+        )
     }
 
     func makeUIView(context: Context) -> UITextView {
@@ -45,7 +60,7 @@ struct SelectableText: UIViewRepresentable {
 
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
-            action: #selector(Coordinator.dismissKeyboard)
+            action: #selector(Coordinator.handleTap(_:))
         )
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
@@ -55,6 +70,7 @@ struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.askAgent = askAgentAction
+        context.coordinator.selectionState = selectionStateAction
 
         if view.font != font {
             view.font = font
@@ -70,7 +86,19 @@ struct SelectableText: UIViewRepresentable {
 
         // The composed string already carries its colors. Avoid copying the
         // whole message on every SwiftUI update (this is the common case).
-        if current.isEqual(to: text) { return }
+        if current.isEqual(to: text) {
+            context.coordinator.pending = nil
+            return
+        }
+
+        // Any change to a text view can dismiss the system edit menu. While
+        // the user has a selection, hold updates back so the menu and the
+        // highlighted range stay exactly where they are. The newest text is
+        // applied when the selection goes away or a menu action is used.
+        if view.selectedRange.length > 0 {
+            context.coordinator.pending = Self.applyingColor(color, to: text)
+            return
+        }
 
         // Streaming appends text at the end. Appending to textStorage keeps the
         // selection and the system edit menu alive; resetting attributedText
@@ -144,6 +172,10 @@ struct SelectableText: UIViewRepresentable {
         return CGSize(width: width, height: ceil(height))
     }
 
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        coordinator.resetSelectionState()
+    }
+
     private static func applyingColor(
         _ color: UIColor,
         to text: NSAttributedString
@@ -161,13 +193,27 @@ struct SelectableText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var askAgent: ((String) -> Void)?
+        var selectionState: ((Bool) -> Void)?
+        var pending: NSAttributedString?
 
-        init(askAgent: ((String) -> Void)?) {
+        private var selectionActive = false
+
+        init(
+            askAgent: ((String) -> Void)?,
+            selectionState: ((Bool) -> Void)?
+        ) {
             self.askAgent = askAgent
+            self.selectionState = selectionState
             super.init()
         }
 
-        @objc func dismissKeyboard() {
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            // A tap that clears a selection should not also throw away the
+            // keyboard state the selection menu belongs to.
+            guard let textView = gesture.view as? UITextView,
+                  textView.selectedRange.length == 0
+            else { return }
+
             UIApplication.shared.sendAction(
                 #selector(UIResponder.resignFirstResponder),
                 to: nil,
@@ -186,11 +232,38 @@ struct SelectableText: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard textView.selectedRange.length > 0,
-                  !textView.isFirstResponder,
-                  textView.window != nil
-            else { return }
-            textView.becomeFirstResponder()
+            let active = textView.selectedRange.length > 0
+            reportSelection(active)
+
+            guard !active else { return }
+            flushPending(in: textView)
+        }
+
+        func flushPending(in textView: UITextView) {
+            guard let pending else { return }
+            self.pending = nil
+
+            let selection = textView.selectedRange
+            UIView.performWithoutAnimation {
+                textView.attributedText = pending
+            }
+            if selection.location != NSNotFound,
+               NSMaxRange(selection) <= pending.length {
+                textView.selectedRange = selection
+            }
+            textView.invalidateIntrinsicContentSize()
+            textView.setNeedsLayout()
+            reportSelection(textView.selectedRange.length > 0)
+        }
+
+        func resetSelectionState() {
+            reportSelection(false)
+        }
+
+        private func reportSelection(_ active: Bool) {
+            guard active != selectionActive else { return }
+            selectionActive = active
+            selectionState?(active)
         }
 
         func textView(
@@ -203,19 +276,22 @@ struct SelectableText: UIViewRepresentable {
             let copy = UIAction(
                 title: "Копировать",
                 image: UIImage(systemName: "doc.on.doc")
-            ) { [weak textView] _ in
+            ) { [weak self, weak textView] _ in
                 guard let textView else { return }
                 let selected = (textView.text as NSString).substring(with: textView.selectedRange)
                 let value = selected.isEmpty ? textView.text : selected
                 UIPasteboard.general.string = value
+                self?.flushPending(in: textView)
             }
             actions.append(copy)
 
             let selectAll = UIAction(
                 title: "Выбрать все",
                 image: UIImage(systemName: "selection.pin.in.out")
-            ) { [weak textView] _ in
-                textView?.selectAll(nil)
+            ) { [weak self, weak textView] _ in
+                guard let textView else { return }
+                self?.flushPending(in: textView)
+                textView.selectAll(nil)
             }
             actions.append(selectAll)
 
@@ -223,10 +299,11 @@ struct SelectableText: UIViewRepresentable {
                 let ask = UIAction(
                     title: "Спросить агента",
                     image: UIImage(systemName: "questionmark.bubble")
-                ) { [weak textView] _ in
+                ) { [weak self, weak textView] _ in
                     guard let textView else { return }
                     let selected = (textView.text as NSString).substring(with: textView.selectedRange)
                     let value = selected.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self?.flushPending(in: textView)
                     askAgent(value.isEmpty ? textView.text : value)
                 }
                 actions.append(ask)

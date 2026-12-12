@@ -494,6 +494,37 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.11, build 21. User-Agent всех клиентов — `OpenedChat/0.9.11`.
 - Проверка: только `ios-build.yml`; на устройстве не прогонялось.
 
+## Состояние 0.9.12
+
+- **Почему меню пропадало.** Пока в `UITextView` есть выделение, любая правка текста
+  или прокрутка ленты закрывает системное меню. Исправление: `SelectableText.updateUIView`
+  при непустом `selectedRange` не меняет текст вообще, а складывает новую версию в
+  `Coordinator.pending`; `textViewDidChangeSelection` и действия меню («Копировать»,
+  «Выбрать все», «Спросить агента») применяют `pending` через `flushPending`
+  (с сохранением `selectedRange` и `invalidateIntrinsicContentSize`). `dismantleUIView`
+  сбрасывает состояние выделения, чтобы лента не «залипала».
+- **Автопрокрутка при выделении.** `SelectableText` сообщает о выделении через
+  `EnvironmentValues.selectionStateAction`; `ChatView.isTextSelected` отключает
+  `scrollToBottom`/`scrollToWorking`, пока выделение живо.
+- **Тап.** `Coordinator.handleTap` снимает клавиатуру только при пустом выделении;
+  `becomeFirstResponder` из `textViewDidChangeSelection` удалён (он и давал
+  «тап — меню пропало, второй тап — вернулось»).
+- **Кружки вернулись.** `ToolbarGlass.swift` и `InteractivePopGesture.swift` удалены,
+  `.sharedBackgroundVisibility(.hidden)` больше не применяется. Системная кнопка «назад»
+  снова родная (свайп от края работает без хака). `GitStatusBar` остаётся без материала.
+  «…» в чате окрашена в `Color.primary` (в тёмной теме белая) вместо акцентного тинта.
+- **Соединение.** `AppStore.ping`/`recordLatency` публикуют `connectionQuality` и
+  `latencyMilliseconds` только при реальном изменении (латентность — с шагом 50 мс).
+  `lastConnectionCheck` удалён: он менялся каждые 5 с и перерисовывал весь UI.
+- **Создание проекта.** `AppStore.registerProject` возвращает probe-сессию. Если после
+  создания `/api/project` не contains папку (лаг или проект без чатов), проект собирается
+  из `probe.projectID` + `probe.location.directory`, добавляется в `projects` и сразу
+  открывается — вместо ложного «Сервер OpenCode недоступен». Поиск проекта сравнивает
+  нормализованные пути (`normalizedPath`, без хвостового «/»). `refreshProjects` больше
+  не пишет в глобальный `errorMessage`.
+- `project.yml`: 0.9.12, build 22. User-Agent всех клиентов — `OpenedChat/0.9.12`.
+- Проверка: только `ios-build.yml`; на устройстве не прогонялось.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.

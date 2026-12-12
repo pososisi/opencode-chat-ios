@@ -33,6 +33,7 @@ struct ChatView: View {
     @State private var showCodemagicBuild = false
     @State private var showGitHubWorkflow = false
     @State private var lastAutoScroll = Date.distantPast
+    @State private var isTextSelected = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -189,6 +190,12 @@ struct ChatView: View {
             .environment(\.askAgentAction) { snippet in
                 askAgent(about: snippet)
             }
+            .environment(\.selectionStateAction) { active in
+                guard isTextSelected != active else { return }
+                DispatchQueue.main.async {
+                    isTextSelected = active
+                }
+            }
     }
 
     private func askAgent(about snippet: String) {
@@ -209,11 +216,6 @@ struct ChatView: View {
     private var mainContent: some View {
         scrollingMessages
             .background(AppTheme.chatBackground)
-            .background(
-                InteractivePopGesture()
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-            )
             .safeAreaInset(edge: .top, spacing: 0) {
                 topInset
             }
@@ -222,7 +224,6 @@ struct ChatView: View {
             }
             .navigationTitle(currentSession.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(true)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .toolbar {
@@ -510,20 +511,6 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Назад")
-        }
-        .glassHiddenIfAvailable()
-
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
@@ -567,10 +554,10 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.primary)
             }
             .accessibilityLabel("Ещё")
         }
-        .glassHiddenIfAvailable()
     }
 
     private var emptyState: some View {
@@ -1060,6 +1047,10 @@ struct ChatView: View {
         animated: Bool = true,
         throttle: TimeInterval = 0
     ) {
+        // Never move the viewport out from under a selection: UIKit closes the
+        // edit menu as soon as the selected text leaves the screen.
+        guard !isTextSelected else { return }
+
         if throttle > 0 {
             let now = Date()
             guard now.timeIntervalSince(lastAutoScroll) >= throttle else { return }
@@ -1089,6 +1080,7 @@ struct ChatView: View {
     }
 
     private func scrollToWorking(_ proxy: ScrollViewProxy) {
+        guard !isTextSelected else { return }
         withAnimation(.easeOut(duration: 0.25)) {
             proxy.scrollTo("working", anchor: .bottom)
         }
