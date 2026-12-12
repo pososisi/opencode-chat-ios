@@ -4,6 +4,7 @@ import WebKit
 enum MegaBridgeError: LocalizedError {
     case unavailable
     case timeout
+    case cancelled
     case message(String)
 
     var errorDescription: String? {
@@ -12,8 +13,23 @@ enum MegaBridgeError: LocalizedError {
             return "MEGA-модуль недоступен в этой сборке."
         case .timeout:
             return "MEGA не ответила вовремя. Проверьте сеть и попробуйте снова."
+        case .cancelled:
+            return "Операция с MEGA отменена."
         case .message(let text):
             return text
+        }
+    }
+
+    /// `true` when the WebView lost its logged-in megajs session, so the next
+    /// operation has to sign in again before it can talk to MEGA.
+    var isSessionFailure: Bool {
+        switch self {
+        case .cancelled, .unavailable, .timeout:
+            // A timed-out call may have left megajs waiting forever, so the
+            // next operation signs in again instead of reusing that session.
+            return true
+        case .message(let text):
+            return text.contains("перезапущ") || text.contains("нет активной сессии")
         }
     }
 }
@@ -34,10 +50,15 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     private var webView: WKWebView?
     private var isReady = false
     private var readyContinuations: [CheckedContinuation<Void, Error>] = []
+    private var readyTimeout: Task<Void, Never>?
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var timeouts: [String: Task<Void, Never>] = [:]
 
-    func call(method: String, arguments: [Any] = []) async throws -> [String: Any] {
+    func call(
+        method: String,
+        arguments: [Any] = [],
+        timeout: TimeInterval = 60
+    ) async throws -> [String: Any] {
         try await prepare()
 
         guard let webView else {
@@ -48,24 +69,36 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         let argsData = try JSONSerialization.data(withJSONObject: arguments)
         let argsString = String(data: argsData, encoding: .utf8) ?? "[]"
         let script = "window.megaCall(\(quoted(id)), \(quoted(method)), \(quoted(argsString))); true;"
+        let nanoseconds = UInt64(max(timeout, 1) * 1_000_000_000)
 
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 120_000_000_000)
+                try? await Task.sleep(nanoseconds: nanoseconds)
                 DispatchQueue.main.async {
-                    self?.finish(id: id, result: .failure(MegaBridgeError.timeout))
+                    guard let self, self.pending[id] != nil else { return }
+                    // Drop only this call. The WebView (and the logged-in
+                    // session) stays alive so the next attempt can retry
+                    // instead of having to sign in to MEGA again.
+                    self.finish(id: id, result: .failure(MegaBridgeError.timeout))
                 }
             }
 
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let error else { return }
                 DispatchQueue.main.async {
-                    guard self?.pending[id] != nil else { return }
-                    self?.finish(id: id, result: .failure(MegaBridgeError.message(error.localizedDescription)))
+                    guard let self, self.pending[id] != nil else { return }
+                    self.finish(
+                        id: id,
+                        result: .failure(MegaBridgeError.message(error.localizedDescription))
+                    )
                 }
             }
         }
+    }
+
+    func cancelAll() {
+        reset(reason: .cancelled)
     }
 
     private func prepare() async throws {
@@ -110,15 +143,45 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         } else {
             view.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
         }
+
+        readyTimeout?.cancel()
+        readyTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            DispatchQueue.main.async {
+                guard let self, !self.isReady else { return }
+                self.reset(reason: .timeout)
+            }
+        }
     }
 
     private func finish(id: String, result: Result<[String: Any], Error>) {
         timeouts[id]?.cancel()
         timeouts[id] = nil
 
-        guard let continuation = pending[id] else { return }
-        pending[id] = nil
+        guard let continuation = pending.removeValue(forKey: id) else { return }
         continuation.resume(with: result)
+    }
+
+    private func reset(reason: MegaBridgeError = .message("MEGA-сессия перезапущена. Попробуйте ещё раз.")) {
+        readyTimeout?.cancel()
+        readyTimeout = nil
+
+        let ready = readyContinuations
+        readyContinuations = []
+        ready.forEach { $0.resume(throwing: reason) }
+
+        let outstanding = pending
+        pending = [:]
+        for (id, continuation) in outstanding {
+            timeouts[id]?.cancel()
+            timeouts[id] = nil
+            continuation.resume(throwing: reason)
+        }
+
+        webView?.stopLoading()
+        webView?.configuration.userContentController.removeAllScriptMessageHandlers()
+        webView = nil
+        isReady = false
     }
 
     private func quoted(_ value: String) -> String {
@@ -142,24 +205,22 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isReady = true
+        readyTimeout?.cancel()
+        readyTimeout = nil
         let continuations = readyContinuations
         readyContinuations = []
         continuations.forEach { $0.resume() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        failLoading(error)
+        reset(reason: .message(error.localizedDescription))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        failLoading(error)
+        reset(reason: .message(error.localizedDescription))
     }
 
-    private func failLoading(_ error: Error) {
-        let continuations = readyContinuations
-        readyContinuations = []
-        continuations.forEach {
-            $0.resume(throwing: MegaBridgeError.message(error.localizedDescription))
-        }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        reset(reason: .message("MEGA-модуль перезапустился. Попробуйте ещё раз."))
     }
 }

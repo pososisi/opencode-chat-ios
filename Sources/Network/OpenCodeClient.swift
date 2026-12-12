@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.10", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.11", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -208,7 +208,8 @@ struct OpenCodeClient {
         let response: SessionCreateResponse = try await send(
             "/api/session",
             method: "POST",
-            body: body
+            body: body,
+            timeout: 90
         )
         return response.data
     }
@@ -512,8 +513,19 @@ struct OpenCodeClient {
         }
     }
 
-    private func send<T: Decodable>(_ path: String, method: String, body: [String: Any]) async throws -> T {
-        let data = try await perform(path: path, method: method, query: [], body: body)
+    private func send<T: Decodable>(
+        _ path: String,
+        method: String,
+        body: [String: Any],
+        timeout: TimeInterval = 30
+    ) async throws -> T {
+        let data = try await perform(
+            path: path,
+            method: method,
+            query: [],
+            body: body,
+            timeout: timeout
+        )
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -556,7 +568,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.10", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.11", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")

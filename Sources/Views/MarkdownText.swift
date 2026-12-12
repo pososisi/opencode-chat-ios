@@ -28,7 +28,19 @@ struct MarkdownText: View {
     static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
     static let codeFont = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
+    private static let cache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 160
+        return cache
+    }()
+
     private static func composed(_ text: String) -> NSAttributedString {
+        let theme = ThemeStore.shared
+        let key = "\(theme.accentID)|\(theme.customHex ?? "")|\(text)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+
         let result = NSMutableAttributedString()
 
         for segment in parse(text) {
@@ -41,6 +53,7 @@ struct MarkdownText: View {
         }
 
         trimTrailingNewlines(result)
+        cache.setObject(result, forKey: key)
         return result
     }
 

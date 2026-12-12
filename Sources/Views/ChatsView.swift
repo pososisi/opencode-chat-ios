@@ -73,10 +73,12 @@ struct ChatsView: View {
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
                 }
+                .glassHiddenIfAvailable()
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     mainMenu
                 }
+                .glassHiddenIfAvailable()
             }
             .navigationDestination(for: ProjectRoute.self) { route in
                 switch route {
@@ -204,11 +206,40 @@ struct ChatsView: View {
     }
 
     private var header: some View {
-        projectSelector
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
-            .background(Color(uiColor: .systemGroupedBackground))
+        VStack(spacing: 6) {
+            projectSelector
+
+            if let catalogError = store.catalogError {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.warning)
+                        .padding(.top, 1)
+
+                    Text(catalogError)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 4)
+
+                    Button("Повторить") {
+                        Task {
+                            await store.loadCatalog(directory: selectedProject?.canonical)
+                        }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var chatsList: some View {

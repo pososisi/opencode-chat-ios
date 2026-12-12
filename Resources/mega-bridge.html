@@ -28,6 +28,25 @@
         window.webkit.messageHandlers.mega.postMessage(message);
       }
 
+      function withTimeout(promise, milliseconds, message) {
+        return new Promise(function (resolve, reject) {
+          const timer = setTimeout(function () {
+            reject(new Error(message));
+          }, milliseconds);
+
+          promise.then(
+            function (value) {
+              clearTimeout(timer);
+              resolve(value);
+            },
+            function (error) {
+              clearTimeout(timer);
+              reject(error);
+            }
+          );
+        });
+      }
+
       async function doLogin(email, password, secondFactorCode) {
         if (storage) {
           try { storage.close(); } catch (_) {}
@@ -50,7 +69,11 @@
 
         storage = new mega.Storage(options);
         try {
-          await storage.ready;
+          await withTimeout(
+            storage.ready,
+            45000,
+            "MEGA не ответила при входе. Проверьте сеть и попробуйте снова."
+          );
         } catch (error) {
           try { storage.close(); } catch (_) {}
           storage = null;
@@ -81,7 +104,11 @@
         const staleTemp = storage.find(tempName);
         if (staleTemp) await staleTemp.delete(true);
         const payload = payloadBytes(text);
-        const uploaded = await storage.upload(tempName, payload).complete;
+        const uploaded = await withTimeout(
+          storage.upload(tempName, payload).complete,
+          100000,
+          "MEGA не приняла файл вовремя: " + name
+        );
         if (existing) await existing.delete(true);
         await uploaded.rename(name);
         return { name: name, size: uploaded.size || payload.length };
@@ -91,7 +118,11 @@
         if (!storage) throw new Error("MEGA: нет активной сессии");
         const file = storage.find(name);
         if (!file) throw new Error("Файл памяти не найден в MEGA");
-        const buffer = await file.downloadBuffer();
+        const buffer = await withTimeout(
+          file.downloadBuffer(),
+          120000,
+          "MEGA не отдала файл памяти вовремя."
+        );
         return { text: new TextDecoder().decode(buffer), size: buffer.length };
       }
 
@@ -130,7 +161,11 @@
         const staleTemp = folder.find(tempName);
         if (staleTemp) await staleTemp.delete(true);
         const payload = payloadBytes(text);
-        const uploaded = await folder.upload(tempName, payload).complete;
+        const uploaded = await withTimeout(
+          folder.upload(tempName, payload).complete,
+          100000,
+          "MEGA не приняла файл вовремя: " + path
+        );
         if (existing) await existing.delete(true);
         await uploaded.rename(name);
         return { path: path, size: uploaded.size || payload.length };
@@ -143,7 +178,11 @@
         const folder = await resolveFolder(parts, false);
         const file = folder.find(name);
         if (!file) throw new Error("Файл не найден в MEGA: " + path);
-        const buffer = await file.downloadBuffer();
+        const buffer = await withTimeout(
+          file.downloadBuffer(),
+          120000,
+          "MEGA не отдала файл вовремя: " + path
+        );
         return { path: path, text: new TextDecoder().decode(buffer), size: buffer.length };
       }
 

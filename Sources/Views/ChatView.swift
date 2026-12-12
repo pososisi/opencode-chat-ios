@@ -20,7 +20,6 @@ struct ChatView: View {
     @State private var isLoadingAttachments = false
     @State private var isPreparingSession = false
     @State private var isDropTargeted = false
-    @State private var showAttachmentMenu = false
     @State private var showDocumentPicker = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
@@ -33,6 +32,7 @@ struct ChatView: View {
     @State private var showCodemagicConnect = false
     @State private var showCodemagicBuild = false
     @State private var showGitHubWorkflow = false
+    @State private var lastAutoScroll = Date.distantPast
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -169,7 +169,6 @@ struct ChatView: View {
         mainContent
             .modifier(
                 AttachmentPickerModifier(
-                    showMenu: $showAttachmentMenu,
                     showDocuments: $showDocumentPicker,
                     showCamera: $showCamera,
                     showPhotos: $showPhotoPicker,
@@ -210,6 +209,11 @@ struct ChatView: View {
     private var mainContent: some View {
         scrollingMessages
             .background(AppTheme.chatBackground)
+            .background(
+                InteractivePopGesture()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
             .safeAreaInset(edge: .top, spacing: 0) {
                 topInset
             }
@@ -218,6 +222,7 @@ struct ChatView: View {
             }
             .navigationTitle(currentSession.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(true)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .toolbar {
@@ -272,11 +277,16 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             messageScroll
                 .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        composerFocused = false
+                    }
+                )
                 .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
                 }
                 .onChange(of: messages.last?.displayText) { _ in
-                    scrollToBottom(proxy)
+                    scrollToBottom(proxy, animated: false, throttle: 0.3)
                 }
                 .onChange(of: outgoing.count) { _ in
                     scrollToBottom(proxy)
@@ -500,6 +510,20 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Назад")
+        }
+        .glassHiddenIfAvailable()
+
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
@@ -546,6 +570,7 @@ struct ChatView: View {
             }
             .accessibilityLabel("Ещё")
         }
+        .glassHiddenIfAvailable()
     }
 
     private var emptyState: some View {
@@ -630,8 +655,26 @@ struct ChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 9) {
-                Button {
-                    showAttachmentMenu = true
+                Menu {
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("Фото из галереи", systemImage: "photo.on.rectangle")
+                    }
+
+                    Button {
+                        showDocumentPicker = true
+                    } label: {
+                        Label("Файлы", systemImage: "folder")
+                    }
+
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button {
+                            showCamera = true
+                        } label: {
+                            Label("Камера", systemImage: "camera")
+                        }
+                    }
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 16, weight: .semibold))
@@ -647,6 +690,7 @@ struct ChatView: View {
                         )
                         .contentShape(Circle())
                 }
+                .menuIndicator(.hidden)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Прикрепить файл")
 
@@ -1011,23 +1055,37 @@ struct ChatView: View {
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        if let last = outgoing.last {
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(last.id, anchor: .bottom)
+    private func scrollToBottom(
+        _ proxy: ScrollViewProxy,
+        animated: Bool = true,
+        throttle: TimeInterval = 0
+    ) {
+        if throttle > 0 {
+            let now = Date()
+            guard now.timeIntervalSince(lastAutoScroll) >= throttle else { return }
+            lastAutoScroll = now
+        }
+
+        func scroll(to id: AnyHashable) {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo(id, anchor: .bottom)
             }
+        }
+
+        if let last = outgoing.last {
+            scroll(to: last.id)
             return
         }
         if let last = failures.last {
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(last.id, anchor: .bottom)
-            }
+            scroll(to: last.id)
             return
         }
         guard let last = messages.last else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo("message-\(last.id)", anchor: .bottom)
-        }
+        scroll(to: "message-\(last.id)")
     }
 
     private func scrollToWorking(_ proxy: ScrollViewProxy) {
@@ -1819,10 +1877,15 @@ private struct MessageBubble: View {
                             )
                         } else {
                             ZStack(alignment: .topLeading) {
-                                MarkdownText(text: targetText)
-                                    .opacity(0)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
+                                // Reserve the final height only while the answer is
+                                // being typed. Historical messages render a single
+                                // text layer, which keeps scrolling smooth.
+                                if typing {
+                                    MarkdownText(text: targetText)
+                                        .opacity(0)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
                                 MarkdownText(text: shownText)
                                     .tint(.blue)
                             }

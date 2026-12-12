@@ -11,15 +11,10 @@ struct GitStatusBar: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(AppTheme.accent.opacity(0.13))
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(AppTheme.accent)
-                }
-                .frame(width: 30, height: 30)
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(repo)
@@ -54,14 +49,8 @@ struct GitStatusBar: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(AppTheme.glassStroke)
-                    .frame(height: 0.5)
-            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

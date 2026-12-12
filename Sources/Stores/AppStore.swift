@@ -48,6 +48,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var lastConnectionCheck: Date?
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var catalogError: String?
 
     private let serverURLKey = "opencode.server.url"
     private let tokenKey = "opencode.server.token"
@@ -179,6 +180,7 @@ final class AppStore: ObservableObject {
         connectionQuality = .unknown
         lastConnectionCheck = nil
         errorMessage = nil
+        catalogError = nil
     }
 
     func refreshAll() async {
@@ -233,8 +235,9 @@ final class AppStore: ObservableObject {
             providers = loadedProviders
             models = loadedModels
             self.defaultModel = await defaultTask
+            catalogError = nil
         } catch {
-            errorMessage = error.localizedDescription
+            catalogError = error.localizedDescription
         }
     }
 
@@ -248,11 +251,15 @@ final class AppStore: ObservableObject {
             providers = loadedProviders
             models = loadedModels
             defaultModel = await defaultTask
+            catalogError = nil
         } catch {
-            // Keep the last known catalog, but tell the user why the project
-            // has no providers instead of silently showing an empty model list.
+            // Keep the last known catalog and show an inline banner on the
+            // chats screen. A global alert here fired right after project
+            // creation and looked like the project itself had failed.
             if let directory {
-                errorMessage = "Не удалось загрузить модели проекта \(directory): \(error.localizedDescription)"
+                catalogError = "Не удалось загрузить модели проекта \(directory): \(error.localizedDescription)"
+            } else {
+                catalogError = error.localizedDescription
             }
         }
     }
@@ -764,16 +771,54 @@ final class AppStore: ObservableObject {
             return existing
         }
 
-        let probe = try await client.createSession(directory: directory, title: "Новый проект")
-        try? await client.deleteSession(sessionID: probe.id)
+        try await probeProject(directory: directory, client: client)
         await refreshProjects()
 
         guard let created = projects.first(where: { $0.canonical == directory }) else {
             throw OpenCodeError.unreachable
         }
         reopenProject(created)
-        await loadCatalog(directory: created.canonical)
+        await loadCatalogWithRetry(directory: created.canonical)
         return created
+    }
+
+    private func probeProject(directory: String, client: OpenCodeClient) async throws {
+        do {
+            let probe = try await client.createSession(directory: directory, title: "Новый проект")
+            try? await client.deleteSession(sessionID: probe.id)
+        } catch {
+            // POST /api/session is also how OpenCode registers a project. On a
+            // slow server the request may time out after the project was
+            // already registered, so check before reporting a failure.
+            await refreshProjects()
+            if projects.contains(where: { $0.canonical == directory }) { return }
+
+            if let codeError = error as? OpenCodeError, case .unreachable = codeError {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                do {
+                    let probe = try await client.createSession(directory: directory, title: "Новый проект")
+                    try? await client.deleteSession(sessionID: probe.id)
+                    return
+                } catch {
+                    await refreshProjects()
+                    if projects.contains(where: { $0.canonical == directory }) { return }
+                    throw error
+                }
+            }
+
+            throw error
+        }
+    }
+
+    private func loadCatalogWithRetry(directory: String) async {
+        for attempt in 0..<3 {
+            await loadCatalog(directory: directory)
+            if catalogError == nil { return }
+            if attempt < 2 {
+                let delay = UInt64(attempt + 1) * 800_000_000
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
     }
 
     func readProjectFile(project: Project, path: String) async throws -> Data {
