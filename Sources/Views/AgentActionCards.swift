@@ -265,7 +265,7 @@ struct GitHubWorkflowActionCard: View {
                         Button {
                             run(activeWorkflows[index].fileName)
                         } label: {
-                            Text(activeWorkflows[index].displayName)
+                            Text(activeWorkflows[index].name)
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
