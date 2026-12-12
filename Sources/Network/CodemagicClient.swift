@@ -2,6 +2,10 @@ import Foundation
 
 enum CodemagicError: LocalizedError {
     case notConfigured
+    case githubRequired
+    case repositoryRequired
+    case missingConfig
+    case appNotFound(String)
     case unauthorized
     case api(Int, String)
     case unreachable
@@ -10,7 +14,15 @@ enum CodemagicError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "Codemagic не настроен: укажите API token, App ID и workflow."
+            return "Codemagic не настроен: добавьте API token в настройках."
+        case .githubRequired:
+            return "Сначала подключите GitHub: Codemagic работает через репозиторий GitHub."
+        case .repositoryRequired:
+            return "У проекта не выбран репозиторий GitHub. Выберите его в меню «…»."
+        case .missingConfig:
+            return "В репозитории нет codemagic.yaml с секцией workflows. Попросите агента добавить файл."
+        case .appNotFound(let repo):
+            return "Приложение \(repo) не найдено в Codemagic и не добавилось автоматически. Добавьте репозиторий на codemagic.io/apps и повторите."
         case .unauthorized:
             return "Codemagic отклонил API token. Проверьте токен в Account settings → API token."
         case .api(_, let message):
@@ -23,12 +35,36 @@ enum CodemagicError: LocalizedError {
     }
 }
 
-struct CodemagicApp: Codable, Identifiable, Hashable {
+struct CodemagicApp: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
+    let repositoryURL: String?
+
+    init(id: String, name: String, repositoryURL: String? = nil) {
+        self.id = id
+        self.name = name
+        self.repositoryURL = repositoryURL
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case repository
+    }
+
+    private struct Repository: Decodable {
+        let url: String?
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? id
+        repositoryURL = try container.decodeIfPresent(Repository.self, forKey: .repository)?.url
+    }
 }
 
-struct CodemagicWorkflow: Decodable, Identifiable, Hashable {
+struct CodemagicWorkflow: Codable, Identifiable, Hashable {
     let id: String
     let source: String?
     let name: String?
@@ -56,8 +92,8 @@ private struct CodemagicAppsResponse: Decodable {
     }
 }
 
-private struct CodemagicWorkflowsResponse: Decodable {
-    let data: [CodemagicWorkflow]
+private struct CodemagicAppResponse: Decodable {
+    let data: CodemagicApp?
 }
 
 private struct CodemagicStartResponse: Decodable {
@@ -66,6 +102,28 @@ private struct CodemagicStartResponse: Decodable {
     }
 
     let data: Payload
+}
+
+private struct CodemagicLegacyApp: Decodable {
+    let id: String
+    let name: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "_id"
+        case name = "appName"
+    }
+}
+
+private struct CodemagicLegacyAddResponse: Decodable {
+    let id: String?
+    let name: String?
+    let application: CodemagicLegacyApp?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "_id"
+        case name = "appName"
+        case application
+    }
 }
 
 private struct CodemagicErrorResponse: Decodable {
@@ -104,7 +162,8 @@ struct CodemagicClient {
     let token: String
 
     private static let apiBase = URL(string: "https://codemagic.io")!
-    private static let userAgent = "OpenedChat/0.9.1"
+    private static let legacyBase = URL(string: "https://api.codemagic.io")!
+    private static let userAgent = "OpenedChat/0.9.2"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -129,13 +188,30 @@ struct CodemagicClient {
         return all
     }
 
-    func workflows(appID: String) async throws -> [CodemagicWorkflow] {
-        let response: CodemagicWorkflowsResponse = try await request(
-            path: "/api/v3/apps/\(appID)/workflows",
+    func app(id: String) async throws -> CodemagicApp? {
+        let response: CodemagicAppResponse = try await request(
+            path: "/api/v3/apps/\(id)",
             method: "GET",
             body: nil
         )
         return response.data
+    }
+
+    func createApp(repositoryURL: String) async throws -> CodemagicApp {
+        let response: CodemagicLegacyAddResponse = try await request(
+            base: Self.legacyBase,
+            path: "/apps",
+            method: "POST",
+            body: ["repositoryUrl": repositoryURL]
+        )
+
+        let id = response.id ?? response.application?.id ?? ""
+        let name = response.name
+            ?? response.application?.name
+            ?? repositoryURL.split(separator: "/").last.map(String.init)
+            ?? "Codemagic app"
+        guard !id.isEmpty else { throw CodemagicError.decoding }
+        return CodemagicApp(id: id, name: name, repositoryURL: repositoryURL)
     }
 
     func startBuild(appID: String, workflowID: String, branch: String) async throws -> String {
@@ -159,8 +235,17 @@ struct CodemagicClient {
         method: String,
         body: [String: Any]?
     ) async throws -> T {
+        try await request(base: Self.apiBase, path: path, method: method, body: body)
+    }
+
+    private func request<T: Decodable>(
+        base: URL,
+        path: String,
+        method: String,
+        body: [String: Any]?
+    ) async throws -> T {
         guard isConfigured else { throw CodemagicError.notConfigured }
-        guard let url = URL(string: path, relativeTo: Self.apiBase) else {
+        guard let url = URL(string: path, relativeTo: base) else {
             throw CodemagicError.unreachable
         }
 

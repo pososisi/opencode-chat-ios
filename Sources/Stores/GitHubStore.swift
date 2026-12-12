@@ -104,7 +104,21 @@ final class GitHubStore: ObservableObject {
         return projectRepos[project.canonical] ?? projectRepos[project.id]
     }
 
+    func defaultBranch(for repo: String) async -> String {
+        if let cached = repos.first(where: { $0.fullName == repo }) {
+            return cached.defaultBranch
+        }
+        guard let client else { return "main" }
+        return (try? await client.repo(fullName: repo))?.defaultBranch ?? "main"
+    }
+
+    func fileContent(repo: String, path: String, branch: String) async throws -> String? {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.fileContent(fullName: repo, path: path, branch: branch)
+    }
+
     func bind(project: Project, repo: String?) {
+        let previous = projectRepos[project.canonical] ?? projectRepos[project.id]
         if let repo, !repo.isEmpty {
             projectRepos[project.canonical] = repo
         } else {
@@ -112,6 +126,10 @@ final class GitHubStore: ObservableObject {
             projectRepos.removeValue(forKey: project.id)
         }
         UserDefaults.standard.set(projectRepos, forKey: mapKey)
+
+        if previous != repo {
+            CodemagicStore.shared.disconnect(project: project)
+        }
     }
 
     func backupJSON() -> [String: Any] {

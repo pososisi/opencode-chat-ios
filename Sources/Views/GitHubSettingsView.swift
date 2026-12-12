@@ -213,7 +213,7 @@ struct GitHubSettingsView: View {
 
             Menu {
                 Button {
-                    github.bind(project: project, repo: nil)
+                    bind(project, repo: nil)
                 } label: {
                     Label("Не подключён", systemImage: "minus.circle")
                 }
@@ -224,7 +224,7 @@ struct GitHubSettingsView: View {
                     Divider()
                     ForEach(github.repos) { repo in
                         Button {
-                            github.bind(project: project, repo: repo.fullName)
+                            bind(project, repo: repo.fullName)
                         } label: {
                             if github.repo(for: project) == repo.fullName {
                                 Label(repo.fullName, systemImage: "checkmark")
@@ -245,5 +245,10 @@ struct GitHubSettingsView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private func bind(_ project: Project, repo: String?) {
+        github.bind(project: project, repo: repo)
+        Task { await store.syncProjectInstructions(project: project) }
     }
 }

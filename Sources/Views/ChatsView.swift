@@ -15,7 +15,6 @@ struct ChatsView: View {
 
     @State private var path: [ProjectRoute] = []
     @State private var showGitHubSettings = false
-    @State private var showCodemagicSettings = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
@@ -40,16 +39,6 @@ struct ChatsView: View {
 
     private var gitRepo: String? {
         github.repo(for: selectedProject)
-    }
-
-    private var codemagicConfig: CodemagicProjectConfig? {
-        codemagic.config(for: selectedProject)
-    }
-
-    private var codemagicAppName: String? {
-        guard let name = codemagicConfig?.appName.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty else { return nil }
-        return name
     }
 
     var body: some View {
@@ -102,12 +91,6 @@ struct ChatsView: View {
             .sheet(isPresented: $showGitHubSettings) {
                 NavigationStack {
                     GitHubSettingsView()
-                }
-                .environmentObject(store)
-            }
-            .sheet(isPresented: $showCodemagicSettings) {
-                NavigationStack {
-                    CodemagicSettingsView()
                 }
                 .environmentObject(store)
             }
@@ -190,52 +173,12 @@ struct ChatsView: View {
             }
             .disabled(!github.isConfigured || selectedProject == nil)
 
-            Menu {
-                Button {
-                    bindCodemagic(nil)
-                } label: {
-                    Label("Не выбран", systemImage: "minus.circle")
-                }
-
-                if codemagic.apps.isEmpty && codemagic.isConnected {
-                    Button {
-                        Task { await codemagic.refreshApps() }
-                    } label: {
-                        Label("Загрузить список приложений", systemImage: "arrow.clockwise")
-                    }
-                } else {
-                    ForEach(codemagic.apps) { app in
-                        Button {
-                            bindCodemagic(app)
-                        } label: {
-                            if codemagicConfig?.appID == app.id {
-                                Label(app.name, systemImage: "checkmark")
-                            } else {
-                                Text(app.name)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label(
-                    codemagicAppName ?? (codemagic.isConnected ? "Проект Codemagic" : "Codemagic не подключён"),
-                    systemImage: "hammer"
-                )
-            }
-            .disabled(!codemagic.isConnected || selectedProject == nil)
-
             Divider()
 
             Button {
                 showGitHubSettings = true
             } label: {
                 Label("Настроить GitHub…", systemImage: "chevron.left.forwardslash.chevron.right")
-            }
-
-            Button {
-                showCodemagicSettings = true
-            } label: {
-                Label("Настроить Codemagic…", systemImage: "gearshape.2")
             }
 
             Divider()
@@ -462,12 +405,6 @@ struct ChatsView: View {
         Task { await store.syncProjectInstructions(project: project) }
     }
 
-    private func bindCodemagic(_ app: CodemagicApp?) {
-        guard let project = selectedProject else { return }
-        codemagic.bind(project: project, app: app)
-        Task { await store.syncProjectInstructions(project: project) }
-    }
-
     private func closeSelectedProject() {
         guard let project = selectedProject else { return }
         store.closeProject(project)
@@ -503,9 +440,6 @@ struct ChatsView: View {
         if github.isConfigured {
             await github.refreshRepos()
         }
-        if codemagic.isConnected {
-            await codemagic.refreshApps()
-        }
         ensureSelection()
         await loadSelected()
     }
@@ -539,7 +473,7 @@ struct ChatsView: View {
         Task { @MainActor in
             let result = await store.deleteChats(in: project)
             github.unbind(project: project)
-            codemagic.remove(project: project)
+            codemagic.disconnect(project: project)
             if let error = store.errorMessage {
                 deleteSummary = "Не удалось удалить чаты: \(error)"
                 store.clearError()
