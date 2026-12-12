@@ -124,6 +124,19 @@ struct ChatView: View {
         store.pendingPermissions[activeID] ?? []
     }
 
+    private var pendingQuestions: [QuestionRequest] {
+        store.pendingQuestions[activeID] ?? []
+    }
+
+    private var artifactRules: ArtifactDisplayRules? {
+        for message in messages.reversed() where !message.isUser {
+            if let rules = AgentActionMarker.artifactRules(in: message.displayText) {
+                return rules
+            }
+        }
+        return nil
+    }
+
     private var modelName: String {
         guard let ref = currentSession.model else { return "Модель не выбрана" }
         if let match = store.models.first(where: { $0.providerID == ref.providerID && $0.modelID == ref.id }) {
@@ -174,6 +187,24 @@ struct ChatView: View {
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
             }
+            .environment(\.askAgentAction) { snippet in
+                askAgent(about: snippet)
+            }
+    }
+
+    private func askAgent(about snippet: String) {
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let quote = "«\(trimmed)»"
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = quote + " "
+        } else if draft.hasSuffix("\n") {
+            draft += quote
+        } else {
+            draft += "\n" + quote
+        }
+        composerFocused = true
     }
 
     private var mainContent: some View {
@@ -303,9 +334,14 @@ struct ChatView: View {
             case .message(let message):
                 messageRow(message)
             case .codemagic(let record):
-                CodemagicBuildBubble(record: record, project: project, sessionID: activeID)
+                CodemagicBuildBubble(
+                    record: record,
+                    project: project,
+                    sessionID: activeID,
+                    artifactRules: artifactRules
+                )
             case .github(let record):
-                GitHubRunBubble(record: record, project: project)
+                GitHubRunBubble(record: record, project: project, artifactRules: artifactRules)
             }
         }
 
@@ -320,12 +356,17 @@ struct ChatView: View {
         }
 
         ForEach(runningCodemagicBuilds) { record in
-            CodemagicBuildBubble(record: record, project: project, sessionID: activeID)
-                .id("running-codemagic-\(record.id)")
+            CodemagicBuildBubble(
+                record: record,
+                project: project,
+                sessionID: activeID,
+                artifactRules: artifactRules
+            )
+            .id("running-codemagic-\(record.id)")
         }
 
         ForEach(runningGitHubRuns) { record in
-            GitHubRunBubble(record: record, project: project)
+            GitHubRunBubble(record: record, project: project, artifactRules: artifactRules)
                 .id("running-github-\(record.id)")
         }
 
@@ -413,6 +454,31 @@ struct ChatView: View {
 
     private var bottomInset: some View {
         VStack(spacing: 0) {
+            if let question = pendingQuestions.first {
+                QuestionCard(
+                    request: question,
+                    extraCount: pendingQuestions.count - 1,
+                    onReply: { answers in
+                        Task { @MainActor in
+                            await store.replyQuestion(
+                                sessionID: activeID,
+                                requestID: question.id,
+                                answers: answers
+                            )
+                        }
+                    },
+                    onReject: {
+                        Task { @MainActor in
+                            await store.rejectQuestion(
+                                sessionID: activeID,
+                                requestID: question.id
+                            )
+                        }
+                    }
+                )
+                .id(question.id)
+            }
+
             if let permission = pendingPermissions.first {
                 PermissionCard(
                     request: permission,
@@ -1442,6 +1508,192 @@ private struct WorkingBubble: View {
     }
 }
 
+private struct QuestionCard: View {
+    let request: QuestionRequest
+    let extraCount: Int
+    let onReply: ([[String]]) -> Void
+    let onReject: () -> Void
+
+    @State private var selected: [Int: Set<Int>] = [:]
+    @State private var customAnswers: [Int: String] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "questionmark.bubble.fill")
+                    .foregroundStyle(AppTheme.accent)
+                Text("Агент спрашивает")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ForEach(Array(request.questions.enumerated()), id: \.offset) { index, question in
+                questionView(question, index: index)
+            }
+
+            HStack(spacing: 10) {
+                Button("Отправить") {
+                    onReply(answers)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+                .disabled(!canSubmit)
+
+                Button("Пропустить") {
+                    onReject()
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+
+                Spacer()
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+    }
+
+    @ViewBuilder
+    private func questionView(_ question: QuestionInfo, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(question.header)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Text(question.question)
+                .font(.footnote.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if question.multiple == true {
+                Text("Можно выбрать несколько")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(spacing: 6) {
+                ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
+                    optionButton(option, questionIndex: index, optionIndex: optionIndex, multiple: question.multiple == true)
+                }
+            }
+
+            if question.custom != false {
+                TextField("Свой ответ", text: customBinding(index), axis: .vertical)
+                    .font(.footnote)
+                    .lineLimit(1...3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.cardBackground.opacity(0.8))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
+                    )
+            }
+        }
+    }
+
+    private func optionButton(
+        _ option: QuestionOption,
+        questionIndex: Int,
+        optionIndex: Int,
+        multiple: Bool
+    ) -> some View {
+        let isSelected = selected[questionIndex]?.contains(optionIndex) == true
+
+        return Button {
+            if multiple {
+                if selected[questionIndex]?.contains(optionIndex) == true {
+                    selected[questionIndex]?.remove(optionIndex)
+                } else {
+                    selected[questionIndex, default: []].insert(optionIndex)
+                }
+            } else {
+                selected[questionIndex] = [optionIndex]
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.footnote)
+                    .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+
+                    if let description = option.description, !description.isEmpty {
+                        Text(description)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? AppTheme.accent.opacity(0.12) : AppTheme.cardBackground.opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? AppTheme.accent.opacity(0.5) : AppTheme.glassStroke,
+                        lineWidth: 0.7
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func customBinding(_ index: Int) -> Binding<String> {
+        Binding(
+            get: { customAnswers[index] ?? "" },
+            set: { customAnswers[index] = $0 }
+        )
+    }
+
+    private var canSubmit: Bool {
+        request.questions.indices.allSatisfy { index in
+            let hasSelection = !(selected[index] ?? []).isEmpty
+            let hasCustom = !(customAnswers[index] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+            return hasSelection || hasCustom
+        }
+    }
+
+    private var answers: [[String]] {
+        request.questions.indices.map { index in
+            let question = request.questions[index]
+            var values = (selected[index] ?? [])
+                .sorted()
+                .compactMap { question.options.indices.contains($0) ? question.options[$0].label : nil }
+
+            let custom = (customAnswers[index] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty {
+                values.append(custom)
+            }
+            return values
+        }
+    }
+}
+
 private struct PermissionCard: View {
     let request: PermissionRequest
     let extraCount: Int
@@ -1536,12 +1788,15 @@ private struct MessageBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if !message.displayText.isEmpty {
+                    if message.isUser ? !message.displayText.isEmpty : !targetText.isEmpty {
                         if message.isUser {
                             SelectableText(
                                 text: NSAttributedString(
                                     string: message.displayText,
-                                    attributes: [.font: MarkdownText.bodyFont]
+                                    attributes: [
+                                        .font: MarkdownText.bodyFont,
+                                        .foregroundColor: UIColor.white
+                                    ]
                                 ),
                                 font: MarkdownText.bodyFont,
                                 color: .white
@@ -1578,21 +1833,6 @@ private struct MessageBubble: View {
                         }
                     }
 
-                    if !message.displayText.isEmpty {
-                        Button {
-                            UIPasteboard.general.string = message.displayText
-                            AppHaptics.light()
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(message.isUser ? Color.white.opacity(0.7) : Color.secondary)
-                                .padding(.vertical, 2)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityLabel("Копировать сообщение")
-                    }
                 }
             }
             .padding(.horizontal, 14)

@@ -4,9 +4,146 @@ struct GitHubWorkflowRequest: Equatable {
     let workflowFile: String?
 }
 
+struct ArtifactDisplayRule: Equatable {
+    let pattern: String
+    let displayName: String?
+    let isExclusion: Bool
+
+    func matches(_ name: String) -> Bool {
+        let candidates = [name, URL(fileURLWithPath: name).lastPathComponent]
+        for candidate in candidates {
+            if pattern.contains("*") {
+                let escaped = NSRegularExpression.escapedPattern(for: pattern)
+                    .replacingOccurrences(of: "\\*", with: ".*")
+                let regex = "^\(escaped)$"
+                if candidate.range(of: regex, options: [.regularExpression, .caseInsensitive]) != nil {
+                    return true
+                }
+            } else if candidate.compare(pattern, options: .caseInsensitive) == .orderedSame {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+struct ArtifactDisplayRules: Equatable {
+    let rules: [ArtifactDisplayRule]
+    let limit: Int?
+
+    private var positiveRules: [ArtifactDisplayRule] {
+        rules.filter { !$0.isExclusion }
+    }
+
+    private var exclusions: [ArtifactDisplayRule] {
+        rules.filter(\.isExclusion)
+    }
+
+    func selection(in names: [String]) -> [Int] {
+        var chosen: [Int] = []
+
+        if positiveRules.isEmpty {
+            chosen = Array(names.indices)
+        } else {
+            for rule in positiveRules {
+                for (index, name) in names.enumerated() where rule.matches(name) {
+                    if !chosen.contains(index) {
+                        chosen.append(index)
+                    }
+                }
+            }
+        }
+
+        for exclusion in exclusions {
+            chosen.removeAll { exclusion.matches(names[$0]) }
+        }
+
+        if let limit {
+            chosen = Array(chosen.prefix(max(0, limit)))
+        }
+        return chosen
+    }
+
+    func customName(for name: String) -> String? {
+        for rule in positiveRules where rule.matches(name) {
+            if let displayName = rule.displayName, !displayName.isEmpty {
+                return displayName
+            }
+        }
+        return nil
+    }
+}
+
 enum AgentActionMarker {
     static let startCodemagicBuild = "[[start-codemagic-build]]"
     static let runGitHubWorkflowName = "run-github-workflow"
+    static let showArtifactsName = "show-artifacts"
+
+    static func artifactRules(in text: String) -> ArtifactDisplayRules? {
+        guard let regex = artifactRulesRegex else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.matches(in: text, range: range).last else { return nil }
+
+        var body = ""
+        if match.numberOfRanges > 1 {
+            let bodyRange = match.range(at: 1)
+            if bodyRange.location != NSNotFound, let swiftRange = Range(bodyRange, in: text) {
+                body = String(text[swiftRange])
+            }
+        }
+
+        var rules: [ArtifactDisplayRule] = []
+        var limit: Int?
+        let entries = body.split(whereSeparator: { character in
+            character == ";" || character == "\n" || character == "|"
+        })
+
+        for raw in entries {
+            var entry = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            entry = entry.trimmingCharacters(in: CharacterSet(charactersIn: "`\""))
+            guard !entry.isEmpty else { continue }
+
+            let lower = entry.lowercased()
+            if lower.hasPrefix("limit=") || lower.hasPrefix("limit:") {
+                let value = String(entry.dropFirst(6))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                limit = Int(value)
+                continue
+            }
+
+            var isExclusion = false
+            if entry.hasPrefix("!") {
+                isExclusion = true
+                entry = String(entry.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            let parts = entry.components(separatedBy: "=>")
+            let pattern = parts[0]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "`\""))
+            guard !pattern.isEmpty else { continue }
+
+            let display = parts.count > 1
+                ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "`\""))
+                : ""
+
+            rules.append(
+                ArtifactDisplayRule(
+                    pattern: pattern,
+                    displayName: display.isEmpty ? nil : display,
+                    isExclusion: isExclusion
+                )
+            )
+        }
+
+        guard !rules.isEmpty || limit != nil else { return nil }
+        return ArtifactDisplayRules(rules: rules, limit: limit)
+    }
+
+    static func containsArtifactRules(in text: String) -> Bool {
+        artifactRules(in: text) != nil
+    }
 
     static func containsStartBuild(in text: String) -> Bool {
         text.contains(startCodemagicBuild)
@@ -36,6 +173,7 @@ enum AgentActionMarker {
         CodemagicConnectMarker.contains(in: text)
             || containsStartBuild(in: text)
             || containsGitHubWorkflowRequest(in: text)
+            || containsArtifactRules(in: text)
     }
 
     static func stripping(from text: String) -> String {
@@ -43,6 +181,11 @@ enum AgentActionMarker {
         result = CodemagicConnectMarker.stripping(from: result)
 
         if let regex = githubWorkflowRegex {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+        }
+
+        if let regex = artifactRulesRegex {
             let range = NSRange(result.startIndex..<result.endIndex, in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
         }
@@ -55,6 +198,11 @@ enum AgentActionMarker {
 
     private static let githubWorkflowRegex = try? NSRegularExpression(
         pattern: #"\[\[run-github-workflow(?::\s*([^\]\r\n]+?))?\s*\]\]"#
+    )
+
+    private static let artifactRulesRegex = try? NSRegularExpression(
+        pattern: #"\[\[show-artifacts(?::\s*([\s\S]*?))?\s*\]\]"#,
+        options: [.caseInsensitive]
     )
 }
 

@@ -33,6 +33,7 @@ final class AppStore: ObservableObject {
     @Published var sessionsByProject: [String: [SessionInfo]] = [:]
     @Published var messagesBySession: [String: [OpenCodeMessage]] = [:]
     @Published var pendingPermissions: [String: [PermissionRequest]] = [:]
+    @Published var pendingQuestions: [String: [QuestionRequest]] = [:]
     @Published var busySessions: Set<String> = []
     @Published var progressBySession: [String: SessionProgress] = [:]
     @Published private(set) var credentials: [CredentialInfo] = []
@@ -166,6 +167,7 @@ final class AppStore: ObservableObject {
         sessionsByProject = [:]
         messagesBySession = [:]
         pendingPermissions = [:]
+        pendingQuestions = [:]
         busySessions = []
         progressBySession = [:]
         credentials = []
@@ -327,6 +329,7 @@ final class AppStore: ObservableObject {
         }
 
         await refreshPermissions(sessionID: sessionID)
+        await refreshQuestions(sessionID: sessionID)
     }
 
     func notifyAgent(_ text: String, sessionID: String) async {
@@ -448,6 +451,7 @@ final class AppStore: ObservableObject {
             try await client.interruptSession(sessionID: sessionID)
             busySessions.remove(sessionID)
             pendingPermissions[sessionID] = []
+            pendingQuestions[sessionID] = []
             if var progress = progressBySession[sessionID], progress.state == .running {
                 progress.finish(state: .interrupted)
                 progressBySession[sessionID] = progress
@@ -479,6 +483,42 @@ final class AppStore: ObservableObject {
             if pendingPermissions[sessionID] == nil {
                 pendingPermissions[sessionID] = []
             }
+        }
+    }
+
+    func refreshQuestions(sessionID: String) async {
+        guard let client else { return }
+        do {
+            let requests = try await client.fetchQuestions(sessionID: sessionID)
+            if pendingQuestions[sessionID] != requests {
+                pendingQuestions[sessionID] = requests
+            }
+        } catch {
+            if pendingQuestions[sessionID] == nil {
+                pendingQuestions[sessionID] = []
+            }
+        }
+    }
+
+    func replyQuestion(sessionID: String, requestID: String, answers: [[String]]) async {
+        guard let client else { return }
+
+        do {
+            try await client.replyQuestion(sessionID: sessionID, requestID: requestID, answers: answers)
+            pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func rejectQuestion(sessionID: String, requestID: String) async {
+        guard let client else { return }
+
+        do {
+            try await client.rejectQuestion(sessionID: sessionID, requestID: requestID)
+            pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -636,6 +676,12 @@ final class AppStore: ObservableObject {
             [[run-github-workflow:FILE]] on its own line, where FILE is a workflow file \
             from .github/workflows (for example ios-build.yml). Without a file name the \
             client picks the first active workflow. The client confirms with a button.
+            - To choose which build artifacts appear on the build card and how they are \
+            named when downloaded, include one marker on its own line, for example: \
+            [[show-artifacts: OpenedChat.ipa.zip => OpenedChat.ipa; limit=3]]. \
+            Separate rules with `;`, use `*` as a wildcard, prefix a rule with `!` to hide \
+            a matching file, and add `limit=N` to cap the number of rows. Without this \
+            marker the client shows every artifact and displays/downloads *.ipa.zip as *.ipa.
             - The client sends you a chat message when it connects Codemagic, starts a build \
             or saves build artifacts into \(project.canonical)/builds/.
             """
@@ -667,6 +713,11 @@ final class AppStore: ObservableObject {
                 - codemagic.yaml must always name an iOS artifact with a .zip ending, for example \
                 build/ipa/OpenedChat.ipa.zip. Codemagic cannot serve a bare .ipa; the client renames \
                 the downloaded file back to .ipa.
+                - To choose which artifacts appear on the build card and how they are named when \
+                downloaded, include one marker on its own line, for example: \
+                [[show-artifacts: OpenedChat.ipa.zip => OpenedChat.ipa; limit=3]]. Separate rules \
+                with `;`, use `*` as a wildcard, prefix a rule with `!` to hide a file, and add \
+                `limit=N` to cap the number of rows.
                 """
                 try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
             } else {
@@ -1560,6 +1611,7 @@ final class AppStore: ObservableObject {
 
             setMessages(messages, for: sessionID)
             await refreshPermissions(sessionID: sessionID)
+            await refreshQuestions(sessionID: sessionID)
             updateProgress(sessionID: sessionID, messages: messages)
 
             let newMessages = messages.filter { message in
@@ -1836,6 +1888,7 @@ final class AppStore: ObservableObject {
         }
         messagesBySession.removeValue(forKey: sessionID)
         pendingPermissions.removeValue(forKey: sessionID)
+        pendingQuestions.removeValue(forKey: sessionID)
         busySessions.remove(sessionID)
         progressBySession.removeValue(forKey: sessionID)
     }
