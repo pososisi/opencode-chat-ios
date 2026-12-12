@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 enum MegaBridgeError: LocalizedError {
@@ -34,6 +35,7 @@ enum MegaBridgeError: LocalizedError {
     }
 }
 
+@MainActor
 final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private final class WeakHandler: NSObject, WKScriptMessageHandler {
         weak var target: WKScriptMessageHandler?
@@ -48,6 +50,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
 
     private var webView: WKWebView?
+    private var hostView: UIView?
     private var isReady = false
     private var readyContinuations: [CheckedContinuation<Void, Error>] = []
     private var readyTimeout: Task<Void, Never>?
@@ -105,6 +108,10 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         if isReady { return }
         if webView == nil {
             try makeWebView()
+        } else if hostView?.window == nil, let webView {
+            // The bridge was created before a window was available. Without a
+            // window WebKit suspends the page and login never finishes.
+            attachToWindow(webView)
         }
         if isReady { return }
 
@@ -131,6 +138,7 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         view.isOpaque = false
         view.backgroundColor = .clear
         webView = view
+        attachToWindow(view)
 
         if let html = try? String(contentsOf: htmlURL, encoding: .utf8),
            let scriptURL = Bundle.main.url(forResource: "megajs.browser", withExtension: "js"),
@@ -152,6 +160,35 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 self.reset(reason: .timeout)
             }
         }
+    }
+
+    /// A WKWebView that is not in a window may be throttled or suspended by
+    /// WebKit, so megajs never finishes `storage.ready` and the Swift 40 s
+    /// timeout fires. Keep the bridge in a tiny, transparent host view.
+    private func attachToWindow(_ view: WKWebView) {
+        if let hostView, hostView.window != nil { return }
+        hostView?.removeFromSuperview()
+        hostView = nil
+
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first else {
+            return
+        }
+
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        container.backgroundColor = .clear
+        container.isUserInteractionEnabled = false
+        container.alpha = 0.01
+        container.clipsToBounds = true
+
+        view.frame = container.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(view)
+        window.addSubview(container)
+        hostView = container
     }
 
     private func finish(id: String, result: Result<[String: Any], Error>) {
@@ -181,6 +218,8 @@ final class MegaWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         webView?.stopLoading()
         webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         webView = nil
+        hostView?.removeFromSuperview()
+        hostView = nil
         isReady = false
     }
 
