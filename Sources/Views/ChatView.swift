@@ -158,7 +158,8 @@ struct ChatView: View {
                 },
                 custom: question.custom,
                 url: nil,
-                when: nil
+                when: nil,
+                defaultValue: nil
             )
         }
         return FormRequest(
@@ -179,8 +180,18 @@ struct ChatView: View {
         var values: [String: JSONValue] = [:]
         var fields: [FormField] = []
 
-        for field in form.fields where field.hidden != true {
+        for field in form.fields {
             guard conditionsHold(field.when, values: values) else { continue }
+
+            // Hidden fields never render, but their defaults still participate
+            // in conditions and in the answer — exactly like the OpenCode client.
+            if field.hidden == true {
+                if field.type != "external", let defaultValue = field.defaultValue {
+                    values[field.key] = defaultValue
+                }
+                continue
+            }
+
             fields.append(field)
             if let value = currentAnswerValue(field) {
                 values[field.key] = value
@@ -750,9 +761,42 @@ struct ChatView: View {
         }
 
         agentDraft = AgentFormDraft()
+        seedAgentDefaults(from: form)
         agentDraftID = form.id
         agentHint = nil
         normalizeActiveField()
+    }
+
+    private func seedAgentDefaults(from form: FormRequest) {
+        for field in form.fields where field.hidden != true {
+            guard let value = field.defaultValue else { continue }
+
+            switch field.type {
+            case "boolean":
+                if case .bool(let flag) = value {
+                    agentDraft.flags[field.key] = flag
+                }
+            case "number", "integer":
+                agentDraft.custom[field.key] = value.displayText
+            case "multiselect":
+                if case .array(let items) = value {
+                    agentDraft.selected[field.key] = Set(items.compactMap(\.stringValue))
+                }
+            case "string":
+                guard let text = value.stringValue, !text.isEmpty else { continue }
+                if let options = field.options, !options.isEmpty {
+                    if options.contains(where: { ($0.value ?? $0.label) == text }) {
+                        agentDraft.selected[field.key] = [text]
+                    } else if field.custom == true {
+                        agentDraft.custom[field.key] = text
+                    }
+                } else {
+                    agentDraft.custom[field.key] = text
+                }
+            default:
+                break
+            }
+        }
     }
 
     private func normalizeActiveField() {
@@ -892,7 +936,7 @@ struct ChatView: View {
         }
 
         let fields = activeAgentFields
-        let payload = agentAnswerDictionary(fields)
+        let payload = agentAnswerDictionary()
         let legacyAnswers = fields.map { field -> [String] in
             var values = orderedSelection(for: field)
             let custom = (agentDraft.custom[field.key] ?? "")
@@ -965,44 +1009,51 @@ struct ChatView: View {
         }
     }
 
-    private func agentAnswerDictionary(_ fields: [FormField]) -> [String: Any] {
+    private func agentAnswerDictionary() -> [String: Any] {
+        guard let form = activeAgentForm else { return [:] }
+
         var result: [String: Any] = [:]
+        var values: [String: JSONValue] = [:]
 
-        for field in fields {
-            let custom = (agentDraft.custom[field.key] ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        for field in form.fields {
+            guard conditionsHold(field.when, values: values) else { continue }
 
-            switch field.type {
-            case "multiselect":
-                var values = orderedSelection(for: field)
-                if !custom.isEmpty {
-                    values.append(custom)
+            if field.hidden == true {
+                if field.type != "external",
+                   let defaultValue = field.defaultValue,
+                   let object = objectValue(for: field, value: defaultValue) {
+                    result[field.key] = object
+                    values[field.key] = defaultValue
                 }
-                if !values.isEmpty {
-                    result[field.key] = values
-                }
-            case "boolean", "external":
-                if let flag = agentDraft.flags[field.key] {
-                    result[field.key] = flag
-                }
-            case "number":
-                if let value = Double(normalizedNumber(custom)), value.isFinite {
-                    result[field.key] = value
-                }
-            case "integer":
-                if let value = Int(custom) {
-                    result[field.key] = value
-                }
-            default:
-                if !custom.isEmpty {
-                    result[field.key] = custom
-                } else if let value = orderedSelection(for: field).first {
-                    result[field.key] = value
-                }
+                continue
             }
+
+            guard let value = currentAnswerValue(field),
+                  let object = objectValue(for: field, value: value) else { continue }
+            result[field.key] = object
+            values[field.key] = value
         }
 
         return result
+    }
+
+    private func objectValue(for field: FormField, value: JSONValue) -> Any? {
+        switch value {
+        case .string(let text):
+            return text
+        case .bool(let flag):
+            return flag
+        case .number(let number):
+            if field.type == "integer" {
+                guard number.rounded() == number else { return nil }
+                return Int(number)
+            }
+            return number
+        case .array(let items):
+            return items.compactMap(\.stringValue)
+        case .object, .null:
+            return nil
+        }
     }
 
     private func orderedSelection(for field: FormField) -> [String] {
