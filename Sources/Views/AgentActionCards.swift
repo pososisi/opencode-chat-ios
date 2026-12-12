@@ -262,11 +262,13 @@ struct GitHubWorkflowActionCard: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(0..<activeWorkflows.count, id: \.self) { index in
-                        let workflow = activeWorkflows[index]
                         Button {
-                            run(workflow.fileName)
+                            run(activeWorkflows[index].fileName)
                         } label: {
-                            runLabel(title: workflow.displayName)
+                            Text(activeWorkflows[index].displayName)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -406,21 +408,20 @@ struct GitHubWorkflowSheet: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(0..<activeWorkflows.count, id: \.self) { index in
-                                let workflow = activeWorkflows[index]
                                 Button {
-                                    selectedFile = workflow.fileName
+                                    selectedFile = activeWorkflows[index].fileName
                                 } label: {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(workflow.name)
+                                            Text(activeWorkflows[index].name)
                                                 .font(.body)
                                                 .foregroundStyle(.primary)
-                                            Text(workflow.path)
+                                            Text(activeWorkflows[index].path)
                                                 .font(.system(.caption2, design: .monospaced))
                                                 .foregroundStyle(.secondary)
                                         }
                                         Spacer(minLength: 6)
-                                        if workflow.fileName == selectedFile {
+                                        if activeWorkflows[index].fileName == selectedFile {
                                             Image(systemName: "checkmark.circle.fill")
                                                 .foregroundStyle(AppTheme.accent)
                                         }
