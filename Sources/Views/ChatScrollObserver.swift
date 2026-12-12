@@ -40,6 +40,16 @@ final class ChatScrollState: ObservableObject {
         }
     }
 
+    /// Stops UIKit's inertia so a programmatic scroll is not overridden by the
+    /// deceleration that is still running. Toggling `isScrollEnabled` is the
+    /// reliable way: setting `contentOffset` alone can be swallowed while the
+    /// scroll view is coasting.
+    func cancelInertia() {
+        guard let scrollView, scrollView.isDecelerating else { return }
+        scrollView.isScrollEnabled = false
+        scrollView.isScrollEnabled = true
+    }
+
     private func updateFollowing() {
         guard let scrollView,
               scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
