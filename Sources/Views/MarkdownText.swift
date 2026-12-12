@@ -4,26 +4,17 @@ import UIKit
 struct MarkdownText: View {
     let text: String
 
+    var body: some View {
+        SelectableText(
+            text: Self.composed(text),
+            font: Self.bodyFont,
+            color: .label
+        )
+    }
+
     private enum Segment {
         case prose(String)
         case code(language: String, code: String)
-    }
-
-    private var segments: [Segment] {
-        Self.parse(text)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                switch segment {
-                case .prose(let value):
-                    prose(value)
-                case .code(let language, let code):
-                    codeBlock(language: language, code: code)
-                }
-            }
-        }
     }
 
     private enum Block {
@@ -34,65 +25,164 @@ struct MarkdownText: View {
         case paragraph(String)
     }
 
-    @ViewBuilder
-    private func prose(_ raw: String) -> some View {
-        let blocks = Self.blocks(raw.components(separatedBy: "\n"))
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func blockView(_ block: Block) -> some View {
-        switch block {
-        case .spacer:
-            Color.clear.frame(height: 3)
-        case .heading(let level, let text):
-            let font = Self.headingFont(level)
-            SelectableText(
-                text: Self.attributed(text, font: font, color: .label),
-                font: font,
-                color: .label
-            )
-            .padding(.top, level <= 2 ? 4 : 2)
-        case .bullet(let marker, let text):
-            HStack(alignment: .top, spacing: 7) {
-                Text(marker)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(minWidth: 14, alignment: .trailing)
-                SelectableText(
-                    text: Self.attributed(text, font: Self.bodyFont, color: .label),
-                    font: Self.bodyFont,
-                    color: .label
-                )
-            }
-            .padding(.leading, 2)
-        case .quote(let text):
-            HStack(alignment: .top, spacing: 8) {
-                Capsule()
-                    .fill(AppTheme.accent.opacity(0.5))
-                    .frame(width: 3)
-                SelectableText(
-                    text: Self.attributed(text, font: Self.bodyFont, color: .secondaryLabel),
-                    font: Self.bodyFont,
-                    color: .secondaryLabel
-                )
-            }
-            .padding(.vertical, 1)
-        case .paragraph(let text):
-            SelectableText(
-                text: Self.attributed(text, font: Self.bodyFont, color: .label),
-                font: Self.bodyFont,
-                color: .label
-            )
-        }
-    }
-
     static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
     static let codeFont = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+
+    private static func composed(_ text: String) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+
+        for segment in parse(text) {
+            switch segment {
+            case .prose(let value):
+                appendProse(value, to: result)
+            case .code(let language, let code):
+                appendCode(language: language, code: code, to: result)
+            }
+        }
+
+        trimTrailingNewlines(result)
+        return result
+    }
+
+    private static func appendProse(_ raw: String, to output: NSMutableAttributedString) {
+        for block in blocks(raw.components(separatedBy: "\n")) {
+            switch block {
+            case .spacer:
+                let style = NSMutableParagraphStyle()
+                style.minimumLineHeight = 5
+                style.maximumLineHeight = 5
+                output.append(
+                    NSAttributedString(
+                        string: "\n",
+                        attributes: [
+                            .font: UIFont.systemFont(ofSize: 5),
+                            .paragraphStyle: style
+                        ]
+                    )
+                )
+
+            case .heading(let level, let text):
+                let font = headingFont(level)
+                let string = NSMutableAttributedString(
+                    attributedString: attributed(text, font: font, color: .label)
+                )
+                let style = paragraphStyle(spacing: level <= 2 ? 6 : 4, lineSpacing: 1)
+                style.paragraphSpacingBefore = 4
+                apply(style, to: string)
+                output.append(string)
+                output.append(NSAttributedString(string: "\n", attributes: [.font: font]))
+
+            case .bullet(let marker, let text):
+                let style = paragraphStyle(spacing: 4, lineSpacing: 2)
+                style.headIndent = 17
+                style.firstLineHeadIndent = 0
+
+                let string = NSMutableAttributedString()
+                string.append(
+                    NSAttributedString(
+                        string: marker + "  ",
+                        attributes: [
+                            .font: bodyFont,
+                            .foregroundColor: UIColor(AppTheme.accent)
+                        ]
+                    )
+                )
+                string.append(attributed(text, font: bodyFont, color: .label))
+                apply(style, to: string)
+                output.append(string)
+                output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+
+            case .quote(let text):
+                let style = paragraphStyle(spacing: 4, lineSpacing: 2)
+                style.headIndent = 14
+                style.firstLineHeadIndent = 0
+
+                let string = NSMutableAttributedString()
+                string.append(
+                    NSAttributedString(
+                        string: "▎  ",
+                        attributes: [
+                            .font: bodyFont,
+                            .foregroundColor: UIColor(AppTheme.accent).withAlphaComponent(0.6)
+                        ]
+                    )
+                )
+                string.append(attributed(text, font: bodyFont, color: .secondaryLabel))
+                apply(style, to: string)
+                output.append(string)
+                output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+
+            case .paragraph(let text):
+                let string = NSMutableAttributedString(
+                    attributedString: attributed(text, font: bodyFont, color: .label)
+                )
+                apply(paragraphStyle(spacing: 5, lineSpacing: 2), to: string)
+                output.append(string)
+                output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+            }
+        }
+    }
+
+    private static func appendCode(
+        language: String,
+        code: String,
+        to output: NSMutableAttributedString
+    ) {
+        var value = code
+        while value.hasSuffix("\n") {
+            value.removeLast()
+        }
+        guard !value.isEmpty else { return }
+
+        let style = paragraphStyle(spacing: 6, lineSpacing: 2)
+        style.headIndent = 10
+        style.firstLineHeadIndent = 10
+        style.paragraphSpacingBefore = 4
+
+        let string = NSMutableAttributedString(
+            string: value,
+            attributes: [
+                .font: codeFont,
+                .foregroundColor: UIColor.label,
+                .backgroundColor: UIColor.secondarySystemBackground.withAlphaComponent(0.65),
+                .paragraphStyle: style
+            ]
+        )
+        output.append(string)
+        output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+    }
+
+    private static func paragraphStyle(
+        spacing: CGFloat,
+        lineSpacing: CGFloat
+    ) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.paragraphSpacing = spacing
+        style.lineSpacing = lineSpacing
+        return style
+    }
+
+    private static func apply(_ style: NSParagraphStyle, to string: NSMutableAttributedString) {
+        guard string.length > 0 else { return }
+        string.addAttribute(
+            .paragraphStyle,
+            value: style,
+            range: NSRange(location: 0, length: string.length)
+        )
+    }
+
+    private static func trimTrailingNewlines(_ string: NSMutableAttributedString) {
+        while string.length > 0 {
+            let last = (string.string as NSString).character(at: string.length - 1)
+            if last == 10 || last == 13 {
+                string.deleteCharacters(
+                    in: NSRange(location: string.length - 1, length: 1)
+                )
+            } else {
+                break
+            }
+        }
+    }
 
     private static func headingFont(_ level: Int) -> UIFont {
         let style: UIFont.TextStyle = level <= 2 ? .title3 : .headline
@@ -178,58 +268,6 @@ struct MarkdownText: View {
 
         flush()
         return result
-    }
-
-    private func codeBlock(language: String, code: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language.isEmpty ? "code" : language)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 6)
-
-                Button {
-                    UIPasteboard.general.string = code
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .padding(4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Скопировать код")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05))
-
-            ScrollView(.vertical, showsIndicators: true) {
-                SelectableText(
-                    text: NSAttributedString(
-                        string: code,
-                        attributes: [
-                            .font: Self.codeFont,
-                            .foregroundColor: UIColor.label
-                        ]
-                    ),
-                    font: Self.codeFont,
-                    color: .label
-                )
-                .padding(10)
-            }
-            .frame(maxHeight: 360)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
-        )
     }
 
     private struct Heading {
