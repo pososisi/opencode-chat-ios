@@ -705,6 +705,7 @@ struct ChatView: View {
                     hint: agentHint,
                     canSubmit: agentCanSubmit && !agentSubmitting,
                     isSubmitting: agentSubmitting,
+                    maxHeight: composerFocused ? 200 : 320,
                     onFocusCustom: { field in
                         agentActiveField = field.key
                         agentHint = nil
@@ -2138,6 +2139,7 @@ private struct AgentPromptCard: View {
     let hint: String?
     let canSubmit: Bool
     let isSubmitting: Bool
+    let maxHeight: CGFloat
     let onFocusCustom: (FormField) -> Void
     let onSubmit: () -> Void
     let onReject: () -> Void
@@ -2196,7 +2198,7 @@ private struct AgentPromptCard: View {
                     }
                 )
             }
-            .frame(height: min(max(contentHeight, 1), 320))
+            .frame(height: min(max(contentHeight, 1), maxHeight))
             .onPreferenceChange(AgentCardHeightKey.self) { height in
                 if abs(contentHeight - height) > 0.5 {
                     contentHeight = height
