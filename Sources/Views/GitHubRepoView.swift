@@ -49,11 +49,20 @@ struct GitStatusBar: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background {
+                GlassPillBackground()
+            }
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
         .task(id: repo) {
             await load()
         }

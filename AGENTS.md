@@ -525,6 +525,29 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.12, build 22. User-Agent всех клиентов — `OpenedChat/0.9.12`.
 - Проверка: только `ios-build.yml`; на устройстве не прогонялось.
 
+## Состояние 0.9.13
+
+- **Верх чата.** На iOS 26 `.toolbarBackground(.hidden)` не убирает полосу блюра под
+  навигационной панелью — это scroll edge effect. `GlassChrome.swift` содержит
+  `scrollEdgeEffectHiddenIfAvailable()` (`.scrollEdgeEffectHidden(true, for: .top)` на
+  iOS 26), он применён к ленте. Название чата больше не `navigationTitle`, а
+  `ToolbarItem(placement: .principal)` с `GlassPillBackground` (капсула Liquid Glass на
+  iOS 26, `.ultraThinMaterial` до него). Системный общий фон у этого item скрыт через
+  `.glassHiddenIfAvailable()` (`.sharedBackgroundVisibility(.hidden)`), кружки «назад» и
+  «…» остаются системными.
+- **GitHub.** `GitStatusBar` снова в капсуле `GlassPillBackground` с внешними отступами;
+  текст, ветка и шеврон внутри одного пузыря. Отдельного материала на всю ширину нет.
+- **Вкладки.** `.toolbar(.hidden, for: .tabBar)` убран из `ChatView`; в `ChatsView` на
+  `NavigationStack` стоит `.toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)`.
+  При pop путь пустеет сразу, и панель возвращается вместе с переходом, а не после него.
+- **Прокрутка.** `SelectableText` кэширует высоту по ключу
+  `ширина|кегль|длина|hash строки` (`NSCache`, 400 записей), поэтому повторная прокрутка
+  не измеряет те же сообщения заново. Автопрокрутка и выделение из 0.9.12 не менялись.
+- **Печать.** Шаг печати в `MessageBubble.reveal` — 35 мс вместо 12 мс, чанк до 5 слов
+  (`tokens.count / 120`). Реже пересобирается markdown и меньше дёргается лента.
+- `project.yml`: 0.9.13, build 23. User-Agent всех клиентов — `OpenedChat/0.9.13`.
+- Проверка: только `ios-build.yml`; на устройстве не прогонялось.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
