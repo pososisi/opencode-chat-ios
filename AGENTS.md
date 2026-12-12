@@ -548,6 +548,36 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.13, build 23. User-Agent всех клиентов — `OpenedChat/0.9.13`.
 - Проверка: только `ios-build.yml`; на устройстве не прогонялось.
 
+## Состояние 0.9.14
+
+- **Вопросы агента в OpenCode 2.5.** Эндпоинт `/api/session/{id}/question` удалён:
+  проверено на живом сервере `opencode v2.5.0` — он отвечает 404, из-за этого карточка
+  вопроса не появлялась, инструмент агента ждал таймаут и агент писал, что диалог не
+  открылся. Замена — `/api/session/{id}/form`:
+  - `GET /form` → `{data:[{id,sessionID,title,metadata?,fields}]}`;
+  - `GET /form/{id}` → то же + `state:{status,answer?}`;
+  - `POST /form/{id}/reply {"answer":{key: value}}` → 204;
+  - `DELETE /form/{id}?message=…` → 204 (отмена).
+  Поля: `{key,type,title?,description?,required?,hidden?,placeholder?,options?,custom?}`,
+  `type` = `string|number|integer|boolean|multiselect|external`; у `string` бывают
+  `options:[{label,value?,description?}]` и `custom`; ответ — `string|number|boolean|string[]`.
+  Модели: `FormOption/FormField/FormRequest/FormsResponse` в `Models.swift`;
+  `OpenCodeClient.fetchForms/replyForm/cancelForm`; `AppStore.pendingForms` и
+  `replyForm/cancelForm`. `refreshQuestions` сначала читает формы и только при ошибке
+  падает на legacy `/question`.
+- **Карточка формы.** `FormCard` в `ChatView` показывает заголовок формы, поля и «Отправить»/
+  «Пропустить»; поддерживает одиночный выбор, несколько, свой текст, число, да/нет.
+  Показывается вместо `QuestionCard`, если есть pending form.
+- **Верх чата.** Навбар полностью скрыт (`.toolbar(.hidden, for: .navigationBar)`), вместо
+  него `ChatView.topBar`: одна капсула `GlassPillBackground`, внутри стрелка «назад»,
+  название по центру и меню «…» (пункты вынесены в `chatMenu`). Свайп от края возвращает
+  `InteractivePopGesture.swift` (снова добавлен). GitHub-панель осталась отдельной капсулой.
+- **Главный экран.** Путь проекта убран из footer списка чатов и добавлен третьей строкой
+  в пузырь `projectSelector` под названием проекта (`.caption2`, `.tertiary`, truncation middle).
+- `project.yml`: 0.9.14, build 24. User-Agent всех клиентов — `OpenedChat/0.9.14`.
+- Проверка: `ios-build.yml`; форма проверена curl-ом на локальном `opencode v2.5.0`
+  (создание, список, ответ, состояние answered); на устройстве не прогонялось.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.

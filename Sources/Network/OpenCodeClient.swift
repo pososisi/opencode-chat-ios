@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.13", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.14", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -251,6 +251,29 @@ struct OpenCodeClient {
     func fetchQuestions(sessionID: String) async throws -> [QuestionRequest] {
         let response: QuestionsResponse = try await get("/api/session/\(sessionID)/question")
         return response.data
+    }
+
+    func fetchForms(sessionID: String) async throws -> [FormRequest] {
+        let response: FormsResponse = try await get("/api/session/\(sessionID)/form")
+        return response.data
+    }
+
+    func replyForm(sessionID: String, formID: String, answer: [String: Any]) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/form/\(formID)/reply",
+            method: "POST",
+            query: [],
+            body: ["answer": answer]
+        )
+    }
+
+    func cancelForm(sessionID: String, formID: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/form/\(formID)",
+            method: "DELETE",
+            query: [],
+            body: nil
+        )
     }
 
     func replyQuestion(sessionID: String, requestID: String, answers: [[String]]) async throws {
@@ -568,7 +591,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.13", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.14", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")

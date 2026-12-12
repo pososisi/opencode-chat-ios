@@ -129,6 +129,10 @@ struct ChatView: View {
         store.pendingQuestions[activeID] ?? []
     }
 
+    private var pendingForms: [FormRequest] {
+        store.pendingForms[activeID] ?? []
+    }
+
     private var artifactRules: ArtifactDisplayRules? {
         for message in messages.reversed() where !message.isUser {
             if let rules = AgentActionMarker.artifactRules(in: message.displayText) {
@@ -216,17 +220,18 @@ struct ChatView: View {
     private var mainContent: some View {
         scrollingMessages
             .background(AppTheme.chatBackground)
+            .background(
+                InteractivePopGesture()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            )
             .safeAreaInset(edge: .top, spacing: 0) {
                 topInset
             }
             .safeAreaInset(edge: .bottom) {
                 bottomInset
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                toolbarContent
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .alert("Название чата", isPresented: $isRenaming) {
                 TextField("Название", text: $newName)
                 Button("Отмена", role: .cancel) {}
@@ -455,16 +460,89 @@ struct ChatView: View {
 
     @ViewBuilder
     private var topInset: some View {
-        if let gitRepo {
-            GitStatusBar(repo: gitRepo) {
-                showGit = true
+        VStack(spacing: 0) {
+            topBar
+
+            if let gitRepo {
+                GitStatusBar(repo: gitRepo) {
+                    showGit = true
+                }
             }
         }
     }
 
+    private var topBar: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Назад")
+
+                Spacer(minLength: 0)
+
+                Menu {
+                    chatMenu
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("Ещё")
+            }
+
+            Text(currentSession.displayTitle)
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 48)
+                .allowsHitTesting(false)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 52)
+        .background {
+            GlassPillBackground()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+    }
+
     private var bottomInset: some View {
         VStack(spacing: 0) {
-            if let question = pendingQuestions.first {
+            if let form = pendingForms.first {
+                FormCard(
+                    request: form,
+                    extraCount: pendingForms.count - 1,
+                    onSubmit: { answer in
+                        Task { @MainActor in
+                            await store.replyForm(
+                                sessionID: activeID,
+                                formID: form.id,
+                                answer: answer
+                            )
+                        }
+                    },
+                    onReject: {
+                        Task { @MainActor in
+                            await store.cancelForm(
+                                sessionID: activeID,
+                                formID: form.id
+                            )
+                        }
+                    }
+                )
+                .id(form.id)
+            } else if let question = pendingQuestions.first {
                 QuestionCard(
                     request: question,
                     extraCount: pendingQuestions.count - 1,
@@ -508,69 +586,46 @@ struct ChatView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Text(currentSession.displayTitle)
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background {
-                    GlassPillBackground()
-                }
-                .accessibilityAddTraits(.isHeader)
+    @ViewBuilder
+    private var chatMenu: some View {
+        Button {
+            showModelPicker = true
+        } label: {
+            Label("\(providerName) | \(modelName)", systemImage: "cpu")
         }
-        .glassHiddenIfAvailable()
 
-        ToolbarItem(placement: .navigationBarTrailing) {
-            Menu {
-                Button {
-                    showModelPicker = true
-                } label: {
-                    Label("\(providerName) | \(modelName)", systemImage: "cpu")
-                }
-
-                if codemagic.isAvailable, codemagic.isProjectConnected(project) {
-                    Button {
-                        showCodemagicBuild = true
-                    } label: {
-                        Label("Собрать в Codemagic", systemImage: "hammer")
-                    }
-                }
-
-                if gitRepo != nil, github.isConfigured {
-                    Button {
-                        showGitHubWorkflow = true
-                    } label: {
-                        Label("Запустить GitHub workflow", systemImage: "play.circle")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    newName = currentSession.displayTitle
-                    isRenaming = true
-                } label: {
-                    Label("Переименовать чат", systemImage: "pencil")
-                }
-                .disabled(isDraft)
-
-                Button(role: .destructive) {
-                    deleteSession()
-                } label: {
-                    Label("Удалить чат", systemImage: "trash")
-                }
-                .disabled(isDraft)
+        if codemagic.isAvailable, codemagic.isProjectConnected(project) {
+            Button {
+                showCodemagicBuild = true
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color.primary)
+                Label("Собрать в Codemagic", systemImage: "hammer")
             }
-            .accessibilityLabel("Ещё")
         }
+
+        if gitRepo != nil, github.isConfigured {
+            Button {
+                showGitHubWorkflow = true
+            } label: {
+                Label("Запустить GitHub workflow", systemImage: "play.circle")
+            }
+        }
+
+        Divider()
+
+        Button {
+            newName = currentSession.displayTitle
+            isRenaming = true
+        } label: {
+            Label("Переименовать чат", systemImage: "pencil")
+        }
+        .disabled(isDraft)
+
+        Button(role: .destructive) {
+            deleteSession()
+        } label: {
+            Label("Удалить чат", systemImage: "trash")
+        }
+        .disabled(isDraft)
     }
 
     private var emptyState: some View {
@@ -1769,6 +1824,326 @@ private struct QuestionCard: View {
             }
             return values
         }
+    }
+}
+
+private struct FormCard: View {
+    let request: FormRequest
+    let extraCount: Int
+    let onSubmit: ([String: Any]) -> Void
+    let onReject: () -> Void
+
+    @State private var selected: [String: Set<String>] = [:]
+    @State private var texts: [String: String] = [:]
+    @State private var flags: [String: Bool] = [:]
+
+    private var fields: [FormField] {
+        request.fields.filter { $0.hidden != true }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "questionmark.bubble.fill")
+                    .foregroundStyle(AppTheme.accent)
+                Text("Агент спрашивает")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !request.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(request.title)
+                    .font(.footnote.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(fields, id: \.key) { field in
+                fieldView(field)
+            }
+
+            HStack(spacing: 10) {
+                Button("Отправить") {
+                    onSubmit(answer)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+                .disabled(!canSubmit)
+
+                Button("Пропустить") {
+                    onReject()
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+
+                Spacer()
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+    }
+
+    @ViewBuilder
+    private func fieldView(_ field: FormField) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title = field.title, !title.isEmpty {
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let description = field.description, !description.isEmpty {
+                Text(description)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            switch field.type {
+            case "multiselect":
+                optionList(field, multiple: true)
+                customField(field)
+            case "boolean":
+                booleanField(field)
+            case "number", "integer":
+                numberField(field)
+            case "string":
+                if let options = field.options, !options.isEmpty {
+                    optionList(field, multiple: false)
+                    customField(field)
+                } else {
+                    textField(field, placeholder: field.placeholder ?? "Ответ")
+                }
+            default:
+                textField(field, placeholder: field.placeholder ?? "Ответ")
+            }
+        }
+    }
+
+    private func optionList(_ field: FormField, multiple: Bool) -> some View {
+        VStack(spacing: 6) {
+            ForEach(Array((field.options ?? []).enumerated()), id: \.offset) { _, option in
+                optionButton(field, option: option, multiple: multiple)
+            }
+        }
+    }
+
+    private func optionButton(_ field: FormField, option: FormOption, multiple: Bool) -> some View {
+        let value = option.value ?? option.label
+        let isSelected = selected[field.key]?.contains(value) == true
+
+        return Button {
+            if multiple {
+                if isSelected {
+                    selected[field.key]?.remove(value)
+                } else {
+                    selected[field.key, default: []].insert(value)
+                }
+            } else {
+                selected[field.key] = [value]
+                texts[field.key] = ""
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.footnote)
+                    .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+
+                    if let description = option.description, !description.isEmpty {
+                        Text(description)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? AppTheme.accent.opacity(0.12) : AppTheme.cardBackground.opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? AppTheme.accent.opacity(0.5) : AppTheme.glassStroke,
+                        lineWidth: 0.7
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func customField(_ field: FormField) -> some View {
+        if field.custom != false {
+            textField(field, placeholder: "Свой вариант")
+        }
+    }
+
+    private func textField(_ field: FormField, placeholder: String) -> some View {
+        TextField(placeholder, text: textBinding(field.key), axis: .vertical)
+            .font(.footnote)
+            .lineLimit(1...3)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(AppTheme.cardBackground.opacity(0.8))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
+            )
+    }
+
+    private func numberField(_ field: FormField) -> some View {
+        TextField(field.placeholder ?? "Число", text: textBinding(field.key))
+            .font(.footnote)
+            .keyboardType(field.type == "integer" ? .numberPad : .decimalPad)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(AppTheme.cardBackground.opacity(0.8))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
+            )
+    }
+
+    private func booleanField(_ field: FormField) -> some View {
+        HStack(spacing: 6) {
+            booleanButton(field, title: "Да", value: true)
+            booleanButton(field, title: "Нет", value: false)
+        }
+    }
+
+    private func booleanButton(_ field: FormField, title: String, value: Bool) -> some View {
+        let isSelected = flags[field.key] == value
+
+        return Button {
+            flags[field.key] = value
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(isSelected ? AppTheme.accent.opacity(0.16) : AppTheme.cardBackground.opacity(0.65))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            isSelected ? AppTheme.accent.opacity(0.5) : AppTheme.glassStroke,
+                            lineWidth: 0.7
+                        )
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func textBinding(_ key: String) -> Binding<String> {
+        Binding(
+            get: { texts[key] ?? "" },
+            set: { texts[key] = $0 }
+        )
+    }
+
+    private var canSubmit: Bool {
+        fields.allSatisfy { field in
+            guard field.required == true else { return true }
+            return hasAnswer(field)
+        }
+    }
+
+    private func hasAnswer(_ field: FormField) -> Bool {
+        let custom = (texts[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch field.type {
+        case "multiselect":
+            return !(selected[field.key]?.isEmpty ?? true) || !custom.isEmpty
+        case "boolean":
+            return flags[field.key] != nil
+        case "number":
+            return Double(custom) != nil
+        case "integer":
+            return Int(custom) != nil
+        default:
+            if let options = field.options, !options.isEmpty {
+                return !custom.isEmpty || !(selected[field.key]?.isEmpty ?? true)
+            }
+            return !custom.isEmpty
+        }
+    }
+
+    private var answer: [String: Any] {
+        var result: [String: Any] = [:]
+
+        for field in fields {
+            let custom = (texts[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            switch field.type {
+            case "multiselect":
+                var values = orderedSelection(field)
+                if !custom.isEmpty {
+                    values.append(custom)
+                }
+                if !values.isEmpty {
+                    result[field.key] = values
+                }
+            case "boolean":
+                if let flag = flags[field.key] {
+                    result[field.key] = flag
+                }
+            case "number":
+                if let number = Double(custom) {
+                    result[field.key] = number
+                }
+            case "integer":
+                if let number = Int(custom) {
+                    result[field.key] = number
+                }
+            default:
+                if !custom.isEmpty {
+                    result[field.key] = custom
+                } else if let value = selected[field.key]?.first {
+                    result[field.key] = value
+                }
+            }
+        }
+
+        return result
+    }
+
+    private func orderedSelection(_ field: FormField) -> [String] {
+        let chosen = selected[field.key] ?? []
+        let ordered = (field.options ?? []).compactMap { option -> String? in
+            let value = option.value ?? option.label
+            return chosen.contains(value) ? value : nil
+        }
+        let known = Set((field.options ?? []).map { $0.value ?? $0.label })
+        return ordered + chosen.subtracting(known).sorted()
     }
 }
 

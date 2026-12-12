@@ -619,6 +619,35 @@ struct QuestionsResponse: Decodable {
     let data: [QuestionRequest]
 }
 
+struct FormOption: Decodable, Hashable {
+    let label: String
+    let value: String?
+    let description: String?
+}
+
+struct FormField: Decodable, Hashable {
+    let key: String
+    let type: String
+    let title: String?
+    let description: String?
+    let required: Bool?
+    let hidden: Bool?
+    let placeholder: String?
+    let options: [FormOption]?
+    let custom: Bool?
+}
+
+struct FormRequest: Decodable, Identifiable, Hashable {
+    let id: String
+    let sessionID: String
+    let title: String
+    let fields: [FormField]
+}
+
+struct FormsResponse: Decodable {
+    let data: [FormRequest]
+}
+
 struct IntegrationsResponse: Decodable {
     let data: [IntegrationInfo]
 }

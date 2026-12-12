@@ -274,12 +274,9 @@ struct ChatsView: View {
             } header: {
                 Text("Чаты")
             } footer: {
-                if let selectedProject {
-                    Text(selectedProject.canonical)
-                        .font(.caption2)
-                } else if visibleProjects.isEmpty {
+                if visibleProjects.isEmpty {
                     Text("Все проекты закрыты. Откройте проект в меню сверху.")
-                } else {
+                } else if selectedProject == nil {
                     Text("Проекты создаются в OpenCode. Выберите проект сверху, чтобы увидеть его чаты.")
                 }
             }
@@ -355,6 +352,13 @@ struct ChatsView: View {
                     Text(selectedProject?.displayName ?? "Нет проекта")
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
+                    if let canonical = selectedProject?.canonical, !canonical.isEmpty {
+                        Text(canonical)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
 
                 Spacer(minLength: 8)
