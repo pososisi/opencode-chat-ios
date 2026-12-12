@@ -2170,7 +2170,7 @@ private struct AgentPromptCard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 12) {
                     header
 
@@ -2217,6 +2217,7 @@ private struct AgentPromptCard: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
+                .disabled(isSubmitting)
 
                 Spacer(minLength: 8)
 
