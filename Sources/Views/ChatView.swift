@@ -593,7 +593,15 @@ struct ChatView: View {
             }
 
             if hasVisibleMessageContent(message) {
-                MessageBubble(message: message)
+                MessageBubble(
+                    message: message,
+                    typing: startsTypingMessage(message)
+                )
+                .onAppear {
+                    if startsTypingMessage(message) {
+                        TypingHistory.mark(message.id)
+                    }
+                }
             }
 
             if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
@@ -627,6 +635,12 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func startsTypingMessage(_ message: OpenCodeMessage) -> Bool {
+        guard isBusy, message.isAssistant else { return false }
+        guard message.id == messages.last(where: { $0.isAssistant })?.id else { return false }
+        return TypingHistory.shouldType(message.id)
     }
 
     private func hasVisibleMessageContent(_ message: OpenCodeMessage) -> Bool {
@@ -2783,20 +2797,43 @@ private struct PermissionCard: View {
     }
 }
 
+private enum TypingHistory {
+    static var messageIDs: Set<String> = []
+
+    static func shouldType(_ id: String) -> Bool {
+        !messageIDs.contains(id)
+    }
+
+    static func mark(_ id: String) {
+        messageIDs.insert(id)
+    }
+}
+
 private struct RevealedMarkdown: View {
     let text: String
+    let typing: Bool
 
     @Environment(\.scrollChatToBottom) private var scrollChatToBottom
     @State private var visible: String
     @State private var task: Task<Void, Never>?
 
-    init(text: String) {
+    init(text: String, typing: Bool) {
         self.text = text
-        _visible = State(initialValue: text)
+        self.typing = typing
+        // A brand-new streaming bubble starts at one character so its very
+        // first chunk is typed too, not pasted in one piece. Long text means
+        // the chat was opened in the middle of generation: show it as is.
+        let animate = typing && !text.isEmpty && text.count <= 3_000
+        _visible = State(initialValue: animate ? String(text.prefix(1)) : text)
     }
 
     var body: some View {
         MarkdownText(text: visible)
+            .onAppear {
+                if visible.count < text.count {
+                    startReveal(to: text)
+                }
+            }
             .onChange(of: text) { newValue in
                 update(to: newValue)
             }
@@ -2860,6 +2897,7 @@ private struct RevealedMarkdown: View {
 
 private struct MessageBubble: View {
     let message: OpenCodeMessage
+    var typing: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2901,7 +2939,7 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            RevealedMarkdown(text: targetText)
+                            RevealedMarkdown(text: targetText, typing: typing)
                                 .tint(.blue)
                         }
                     }
