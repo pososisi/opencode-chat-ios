@@ -52,6 +52,9 @@ MEGA — зашифрованный облачный архив всех дан�
     Ответ завершён при `idle` после prompt, иначе при финальном assistant (`finish`/`time.completed`).
   - `POST /api/session/{id}/model`, PATCH/DELETE session, PATCH project.
   - `GET /api/session/{id}/permission`, `POST .../permission/{rid}/reply {"decision":"once|always|reject"}`.
+  - `GET /api/session/{id}/question` → `{data:[{id,sessionID,questions:[{question,header,
+    options:[{label,description}],multiple,custom}]}]}`;
+    `POST .../question/{rid}/reply {"answers":[[label,...],...]}` и `POST .../question/{rid}/reject`.
   - `POST /api/session/{id}/interrupt`.
   - `POST /api/shell?location[directory]=… {command}` → запуск команды в папке
     (`{location,data:{id,status,…}}`); используется для `mkdir -p`.
@@ -380,6 +383,33 @@ MEGA — зашифрованный облачный архив всех дан�
   раскрывается чанками по 12 мс (длинные куски — по несколько слов), история появляется
   сразу. Эффект включён для последнего ответа ассистента, пока идёт генерация.
 - `project.yml`: 0.9.7, build 17. User-Agent всех клиентов — `OpenedChat/0.9.7`.
+- Проверка: только `ios-build.yml`; на устройстве не прогонялось.
+
+## Состояние 0.9.8
+
+- **Вопросы агента.** OpenCode v2 умеет задавать вопросы через `GET
+  /api/session/{id}/question` (pending-запросы), `POST .../question/{requestID}/reply
+  {"answers": [[label, ...], ...]}` и `POST .../question/{requestID}/reject`.
+  `AppStore.pendingQuestions` опрашивается вместе с разрешениями при загрузке чата и во
+  время ожидания ответа. Над композером показывается `QuestionCard`: варианты из
+  `options`, несколько ответов при `multiple`, свой текст при `custom != false`,
+  кнопки «Отправить» и «Пропустить». На старом сервере без маршрута вопросы просто не
+  появляются (404 игнорируется).
+- **Полка артефактов.** Агент выбирает файлы и имена маркером
+  `[[show-artifacts: OpenedChat.ipa.zip => OpenedChat.ipa; !*.dSYM.zip; limit=3]]`.
+  `ArtifactDisplayRules` фильтрует артефакты карточек Codemagic и GitHub Actions,
+  переименовывает их и применяет это имя при скачивании/сохранении в `builds/`.
+  Без маркера показываются все файлы, а `*.ipa.zip` отображается и скачивается как `*.ipa`.
+  Маркер вырезается из текста ответа (`AgentActionMarker.stripping`), инструкции агенту
+  обновлены в `syncProjectInstructions`.
+- **Пузыри сообщений.** Убрана отдельная кнопка копирования, которая растягивала пузырь
+  на всю ширину. `SelectableText.sizeThatFits` теперь сжимает короткий текст до его
+  ширины (до максимума пузыря), а не занимает всю доступную строку; цвет пользовательского
+  текста принудительно белый (раньше `attributedText` сбрасывал `textColor` в чёрный).
+- **Меню выделения.** В `SelectableText` добавлен `UITextViewDelegate` с пунктами
+  «Выбрать все» и «Спросить агента». Через `EnvironmentValues.askAgentAction` выбранный
+  фрагмент попадает в композер в кавычках и поле получает фокус.
+- `project.yml`: 0.9.8, build 18. User-Agent всех клиентов — `OpenedChat/0.9.8`.
 - Проверка: только `ios-build.yml`; на устройстве не прогонялось.
 
 ## Дальше

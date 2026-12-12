@@ -33,6 +33,28 @@ enum BuildArtifactFiles {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
+    static func displayName(_ name: String) -> String {
+        let lower = name.lowercased()
+        if lower.hasSuffix(".ipa.zip") {
+            return String(name.dropLast(4))
+        }
+        return name
+    }
+
+    static func resolvedDisplayName(_ name: String, rules: ArtifactDisplayRules?) -> String {
+        if let custom = rules?.customName(for: name), !custom.isEmpty {
+            return custom
+        }
+        return displayName(name)
+    }
+
+    static func resolvedDownloadName(_ name: String, rules: ArtifactDisplayRules?) -> String {
+        if let custom = rules?.customName(for: name), !custom.isEmpty {
+            return custom
+        }
+        return downloadName(name)
+    }
+
     static func downloadName(_ name: String) -> String {
         let lower = name.lowercased()
         if lower.hasSuffix(".ipa.zip") {
@@ -49,6 +71,7 @@ struct CodemagicBuildBubble: View {
     let record: CodemagicBuildRecord
     let project: Project?
     let sessionID: String
+    var artifactRules: ArtifactDisplayRules? = nil
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -99,9 +122,11 @@ struct CodemagicBuildBubble: View {
             }
 
             if let artifacts = info?.artifacts, !artifacts.isEmpty {
+                let visible = artifactRules?.selection(in: artifacts.map(\.name))
+                    ?? Array(artifacts.indices)
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(artifacts, id: \.id) { artifact in
-                        artifactRow(artifact)
+                    ForEach(visible, id: \.self) { index in
+                        artifactRow(artifacts[index])
                     }
                 }
             } else if info?.isTerminal == true {
@@ -155,7 +180,7 @@ struct CodemagicBuildBubble: View {
                 Image(systemName: "doc.zipper")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Text(artifact.name)
+                Text(BuildArtifactFiles.resolvedDisplayName(artifact.name, rules: artifactRules))
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -224,7 +249,10 @@ struct CodemagicBuildBubble: View {
                         downloadProgress = value
                     }
                 }
-                let fileName = BuildArtifactFiles.downloadName(artifact.name)
+                let fileName = BuildArtifactFiles.resolvedDownloadName(
+                    artifact.name,
+                    rules: artifactRules
+                )
                 if saveToProject {
                     guard let project else { throw BuildArtifactError.noProject }
                     let path = try await store.saveBuildArtifact(
@@ -275,6 +303,7 @@ struct CodemagicBuildBubble: View {
 struct GitHubRunBubble: View {
     let record: GitHubWorkflowRunRecord
     let project: Project?
+    var artifactRules: ArtifactDisplayRules? = nil
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
@@ -326,9 +355,11 @@ struct GitHubRunBubble: View {
             }
 
             if !artifacts.isEmpty {
+                let visible = artifactRules?.selection(in: artifacts.map(\.fileName))
+                    ?? Array(artifacts.indices)
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(artifacts, id: \.id) { artifact in
-                        artifactRow(artifact)
+                    ForEach(visible, id: \.self) { index in
+                        artifactRow(artifacts[index])
                     }
                 }
             } else if run?.isTerminal == true {
@@ -382,7 +413,7 @@ struct GitHubRunBubble: View {
                 Image(systemName: "doc.zipper")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Text(artifact.fileName)
+                Text(BuildArtifactFiles.resolvedDisplayName(artifact.fileName, rules: artifactRules))
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -451,7 +482,10 @@ struct GitHubRunBubble: View {
                         downloadProgress = value
                     }
                 }
-                let fileName = BuildArtifactFiles.downloadName(artifact.fileName)
+                let fileName = BuildArtifactFiles.resolvedDownloadName(
+                    artifact.fileName,
+                    rules: artifactRules
+                )
                 if saveToProject {
                     guard let project else { throw BuildArtifactError.noProject }
                     let path = try await store.saveBuildArtifact(

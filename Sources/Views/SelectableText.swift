@@ -1,10 +1,27 @@
 import SwiftUI
 import UIKit
 
+private struct AskAgentActionKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var askAgentAction: ((String) -> Void)? {
+        get { self[AskAgentActionKey.self] }
+        set { self[AskAgentActionKey.self] = newValue }
+    }
+}
+
 struct SelectableText: UIViewRepresentable {
     let text: NSAttributedString
     var font: UIFont = UIFont.preferredFont(forTextStyle: .body)
     var color: UIColor = .label
+
+    @Environment(\.askAgentAction) private var askAgentAction
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(askAgent: askAgentAction)
+    }
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -18,6 +35,7 @@ struct SelectableText: UIViewRepresentable {
         view.textContainer.maximumNumberOfLines = 0
         view.adjustsFontForContentSizeCategory = true
         view.dataDetectorTypes = []
+        view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.linkTextAttributes = [
@@ -28,10 +46,13 @@ struct SelectableText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.askAgent = askAgentAction
         view.font = font
         view.textColor = color
-        if !view.attributedText.isEqual(to: text) {
-            view.attributedText = text
+
+        let prepared = Self.applyingColor(color, to: text)
+        if !view.attributedText.isEqual(to: prepared) {
+            view.attributedText = prepared
         }
     }
 
@@ -40,12 +61,82 @@ struct SelectableText: UIViewRepresentable {
         uiView: UITextView,
         context: Context
     ) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else {
+        guard let maxWidth = proposal.width, maxWidth.isFinite, maxWidth > 0 else {
             return nil
         }
+
+        let attributed = uiView.attributedText ?? NSAttributedString()
+        guard attributed.length > 0 else {
+            return CGSize(width: 0, height: 0)
+        }
+
+        let measured = attributed.boundingRect(
+            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+
+        // Short text should hug its content instead of taking the full bubble width.
+        let idealWidth = ceil(measured.width)
+        let width = idealWidth < maxWidth ? min(maxWidth, idealWidth + 1) : maxWidth
         let height = uiView.sizeThatFits(
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
         return CGSize(width: width, height: ceil(height))
+    }
+
+    private static func applyingColor(
+        _ color: UIColor,
+        to text: NSAttributedString
+    ) -> NSAttributedString {
+        guard text.length > 0 else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        let fullRange = NSRange(location: 0, length: result.length)
+        result.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
+            if value == nil {
+                result.addAttribute(.foregroundColor, value: color, range: range)
+            }
+        }
+        return result
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var askAgent: ((String) -> Void)?
+
+        init(askAgent: ((String) -> Void)?) {
+            self.askAgent = askAgent
+            super.init()
+        }
+
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            var actions = suggestedActions
+
+            let selectAll = UIAction(
+                title: "Выбрать все",
+                image: UIImage(systemName: "selection.pin.in.out")
+            ) { [weak textView] _ in
+                textView?.selectAll(nil)
+            }
+            actions.append(selectAll)
+
+            if let askAgent {
+                let ask = UIAction(
+                    title: "Спросить агента",
+                    image: UIImage(systemName: "questionmark.bubble")
+                ) { [weak textView] _ in
+                    guard let textView else { return }
+                    let selected = (textView.text as NSString).substring(with: textView.selectedRange)
+                    let value = selected.trimmingCharacters(in: .whitespacesAndNewlines)
+                    askAgent(value.isEmpty ? textView.text : value)
+                }
+                actions.append(ask)
+            }
+
+            return UIMenu(children: actions)
+        }
     }
 }

@@ -596,6 +596,29 @@ struct PermissionsResponse: Decodable {
     let data: [PermissionRequest]
 }
 
+struct QuestionOption: Decodable, Hashable {
+    let label: String
+    let description: String?
+}
+
+struct QuestionInfo: Decodable, Hashable {
+    let question: String
+    let header: String
+    let options: [QuestionOption]
+    let multiple: Bool?
+    let custom: Bool?
+}
+
+struct QuestionRequest: Decodable, Identifiable, Hashable {
+    let id: String
+    let sessionID: String
+    let questions: [QuestionInfo]
+}
+
+struct QuestionsResponse: Decodable {
+    let data: [QuestionRequest]
+}
+
 struct IntegrationsResponse: Decodable {
     let data: [IntegrationInfo]
 }
