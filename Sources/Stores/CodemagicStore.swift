@@ -11,19 +11,41 @@ struct CodemagicBuildRecord: Codable, Identifiable, Hashable {
     }
 }
 
-struct CodemagicProjectConfig: Codable, Identifiable, Hashable {
+struct CodemagicProjectConnection: Codable, Identifiable, Hashable {
     var projectKey: String
+    var repo: String
     var appID: String
     var appName: String
-    var workflowID: String
     var branch: String
+    var workflows: [CodemagicWorkflow]
+    var selectedWorkflowID: String
+    var connectedAt: Date
 
     var id: String { projectKey }
 
     var isComplete: Bool {
         !appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !workflowID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !workflows.isEmpty
+    }
+
+    var selectedWorkflow: CodemagicWorkflow? {
+        workflows.first { $0.id == selectedWorkflowID } ?? workflows.first
+    }
+}
+
+enum CodemagicConnectMarker {
+    static let token = "[[connect-codemagic]]"
+
+    static func contains(in text: String) -> Bool {
+        text.contains(token)
+    }
+
+    static func stripping(from text: String) -> String {
+        var result = text.replacingOccurrences(of: token, with: "")
+        while result.contains("\n\n\n") {
+            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -32,45 +54,21 @@ final class CodemagicStore: ObservableObject {
     static let shared = CodemagicStore()
 
     @Published private(set) var token: String?
-    @Published private(set) var apps: [CodemagicApp] = []
-    @Published private(set) var configs: [String: CodemagicProjectConfig] = [:]
-    @Published private(set) var rememberedWorkflows: [String: String] = [:]
+    @Published private(set) var connections: [String: CodemagicProjectConnection] = [:]
     @Published private(set) var buildsBySession: [String: [CodemagicBuildRecord]] = [:]
-    @Published private(set) var workflowsByApp: [String: [CodemagicWorkflow]] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
 
     private let tokenKey = "codemagic.token"
-    private let configsKey = "codemagic.project.configs"
-    private let rememberedKey = "codemagic.remembered.workflows"
-    private let appsKey = "codemagic.apps.cache"
+    private let connectionsKey = "codemagic.connections"
     private let buildsKey = "codemagic.builds"
-
-    // Legacy single-app settings kept as a fallback for existing installs.
-    private let legacyAppIDKey = "codemagic.app.id"
-    private let legacyAppNameKey = "codemagic.app.name"
-    private let legacyWorkflowKey = "codemagic.workflow.id"
-    private let legacyBranchKey = "codemagic.branch"
 
     private init() {
         token = KeychainStore.read(tokenKey)
 
-        if let data = UserDefaults.standard.data(forKey: configsKey),
-           let decoded = try? JSONDecoder().decode([String: CodemagicProjectConfig].self, from: data) {
-            configs = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: rememberedKey),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            rememberedWorkflows = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: appsKey),
-           let decoded = try? JSONDecoder().decode([CodemagicApp].self, from: data) {
-            apps = decoded
-        } else if let cached = UserDefaults.standard.array(forKey: appsKey) as? [[String: String]] {
-            apps = cached.compactMap { item in
-                guard let id = item["id"], let name = item["name"] else { return nil }
-                return CodemagicApp(id: id, name: name)
-            }
+        if let data = UserDefaults.standard.data(forKey: connectionsKey),
+           let decoded = try? JSONDecoder().decode([String: CodemagicProjectConnection].self, from: data) {
+            connections = decoded
         }
         if let data = UserDefaults.standard.data(forKey: buildsKey),
            let decoded = try? JSONDecoder().decode([String: [CodemagicBuildRecord]].self, from: data) {
@@ -83,21 +81,8 @@ final class CodemagicStore: ObservableObject {
         return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var legacyConfig: CodemagicProjectConfig? {
-        let appID = UserDefaults.standard.string(forKey: legacyAppIDKey) ?? ""
-        let workflow = UserDefaults.standard.string(forKey: legacyWorkflowKey) ?? ""
-        guard !appID.isEmpty, !workflow.isEmpty else { return nil }
-        return CodemagicProjectConfig(
-            projectKey: "legacy",
-            appID: appID,
-            appName: UserDefaults.standard.string(forKey: legacyAppNameKey) ?? appID,
-            workflowID: workflow,
-            branch: UserDefaults.standard.string(forKey: legacyBranchKey) ?? "main"
-        )
-    }
-
-    var hasAnyConfiguration: Bool {
-        !configs.isEmpty || legacyConfig != nil
+    var isAvailable: Bool {
+        isConnected && GitHubStore.shared.isConfigured
     }
 
     private var client: CodemagicClient? {
@@ -105,21 +90,21 @@ final class CodemagicStore: ObservableObject {
         return CodemagicClient(token: token)
     }
 
-    func projectKey(for project: Project?) -> String? {
+    func connection(for project: Project?) -> CodemagicProjectConnection? {
         guard let project else { return nil }
-        return project.canonical
+        return connections[project.canonical]
     }
 
-    func config(for project: Project?) -> CodemagicProjectConfig? {
-        guard let key = projectKey(for: project) else { return legacyConfig }
-        return configs[key] ?? legacyConfig
-    }
-
-    func isConfigured(for project: Project?) -> Bool {
-        isConnected && (config(for: project)?.isComplete ?? false)
+    func isProjectConnected(_ project: Project?) -> Bool {
+        connection(for: project)?.isComplete == true
     }
 
     func connect(token rawToken: String) async -> Bool {
+        guard GitHubStore.shared.isConfigured else {
+            errorMessage = CodemagicError.githubRequired.errorDescription
+            return false
+        }
+
         let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             errorMessage = "Вставьте Codemagic API token."
@@ -132,11 +117,13 @@ final class CodemagicStore: ObservableObject {
         defer { isBusy = false }
 
         do {
-            let loadedApps = try await candidate.apps()
+            _ = try await candidate.apps()
+            if trimmed != token {
+                connections = [:]
+                persistConnections()
+            }
             token = trimmed
-            apps = loadedApps
             KeychainStore.save(trimmed, for: tokenKey)
-            persistApps()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -144,105 +131,63 @@ final class CodemagicStore: ObservableObject {
         }
     }
 
-    func refreshApps() async {
-        guard let client else { return }
-        isBusy = true
-        errorMessage = nil
-        defer { isBusy = false }
-
-        do {
-            apps = try await client.apps()
-            persistApps()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func workflows(appID: String) async -> [CodemagicWorkflow] {
-        guard !appID.isEmpty, let client else { return [] }
-        if let cached = workflowsByApp[appID] {
-            return cached
-        }
-        do {
-            let loaded = try await client.workflows(appID: appID)
-            workflowsByApp[appID] = loaded
-            return loaded
-        } catch {
-            errorMessage = error.localizedDescription
-            return []
-        }
-    }
-
-    func bind(project: Project?, app: CodemagicApp?) {
-        guard let project else { return }
-        let key = project.canonical
-        guard let app else {
-            configs.removeValue(forKey: key)
-            persistConfigs()
-            return
+    func connectProject(_ project: Project) async throws -> CodemagicProjectConnection {
+        guard isConnected, client != nil else { throw CodemagicError.notConfigured }
+        guard GitHubStore.shared.isConfigured else { throw CodemagicError.githubRequired }
+        guard let repo = GitHubStore.shared.repo(for: project) else {
+            throw CodemagicError.repositoryRequired
         }
 
-        let previous = configs[key]
-        let sameApp = previous?.appID == app.id
-        let workflow = (sameApp && previous?.workflowID.isEmpty == false)
-            ? previous?.workflowID
-            : rememberedWorkflows[key]
-        configs[key] = CodemagicProjectConfig(
-            projectKey: key,
+        let branch = await GitHubStore.shared.defaultBranch(for: repo)
+        let workflows = try await githubWorkflows(repo: repo, branch: branch)
+        guard !workflows.isEmpty else { throw CodemagicError.missingConfig }
+
+        let app = try await resolveApp(repo: repo)
+        let connection = CodemagicProjectConnection(
+            projectKey: project.canonical,
+            repo: repo,
             appID: app.id,
             appName: app.name,
-            workflowID: workflow ?? "",
-            branch: previous?.branch.isEmpty == false ? previous!.branch : "main"
+            branch: branch,
+            workflows: workflows,
+            selectedWorkflowID: workflows.first?.id ?? "",
+            connectedAt: Date()
         )
-        persistConfigs()
+        connections[project.canonical] = connection
+        persistConnections()
+        return connection
     }
 
-    func setWorkflow(_ workflowID: String, for project: Project) {
-        let key = project.canonical
-        let trimmed = workflowID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        rememberWorkflow(trimmed, for: project)
-        var config = configs[key] ?? CodemagicProjectConfig(
-            projectKey: key,
-            appID: "",
-            appName: "",
-            workflowID: "",
-            branch: "main"
-        )
-        config.workflowID = trimmed
-        configs[key] = config
-        persistConfigs()
+    func refreshProject(_ project: Project) async throws -> CodemagicProjectConnection {
+        guard isConnected, client != nil else { throw CodemagicError.notConfigured }
+        guard GitHubStore.shared.isConfigured else { throw CodemagicError.githubRequired }
+        guard var connection = connection(for: project) else {
+            throw CodemagicError.notConfigured
+        }
+
+        let branch = await GitHubStore.shared.defaultBranch(for: connection.repo)
+        let workflows = try await githubWorkflows(repo: connection.repo, branch: branch)
+        connection.branch = branch
+        connection.workflows = workflows
+        if !workflows.contains(where: { $0.id == connection.selectedWorkflowID }) {
+            connection.selectedWorkflowID = workflows.first?.id ?? ""
+        }
+        connections[project.canonical] = connection
+        persistConnections()
+        return connection
     }
 
-    func setBranch(_ branch: String, for project: Project) {
-        let key = project.canonical
-        let trimmed = branch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var config = configs[key] ?? CodemagicProjectConfig(
-            projectKey: key,
-            appID: "",
-            appName: "",
-            workflowID: rememberedWorkflows[key] ?? "",
-            branch: "main"
-        )
-        config.branch = trimmed
-        configs[key] = config
-        persistConfigs()
+    func selectWorkflow(_ workflowID: String, for project: Project) {
+        guard var connection = connection(for: project),
+              connection.workflows.contains(where: { $0.id == workflowID }) else { return }
+        connection.selectedWorkflowID = workflowID
+        connections[project.canonical] = connection
+        persistConnections()
     }
 
-    func rememberWorkflow(_ workflowID: String, for project: Project?) {
-        let trimmed = workflowID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard let key = projectKey(for: project) else { return }
-        rememberedWorkflows[key] = trimmed
-        persistRemembered()
-    }
-
-    func remove(project: Project) {
-        configs.removeValue(forKey: project.canonical)
-        rememberedWorkflows.removeValue(forKey: project.canonical)
-        persistConfigs()
-        persistRemembered()
+    func disconnect(project: Project) {
+        connections.removeValue(forKey: project.canonical)
+        persistConnections()
     }
 
     func builds(for sessionID: String) -> [CodemagicBuildRecord] {
@@ -251,59 +196,73 @@ final class CodemagicStore: ObservableObject {
 
     func disconnect() {
         token = nil
-        apps = []
-        configs = [:]
-        rememberedWorkflows = [:]
+        connections = [:]
         buildsBySession = [:]
-        workflowsByApp = [:]
         errorMessage = nil
         KeychainStore.delete(tokenKey)
-        UserDefaults.standard.removeObject(forKey: configsKey)
-        UserDefaults.standard.removeObject(forKey: rememberedKey)
-        UserDefaults.standard.removeObject(forKey: appsKey)
+        UserDefaults.standard.removeObject(forKey: connectionsKey)
         UserDefaults.standard.removeObject(forKey: buildsKey)
-        UserDefaults.standard.removeObject(forKey: legacyAppIDKey)
-        UserDefaults.standard.removeObject(forKey: legacyAppNameKey)
-        UserDefaults.standard.removeObject(forKey: legacyWorkflowKey)
-        UserDefaults.standard.removeObject(forKey: legacyBranchKey)
+        UserDefaults.standard.removeObject(forKey: "codemagic.project.configs")
+        UserDefaults.standard.removeObject(forKey: "codemagic.remembered.workflows")
+        UserDefaults.standard.removeObject(forKey: "codemagic.apps.cache")
+        UserDefaults.standard.removeObject(forKey: "codemagic.app.id")
+        UserDefaults.standard.removeObject(forKey: "codemagic.app.name")
+        UserDefaults.standard.removeObject(forKey: "codemagic.workflow.id")
+        UserDefaults.standard.removeObject(forKey: "codemagic.branch")
     }
 
-    func startBuild(project: Project?, sessionID: String? = nil) async throws -> CodemagicBuildLink {
-        guard isConnected, let client else {
+    func startBuild(
+        project: Project?,
+        sessionID: String? = nil,
+        workflowID: String? = nil
+    ) async throws -> CodemagicBuildLink {
+        guard isAvailable, let client else {
             throw CodemagicError.notConfigured
         }
-        guard let config = config(for: project), config.isComplete else {
+        guard let connection = connection(for: project) else {
             throw CodemagicError.notConfigured
+        }
+
+        let requested = workflowID ?? connection.selectedWorkflowID
+        guard let workflow = connection.workflows.first(where: { $0.id == requested }) else {
+            throw CodemagicError.missingConfig
         }
 
         let buildID = try await client.startBuild(
-            appID: config.appID,
-            workflowID: config.workflowID,
-            branch: config.branch
+            appID: connection.appID,
+            workflowID: workflow.id,
+            branch: connection.branch
         )
         if let sessionID, !sessionID.isEmpty {
-            recordBuild(sessionID: sessionID, appID: config.appID, buildID: buildID)
+            recordBuild(sessionID: sessionID, appID: connection.appID, buildID: buildID)
         }
         return CodemagicBuildLink(
             id: buildID,
-            url: CodemagicClient.buildURL(appID: config.appID, buildID: buildID)
+            url: CodemagicClient.buildURL(appID: connection.appID, buildID: buildID)
         )
     }
 
     func backupJSON() -> [String: Any] {
-        var payload: [String: Any] = [
+        [
             "token": token ?? "",
-            "apps": apps.map { ["id": $0.id, "name": $0.name] },
-            "configs": configs.values.map { config in
+            "connections": connections.values.map { connection in
                 [
-                    "projectKey": config.projectKey,
-                    "appID": config.appID,
-                    "appName": config.appName,
-                    "workflowID": config.workflowID,
-                    "branch": config.branch
+                    "projectKey": connection.projectKey,
+                    "repo": connection.repo,
+                    "appID": connection.appID,
+                    "appName": connection.appName,
+                    "branch": connection.branch,
+                    "selectedWorkflowID": connection.selectedWorkflowID,
+                    "connectedAt": ISO8601DateFormatter().string(from: connection.connectedAt),
+                    "workflows": connection.workflows.map { workflow in
+                        [
+                            "id": workflow.id,
+                            "source": workflow.source ?? "",
+                            "name": workflow.name ?? ""
+                        ]
+                    }
                 ]
             },
-            "rememberedWorkflows": rememberedWorkflows,
             "builds": buildsBySession.mapValues { records in
                 records.map { record in
                     [
@@ -315,15 +274,6 @@ final class CodemagicStore: ObservableObject {
                 }
             }
         ]
-        if let legacy = legacyConfig {
-            payload["legacy"] = [
-                "appID": legacy.appID,
-                "appName": legacy.appName,
-                "workflowID": legacy.workflowID,
-                "branch": legacy.branch
-            ]
-        }
-        return payload
     }
 
     func restore(from payload: [String: Any]) {
@@ -333,33 +283,32 @@ final class CodemagicStore: ObservableObject {
             KeychainStore.save(restoredToken, for: tokenKey)
         }
 
-        if let rawApps = payload["apps"] as? [[String: Any]] {
-            apps = rawApps.compactMap { item in
-                guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-                return CodemagicApp(id: id, name: name)
-            }
-            persistApps()
-        }
-
-        if let rawConfigs = payload["configs"] as? [[String: Any]] {
-            var restored: [String: CodemagicProjectConfig] = [:]
-            for item in rawConfigs {
-                guard let projectKey = item["projectKey"] as? String else { continue }
-                restored[projectKey] = CodemagicProjectConfig(
+        if let rawConnections = payload["connections"] as? [[String: Any]] {
+            let formatter = ISO8601DateFormatter()
+            var restored: [String: CodemagicProjectConnection] = [:]
+            for item in rawConnections {
+                guard let projectKey = item["projectKey"] as? String,
+                      let repo = item["repo"] as? String else { continue }
+                let workflows = (item["workflows"] as? [[String: Any]] ?? []).compactMap { raw -> CodemagicWorkflow? in
+                    guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+                    let source = (raw["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let name = (raw["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    return CodemagicWorkflow(id: id, source: source, name: name)
+                }
+                let createdAt = (item["connectedAt"] as? String).flatMap { formatter.date(from: $0) } ?? Date()
+                restored[projectKey] = CodemagicProjectConnection(
                     projectKey: projectKey,
+                    repo: repo,
                     appID: item["appID"] as? String ?? "",
                     appName: item["appName"] as? String ?? "",
-                    workflowID: item["workflowID"] as? String ?? "",
-                    branch: item["branch"] as? String ?? "main"
+                    branch: item["branch"] as? String ?? "main",
+                    workflows: workflows,
+                    selectedWorkflowID: item["selectedWorkflowID"] as? String ?? "",
+                    connectedAt: createdAt
                 )
             }
-            configs = restored
-            persistConfigs()
-        }
-
-        if let remembered = payload["rememberedWorkflows"] as? [String: String] {
-            rememberedWorkflows = remembered
-            persistRemembered()
+            connections = restored
+            persistConnections()
         }
 
         if let rawBuilds = payload["builds"] as? [String: [[String: Any]]] {
@@ -381,13 +330,64 @@ final class CodemagicStore: ObservableObject {
             buildsBySession = restored
             persistBuilds()
         }
+    }
 
-        if let legacy = payload["legacy"] as? [String: Any] {
-            UserDefaults.standard.set(legacy["appID"] as? String ?? "", forKey: legacyAppIDKey)
-            UserDefaults.standard.set(legacy["appName"] as? String ?? "", forKey: legacyAppNameKey)
-            UserDefaults.standard.set(legacy["workflowID"] as? String ?? "", forKey: legacyWorkflowKey)
-            UserDefaults.standard.set(legacy["branch"] as? String ?? "main", forKey: legacyBranchKey)
+    private func githubWorkflows(repo: String, branch: String) async throws -> [CodemagicWorkflow] {
+        let candidates = ["codemagic.yaml", "codemagic.yml", ".codemagic.yaml", ".codemagic.yml"]
+        for path in candidates {
+            if let text = try await GitHubStore.shared.fileContent(repo: repo, path: path, branch: branch) {
+                let workflows = CodemagicYAML.workflows(from: text)
+                if !workflows.isEmpty { return workflows }
+            }
         }
+        return []
+    }
+
+    private func resolveApp(repo: String) async throws -> CodemagicApp {
+        guard let client else { throw CodemagicError.notConfigured }
+        let wanted = Self.normalizedRepository(repo)
+        let apps = try await client.apps()
+
+        for app in apps where app.repositoryURL != nil {
+            if Self.normalizedRepository(app.repositoryURL ?? "") == wanted {
+                return app
+            }
+        }
+
+        for app in apps where app.repositoryURL == nil {
+            guard let details = try? await client.app(id: app.id) else { continue }
+            if Self.normalizedRepository(details.repositoryURL ?? "") == wanted {
+                return details
+            }
+        }
+
+        do {
+            return try await client.createApp(repositoryURL: "https://github.com/\(repo).git")
+        } catch let error as CodemagicError {
+            if case .unauthorized = error { throw error }
+            throw CodemagicError.appNotFound(repo)
+        } catch {
+            throw CodemagicError.appNotFound(repo)
+        }
+    }
+
+    static func normalizedRepository(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+
+        if let range = value.range(of: "github.com:") {
+            value = String(value[range.upperBound...])
+        } else if let url = URL(string: value),
+                  let host = url.host?.lowercased(),
+                  host == "github.com" || host == "www.github.com" {
+            value = url.path
+        }
+
+        value = value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if value.hasSuffix(".git") {
+            value.removeLast(4)
+        }
+        return value.isEmpty ? nil : value.lowercased()
     }
 
     private func recordBuild(sessionID: String, appID: String, buildID: String) {
@@ -401,23 +401,105 @@ final class CodemagicStore: ObservableObject {
         persistBuilds()
     }
 
-    private func persistConfigs() {
-        guard let data = try? JSONEncoder().encode(configs) else { return }
-        UserDefaults.standard.set(data, forKey: configsKey)
-    }
-
-    private func persistRemembered() {
-        guard let data = try? JSONEncoder().encode(rememberedWorkflows) else { return }
-        UserDefaults.standard.set(data, forKey: rememberedKey)
-    }
-
-    private func persistApps() {
-        guard let data = try? JSONEncoder().encode(apps) else { return }
-        UserDefaults.standard.set(data, forKey: appsKey)
+    private func persistConnections() {
+        guard let data = try? JSONEncoder().encode(connections) else { return }
+        UserDefaults.standard.set(data, forKey: connectionsKey)
     }
 
     private func persistBuilds() {
         guard let data = try? JSONEncoder().encode(buildsBySession) else { return }
         UserDefaults.standard.set(data, forKey: buildsKey)
+    }
+}
+
+enum CodemagicYAML {
+    static func workflows(from text: String) -> [CodemagicWorkflow] {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+
+        guard let start = lines.firstIndex(where: { line in
+            guard indent(of: line) == 0 else { return false }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "workflows:" { return true }
+            return trimmed.hasPrefix("workflows: #")
+                || trimmed.hasPrefix("workflows:\t#")
+        }) else {
+            return []
+        }
+
+        var result: [CodemagicWorkflow] = []
+        var childIndent: Int?
+        var currentID: String?
+        var currentName: String?
+
+        func flush() {
+            if let currentID {
+                result.append(CodemagicWorkflow(id: currentID, source: "file", name: currentName))
+            }
+            currentID = nil
+            currentName = nil
+        }
+
+        for line in lines.dropFirst(start + 1) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+
+            let lineIndent = indent(of: line)
+            if lineIndent == 0 { break }
+            if childIndent == nil { childIndent = lineIndent }
+            guard let childIndent else { continue }
+
+            if lineIndent == childIndent {
+                guard let pair = keyValue(trimmed) else { continue }
+                flush()
+                currentID = pair.key
+            } else if lineIndent > childIndent,
+                      let pair = keyValue(trimmed),
+                      pair.key == "name",
+                      currentName == nil {
+                currentName = scalar(pair.value)
+            }
+        }
+
+        flush()
+        return result
+    }
+
+    private static func indent(of line: String) -> Int {
+        var count = 0
+        for character in line {
+            if character == " " {
+                count += 1
+            } else if character == "\t" {
+                count += 4
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    private static func keyValue(_ line: String) -> (key: String, value: String)? {
+        guard let separator = line.firstIndex(of: ":") else { return nil }
+        let key = scalar(String(line[..<separator]))
+        guard !key.isEmpty, !key.hasPrefix("-") else { return nil }
+        let value = String(line[line.index(after: separator)...])
+            .trimmingCharacters(in: .whitespaces)
+        return (key, value)
+    }
+
+    private static func scalar(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        if let range = value.range(of: " #") {
+            value = String(value[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        if value.count >= 2,
+           (value.hasPrefix("\"") && value.hasSuffix("\""))
+            || (value.hasPrefix("'") && value.hasSuffix("'")) {
+            value = String(value.dropFirst().dropLast())
+        }
+        return value
     }
 }

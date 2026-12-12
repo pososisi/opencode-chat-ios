@@ -3,6 +3,7 @@ import Foundation
 enum GitHubError: LocalizedError {
     case notConfigured
     case unauthorized(String)
+    case notFound
     case api(Int, String)
     case unreachable
     case decoding
@@ -13,6 +14,8 @@ enum GitHubError: LocalizedError {
             return "GitHub не подключён."
         case .unauthorized(let message):
             return message.isEmpty ? "GitHub не разрешил доступ к этому репозиторию." : message
+        case .notFound:
+            return "Репозиторий или файл не найден в GitHub."
         case .api(_, let message):
             return message
         case .unreachable:
@@ -60,6 +63,11 @@ struct GitHubTreeEntry: Decodable, Identifiable, Hashable {
 struct GitHubTreeResponse: Decodable {
     let tree: [GitHubTreeEntry]
     let truncated: Bool?
+}
+
+private struct GitHubFileResponse: Decodable {
+    let content: String?
+    let encoding: String?
 }
 
 struct GitHubCommit: Decodable, Identifiable, Hashable {
@@ -122,7 +130,7 @@ struct GitHubClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.github.com")!
-    private static let userAgent = "OpenedChat/0.9.1"
+    private static let userAgent = "OpenedChat/0.9.2"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -154,6 +162,27 @@ struct GitHubClient {
         let entries = try await entriesTask
         let changes = try? await changesTask
         return GitHubRepoSummary(repo: repo, openChanges: changes, treeEntries: entries)
+    }
+
+    func fileContent(fullName: String, path: String, branch: String) async throws -> String? {
+        let encodedPath = path
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { encodePath(String($0)) }
+            .joined(separator: "/")
+        do {
+            let response: GitHubFileResponse = try await decode(
+                path: "/repos/\(fullName)/contents/\(encodedPath)?ref=\(encodePath(branch))"
+            )
+            guard let content = response.content,
+                  response.encoding == nil || response.encoding == "base64" else {
+                return nil
+            }
+            let cleaned = content.replacingOccurrences(of: "\n", with: "")
+            guard let data = Data(base64Encoded: cleaned) else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch GitHubError.notFound {
+            return nil
+        }
     }
 
     func tree(fullName: String, branch: String) async throws -> [GitHubTreeEntry] {
@@ -203,7 +232,10 @@ struct GitHubClient {
 
         guard (200..<300).contains(http.statusCode) else {
             let apiMessage = (try? JSONDecoder().decode(GitHubAPIError.self, from: data))?.message ?? ""
-            if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+            if http.statusCode == 404 {
+                throw GitHubError.notFound
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
                 throw GitHubError.unauthorized(apiMessage)
             }
             throw GitHubError.api(

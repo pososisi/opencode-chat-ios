@@ -602,19 +602,37 @@ final class AppStore: ObservableObject {
             try? await client.deleteInstruction(sessionID: sessionID, key: "github-repo")
         }
 
-        if let config = CodemagicStore.shared.config(for: project),
-           !config.appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let name = config.appName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = """
-            Codemagic application connected to this project: \(name.isEmpty ? config.appID : name)
-            App ID: \(config.appID)
-            Workflow: \(config.workflowID.isEmpty ? "не выбран" : config.workflowID)
-            Branch: \(config.branch.isEmpty ? "не выбрана" : config.branch)
+        if let repo = GitHubStore.shared.repo(for: project),
+           CodemagicStore.shared.isAvailable {
+            if let connection = CodemagicStore.shared.connection(for: project) {
+                let appName = connection.appName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let workflowList = connection.workflows.map(\.id).joined(separator: ", ")
+                let text = """
+                Codemagic CI is connected to this project.
+                GitHub repository: \(repo)
+                Codemagic application: \(appName.isEmpty ? connection.appID : appName) (ID: \(connection.appID))
+                Branch: \(connection.branch)
+                Workflows from codemagic.yaml: \(workflowList)
 
-            Builds are started from the mobile app. The Codemagic API token is stored on the \
-            device and is not available to the agent.
-            """
-            try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
+                The user starts builds from Opened chat. The Codemagic API token is stored \
+                on the device and is not available to you.
+                """
+                try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
+            } else {
+                let text = """
+                Codemagic CI is available for this GitHub repository: \(repo)
+                Connection state: not connected.
+
+                If the user is building a mobile app and CI would help, make sure the \
+                repository has a codemagic.yaml with a top-level `workflows:` section. \
+                Then offer to connect Codemagic and include exactly \(CodemagicConnectMarker.token) \
+                on its own line in your reply. Explain briefly that Codemagic compiles the app \
+                in its cloud, the API token stays on the user's device and is never available \
+                to you, and Opened chat sends the requests. Never claim access to the \
+                Codemagic token. Do not include the marker once Codemagic is connected.
+                """
+                try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
+            }
         } else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "codemagic")
         }

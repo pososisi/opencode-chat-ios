@@ -150,12 +150,13 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Connect Codemagic")
                                     .font(.body.weight(.medium))
-                                Text(codemagic.isConnected ? "Проектов: \(codemagic.configs.count)" : "Сборки из чата")
+                                Text(codemagicSubtitle)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .disabled(!github.isConfigured)
                 }
 
                 Section("Облачная память") {
@@ -166,7 +167,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.1")
+                        Text("0.9.2")
                             .foregroundStyle(.secondary)
                     }
 
@@ -204,6 +205,16 @@ struct SettingsView: View {
                 MegaLoginView(controller: mega)
             }
         }
+    }
+
+    private var codemagicSubtitle: String {
+        if !github.isConfigured {
+            return "Сначала подключите GitHub"
+        }
+        if codemagic.isConnected {
+            return "Проектов: \(codemagic.connections.count)"
+        }
+        return "Сборки из чата"
     }
 
     private var connectionDetail: String {

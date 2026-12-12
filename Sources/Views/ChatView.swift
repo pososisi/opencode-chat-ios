@@ -30,6 +30,8 @@ struct ChatView: View {
     @State private var showModelPicker = false
     @State private var showProcess = false
     @State private var showGit = false
+    @State private var showCodemagicConnect = false
+    @State private var showCodemagicBuild = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -83,6 +85,13 @@ struct ChatView: View {
 
     private var gitRepo: String? {
         github.repo(for: project)
+    }
+
+    private var canOfferCodemagic: Bool {
+        guard let project, let repo = github.repo(for: project), !repo.isEmpty else {
+            return false
+        }
+        return codemagic.isAvailable && !codemagic.isProjectConnected(project)
     }
 
     var body: some View {
@@ -150,6 +159,17 @@ struct ChatView: View {
                     GitHubRepoView(repo: gitRepo)
                 }
             }
+            .sheet(isPresented: $showCodemagicConnect) {
+                if let project {
+                    CodemagicConnectSheet(project: project)
+                        .environmentObject(store)
+                }
+            }
+            .sheet(isPresented: $showCodemagicBuild) {
+                if let project {
+                    CodemagicBuildSheet(project: project, sessionID: activeID)
+                }
+            }
     }
 
     private var scrollingMessages: some View {
@@ -183,7 +203,6 @@ struct ChatView: View {
                 .onChange(of: store.messagesBySession[activeID]) { updated in
                     guard let updated else { return }
                     purgeOutgoing(with: updated)
-                    rememberWorkflowIDs(in: updated)
                 }
         }
     }
@@ -241,6 +260,13 @@ struct ChatView: View {
             }
 
             MessageBubble(message: message)
+
+            if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
+                CodemagicSuggestionCard(repo: gitRepo ?? "") {
+                    showCodemagicConnect = true
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -308,9 +334,9 @@ struct ChatView: View {
                     Label("\(providerName) | \(modelName)", systemImage: "cpu")
                 }
 
-                if codemagic.isConfigured(for: project) {
+                if codemagic.isAvailable, codemagic.isProjectConnected(project) {
                     Button {
-                        runBuild()
+                        showCodemagicBuild = true
                     } label: {
                         Label("Собрать в Codemagic", systemImage: "hammer")
                     }
@@ -706,7 +732,6 @@ struct ChatView: View {
         draft = ""
         attachments = []
         attachmentError = nil
-        rememberWorkflowIDs(in: text)
         AppHaptics.light()
 
         performSend(text: text, files: files)
@@ -754,17 +779,6 @@ struct ChatView: View {
             case .failed(let message):
                 outgoing.removeAll { $0.id == echo.id }
                 failures.append(FailedMessage(text: text, attachments: files, message: message))
-            }
-        }
-    }
-
-    private func runBuild() {
-        Task { @MainActor in
-            do {
-                _ = try await codemagic.startBuild(project: project, sessionID: activeID)
-                AppHaptics.medium()
-            } catch {
-                store.errorMessage = error.localizedDescription
             }
         }
     }
@@ -1079,38 +1093,6 @@ struct ChatView: View {
             data: data
         )
         appendAttachments([attachment], errors: [])
-    }
-
-    private func rememberWorkflowIDs(in text: String) {
-        guard !text.isEmpty, let project else { return }
-
-        let patterns = [
-            #"workflows\.([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
-            #"workflow(?:_id)?\s*[:=]\s*[\"']?([A-Za-z0-9_][A-Za-z0-9_.-]*)"#,
-            #"workflows:\s*\n\s+([A-Za-z0-9_][A-Za-z0-9_.-]*):"#
-        ]
-
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            for match in regex.matches(in: text, options: [], range: range) {
-                guard match.numberOfRanges > 1,
-                      let capture = Range(match.range(at: 1), in: text) else { continue }
-                let candidate = String(text[capture]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard candidate.count >= 2 else { continue }
-                codemagic.rememberWorkflow(candidate, for: project)
-            }
-        }
-    }
-
-    private func rememberWorkflowIDs(in messages: [OpenCodeMessage]) {
-        var seen: Set<String> = []
-        for message in messages {
-            let text = message.displayText
-            guard !text.isEmpty, !seen.contains(text) else { continue }
-            seen.insert(text)
-            rememberWorkflowIDs(in: text)
-        }
     }
 
     private func iconName(for mime: String) -> String {
@@ -1458,8 +1440,12 @@ private struct MessageBubble: View {
                                 .foregroundStyle(Color.white)
                                 .textSelection(.enabled)
                         } else {
-                            MarkdownText(text: message.displayText)
-                                .tint(.blue)
+                            MarkdownText(
+                                text: CodemagicConnectMarker.contains(in: message.displayText)
+                                    ? CodemagicConnectMarker.stripping(from: message.displayText)
+                                    : message.displayText
+                            )
+                            .tint(.blue)
                         }
                     }
 

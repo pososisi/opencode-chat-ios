@@ -246,6 +246,38 @@ MEGA — зашифрованный облачный архив всех дан�
   название, API-строка и модели выглядят одной скруглённой карточкой.
 - `project.yml`: 0.9.1, build 11.
 
+## Состояние 0.9.2
+
+- Codemagic переделан под работу без ручного выбора приложения. `CodemagicStore` хранит
+  `[canonical: CodemagicProjectConnection]` (`repo/appID/appName/branch/workflows/
+  selectedWorkflowID`). Токен вводится один раз в `CodemagicSettingsView` и проверяется
+  через `GET /api/v3/user/apps`; без GitHub токен и экран неактивны.
+- Приложение Codemagic ищется по репозиторию: `GET /api/v3/user/apps` возвращает
+  `ApplicationSummary` без repository, поэтому для приложений без URL выполняется
+  `GET /api/v3/apps/{id}` и сравнивается нормализованный `data.repository.url`
+  (`https://github.com/...`, `git@github.com:...`, `.git`). Если совпадения нет —
+  legacy `POST https://api.codemagic.io/apps {repositoryUrl}`.
+- Workflow не запрашиваются у API (для `codemagic.yaml` их там нет до сборки): `CodemagicYAML`
+  парсит top-level `workflows:` из `codemagic.yaml`, `codemagic.yml`, `.codemagic.yaml`,
+  `.codemagic.yml` в ветке GitHub по умолчанию. `GitHubStore.fileContent` читает файл через
+  contents API, `GitHubError.notFound` возвращает `nil`.
+- Агент предлагает подключение маркером `[[connect-codemagic]]` на отдельной строке.
+  `ChatView` вырезает маркер из markdown и показывает `CodemagicSuggestionCard`;
+  `CodemagicConnectSheet` объясняет, что сборка идёт в облаке Codemagic, токен остаётся
+  на устройстве и агенту недоступен, запросы отправляет Opened chat. После подключения
+  `AppStore.syncProjectInstructions(project:)` обновляет инструкции.
+- `CodemagicBuildSheet` показывает подключённое приложение, workflow из YAML, обновляет
+  список и запускает `POST /api/v3/apps/{app_id}/builds {workflow_id, branch}`.
+  Ссылка на сборку по-прежнему сохраняется в `CodemagicBuildRecord` и восстанавливается
+  из `codemagic.json`.
+- Главное меню «…» больше не содержит Codemagic. Смена GitHub-репозитория сбрасывает
+  подключение проекта; отключение GitHub оставляет токен, отключение Codemagic очищает
+  подключения. Legacy-ключи `codemagic.project.configs`, `remembered.workflows`, `apps.cache`
+  удаляются при disconnect.
+- `project.yml`: 0.9.2, build 12. User-Agent всех клиентов — `OpenedChat/0.9.2`.
+- Проверка: живой Codemagic API-токен и реальное устройство ещё не прогонялись; компиляцию
+  подтверждает только `ios-build.yml`.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
