@@ -260,17 +260,19 @@ struct GitHubWorkflowActionCard: View {
             } else if let target {
                 runButton(target, title: "Run workflow")
             } else {
-                Menu {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(0..<activeWorkflows.count, id: \.self) { index in
                         let workflow = activeWorkflows[index]
-                        Button(workflow.displayName) {
+                        Button {
                             run(workflow.fileName)
+                        } label: {
+                            runLabel(title: workflow.displayName)
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isStarting)
                     }
-                } label: {
-                    runLabel(title: "Run workflow")
                 }
-                .disabled(isStarting)
             }
         }
     }
