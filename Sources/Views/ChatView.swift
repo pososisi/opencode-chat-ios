@@ -196,9 +196,9 @@ struct ChatView: View {
         let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let quote = "«\(trimmed)»"
+        let quote = "«\(trimmed)» "
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft = quote + " "
+            draft = quote
         } else if draft.hasSuffix("\n") {
             draft += quote
         } else {
@@ -1755,6 +1755,7 @@ private struct MessageBubble: View {
     let message: OpenCodeMessage
     var typing = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var revealed: String?
 
     private var targetText: String {
@@ -1837,19 +1838,14 @@ private struct MessageBubble: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(bubbleColor)
-            )
+            .background {
+                bubbleBackground
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(
-                        message.isUser
-                        ? Color.white.opacity(0.14)
-                        : AppTheme.glassStroke,
-                        lineWidth: 0.7
-                    )
+                    .strokeBorder(bubbleStroke, lineWidth: 0.8)
             )
+            .shadow(color: bubbleShadow, radius: 7, x: 0, y: 3)
 
             if !message.isUser {
                 Spacer(minLength: 50)
@@ -1919,13 +1915,61 @@ private struct MessageBubble: View {
         return chunks
     }
 
-    private var bubbleColor: Color {
-        if message.isUser {
-            return AppTheme.bubbleUser
-        }
+    private var bubbleBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(bubbleTint))
+    }
+
+    private var bubbleTint: LinearGradient {
         if message.isError {
-            return Color.orange.opacity(0.16)
+            return LinearGradient(
+                colors: [
+                    Color.orange.opacity(0.30),
+                    Color.orange.opacity(0.16)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
-        return AppTheme.bubbleAssistant
+
+        if message.isUser {
+            return LinearGradient(
+                colors: [
+                    AppTheme.bubbleUser.opacity(0.88),
+                    AppTheme.bubbleUser.opacity(0.62)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+
+        let gray = colorScheme == .dark ? UIColor.systemGray4 : UIColor.systemGray5
+        return LinearGradient(
+            colors: [
+                Color(uiColor: gray).opacity(colorScheme == .dark ? 0.82 : 0.78),
+                Color(uiColor: gray).opacity(colorScheme == .dark ? 0.60 : 0.52)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    private var bubbleStroke: Color {
+        if message.isError {
+            return Color.orange.opacity(0.36)
+        }
+        if message.isUser {
+            return Color.white.opacity(colorScheme == .dark ? 0.24 : 0.34)
+        }
+        return Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07)
+    }
+
+    private var bubbleShadow: Color {
+        if message.isUser {
+            return AppTheme.bubbleUser.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        }
+        return Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06)
     }
 }
