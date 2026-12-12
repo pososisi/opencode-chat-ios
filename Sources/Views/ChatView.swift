@@ -593,10 +593,7 @@ struct ChatView: View {
             }
 
             if hasVisibleMessageContent(message) {
-                MessageBubble(
-                    message: message,
-                    streaming: isStreamingMessage(message)
-                )
+                MessageBubble(message: message)
             }
 
             if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
@@ -630,11 +627,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func isStreamingMessage(_ message: OpenCodeMessage) -> Bool {
-        guard isBusy, message.isAssistant else { return false }
-        return message.id == messages.last(where: { $0.isAssistant })?.id
     }
 
     private func hasVisibleMessageContent(_ message: OpenCodeMessage) -> Bool {
@@ -2793,15 +2785,13 @@ private struct PermissionCard: View {
 
 private struct RevealedMarkdown: View {
     let text: String
-    let animate: Bool
 
     @Environment(\.scrollChatToBottom) private var scrollChatToBottom
     @State private var visible: String
     @State private var task: Task<Void, Never>?
 
-    init(text: String, animate: Bool) {
+    init(text: String) {
         self.text = text
-        self.animate = animate
         _visible = State(initialValue: text)
     }
 
@@ -2810,25 +2800,19 @@ private struct RevealedMarkdown: View {
             .onChange(of: text) { newValue in
                 update(to: newValue)
             }
-            .onChange(of: animate) { value in
-                if !value {
-                    finish()
-                }
-            }
             .onDisappear {
                 task?.cancel()
             }
     }
 
     private func update(to newValue: String) {
-        guard animate, newValue != visible else {
-            finish(with: newValue)
-            return
-        }
+        guard newValue != visible else { return }
 
         // The server sends text in 700 ms chunks. Reveal only the appended
-        // part, one short step at a time, so the bubble grows smoothly instead
-        // of jumping a whole paragraph at once.
+        // part, a few characters at a time, so the bubble grows smoothly
+        // instead of jumping a whole paragraph at once. This stays active
+        // after the answer completes: the tail keeps typing at the same pace
+        // instead of snapping to the end.
         guard newValue.hasPrefix(visible), visible.count < newValue.count else {
             finish(with: newValue)
             return
@@ -2840,11 +2824,11 @@ private struct RevealedMarkdown: View {
     private func startReveal(to target: String) {
         task?.cancel()
         task = Task { @MainActor in
-            // Spread only the newly appended text over a few frames. The
-            // server sends a whole 700 ms chunk at once; revealing it with a
-            // short ease keeps the bubble growing like a live answer. The step
-            // is derived from the backlog, so a fast answer never lags behind.
-            var stepsLeft = min(18, max(1, (target.count - visible.count + 2) / 3))
+            // Spread only the newly appended text over many small frames so
+            // the answer types calmly, like a person writing. The step is
+            // derived from the backlog, so a very long answer still finishes
+            // in a bounded time.
+            var stepsLeft = min(32, max(1, (target.count - visible.count + 2) / 3))
 
             while !Task.isCancelled, visible.count < target.count {
                 let remaining = target.count - visible.count
@@ -2856,7 +2840,7 @@ private struct RevealedMarkdown: View {
                 visible = String(target[..<end])
                 scrollChatToBottom()
                 stepsLeft = max(1, stepsLeft - 1)
-                try? await Task.sleep(nanoseconds: 30_000_000)
+                try? await Task.sleep(nanoseconds: 45_000_000)
             }
 
             if !Task.isCancelled, visible != target {
@@ -2872,18 +2856,10 @@ private struct RevealedMarkdown: View {
             visible = newValue
         }
     }
-
-    private func finish() {
-        task?.cancel()
-        if visible != text {
-            visible = text
-        }
-    }
 }
 
 private struct MessageBubble: View {
     let message: OpenCodeMessage
-    var streaming: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2925,7 +2901,7 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            RevealedMarkdown(text: targetText, animate: streaming)
+                            RevealedMarkdown(text: targetText)
                                 .tint(.blue)
                         }
                     }
