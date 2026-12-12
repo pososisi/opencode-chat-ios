@@ -242,6 +242,16 @@ final class CodemagicStore: ObservableObject {
         )
     }
 
+    func buildInfo(buildID: String) async throws -> CodemagicBuildInfo {
+        guard let client else { throw CodemagicError.notConfigured }
+        return try await client.build(id: buildID)
+    }
+
+    func downloadArtifact(_ artifact: CodemagicArtifact) async throws -> Data {
+        guard let client else { throw CodemagicError.notConfigured }
+        return try await client.downloadArtifact(artifact)
+    }
+
     func backupJSON() -> [String: Any] {
         [
             "token": token ?? "",

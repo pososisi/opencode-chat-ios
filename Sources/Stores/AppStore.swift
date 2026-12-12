@@ -329,12 +329,24 @@ final class AppStore: ObservableObject {
         await refreshPermissions(sessionID: sessionID)
     }
 
+    func notifyAgent(_ text: String, sessionID: String) async {
+        guard let session = session(id: sessionID), !session.isDraft else { return }
+
+        var waited = 0
+        while busySessions.contains(sessionID), waited < 30 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            waited += 1
+        }
+        guard !busySessions.contains(sessionID) else { return }
+
+        _ = await sendPrompt(text, in: session)
+    }
+
     func sendPrompt(
         _ text: String,
         attachments: [PromptAttachment] = [],
         in session: SessionInfo
-    ) async -> SendOutcome {
-        let sessionID = session.id
+    ) async -> SendOutcome {        let sessionID = session.id
 
         guard let client else {
             return .failed("Нет подключения к серверу OpenCode. Проверьте адрес и пароль.")
@@ -553,6 +565,28 @@ final class AppStore: ObservableObject {
         throw ProjectAdminError.folderCreationFailed(target)
     }
 
+    func saveBuildArtifact(project: Project, fileName: String, data: Data) async throws -> String {
+        guard let client else { throw OpenCodeError.unreachable }
+
+        let folder = project.canonical.hasSuffix("/")
+            ? project.canonical + "builds"
+            : project.canonical + "/builds"
+        let quoted = folder.replacingOccurrences(of: "'", with: "'\\''")
+        try await client.runShell(directory: project.canonical, command: "mkdir -p -- '\(quoted)'")
+
+        let stamp = Self.buildTimestamp()
+        let path = folder + "/" + stamp + "-" + Self.safeComponent(fileName)
+        try await client.writeFileData(path: path, data: data)
+        return path
+    }
+
+    private static func buildTimestamp() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: Date())
+    }
+
     var visibleProjects: [Project] {
         projects.filter { !closedProjectIDs.contains($0.id) }
     }
@@ -596,6 +630,14 @@ final class AppStore: ObservableObject {
             \(project.canonical)/\(folder) and work there. \
             Git access (clone/pull/push) is performed by git on the OpenCode server; \
             the mobile app only displays repository data.
+
+            Client actions available to you:
+            - To ask the client to run a GitHub Actions workflow, include exactly \
+            [[run-github-workflow:FILE]] on its own line, where FILE is a workflow file \
+            from .github/workflows (for example ios-build.yml). Without a file name the \
+            client picks the first active workflow. The client confirms with a button.
+            - The client sends you a chat message when it connects Codemagic, starts a build \
+            or saves build artifacts into \(project.canonical)/builds/.
             """
             try? await client.putInstruction(sessionID: sessionID, key: "github-repo", value: text)
         } else {
@@ -616,6 +658,12 @@ final class AppStore: ObservableObject {
 
                 The user starts builds from Opened chat. The Codemagic API token is stored \
                 on the device and is not available to you.
+
+                Client actions available to you:
+                - To ask the client to start a build, include exactly \(AgentActionMarker.startCodemagicBuild) \
+                on its own line. The client confirms with a Start build button.
+                - The client sends you a chat message after connecting Codemagic and after \
+                starting a build. Build artifacts saved by the client appear in \(project.canonical)/builds/.
                 """
                 try? await client.putInstruction(sessionID: sessionID, key: "codemagic", value: text)
             } else {

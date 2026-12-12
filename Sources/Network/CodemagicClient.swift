@@ -80,6 +80,55 @@ struct CodemagicBuildLink: Identifiable, Hashable {
     let url: URL?
 }
 
+struct CodemagicArtifact: Decodable, Identifiable, Hashable {
+    let name: String
+    let sizeInBytes: Int
+    let type: String?
+    let downloadURL: URL?
+
+    var id: String { "\(name)-\(sizeInBytes)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case sizeInBytes = "size_in_bytes"
+        case type
+        case downloadURL = "short_lived_download_url"
+    }
+}
+
+struct CodemagicBuildInfo: Decodable, Hashable {
+    let status: String
+    let artifacts: [CodemagicArtifact]
+
+    static let terminalStatuses: Set<String> = [
+        "finished", "failed", "canceled", "timeout", "skipped"
+    ]
+
+    var isTerminal: Bool {
+        Self.terminalStatuses.contains(status)
+    }
+
+    var statusText: String {
+        switch status {
+        case "initializing": return "инициализация"
+        case "queued": return "в очереди"
+        case "waiting": return "ожидание"
+        case "preparing": return "подготовка"
+        case "fetching": return "загрузка кода"
+        case "testing": return "тесты"
+        case "building": return "сборка"
+        case "publishing": return "публикация"
+        case "finishing": return "завершение"
+        case "finished": return "готово"
+        case "failed": return "ошибка"
+        case "canceled": return "отменена"
+        case "timeout": return "таймаут"
+        case "skipped": return "пропущена"
+        default: return status
+        }
+    }
+}
+
 private struct CodemagicAppsResponse: Decodable {
     let data: [CodemagicApp]
     let currentPage: Int?
@@ -102,6 +151,10 @@ private struct CodemagicStartResponse: Decodable {
     }
 
     let data: Payload
+}
+
+private struct CodemagicBuildResponse: Decodable {
+    let data: CodemagicBuildInfo
 }
 
 private struct CodemagicLegacyApp: Decodable {
@@ -163,7 +216,7 @@ struct CodemagicClient {
 
     private static let apiBase = URL(string: "https://codemagic.io")!
     private static let legacyBase = URL(string: "https://api.codemagic.io")!
-    private static let userAgent = "OpenedChat/0.9.3"
+    private static let userAgent = "OpenedChat/0.9.4"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -228,6 +281,32 @@ struct CodemagicClient {
 
     static func buildURL(appID: String, buildID: String) -> URL? {
         URL(string: "https://codemagic.io/app/\(appID)/build/\(buildID)")
+    }
+
+    func build(id: String) async throws -> CodemagicBuildInfo {
+        let response: CodemagicBuildResponse = try await request(
+            path: "/api/v3/builds/\(id)",
+            method: "GET",
+            body: nil
+        )
+        return response.data
+    }
+
+    func downloadArtifact(_ artifact: CodemagicArtifact) async throws -> Data {
+        guard let url = artifact.downloadURL else { throw CodemagicError.decoding }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                throw CodemagicError.unreachable
+            }
+            return data
+        } catch let error as CodemagicError {
+            throw error
+        } catch {
+            throw CodemagicError.unreachable
+        }
     }
 
     private func request<T: Decodable>(

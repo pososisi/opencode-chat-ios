@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.4", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -533,7 +533,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.4", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -627,6 +627,17 @@ struct OpenCodeClient {
             body: Data(text.utf8),
             contentType: "application/octet-stream",
             timeout: 30
+        )
+    }
+
+    func writeFileData(path: String, data: Data) async throws {
+        _ = try await performRaw(
+            path: "/api/experimental/fs/write",
+            method: "POST",
+            query: [URLQueryItem(name: "path", value: path)],
+            body: data,
+            contentType: "application/octet-stream",
+            timeout: 120
         )
     }
 

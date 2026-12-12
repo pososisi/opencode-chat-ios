@@ -1,5 +1,38 @@
 import Foundation
 
+struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
+    let id: String
+    let sessionID: String
+    let repo: String
+    let workflowID: Int
+    let workflowFile: String
+    let workflowName: String
+    let branch: String
+    let runID: Int?
+    let createdAt: Date
+
+    var url: URL? {
+        if let runID {
+            return URL(string: "https://github.com/\(repo)/actions/runs/\(runID)")
+        }
+        return URL(string: "https://github.com/\(repo)/actions/workflows/\(workflowFile)")
+    }
+
+    func withRunID(_ value: Int) -> GitHubWorkflowRunRecord {
+        GitHubWorkflowRunRecord(
+            id: id,
+            sessionID: sessionID,
+            repo: repo,
+            workflowID: workflowID,
+            workflowFile: workflowFile,
+            workflowName: workflowName,
+            branch: branch,
+            runID: value,
+            createdAt: createdAt
+        )
+    }
+}
+
 @MainActor
 final class GitHubStore: ObservableObject {
     static let shared = GitHubStore()
@@ -9,6 +42,7 @@ final class GitHubStore: ObservableObject {
     @Published private(set) var login: String?
     @Published private(set) var repos: [GitHubRepo] = []
     @Published private(set) var projectRepos: [String: String] = [:]
+    @Published private(set) var workflowRunsBySession: [String: [GitHubWorkflowRunRecord]] = [:]
     @Published var isBusy = false
     @Published var errorMessage: String?
 
@@ -16,12 +50,17 @@ final class GitHubStore: ObservableObject {
     private let labelKey = "github.token.label"
     private let loginKey = "github.login"
     private let mapKey = "github.project.repos"
+    private let runsKey = "github.workflow.runs"
 
     private init() {
         token = KeychainStore.read(tokenKey)
         tokenLabel = UserDefaults.standard.string(forKey: labelKey) ?? "GitHub token"
         login = UserDefaults.standard.string(forKey: loginKey)
         projectRepos = UserDefaults.standard.dictionary(forKey: mapKey) as? [String: String] ?? [:]
+        if let data = UserDefaults.standard.data(forKey: runsKey),
+           let decoded = try? JSONDecoder().decode([String: [GitHubWorkflowRunRecord]].self, from: data) {
+            workflowRunsBySession = decoded
+        }
     }
 
     var isConnected: Bool {
@@ -79,11 +118,13 @@ final class GitHubStore: ObservableObject {
         login = nil
         repos = []
         projectRepos = [:]
+        workflowRunsBySession = [:]
         errorMessage = nil
         KeychainStore.delete(tokenKey)
         UserDefaults.standard.removeObject(forKey: labelKey)
         UserDefaults.standard.removeObject(forKey: loginKey)
         UserDefaults.standard.removeObject(forKey: mapKey)
+        UserDefaults.standard.removeObject(forKey: runsKey)
     }
 
     func refreshRepos() async {
@@ -133,11 +174,27 @@ final class GitHubStore: ObservableObject {
     }
 
     func backupJSON() -> [String: Any] {
-        [
+        let formatter = ISO8601DateFormatter()
+        return [
             "token": token ?? "",
             "tokenLabel": tokenLabel,
             "login": login ?? "",
-            "projectRepos": projectRepos
+            "projectRepos": projectRepos,
+            "workflowRuns": workflowRunsBySession.mapValues { records in
+                records.map { record in
+                    [
+                        "id": record.id,
+                        "sessionID": record.sessionID,
+                        "repo": record.repo,
+                        "workflowID": record.workflowID,
+                        "workflowFile": record.workflowFile,
+                        "workflowName": record.workflowName,
+                        "branch": record.branch,
+                        "runID": record.runID ?? 0,
+                        "createdAt": formatter.string(from: record.createdAt)
+                    ] as [String: Any]
+                }
+            }
         ]
     }
 
@@ -161,6 +218,31 @@ final class GitHubStore: ObservableObject {
             projectRepos = repos
             UserDefaults.standard.set(repos, forKey: mapKey)
         }
+        if let rawRuns = payload["workflowRuns"] as? [String: [[String: Any]]] {
+            let formatter = ISO8601DateFormatter()
+            var restored: [String: [GitHubWorkflowRunRecord]] = [:]
+            for (sessionID, items) in rawRuns {
+                restored[sessionID] = items.compactMap { item in
+                    guard let id = item["id"] as? String,
+                          let repo = item["repo"] as? String else { return nil }
+                    let createdAt = (item["createdAt"] as? String).flatMap { formatter.date(from: $0) } ?? Date()
+                    let runID = item["runID"] as? Int
+                    return GitHubWorkflowRunRecord(
+                        id: id,
+                        sessionID: item["sessionID"] as? String ?? sessionID,
+                        repo: repo,
+                        workflowID: item["workflowID"] as? Int ?? 0,
+                        workflowFile: item["workflowFile"] as? String ?? "",
+                        workflowName: item["workflowName"] as? String ?? "",
+                        branch: item["branch"] as? String ?? "main",
+                        runID: (runID ?? 0) > 0 ? runID : nil,
+                        createdAt: createdAt
+                    )
+                }
+            }
+            workflowRunsBySession = restored
+            persistRuns()
+        }
     }
 
     func unbind(project: Project) {
@@ -180,5 +262,128 @@ final class GitHubStore: ObservableObject {
     func commits(for fullName: String, branch: String) async throws -> [GitHubCommit] {
         guard let client else { throw GitHubError.notConfigured }
         return try await client.commits(fullName: fullName, branch: branch)
+    }
+
+    func workflowRuns(for sessionID: String) -> [GitHubWorkflowRunRecord] {
+        workflowRunsBySession[sessionID] ?? []
+    }
+
+    func workflows(repo: String) async throws -> [GitHubWorkflow] {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.workflows(fullName: repo)
+    }
+
+    func runWorkflow(
+        project: Project,
+        sessionID: String,
+        requestedFile: String?
+    ) async throws -> GitHubWorkflowRunRecord {
+        guard let client else { throw GitHubError.notConfigured }
+        guard let repo = repo(for: project), !repo.isEmpty else {
+            throw GitHubError.notConfigured
+        }
+
+        let branch = await defaultBranch(for: repo)
+        let workflows = try await client.workflows(fullName: repo)
+        let active = workflows.filter { ($0.state ?? "active") == "active" }
+        let candidates = active.isEmpty ? workflows : active
+        guard !candidates.isEmpty else {
+            throw GitHubError.api(404, "В репозитории нет GitHub Actions workflows. Добавьте файл в .github/workflows.")
+        }
+
+        let workflow: GitHubWorkflow
+        if let requestedFile,
+           !requestedFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let wanted = requestedFile.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let match = candidates.first(where: {
+                $0.fileName == wanted
+                    || $0.path == wanted
+                    || $0.name == wanted
+                    || $0.fileName == URL(fileURLWithPath: wanted).lastPathComponent
+            }) else {
+                throw GitHubError.api(404, "Workflow «\(wanted)» не найден в .github/workflows.")
+            }
+            workflow = match
+        } else {
+            workflow = candidates[0]
+        }
+
+        let startedAt = Date()
+        try await client.dispatchWorkflow(fullName: repo, workflowID: workflow.id, ref: branch)
+
+        var runID: Int?
+        for attempt in 0..<6 {
+            let delay: UInt64 = attempt == 0 ? 800_000_000 : 2_000_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            if let runs = try? await client.workflowRuns(fullName: repo, workflowID: workflow.id),
+               let run = runs.first(where: { ($0.date ?? .distantPast) >= startedAt.addingTimeInterval(-20) }) {
+                runID = run.id
+                break
+            }
+        }
+
+        let record = GitHubWorkflowRunRecord(
+            id: UUID().uuidString,
+            sessionID: sessionID,
+            repo: repo,
+            workflowID: workflow.id,
+            workflowFile: workflow.fileName,
+            workflowName: workflow.name,
+            branch: branch,
+            runID: runID,
+            createdAt: Date()
+        )
+        workflowRunsBySession[sessionID, default: []].append(record)
+        persistRuns()
+        return record
+    }
+
+    func resolvedRun(for record: GitHubWorkflowRunRecord) async throws -> GitHubWorkflowRun? {
+        guard let client else { throw GitHubError.notConfigured }
+
+        if let runID = record.runID {
+            return try await client.run(fullName: record.repo, runID: runID)
+        }
+
+        let runs = try await client.workflowRuns(fullName: record.repo, workflowID: record.workflowID)
+        guard let run = runs.first(where: {
+            ($0.date ?? .distantPast) >= record.createdAt.addingTimeInterval(-30)
+        }) else {
+            return nil
+        }
+
+        if var records = workflowRunsBySession[record.sessionID],
+           let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index] = record.withRunID(run.id)
+            workflowRunsBySession[record.sessionID] = records
+            persistRuns()
+        }
+        return run
+    }
+
+    func artifacts(for record: GitHubWorkflowRunRecord) async throws -> [GitHubArtifact] {
+        guard let client else { throw GitHubError.notConfigured }
+        guard let runID = record.runID else { return [] }
+        return try await client.artifacts(fullName: record.repo, runID: runID)
+    }
+
+    func artifacts(repo: String, runID: Int) async throws -> [GitHubArtifact] {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.artifacts(fullName: repo, runID: runID)
+    }
+
+    func downloadArtifact(_ artifact: GitHubArtifact, for record: GitHubWorkflowRunRecord) async throws -> Data {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.downloadArtifact(fullName: record.repo, artifactID: artifact.id)
+    }
+
+    func downloadArtifact(_ artifact: GitHubArtifact, repo: String) async throws -> Data {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.downloadArtifact(fullName: repo, artifactID: artifact.id)
+    }
+
+    private func persistRuns() {
+        guard let data = try? JSONEncoder().encode(workflowRunsBySession) else { return }
+        UserDefaults.standard.set(data, forKey: runsKey)
     }
 }

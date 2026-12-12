@@ -54,6 +54,7 @@ struct CodemagicConnectSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let project: Project
+    var sessionID: String?
 
     @State private var isConnecting = false
     @State private var errorText: String?
@@ -152,10 +153,17 @@ struct CodemagicConnectSheet: View {
         Task { @MainActor in
             defer { isConnecting = false }
             do {
-                _ = try await codemagic.connectProject(project)
+                let connection = try await codemagic.connectProject(project)
                 await store.syncProjectInstructions(project: project)
                 AppHaptics.medium()
                 dismiss()
+                if let sessionID {
+                    let signal = AgentSignals.codemagicConnected(
+                        connection,
+                        projectPath: project.canonical
+                    )
+                    Task { await store.notifyAgent(signal, sessionID: sessionID) }
+                }
             } catch {
                 errorText = error.localizedDescription
             }
@@ -167,6 +175,7 @@ struct CodemagicBuildSheet: View {
     let project: Project
     let sessionID: String
 
+    @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -332,13 +341,21 @@ struct CodemagicBuildSheet: View {
         Task { @MainActor in
             defer { isStarting = false }
             do {
-                _ = try await codemagic.startBuild(
+                let build = try await codemagic.startBuild(
                     project: project,
                     sessionID: sessionID,
                     workflowID: selectedWorkflowID
                 )
                 AppHaptics.medium()
                 dismiss()
+                if let connection = codemagic.connection(for: project) {
+                    let signal = AgentSignals.codemagicBuildStarted(
+                        connection: connection,
+                        build: build,
+                        projectPath: project.canonical
+                    )
+                    Task { await store.notifyAgent(signal, sessionID: sessionID) }
+                }
             } catch {
                 errorText = error.localizedDescription
             }
