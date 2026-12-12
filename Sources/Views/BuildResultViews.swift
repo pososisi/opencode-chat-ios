@@ -60,10 +60,7 @@ enum BuildArtifactFiles {
         if lower.hasSuffix(".ipa.zip") {
             return String(name.dropLast(4))
         }
-        if lower.hasSuffix(".zip") {
-            return name
-        }
-        return name + ".zip"
+        return name
     }
 }
 

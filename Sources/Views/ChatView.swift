@@ -391,7 +391,7 @@ struct ChatView: View {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
                     showCodemagicConnect = true
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: 320, alignment: .leading)
             }
 
             if !message.isUser,
@@ -402,7 +402,7 @@ struct ChatView: View {
                     isConnected: codemagic.isProjectConnected(project),
                     onConnect: { showCodemagicConnect = true }
                 )
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: 320, alignment: .leading)
             }
 
             if !message.isUser,
@@ -414,7 +414,7 @@ struct ChatView: View {
                     requestedFile: AgentActionMarker.githubWorkflowRequest(in: message.displayText)?.workflowFile
                 )
                 .environmentObject(store)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: 320, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -695,14 +695,14 @@ struct ChatView: View {
             .padding(.vertical, 6)
             .background(liquidGlassComposer)
             .overlay(
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(
                         isDropTargeted ? AppTheme.accent : Color.clear,
                         lineWidth: 2
                     )
             )
             .overlay(
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(
                         composerFocused ? AppTheme.accent.opacity(0.40) : Color.clear,
                         lineWidth: 1.1
@@ -737,10 +737,10 @@ struct ChatView: View {
     }
 
     private var liquidGlassComposer: some View {
-        Capsule(style: .continuous)
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
             .fill(.ultraThinMaterial)
             .overlay(
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: colorScheme == .dark
@@ -760,7 +760,7 @@ struct ChatView: View {
                     )
             )
             .overlay(
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [
@@ -775,7 +775,7 @@ struct ChatView: View {
                     )
             )
             .overlay(alignment: .top) {
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [
@@ -1915,11 +1915,30 @@ private struct MessageBubble: View {
         return chunks
     }
 
+    @ViewBuilder
     private var bubbleBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(bubbleTint))
+
+        if #available(iOS 26.0, *) {
+            shape
+                .fill(.clear)
+                .glassEffect(.regular.tint(bubbleGlassTint), in: shape)
+        } else {
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(bubbleTint))
+        }
+    }
+
+    private var bubbleGlassTint: Color {
+        if message.isError {
+            return Color.orange.opacity(0.24)
+        }
+        if message.isUser {
+            return AppTheme.bubbleUser.opacity(0.55)
+        }
+        let gray = colorScheme == .dark ? UIColor.systemGray4 : UIColor.systemGray5
+        return Color(uiColor: gray).opacity(0.55)
     }
 
     private var bubbleTint: LinearGradient {

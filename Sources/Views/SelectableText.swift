@@ -47,12 +47,34 @@ struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.askAgent = askAgentAction
-        view.font = font
-        view.textColor = color
+
+        if view.font != font {
+            view.font = font
+        }
+        if view.textColor != color {
+            view.textColor = color
+        }
 
         let prepared = Self.applyingColor(color, to: text)
-        if !view.attributedText.isEqual(to: prepared) {
+        guard let current = view.attributedText else {
             view.attributedText = prepared
+            return
+        }
+        guard !current.isEqual(to: prepared) else { return }
+
+        let selection = view.selectedRange
+        let selectsEverything = selection.location == 0
+            && selection.length == current.length
+            && current.length > 0
+
+        view.attributedText = prepared
+
+        if selectsEverything {
+            view.selectedRange = NSRange(location: 0, length: prepared.length)
+        } else if selection.length > 0,
+                  selection.location != NSNotFound,
+                  NSMaxRange(selection) <= prepared.length {
+            view.selectedRange = selection
         }
     }
 
