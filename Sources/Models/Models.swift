@@ -576,6 +576,12 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         }
         return effectiveError != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    var isAgentEvent: Bool {
+        guard isUser else { return false }
+        return displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .hasPrefix(AgentSignals.prefix)
+    }
 }
 
 struct PermissionRequest: Decodable, Identifiable, Hashable {

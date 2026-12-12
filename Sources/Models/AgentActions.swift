@@ -59,11 +59,13 @@ enum AgentActionMarker {
 }
 
 enum AgentSignals {
+    static let prefix = "Событие Opened chat:"
+
     static func codemagicConnected(_ connection: CodemagicProjectConnection, projectPath: String) -> String {
         let appName = connection.appName.trimmingCharacters(in: .whitespacesAndNewlines)
         let workflows = connection.workflows.map(\.id).joined(separator: ", ")
         return """
-        Событие Opened chat: клиент подключил Codemagic к проекту.
+        \(prefix) клиент подключил Codemagic к проекту.
         Репозиторий: \(connection.repo)
         Приложение Codemagic: \(appName.isEmpty ? connection.appID : appName) (ID: \(connection.appID))
         Ветка: \(connection.branch)
@@ -81,7 +83,7 @@ enum AgentSignals {
     ) -> String {
         let link = build.url?.absoluteString ?? "https://codemagic.io/app/\(connection.appID)"
         return """
-        Событие Opened chat: клиент запустил сборку Codemagic.
+        \(prefix) клиент запустил сборку Codemagic.
         Репозиторий: \(connection.repo)
         Приложение: \(connection.appID)
         Workflow: \(connection.selectedWorkflowID)
@@ -102,7 +104,7 @@ enum AgentSignals {
     ) -> String {
         let link = runURL?.absoluteString ?? "https://github.com/\(repo)/actions"
         return """
-        Событие Opened chat: клиент запустил GitHub Actions workflow.
+        \(prefix) клиент запустил GitHub Actions workflow.
         Репозиторий: \(repo)
         Workflow: \(workflowFile)
         Ветка: \(branch)
@@ -115,7 +117,7 @@ enum AgentSignals {
 
     static func artifactSaved(source: String, name: String, path: String) -> String {
         """
-        Событие Opened chat: клиент сохранил артефакт сборки в проект.
+        \(prefix) клиент сохранил артефакт сборки в проект.
         Источник: \(source)
         Файл: \(name)
         Путь: \(path)
