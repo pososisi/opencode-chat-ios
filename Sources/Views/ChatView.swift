@@ -3,6 +3,17 @@ import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
 
+private struct ChatBottomScrollKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    var scrollChatToBottom: () -> Void {
+        get { self[ChatBottomScrollKey.self] }
+        set { self[ChatBottomScrollKey.self] = newValue }
+    }
+}
+
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -444,6 +455,9 @@ struct ChatView: View {
     private var scrollingMessages: some View {
         ScrollViewReader { proxy in
             messageScroll
+                .environment(\.scrollChatToBottom) {
+                    scrollToBottom(proxy, animated: false, throttle: 0.05)
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectHiddenIfAvailable()
                 .simultaneousGesture(
@@ -579,7 +593,10 @@ struct ChatView: View {
             }
 
             if hasVisibleMessageContent(message) {
-                MessageBubble(message: message)
+                MessageBubble(
+                    message: message,
+                    streaming: isStreamingMessage(message)
+                )
             }
 
             if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
@@ -613,6 +630,11 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func isStreamingMessage(_ message: OpenCodeMessage) -> Bool {
+        guard isBusy, message.isAssistant else { return false }
+        return message.id == messages.last(where: { $0.isAssistant })?.id
     }
 
     private func hasVisibleMessageContent(_ message: OpenCodeMessage) -> Bool {
@@ -2769,8 +2791,99 @@ private struct PermissionCard: View {
     }
 }
 
+private struct RevealedMarkdown: View {
+    let text: String
+    let animate: Bool
+
+    @Environment(\.scrollChatToBottom) private var scrollChatToBottom
+    @State private var visible: String
+    @State private var task: Task<Void, Never>?
+
+    init(text: String, animate: Bool) {
+        self.text = text
+        self.animate = animate
+        _visible = State(initialValue: text)
+    }
+
+    var body: some View {
+        MarkdownText(text: visible)
+            .onChange(of: text) { newValue in
+                update(to: newValue)
+            }
+            .onChange(of: animate) { value in
+                if !value {
+                    finish()
+                }
+            }
+            .onDisappear {
+                task?.cancel()
+            }
+    }
+
+    private func update(to newValue: String) {
+        guard animate, newValue != visible else {
+            finish(with: newValue)
+            return
+        }
+
+        // The server sends text in 700 ms chunks. Reveal only the appended
+        // part, one short step at a time, so the bubble grows smoothly instead
+        // of jumping a whole paragraph at once.
+        guard newValue.hasPrefix(visible), visible.count < newValue.count else {
+            finish(with: newValue)
+            return
+        }
+
+        startReveal(to: newValue)
+    }
+
+    private func startReveal(to target: String) {
+        task?.cancel()
+        task = Task { @MainActor in
+            // Spread only the newly appended text over a few frames. The
+            // server sends a whole 700 ms chunk at once; revealing it with a
+            // short ease keeps the bubble growing like a live answer. The step
+            // is derived from the backlog, so a fast answer never lags behind.
+            var stepsLeft = min(18, max(1, (target.count - visible.count + 2) / 3))
+
+            while !Task.isCancelled, visible.count < target.count {
+                let remaining = target.count - visible.count
+                let step = min(
+                    remaining,
+                    max(1, Int(ceil(Double(remaining) / Double(max(1, stepsLeft)))))
+                )
+                let end = target.index(target.startIndex, offsetBy: visible.count + step)
+                visible = String(target[..<end])
+                scrollChatToBottom()
+                stepsLeft = max(1, stepsLeft - 1)
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+
+            if !Task.isCancelled, visible != target {
+                visible = target
+                scrollChatToBottom()
+            }
+        }
+    }
+
+    private func finish(with newValue: String) {
+        task?.cancel()
+        if visible != newValue {
+            visible = newValue
+        }
+    }
+
+    private func finish() {
+        task?.cancel()
+        if visible != text {
+            visible = text
+        }
+    }
+}
+
 private struct MessageBubble: View {
     let message: OpenCodeMessage
+    var streaming: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2812,7 +2925,7 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            MarkdownText(text: targetText)
+                            RevealedMarkdown(text: targetText, animate: streaming)
                                 .tint(.blue)
                         }
                     }
