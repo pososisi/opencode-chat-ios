@@ -73,12 +73,10 @@ struct ChatsView: View {
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
                 }
-                .glassHiddenIfAvailable()
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     mainMenu
                 }
-                .glassHiddenIfAvailable()
             }
             .navigationDestination(for: ProjectRoute.self) { route in
                 switch route {

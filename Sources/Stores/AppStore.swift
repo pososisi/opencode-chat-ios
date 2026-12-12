@@ -45,7 +45,6 @@ final class AppStore: ObservableObject {
     @Published private(set) var closedProjectIDs: Set<String> = []
     @Published private(set) var connectionQuality: ConnectionQuality = .unknown
     @Published private(set) var latencyMilliseconds: Int?
-    @Published private(set) var lastConnectionCheck: Date?
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var catalogError: String?
@@ -178,7 +177,6 @@ final class AppStore: ObservableObject {
         latencySamples = []
         latencyMilliseconds = nil
         connectionQuality = .unknown
-        lastConnectionCheck = nil
         errorMessage = nil
         catalogError = nil
     }
@@ -220,7 +218,9 @@ final class AppStore: ObservableObject {
         do {
             projects = try await client.fetchProjects()
         } catch {
-            errorMessage = error.localizedDescription
+            // Keep the last known list. A background refresh must not raise a
+            // global alert: right after creating a project the server can be
+            // briefly busy, and the old list is still good enough.
         }
     }
 
@@ -764,44 +764,91 @@ final class AppStore: ObservableObject {
             throw ProjectAdminError.directoryMissing(directory)
         }
 
-        let existing = projects.first { $0.canonical == directory }
+        let existing = project(named: directory)
         if let existing {
             reopenProject(existing)
             await loadCatalog(directory: existing.canonical)
             return existing
         }
 
-        try await probeProject(directory: directory, client: client)
-        await refreshProjects()
+        let probe = try await registerProject(directory: directory, client: client)
+        if let probe {
+            try? await client.deleteSession(sessionID: probe.id)
+        }
 
-        guard let created = projects.first(where: { $0.canonical == directory }) else {
+        var created = project(named: directory)
+        for attempt in 0..<4 {
+            if created != nil { break }
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+            await refreshProjects()
+            created = project(named: directory)
+        }
+
+        let resolved: Project
+        if let created {
+            resolved = created
+        } else if let probe, let projectID = probe.projectID, !projectID.isEmpty {
+            // The folder is a project: the server accepted a session in it.
+            // /api/project can lag behind (or prune projects without chats),
+            // so build the entry from the probe session instead of telling
+            // the user the server is unreachable.
+            resolved = Project(
+                id: projectID,
+                canonical: probe.location?.directory ?? directory,
+                name: nil,
+                time: nil
+            )
+            if !projects.contains(where: { $0.id == resolved.id }) {
+                projects.append(resolved)
+            }
+        } else {
             throw OpenCodeError.unreachable
         }
-        reopenProject(created)
-        await loadCatalogWithRetry(directory: created.canonical)
-        return created
+
+        reopenProject(resolved)
+        await loadCatalogWithRetry(directory: resolved.canonical)
+        return resolved
     }
 
-    private func probeProject(directory: String, client: OpenCodeClient) async throws {
+    private func project(named directory: String) -> Project? {
+        let target = Self.normalizedPath(directory)
+        return projects.first { Self.normalizedPath($0.canonical) == target }
+    }
+
+    private static func normalizedPath(_ value: String) -> String {
+        guard !value.isEmpty else { return value }
+        var path = URL(fileURLWithPath: value).standardizedFileURL.path
+        while path.count > 1, path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
+    /// POST /api/session is how OpenCode registers a project for a folder.
+    /// Returns the probe session so callers can fall back to its `projectID`
+    /// when the project list has not caught up yet.
+    private func registerProject(
+        directory: String,
+        client: OpenCodeClient
+    ) async throws -> SessionInfo? {
         do {
-            let probe = try await client.createSession(directory: directory, title: "Новый проект")
-            try? await client.deleteSession(sessionID: probe.id)
+            return try await client.createSession(directory: directory, title: "Новый проект")
         } catch {
-            // POST /api/session is also how OpenCode registers a project. On a
-            // slow server the request may time out after the project was
-            // already registered, so check before reporting a failure.
             await refreshProjects()
-            if projects.contains(where: { $0.canonical == directory }) { return }
+            if project(named: directory) != nil { return nil }
 
             if let codeError = error as? OpenCodeError, case .unreachable = codeError {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 do {
-                    let probe = try await client.createSession(directory: directory, title: "Новый проект")
-                    try? await client.deleteSession(sessionID: probe.id)
-                    return
+                    return try await client.createSession(
+                        directory: directory,
+                        title: "Новый проект"
+                    )
                 } catch {
                     await refreshProjects()
-                    if projects.contains(where: { $0.canonical == directory }) { return }
+                    if project(named: directory) != nil { return nil }
                     throw error
                 }
             }
@@ -1566,9 +1613,7 @@ final class AppStore: ObservableObject {
 
     func ping() async {
         guard let client else {
-            connectionQuality = .offline
-            latencyMilliseconds = nil
-            lastConnectionCheck = Date()
+            applyConnection(quality: .offline, latency: nil)
             return
         }
 
@@ -1576,34 +1621,51 @@ final class AppStore: ObservableObject {
         do {
             _ = try await client.fetchInfo()
             recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
-            lastConnectionCheck = Date()
         } catch {
-            connectionQuality = .offline
-            latencyMilliseconds = nil
-            lastConnectionCheck = Date()
+            applyConnection(quality: .offline, latency: nil)
         }
     }
 
-    private func recordLatency(milliseconds: Int) {
-        latencyMilliseconds = max(0, milliseconds)
-        lastConnectionCheck = Date()
+    /// Publishes only real changes. The monitor runs every few seconds, and
+    /// re-publishing identical values re-rendered the whole chat for nothing.
+    private func applyConnection(quality: ConnectionQuality, latency: Int?) {
+        if connectionQuality != quality {
+            connectionQuality = quality
+        }
 
+        guard let latency else {
+            if latencyMilliseconds != nil {
+                latencyMilliseconds = nil
+            }
+            return
+        }
+
+        if let current = latencyMilliseconds, abs(current - latency) < 50 {
+            return
+        }
+        latencyMilliseconds = latency
+    }
+
+    private func recordLatency(milliseconds: Int) {
         latencySamples.append(max(0, milliseconds))
         if latencySamples.count > 5 {
             latencySamples.removeFirst(latencySamples.count - 5)
         }
         let average = latencySamples.reduce(0, +) / max(1, latencySamples.count)
 
+        let quality: ConnectionQuality
         switch average {
         case ..<300:
-            connectionQuality = .excellent
+            quality = .excellent
         case ..<700:
-            connectionQuality = .good
+            quality = .good
         case ..<1400:
-            connectionQuality = .fair
+            quality = .fair
         default:
-            connectionQuality = .poor
+            quality = .poor
         }
+
+        applyConnection(quality: quality, latency: milliseconds)
     }
 
     private func waitForProvider(providerID: String, client: OpenCodeClient) async {
