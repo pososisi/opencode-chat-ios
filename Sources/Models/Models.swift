@@ -643,6 +643,12 @@ struct FormField: Decodable, Hashable {
     let custom: Bool?
     let url: String?
     let when: [FormCondition]?
+    let defaultValue: JSONValue?
+
+    private enum CodingKeys: String, CodingKey {
+        case key, type, title, description, required, hidden, placeholder, options, custom, url, when
+        case defaultValue = "default"
+    }
 }
 
 struct FormRequest: Decodable, Identifiable, Hashable {
