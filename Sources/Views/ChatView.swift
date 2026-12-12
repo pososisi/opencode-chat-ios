@@ -166,7 +166,8 @@ struct ChatView: View {
             id: request.id,
             sessionID: request.sessionID,
             title: "",
-            fields: fields
+            fields: fields,
+            metadata: nil
         )
     }
 
@@ -230,6 +231,14 @@ struct ChatView: View {
                 agentHint = nil
             }
         )
+    }
+
+    private var agentCardMaxHeight: CGFloat {
+        let screenHeight = UIScreen.main.bounds.height
+        if composerFocused {
+            return min(420, screenHeight * 0.46)
+        }
+        return min(720, screenHeight * 0.78)
     }
 
     private var composerPlaceholder: String {
@@ -476,6 +485,19 @@ struct ChatView: View {
                     guard let updated else { return }
                     purgeOutgoing(with: updated)
                 }
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        scrollToBottom(proxy, animated: false)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        scrollToBottom(proxy, animated: false)
+                    }
+                }
+                .onChange(of: activeID) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        scrollToBottom(proxy, animated: false)
+                    }
+                }
         }
     }
 
@@ -541,6 +563,10 @@ struct ChatView: View {
         }
 
         bottomStatusRow
+
+        Color.clear
+            .frame(height: 1)
+            .id("chat-bottom")
     }
 
     private func messageRow(_ message: OpenCodeMessage) -> some View {
@@ -716,7 +742,7 @@ struct ChatView: View {
                     hint: agentHint,
                     canSubmit: agentCanSubmit && !agentSubmitting,
                     isSubmitting: agentSubmitting,
-                    maxHeight: composerFocused ? 200 : 320,
+                    maxHeight: agentCardMaxHeight,
                     onFocusCustom: { field in
                         agentActiveField = field.key
                         agentHint = nil
@@ -914,8 +940,11 @@ struct ChatView: View {
 
     private func fieldIsRequired(_ field: FormField) -> Bool {
         // OpenCode always demands an acknowledgement for external fields,
-        // even when the form omits `required`.
-        field.required == true || field.type == "external"
+        // even when the form omits `required`. Question-tool forms omit
+        // `required` for every qN field but still expect all questions to be
+        // answered; otherwise the model receives an empty answer for q1.
+        if field.required == true || field.type == "external" { return true }
+        return activeAgentForm?.isQuestionTool == true
     }
 
     private var agentCanSubmit: Bool {
@@ -1640,16 +1669,7 @@ struct ChatView: View {
             }
         }
 
-        if let last = outgoing.last {
-            scroll(to: last.id)
-            return
-        }
-        if let last = failures.last {
-            scroll(to: last.id)
-            return
-        }
-        guard let last = messages.last else { return }
-        scroll(to: "message-\(last.id)")
+        scroll(to: "chat-bottom")
     }
 
     private func scrollToWorking(_ proxy: ScrollViewProxy) {
@@ -2174,13 +2194,6 @@ private struct AgentFormDraft {
     var flags: [String: Bool] = [:]
 }
 
-private struct AgentCardHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 private struct AgentPromptCard: View {
     let form: FormRequest
     let fields: [FormField]
@@ -2196,7 +2209,6 @@ private struct AgentPromptCard: View {
     let onReject: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var contentHeight: CGFloat = 0
 
     private var title: String {
         form.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2221,40 +2233,15 @@ private struct AgentPromptCard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    header
+            ViewThatFits(in: .vertical) {
+                cardContent
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    if !title.isEmpty {
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    ForEach(Array(fields.enumerated()), id: \.offset) { index, field in
-                        fieldSection(field, index: index)
-                    }
-
-                    footerHint
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: AgentCardHeightKey.self,
-                            value: proxy.size.height
-                        )
-                    }
-                )
-            }
-            .frame(height: min(max(contentHeight, 1), maxHeight))
-            .onPreferenceChange(AgentCardHeightKey.self) { height in
-                if abs(contentHeight - height) > 0.5 {
-                    contentHeight = height
+                ScrollView(.vertical, showsIndicators: true) {
+                    cardContent
                 }
             }
+            .frame(maxHeight: maxHeight)
 
             Divider()
                 .opacity(0.35)
@@ -2304,6 +2291,27 @@ private struct AgentPromptCard: View {
             y: 7
         )
         .accessibilityElement(children: .contain)
+    }
+
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+
+            if !title.isEmpty {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(Array(fields.enumerated()), id: \.offset) { index, field in
+                fieldSection(field, index: index)
+            }
+
+            footerHint
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     private var header: some View {
@@ -2377,7 +2385,7 @@ private struct AgentPromptCard: View {
 
                 Spacer(minLength: 4)
 
-                if field.required == true || field.type == "external" {
+                if field.required == true || field.type == "external" || form.isQuestionTool {
                     Text("обяз.")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)

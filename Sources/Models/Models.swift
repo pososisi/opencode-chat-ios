@@ -656,6 +656,11 @@ struct FormRequest: Decodable, Identifiable, Hashable {
     let sessionID: String
     let title: String
     let fields: [FormField]
+    let metadata: [String: JSONValue]?
+
+    var isQuestionTool: Bool {
+        metadata?["kind"]?.stringValue == "question"
+    }
 }
 
 struct FormsResponse: Decodable {
