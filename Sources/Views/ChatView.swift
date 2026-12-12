@@ -696,6 +696,7 @@ struct ChatView: View {
                 )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
+                .id(form.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 

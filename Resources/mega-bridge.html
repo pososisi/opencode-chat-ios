@@ -99,6 +99,11 @@
         );
       }
 
+      async function doPrepare() {
+        await ensureTree();
+        return { ready: true };
+      }
+
       const encoder = new TextEncoder();
 
       function payloadBytes(text) {
@@ -249,6 +254,8 @@
             result = await doLoadPath(args[0]);
           } else if (method === "loadPaths") {
             result = await doLoadPaths(args[0] || []);
+          } else if (method === "prepare") {
+            result = await doPrepare();
           } else if (method === "account") {
             result = await doAccount();
           } else if (method === "logout") {

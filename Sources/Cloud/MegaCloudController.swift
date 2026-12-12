@@ -36,6 +36,7 @@ final class MegaCloudController: ObservableObject {
     /// without asking the user to retype the MEGA password.
     private var credentials: Credentials?
     private var needsRelogin = false
+    private var treePrepared = false
 
     var rememberedEmail: String {
         defaults.string(forKey: emailKey) ?? ""
@@ -68,6 +69,14 @@ final class MegaCloudController: ObservableObject {
             timeout: 40
         )
         needsRelogin = false
+        treePrepared = false
+    }
+
+    private func prepareTree() async throws {
+        guard !treePrepared else { return }
+        statusText = "Читаем файлы в MEGA…"
+        _ = try await bridge.call(method: "prepare", timeout: 140)
+        treePrepared = true
     }
 
     func login(email: String, password: String, secondFactorCode: String) async -> Bool {
@@ -107,6 +116,7 @@ final class MegaCloudController: ObservableObject {
                 secondFactor: secondFactorCode
             )
             needsRelogin = false
+            treePrepared = false
             defaults.set(email, forKey: emailKey)
 
             Task { [weak self] in
@@ -129,6 +139,7 @@ final class MegaCloudController: ObservableObject {
         crypto = nil
         credentials = nil
         needsRelogin = false
+        treePrepared = false
         statusText = nil
         errorMessage = nil
     }
@@ -152,6 +163,9 @@ final class MegaCloudController: ObservableObject {
 
         do {
             try await renewSessionIfNeeded()
+            guard current == operation else { return false }
+
+            try await prepareTree()
             guard current == operation else { return false }
 
             let backupRoot = "\(rootFolder)/backups/\(bundle.id)"
@@ -270,6 +284,9 @@ final class MegaCloudController: ObservableObject {
 
         do {
             try await renewSessionIfNeeded()
+            guard current == operation else { return nil }
+
+            try await prepareTree()
             guard current == operation else { return nil }
 
             guard let latestText = try await loadText(at: latestPath),
