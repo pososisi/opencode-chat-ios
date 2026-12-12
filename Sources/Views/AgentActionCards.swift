@@ -54,7 +54,7 @@ struct CodemagicStartBuildCard: View {
                         startButton(connection.workflows[0])
                     } else {
                         Menu {
-                            ForEach(connection.workflows) { workflow in
+                            ForEach(connection.workflows, id: \.id) { workflow in
                                 Button(workflow.displayName) {
                                     start(workflow)
                                 }
@@ -260,7 +260,7 @@ struct GitHubWorkflowActionCard: View {
                 runButton(target, title: "Run workflow")
             } else {
                 Menu {
-                    ForEach(activeWorkflows) { workflow in
+                    ForEach(activeWorkflows, id: \.id) { workflow in
                         Button(workflow.displayName) {
                             run(workflow.fileName)
                         }
@@ -401,7 +401,7 @@ struct GitHubWorkflowSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(activeWorkflows) { workflow in
+                            ForEach(activeWorkflows, id: \.id) { workflow in
                                 Button {
                                     selectedFile = workflow.fileName
                                 } label: {

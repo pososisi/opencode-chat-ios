@@ -88,7 +88,7 @@ struct CodemagicBuildBubble: View {
 
             if let artifacts = info?.artifacts, !artifacts.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(artifacts) { artifact in
+                    ForEach(artifacts, id: \.id) { artifact in
                         artifactRow(artifact)
                     }
                 }
@@ -290,7 +290,7 @@ struct GitHubRunBubble: View {
 
             if !artifacts.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(artifacts) { artifact in
+                    ForEach(artifacts, id: \.id) { artifact in
                         artifactRow(artifact)
                     }
                 }
