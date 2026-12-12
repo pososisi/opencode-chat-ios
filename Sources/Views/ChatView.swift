@@ -38,6 +38,7 @@ struct ChatView: View {
     @State private var agentDraftID: String?
     @State private var agentActiveField: String?
     @State private var agentHint: String?
+    @State private var agentSubmitting = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -257,14 +258,14 @@ struct ChatView: View {
 
     private var composerSendDisabled: Bool {
         if activeAgentForm != nil {
-            return !agentCanSubmit
+            return !agentCanSubmit || agentSubmitting
         }
         return (!isBusy && !canSend) || isPreparingSession
     }
 
     private var composerSendOpacity: Double {
         if activeAgentForm != nil {
-            return agentCanSubmit ? 1 : 0.9
+            return agentCanSubmit && !agentSubmitting ? 1 : 0.9
         }
         return isBusy || isPreparingSession || canSend ? 1 : 0.9
     }
@@ -702,7 +703,8 @@ struct ChatView: View {
                     draft: $agentDraft,
                     activeField: $agentActiveField,
                     hint: agentHint,
-                    canSubmit: agentCanSubmit,
+                    canSubmit: agentCanSubmit && !agentSubmitting,
+                    isSubmitting: agentSubmitting,
                     onFocusCustom: { field in
                         agentActiveField = field.key
                         agentHint = nil
@@ -736,6 +738,7 @@ struct ChatView: View {
             agentDraftID = nil
             agentActiveField = nil
             agentHint = nil
+            agentSubmitting = false
             agentDraft = AgentFormDraft()
             return
         }
@@ -877,7 +880,7 @@ struct ChatView: View {
     }
 
     private func submitAgentForm() {
-        guard let form = activeAgentForm else { return }
+        guard let form = activeAgentForm, !agentSubmitting else { return }
 
         guard agentCanSubmit else {
             agentHint = "Ответьте на обязательные вопросы."
@@ -902,9 +905,12 @@ struct ChatView: View {
         let sessionID = activeID
 
         agentHint = nil
+        agentSubmitting = true
         composerFocused = false
 
         Task { @MainActor in
+            defer { agentSubmitting = false }
+
             if isLegacy {
                 await store.replyQuestion(
                     sessionID: sessionID,
@@ -931,13 +937,16 @@ struct ChatView: View {
     }
 
     private func rejectAgentForm() {
-        guard let form = activeAgentForm else { return }
+        guard let form = activeAgentForm, !agentSubmitting else { return }
         let isLegacy = activeAgentIsLegacyQuestion
         let sessionID = activeID
 
+        agentSubmitting = true
         composerFocused = false
 
         Task { @MainActor in
+            defer { agentSubmitting = false }
+
             if isLegacy {
                 await store.rejectQuestion(sessionID: sessionID, requestID: form.id)
             } else {
@@ -1211,6 +1220,10 @@ struct ChatView: View {
                             .shadow(color: sendCircleShadow, radius: 6, x: 0, y: 3)
 
                         if isPreparingSession {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(Color.black.opacity(0.65))
+                        } else if activeAgentForm != nil && agentSubmitting {
                             ProgressView()
                                 .controlSize(.small)
                                 .tint(Color.black.opacity(0.65))
@@ -2124,6 +2137,7 @@ private struct AgentPromptCard: View {
     @Binding var activeField: String?
     let hint: String?
     let canSubmit: Bool
+    let isSubmitting: Bool
     let onFocusCustom: (FormField) -> Void
     let onSubmit: () -> Void
     let onReject: () -> Void
@@ -2207,8 +2221,11 @@ private struct AgentPromptCard: View {
                 Button {
                     onSubmit()
                 } label: {
-                    Label("Ответить", systemImage: "paperplane.fill")
-                        .font(.caption.weight(.semibold))
+                    Label(
+                        isSubmitting ? "Отправляем…" : "Ответить",
+                        systemImage: isSubmitting ? "clock" : "paperplane.fill"
+                    )
+                    .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -2613,7 +2630,15 @@ private struct AgentPromptCard: View {
 
     @ViewBuilder
     private var footerHint: some View {
-        if let hint {
+        if isSubmitting {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Отправляем ответ…")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let hint {
             Label(hint, systemImage: "exclamationmark.circle")
                 .font(.caption2)
                 .foregroundStyle(AppTheme.warning)
