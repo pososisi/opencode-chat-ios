@@ -68,16 +68,23 @@
         };
       }
 
+      const encoder = new TextEncoder();
+
+      function payloadBytes(text) {
+        return text instanceof Uint8Array ? text : encoder.encode(text);
+      }
+
       async function doSave(name, text) {
         if (!storage) throw new Error("MEGA: нет активной сессии");
         const tempName = name + ".tmp";
         const existing = storage.find(name);
         const staleTemp = storage.find(tempName);
         if (staleTemp) await staleTemp.delete(true);
-        const uploaded = await storage.upload(tempName, text).complete;
+        const payload = payloadBytes(text);
+        const uploaded = await storage.upload(tempName, payload).complete;
         if (existing) await existing.delete(true);
         await uploaded.rename(name);
-        return { name: name, size: uploaded.size || text.length };
+        return { name: name, size: uploaded.size || payload.length };
       }
 
       async function doLoad(name) {
@@ -122,10 +129,11 @@
         const existing = folder.find(name);
         const staleTemp = folder.find(tempName);
         if (staleTemp) await staleTemp.delete(true);
-        const uploaded = await folder.upload(tempName, text).complete;
+        const payload = payloadBytes(text);
+        const uploaded = await folder.upload(tempName, payload).complete;
         if (existing) await existing.delete(true);
         await uploaded.rename(name);
-        return { path: path, size: uploaded.size || text.length };
+        return { path: path, size: uploaded.size || payload.length };
       }
 
       async function doLoadPath(path) {
