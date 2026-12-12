@@ -173,7 +173,7 @@ struct SelectableText: UIViewRepresentable {
         }
 
         let cacheKey = "\(Int(width.rounded()))|\(font.pointSize)|\(attributed.length)|\(attributed.string.hashValue)" as NSString
-        if let cached = heightCache.object(forKey: cacheKey) {
+        if let cached = Self.heightCache.object(forKey: cacheKey) {
             return CGSize(width: width, height: CGFloat(cached.doubleValue))
         }
 
@@ -181,7 +181,7 @@ struct SelectableText: UIViewRepresentable {
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
         let size = CGSize(width: width, height: ceil(height))
-        heightCache.setObject(NSNumber(value: Double(size.height)), forKey: cacheKey)
+        Self.heightCache.setObject(NSNumber(value: Double(size.height)), forKey: cacheKey)
         return size
     }
 
