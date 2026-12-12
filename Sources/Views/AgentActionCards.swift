@@ -174,69 +174,20 @@ struct GitHubWorkflowActionCard: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(AppTheme.accent.opacity(0.14))
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-            }
-            .frame(width: 38, height: 38)
-
+            icon
             VStack(alignment: .leading, spacing: 6) {
                 Text("GitHub Actions")
                     .font(.subheadline.weight(.semibold))
 
-                Text(repo == nil
-                     ? "Сначала выберите репозиторий GitHub в меню «…»."
-                     : "Агент просит запустить workflow в \(repo ?? "").")
+                Text(descriptionText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let requestedFile, !requestedFile.isEmpty {
-                    Text(requestedFile)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-
-                if let errorText {
-                    Text(errorText)
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if repo != nil {
-                    if isLoading {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("Читаем workflows…")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if activeWorkflows.isEmpty {
-                        Text("В репозитории нет доступных workflows в .github/workflows.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    } else if let target {
-                        runButton(target, title: "Run workflow")
-                    } else {
-                        Menu {
-                            ForEach(activeWorkflows) { workflow in
-                                Button(workflow.displayName) {
-                                    run(workflow.fileName)
-                                }
-                            }
-                        } label: {
-                            runLabel(title: "Run workflow")
-                        }
-                        .disabled(isStarting)
-                    }
-                }
+                requestedLabel
+                errorLabel
+                actions
             }
-
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -250,6 +201,75 @@ struct GitHubWorkflowActionCard: View {
         )
         .task(id: repo ?? "") {
             await load()
+        }
+    }
+
+    private var icon: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(AppTheme.accent.opacity(0.14))
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+        }
+        .frame(width: 38, height: 38)
+    }
+
+    private var descriptionText: String {
+        if let repo, !repo.isEmpty {
+            return "Агент просит запустить workflow в \(repo)."
+        }
+        return "Сначала выберите репозиторий GitHub в меню «…»."
+    }
+
+    @ViewBuilder
+    private var requestedLabel: some View {
+        if let requestedFile, !requestedFile.isEmpty {
+            Text(requestedFile)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var errorLabel: some View {
+        if let errorText {
+            Text(errorText)
+                .font(.caption2)
+                .foregroundStyle(AppTheme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if repo != nil {
+            if isLoading {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Читаем workflows…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if activeWorkflows.isEmpty {
+                Text("В репозитории нет доступных workflows в .github/workflows.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if let target {
+                runButton(target, title: "Run workflow")
+            } else {
+                Menu {
+                    ForEach(activeWorkflows) { workflow in
+                        Button(workflow.displayName) {
+                            run(workflow.fileName)
+                        }
+                    }
+                } label: {
+                    runLabel(title: "Run workflow")
+                }
+                .disabled(isStarting)
+            }
         }
     }
 
