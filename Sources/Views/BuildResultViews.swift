@@ -64,6 +64,63 @@ enum BuildArtifactFiles {
     }
 }
 
+/// Keeps the last measured height of a build card in fast memory.
+///
+/// `LazyVStack` drops rows while scrolling; a recreated row starts in the
+/// "loading" state, which is much shorter than the loaded one. When the data
+/// arrives the card grows and everything below shifts — visually a jerk while
+/// the finger is on the screen. Reserving the remembered height makes the card
+/// keep its size from the very first frame.
+enum BuildCardSizeMemory {
+    private static let cache = NSCache<NSString, NSNumber>()
+
+    static func height(for key: String) -> CGFloat? {
+        guard let value = cache.object(forKey: key as NSString) else { return nil }
+        return CGFloat(value.doubleValue)
+    }
+
+    static func remember(_ height: CGFloat, for key: String) {
+        guard height.isFinite, height > 1 else { return }
+        let rounded = height.rounded(.up)
+        if let existing = cache.object(forKey: key as NSString),
+           existing.doubleValue >= Double(rounded) {
+            return
+        }
+        cache.setObject(NSNumber(value: Double(rounded)), forKey: key as NSString)
+    }
+}
+
+private struct BuildCardHeightMemory: ViewModifier {
+    let cardKey: String
+    @State private var reservedHeight: CGFloat
+
+    init(cardKey: String) {
+        self.cardKey = cardKey
+        _reservedHeight = State(initialValue: BuildCardSizeMemory.height(for: cardKey) ?? 0)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minHeight: reservedHeight, alignment: .top)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { update(proxy.size.height) }
+                        .onChange(of: proxy.size.height) { update($0) }
+                }
+            )
+    }
+
+    private func update(_ height: CGFloat) {
+        BuildCardSizeMemory.remember(height, for: cardKey)
+        // Only grow: while the card is loading it is shorter than the reserved
+        // height, and shrinking the frame there would bring the jump back.
+        if height > reservedHeight + 0.5 {
+            reservedHeight = height
+        }
+    }
+}
+
 struct CodemagicBuildBubble: View {
     let record: CodemagicBuildRecord
     let project: Project?
@@ -85,12 +142,20 @@ struct CodemagicBuildBubble: View {
             bubbleContent
             Spacer(minLength: 20)
         }
+        .modifier(BuildCardHeightMemory(cardKey: "codemagic-\(record.id)"))
         .task(id: record.id) {
             await poll()
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
         }
+    }
+
+    /// The store already keeps the last fetched info for every build. Reading
+    /// it here lets a recreated row render the full card immediately instead
+    /// of showing the short loading state again.
+    private var displayedInfo: CodemagicBuildInfo? {
+        info ?? codemagic.cachedInfo(for: record.id)
     }
 
     private var bubbleContent: some View {
@@ -100,9 +165,9 @@ struct CodemagicBuildBubble: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
                 Spacer(minLength: 0)
-                Text(info?.statusText ?? "проверяем…")
+                Text(displayedInfo?.statusText ?? "проверяем…")
                     .font(.caption2)
-                    .foregroundStyle(info?.isTerminal == true ? .secondary : AppTheme.accent)
+                    .foregroundStyle(displayedInfo?.isTerminal == true ? .secondary : AppTheme.accent)
             }
 
             Text("build \(record.id)")
@@ -118,7 +183,7 @@ struct CodemagicBuildBubble: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let artifacts = info?.artifacts, !artifacts.isEmpty {
+            if let artifacts = displayedInfo?.artifacts, !artifacts.isEmpty {
                 let visible = artifactRules?.selection(in: artifacts.map(\.name))
                     ?? Array(artifacts.indices)
                 VStack(alignment: .leading, spacing: 6) {
@@ -126,7 +191,7 @@ struct CodemagicBuildBubble: View {
                         artifactRow(artifacts[index])
                     }
                 }
-            } else if info?.isTerminal == true {
+            } else if displayedInfo?.isTerminal == true {
                 Text("Сборка завершилась без артефактов.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -276,8 +341,11 @@ struct CodemagicBuildBubble: View {
 
     private func poll() async {
         BuildNotifications.shared.requestAuthorization()
+        // A finished build never changes again; don't hit the network when
+        // the card is recreated during scrolling.
+        if displayedInfo?.isTerminal == true { return }
         await refresh()
-        while !Task.isCancelled, info?.isTerminal != true {
+        while !Task.isCancelled, displayedInfo?.isTerminal != true {
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             if Task.isCancelled { return }
             await refresh()
@@ -290,7 +358,7 @@ struct CodemagicBuildBubble: View {
             self.info = info
             codemagic.apply(info, buildID: record.id)
         } catch {
-            if info == nil {
+            if displayedInfo == nil {
                 errorText = error.localizedDescription
             }
         }
@@ -318,12 +386,23 @@ struct GitHubRunBubble: View {
             bubbleContent
             Spacer(minLength: 20)
         }
+        .modifier(BuildCardHeightMemory(cardKey: "github-\(record.id)"))
         .task(id: record.id) {
             await poll()
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
         }
+    }
+
+    /// Same as the Codemagic card: reuse the run and artifact lists the store
+    /// already fetched, so a recreated row is full-size from the first frame.
+    private var displayedRun: GitHubWorkflowRun? {
+        run ?? github.cachedRun(for: record)
+    }
+
+    private var displayedArtifacts: [GitHubArtifact] {
+        artifacts.isEmpty ? (github.cachedArtifacts(for: record) ?? []) : artifacts
     }
 
     private var bubbleContent: some View {
@@ -333,9 +412,9 @@ struct GitHubRunBubble: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
                 Spacer(minLength: 0)
-                Text(run?.statusText ?? (record.runID == nil ? "запускаем…" : "проверяем…"))
+                Text(displayedRun?.statusText ?? (record.runID == nil ? "запускаем…" : "проверяем…"))
                     .font(.caption2)
-                    .foregroundStyle(run?.isTerminal == true ? .secondary : AppTheme.accent)
+                    .foregroundStyle(displayedRun?.isTerminal == true ? .secondary : AppTheme.accent)
             }
 
             Text(record.workflowFile)
@@ -351,15 +430,15 @@ struct GitHubRunBubble: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !artifacts.isEmpty {
-                let visible = artifactRules?.selection(in: artifacts.map(\.fileName))
-                    ?? Array(artifacts.indices)
+            if !displayedArtifacts.isEmpty {
+                let visible = artifactRules?.selection(in: displayedArtifacts.map(\.fileName))
+                    ?? Array(displayedArtifacts.indices)
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(visible, id: \.self) { index in
-                        artifactRow(artifacts[index])
+                        artifactRow(displayedArtifacts[index])
                     }
                 }
-            } else if run?.isTerminal == true {
+            } else if displayedRun?.isTerminal == true {
                 Text("Workflow завершился без артефактов.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -509,8 +588,13 @@ struct GitHubRunBubble: View {
 
     private func poll() async {
         BuildNotifications.shared.requestAuthorization()
+        if let run = displayedRun,
+           run.isTerminal,
+           github.cachedArtifacts(for: record) != nil {
+            return
+        }
         await refresh()
-        while !Task.isCancelled, run?.isTerminal != true {
+        while !Task.isCancelled, displayedRun?.isTerminal != true {
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             if Task.isCancelled { return }
             await refresh()
@@ -524,11 +608,20 @@ struct GitHubRunBubble: View {
                 run = resolved
                 github.apply(resolved, for: record)
                 if resolved.isTerminal {
-                    artifacts = try await github.artifacts(repo: record.repo, runID: resolved.id)
+                    if let cached = github.cachedArtifacts(for: record) {
+                        artifacts = cached
+                    } else {
+                        let loaded = try await github.artifacts(
+                            repo: record.repo,
+                            runID: resolved.id
+                        )
+                        artifacts = loaded
+                        github.rememberArtifacts(loaded, forRecordID: record.id)
+                    }
                 }
             }
         } catch {
-            if run == nil {
+            if displayedRun == nil {
                 errorText = error.localizedDescription
             }
         }
