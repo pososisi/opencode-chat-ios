@@ -156,7 +156,8 @@ struct ChatView: View {
                     FormOption(label: $0.label, value: $0.label, description: $0.description)
                 },
                 custom: question.custom,
-                url: nil
+                url: nil,
+                when: nil
             )
         }
         return FormRequest(
@@ -172,15 +173,37 @@ struct ChatView: View {
     }
 
     private var activeAgentFields: [FormField] {
-        (activeAgentForm?.fields ?? []).filter { $0.hidden != true }
+        guard let form = activeAgentForm else { return [] }
+
+        var values: [String: JSONValue] = [:]
+        var fields: [FormField] = []
+
+        for field in form.fields where field.hidden != true {
+            guard conditionsHold(field.when, values: values) else { continue }
+            fields.append(field)
+            if let value = currentAnswerValue(field) {
+                values[field.key] = value
+            }
+        }
+
+        return fields
+    }
+
+    private var normalizedAgentKey: String? {
+        if let key = agentActiveField,
+           activeAgentFields.contains(where: { $0.key == key }) {
+            return key
+        }
+        return activeAgentFields.first { fieldAllowsCustom($0) }?.key
+            ?? activeAgentFields.first?.key
     }
 
     private var activeAgentField: FormField? {
-        activeAgentFields.first { $0.key == agentActiveField }
+        activeAgentFields.first { $0.key == normalizedAgentKey }
     }
 
     private var composerBinding: Binding<String> {
-        guard activeAgentForm != nil, let key = agentActiveField else {
+        guard activeAgentForm != nil, let key = normalizedAgentKey else {
             return $draft
         }
         return Binding(
@@ -682,6 +705,9 @@ struct ChatView: View {
         .onChange(of: activeAgentForm?.id) { _ in
             syncAgentDraft()
         }
+        .onChange(of: activeAgentFields.map(\.key)) { _ in
+            normalizeActiveField()
+        }
         .onAppear {
             syncAgentDraft()
         }
@@ -696,26 +722,92 @@ struct ChatView: View {
             return
         }
 
-        guard agentDraftID != form.id else { return }
+        guard agentDraftID != form.id else {
+            normalizeActiveField()
+            return
+        }
 
         agentDraft = AgentFormDraft()
         agentDraftID = form.id
         agentHint = nil
+        normalizeActiveField()
+    }
 
-        let fields = form.fields.filter { $0.hidden != true }
+    private func normalizeActiveField() {
+        let fields = activeAgentFields
+        if let current = agentActiveField,
+           fields.contains(where: { $0.key == current }) {
+            return
+        }
         agentActiveField = fields.first { fieldAllowsCustom($0) }?.key
             ?? fields.first?.key
+    }
+
+    private func conditionsHold(
+        _ conditions: [FormCondition]?,
+        values: [String: JSONValue]
+    ) -> Bool {
+        guard let conditions, !conditions.isEmpty else { return true }
+
+        return conditions.allSatisfy { condition in
+            guard let value = values[condition.key] else { return false }
+
+            let hit: Bool
+            if case .array(let items) = value {
+                hit = items.contains(condition.value)
+            } else {
+                hit = value == condition.value
+            }
+            return condition.op == "eq" ? hit : !hit
+        }
+    }
+
+    private func currentAnswerValue(_ field: FormField) -> JSONValue? {
+        let custom = (agentDraft.custom[field.key] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch field.type {
+        case "boolean", "external":
+            if let flag = agentDraft.flags[field.key] {
+                return .bool(flag)
+            }
+        case "number":
+            if let value = Double(normalizedNumber(custom)), value.isFinite {
+                return .number(value)
+            }
+        case "integer":
+            if let value = Int(custom) {
+                return .number(Double(value))
+            }
+        case "multiselect":
+            var values = orderedSelection(for: field)
+            if !custom.isEmpty {
+                values.append(custom)
+            }
+            if !values.isEmpty {
+                return .array(values.map { .string($0) })
+            }
+        default:
+            if !custom.isEmpty {
+                return .string(custom)
+            }
+            if let value = orderedSelection(for: field).first {
+                return .string(value)
+            }
+        }
+
+        return nil
     }
 
     private func fieldAllowsCustom(_ field: FormField) -> Bool {
         switch field.type {
         case "string":
             if let options = field.options, !options.isEmpty {
-                return field.custom != false
+                return field.custom == true
             }
             return true
         case "multiselect":
-            return field.custom != false
+            return field.custom == true
         case "number", "integer":
             return true
         default:
@@ -738,7 +830,8 @@ struct ChatView: View {
         case "boolean":
             return agentDraft.flags[field.key] != nil
         case "number":
-            return Double(normalizedNumber(custom)) != nil
+            guard let value = Double(normalizedNumber(custom)) else { return false }
+            return value.isFinite
         case "integer":
             return Int(custom) != nil
         case "multiselect":
@@ -865,7 +958,7 @@ struct ChatView: View {
                     result[field.key] = flag
                 }
             case "number":
-                if let value = Double(normalizedNumber(custom)) {
+                if let value = Double(normalizedNumber(custom)), value.isFinite {
                     result[field.key] = value
                 }
             case "integer":
@@ -1975,11 +2068,11 @@ private extension FormField {
         switch type {
         case "string":
             if let options, !options.isEmpty {
-                return custom != false
+                return custom == true
             }
             return true
         case "multiselect":
-            return custom != false
+            return custom == true
         case "number", "integer":
             return true
         default:
