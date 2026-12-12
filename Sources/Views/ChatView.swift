@@ -1327,6 +1327,8 @@ private struct FailedMessage: Identifiable {
 private struct OutgoingBubble: View {
     let message: OutgoingMessage
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         HStack(alignment: .top) {
             Spacer(minLength: 50)
@@ -1356,9 +1358,22 @@ private struct OutgoingBubble: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                if #available(iOS 26.0, *) {
+                    shape
+                        .fill(.clear)
+                        .glassEffect(
+                            .regular.tint(AppTheme.bubbleUser.opacity(0.55)),
+                            in: shape
+                        )
+                } else {
+                    shape.fill(AppTheme.bubbleUser.opacity(0.72))
+                }
+            }
+            .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(AppTheme.bubbleUser.opacity(0.72))
+                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.24 : 0.34), lineWidth: 0.8)
             )
         }
     }
