@@ -96,7 +96,6 @@ final class MegaCloudController: ObservableObject {
             guard current == operation else { return false }
 
             let name = result["name"] as? String ?? ""
-            guard current == operation else { return false }
 
             // Account quota is nice to have, but the sign-in must not wait for
             // it: on large accounts MEGA can take many seconds to answer (or
