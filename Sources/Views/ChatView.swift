@@ -45,6 +45,8 @@ struct ChatView: View {
     @State private var showGitHubWorkflow = false
     @State private var lastAutoScroll = Date.distantPast
     @State private var isTextSelected = false
+    @StateObject private var chatScroll = ChatScrollState()
+    @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
     @State private var agentDraftID: String?
     @State private var agentActiveField: String?
@@ -375,6 +377,16 @@ struct ChatView: View {
                     isTextSelected = active
                 }
             }
+            .onAppear {
+                guard !registeredInChat else { return }
+                registeredInChat = true
+                ChatPresence.shared.enterChat()
+            }
+            .onDisappear {
+                guard registeredInChat else { return }
+                registeredInChat = false
+                ChatPresence.shared.leaveChat()
+            }
     }
 
     private func askAgent(about snippet: String) {
@@ -469,13 +481,13 @@ struct ChatView: View {
                     scrollToBottom(proxy)
                 }
                 .onChange(of: messages.last?.displayText) { _ in
-                    scrollToBottom(proxy, animated: false, throttle: 0.3)
+                    scrollToBottom(proxy, animated: false, throttle: 0.15)
                 }
                 .onChange(of: outgoing.count) { _ in
-                    scrollToBottom(proxy)
+                    scrollToBottom(proxy, force: true)
                 }
                 .onChange(of: failures.count) { _ in
-                    scrollToBottom(proxy)
+                    scrollToBottom(proxy, force: true)
                 }
                 .onChange(of: codemagic.builds(for: activeID).count) { _ in
                     scrollToBottom(proxy)
@@ -501,27 +513,58 @@ struct ChatView: View {
                 }
                 .onAppear {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        scrollToBottom(proxy, animated: false)
+                        scrollToBottom(proxy, animated: false, force: true)
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        scrollToBottom(proxy, animated: false)
+                        scrollToBottom(proxy, animated: false, force: true)
                     }
                 }
                 .onChange(of: activeID) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        scrollToBottom(proxy, animated: false)
+                        scrollToBottom(proxy, animated: false, force: true)
                     }
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    if !chatScroll.isFollowingBottom {
+                        Button {
+                            chatScroll.follow()
+                            scrollToBottom(proxy, animated: true, force: true)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Color.primary)
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                                )
+                                .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Вниз")
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: chatScroll.isFollowingBottom)
         }
     }
 
     private var messageScroll: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                messageListContent
+            VStack(spacing: 0) {
+                ChatScrollObserver(state: chatScroll)
+                    .frame(width: 1, height: 1)
+
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    messageListContent
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 18)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 18)
         }
     }
 
@@ -1674,12 +1717,19 @@ struct ChatView: View {
 
     private func scrollToBottom(
         _ proxy: ScrollViewProxy,
-        animated: Bool = true,
-        throttle: TimeInterval = 0
+        animated: Bool = false,
+        throttle: TimeInterval = 0,
+        force: Bool = false
     ) {
         // Never move the viewport out from under a selection: UIKit closes the
         // edit menu as soon as the selected text leaves the screen.
         guard !isTextSelected else { return }
+
+        // While the reader is higher up, new text is added without pulling the
+        // viewport down. Reading wins over the agent's progress.
+        if !force {
+            guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
+        }
 
         if throttle > 0 {
             let now = Date()
@@ -1701,7 +1751,10 @@ struct ChatView: View {
     }
 
     private func scrollToWorking(_ proxy: ScrollViewProxy) {
-        guard !isTextSelected else { return }
+        guard !isTextSelected,
+              chatScroll.isFollowingBottom,
+              !chatScroll.isUserInteracting
+        else { return }
         withAnimation(.easeOut(duration: 0.25)) {
             proxy.scrollTo("working", anchor: .bottom)
         }
