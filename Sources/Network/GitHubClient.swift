@@ -112,6 +112,96 @@ struct GitHubPullRequest: Decodable {
     let number: Int
 }
 
+struct GitHubWorkflow: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let path: String
+    let state: String?
+
+    var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
+}
+
+struct GitHubWorkflowRun: Decodable, Identifiable, Hashable {
+    let id: Int
+    let status: String?
+    let conclusion: String?
+    let htmlURL: URL?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case status
+        case conclusion
+        case htmlURL = "html_url"
+        case createdAt = "created_at"
+    }
+
+    var isTerminal: Bool { status == "completed" }
+
+    var statusText: String {
+        if status == "completed" {
+            switch conclusion {
+            case "success": return "готово"
+            case "failure": return "ошибка"
+            case "cancelled", "canceled": return "отменён"
+            case "skipped": return "пропущен"
+            case "timed_out": return "таймаут"
+            default: return conclusion ?? "завершён"
+            }
+        }
+        switch status {
+        case "queued": return "в очереди"
+        case "in_progress": return "выполняется"
+        case "requested": return "ожидание"
+        case "waiting": return "ожидание"
+        case "pending": return "ожидание"
+        default: return status ?? "запущен"
+        }
+    }
+
+    var date: Date? {
+        guard let createdAt else { return nil }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let value = plain.date(from: createdAt) { return value }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: createdAt)
+    }
+}
+
+struct GitHubArtifact: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let sizeInBytes: Int
+    let expired: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case sizeInBytes = "size_in_bytes"
+        case expired
+    }
+
+    var fileName: String { "\(name).zip" }
+}
+
+private struct GitHubWorkflowsResponse: Decodable {
+    let workflows: [GitHubWorkflow]
+}
+
+private struct GitHubWorkflowRunsResponse: Decodable {
+    let workflowRuns: [GitHubWorkflowRun]
+
+    enum CodingKeys: String, CodingKey {
+        case workflowRuns = "workflow_runs"
+    }
+}
+
+private struct GitHubArtifactsResponse: Decodable {
+    let artifacts: [GitHubArtifact]
+}
+
 struct GitHubRepoSummary {
     let repo: GitHubRepo
     let openChanges: Int?
@@ -130,7 +220,7 @@ struct GitHubClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.github.com")!
-    private static let userAgent = "OpenedChat/0.9.3"
+    private static let userAgent = "OpenedChat/0.9.4"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -198,6 +288,56 @@ struct GitHubClient {
         )
     }
 
+    func workflows(fullName: String) async throws -> [GitHubWorkflow] {
+        let response: GitHubWorkflowsResponse = try await decode(
+            path: "/repos/\(fullName)/actions/workflows?per_page=100"
+        )
+        return response.workflows
+    }
+
+    func workflowRuns(fullName: String, workflowID: Int, limit: Int = 5) async throws -> [GitHubWorkflowRun] {
+        let response: GitHubWorkflowRunsResponse = try await decode(
+            path: "/repos/\(fullName)/actions/workflows/\(workflowID)/runs?per_page=\(limit)"
+        )
+        return response.workflowRuns
+    }
+
+    func run(fullName: String, runID: Int) async throws -> GitHubWorkflowRun {
+        try await decode(path: "/repos/\(fullName)/actions/runs/\(runID)")
+    }
+
+    func artifacts(fullName: String, runID: Int) async throws -> [GitHubArtifact] {
+        let response: GitHubArtifactsResponse = try await decode(
+            path: "/repos/\(fullName)/actions/runs/\(runID)/artifacts?per_page=100"
+        )
+        return response.artifacts
+    }
+
+    func dispatchWorkflow(fullName: String, workflowID: Int, ref: String) async throws {
+        do {
+            _ = try await perform(
+                path: "/repos/\(fullName)/actions/workflows/\(workflowID)/dispatches",
+                method: "POST",
+                body: ["ref": ref]
+            )
+        } catch let error as GitHubError {
+            if case .unauthorized = error {
+                throw GitHubError.unauthorized(
+                    "GitHub не разрешил запуск workflow. Токену нужен доступ Actions: read and write (у classic-токена — scope workflow)."
+                )
+            }
+            throw error
+        }
+    }
+
+    func downloadArtifact(fullName: String, artifactID: Int) async throws -> Data {
+        try await perform(
+            path: "/repos/\(fullName)/actions/artifacts/\(artifactID)/zip",
+            method: "GET",
+            body: nil
+        )
+    }
+
     private func encodePath(_ value: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/")
@@ -205,18 +345,36 @@ struct GitHubClient {
     }
 
     private func decode<T: Decodable>(path: String) async throws -> T {
+        let data = try await perform(path: path, method: "GET", body: nil)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw GitHubError.decoding
+        }
+    }
+
+    private func perform(
+        path: String,
+        method: String,
+        body: [String: Any]?
+    ) async throws -> Data {
         guard isConfigured else { throw GitHubError.notConfigured }
         guard let url = URL(string: path, relativeTo: Self.apiBase) else {
             throw GitHubError.unreachable
         }
 
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 30
+        request.httpMethod = method
+        request.timeoutInterval = method == "GET" ? 30 : 45
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
 
         let data: Data
         let response: URLResponse
@@ -236,6 +394,11 @@ struct GitHubClient {
                 throw GitHubError.notFound
             }
             if http.statusCode == 401 || http.statusCode == 403 {
+                if apiMessage.localizedCaseInsensitiveContains("workflow") {
+                    throw GitHubError.unauthorized(
+                        "GitHub не разрешил запуск workflow. Токену нужен доступ Actions: read and write (у classic-токена — scope workflow)."
+                    )
+                }
                 throw GitHubError.unauthorized(apiMessage)
             }
             throw GitHubError.api(
@@ -244,10 +407,6 @@ struct GitHubClient {
             )
         }
 
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            throw GitHubError.decoding
-        }
+        return data
     }
 }

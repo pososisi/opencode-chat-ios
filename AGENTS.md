@@ -294,6 +294,28 @@ MEGA — зашифрованный облачный архив всех дан�
   `SettingsView` во время работы выводит `mega.statusText`.
 - `project.yml`: 0.9.3, build 13. User-Agent всех клиентов — `OpenedChat/0.9.3`.
 
+## Состояние 0.9.4
+
+- Мост «агент ↔ клиент»: маркеры в ответе агента рендерятся карточками в чате.
+  `[[connect-codemagic]]` — подключение, `[[start-codemagic-build]]` — Start build,
+  `[[run-github-workflow:FILE]]` — Run workflow (без FILE берётся первый активный workflow).
+  Маркеры вырезаются из markdown в `MessageBubble`.
+- После подключения Codemagic, запуска сборки и сохранения артефакта клиент отправляет
+  агенту обычный prompt-сигнал (`AppStore.notifyAgent`) с приложением, workflow, веткой,
+  ссылкой и путём. `syncProjectInstructions` дополнен этими маркерами и папкой `builds/`.
+- `CodemagicClient.build(id:)` читает `GET /api/v3/builds/{id}` → `status` + `artifacts[]`
+  (у артефакта `short_lived_download_url`); `CodemagicBuildBubble` сама опрашивает статус
+  каждые 15 с, даёт скачать артефакт через share sheet или сохранить в проект.
+- GitHub Actions: `GitHubClient` получил workflows/dispatch/runs/artifacts/download,
+  `GitHubStore` — записи запусков (`github.workflow.runs`, входят в бэкап) и разрешение
+  run id после dispatch. Для запуска токену нужны Actions: read and write (classic: `workflow`).
+- Артефакты сохраняются в `<project>/builds/<timestamp>-<file>` через
+  `POST /api/experimental/fs/write` после `mkdir -p`; агенту уходит путь файла.
+- В меню «…» добавлен «Запустить GitHub workflow» (`GitHubWorkflowSheet`) рядом с Codemagic.
+- `project.yml`: 0.9.4, build 14. User-Agent всех клиентов — `OpenedChat/0.9.4`.
+- Проверка: компиляция только через `ios-build.yml`; Codemagic/GitHub Actions на живых
+  токенах и устройстве ещё не прогонялись.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.

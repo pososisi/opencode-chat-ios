@@ -32,6 +32,7 @@ struct ChatView: View {
     @State private var showGit = false
     @State private var showCodemagicConnect = false
     @State private var showCodemagicBuild = false
+    @State private var showGitHubWorkflow = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -161,13 +162,20 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showCodemagicConnect) {
                 if let project {
-                    CodemagicConnectSheet(project: project)
+                    CodemagicConnectSheet(project: project, sessionID: activeID)
                         .environmentObject(store)
                 }
             }
             .sheet(isPresented: $showCodemagicBuild) {
                 if let project {
                     CodemagicBuildSheet(project: project, sessionID: activeID)
+                        .environmentObject(store)
+                }
+            }
+            .sheet(isPresented: $showGitHubWorkflow) {
+                if let project {
+                    GitHubWorkflowSheet(project: project, sessionID: activeID)
+                        .environmentObject(store)
                 }
             }
     }
@@ -243,7 +251,12 @@ struct ChatView: View {
         }
 
         ForEach(codemagic.builds(for: activeID)) { record in
-            BuildBubble(record: record)
+            CodemagicBuildBubble(record: record, project: project, sessionID: activeID)
+                .id(record.id)
+        }
+
+        ForEach(github.workflowRuns(for: activeID)) { record in
+            GitHubRunBubble(record: record, project: project)
                 .id(record.id)
         }
 
@@ -265,6 +278,29 @@ struct ChatView: View {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
                     showCodemagicConnect = true
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !message.isUser,
+               AgentActionMarker.containsStartBuild(in: message.displayText) {
+                CodemagicStartBuildCard(
+                    project: project,
+                    sessionID: activeID,
+                    isConnected: codemagic.isProjectConnected(project),
+                    onConnect: { showCodemagicConnect = true }
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !message.isUser,
+               AgentActionMarker.containsGitHubWorkflowRequest(in: message.displayText) {
+                GitHubWorkflowActionCard(
+                    project: project,
+                    sessionID: activeID,
+                    repo: gitRepo,
+                    requestedFile: AgentActionMarker.githubWorkflowRequest(in: message.displayText)?.workflowFile
+                )
+                .environmentObject(store)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -339,6 +375,14 @@ struct ChatView: View {
                         showCodemagicBuild = true
                     } label: {
                         Label("Собрать в Codemagic", systemImage: "hammer")
+                    }
+                }
+
+                if gitRepo != nil, github.isConfigured {
+                    Button {
+                        showGitHubWorkflow = true
+                    } label: {
+                        Label("Запустить GitHub workflow", systemImage: "play.circle")
                     }
                 }
 
@@ -1105,50 +1149,6 @@ struct ChatView: View {
     }
 }
 
-private struct BuildBubble: View {
-    let record: CodemagicBuildRecord
-
-    var body: some View {
-        HStack(alignment: .top) {
-            Spacer(minLength: 20)
-
-            VStack(alignment: .leading, spacing: 7) {
-                Label("Сборка Codemagic запущена", systemImage: "hammer.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
-
-                Text("build \(record.id)")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                Text(record.createdAt, style: .relative)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-
-                if let url = record.url {
-                    Link(destination: url) {
-                        Label("Открыть сборку", systemImage: "arrow.up.right.square")
-                            .font(.caption.weight(.semibold))
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: 320, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(AppTheme.accent.opacity(0.08))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 1)
-            )
-        }
-    }
-}
-
 private struct AttachmentError: LocalizedError {
     let message: String
 
@@ -1441,8 +1441,8 @@ private struct MessageBubble: View {
                                 .textSelection(.enabled)
                         } else {
                             MarkdownText(
-                                text: CodemagicConnectMarker.contains(in: message.displayText)
-                                    ? CodemagicConnectMarker.stripping(from: message.displayText)
+                                text: AgentActionMarker.containsAny(in: message.displayText)
+                                    ? AgentActionMarker.stripping(from: message.displayText)
                                     : message.displayText
                             )
                             .tint(.blue)
