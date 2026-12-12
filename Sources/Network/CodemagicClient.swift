@@ -216,7 +216,7 @@ struct CodemagicClient {
 
     private static let apiBase = URL(string: "https://codemagic.io")!
     private static let legacyBase = URL(string: "https://api.codemagic.io")!
-    private static let userAgent = "OpenedChat/0.9.5"
+    private static let userAgent = "OpenedChat/0.9.6"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -292,16 +292,18 @@ struct CodemagicClient {
         return response.data
     }
 
-    func downloadArtifact(_ artifact: CodemagicArtifact) async throws -> Data {
+    func downloadArtifact(
+        _ artifact: CodemagicArtifact,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
         guard let url = artifact.downloadURL else { throw CodemagicError.decoding }
 
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 180
+        let downloader = ArtifactDownloader(progress: progress ?? { _ in })
+
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                throw CodemagicError.unreachable
-            }
-            return data
+            return try await downloader.download(request)
         } catch let error as CodemagicError {
             throw error
         } catch {

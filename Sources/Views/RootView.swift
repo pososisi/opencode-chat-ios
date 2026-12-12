@@ -50,6 +50,10 @@ struct RootView: View {
                 }
             }
         }
+        .task {
+            CodemagicStore.shared.startMonitoring()
+            GitHubStore.shared.startMonitoring()
+        }
     }
 
     private var errorBinding: Binding<Bool> {

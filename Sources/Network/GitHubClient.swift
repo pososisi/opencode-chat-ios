@@ -220,7 +220,7 @@ struct GitHubClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.github.com")!
-    private static let userAgent = "OpenedChat/0.9.5"
+    private static let userAgent = "OpenedChat/0.9.6"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -330,12 +330,26 @@ struct GitHubClient {
         }
     }
 
-    func downloadArtifact(fullName: String, artifactID: Int) async throws -> Data {
-        try await perform(
+    func downloadArtifact(
+        fullName: String,
+        artifactID: Int,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
+        var request = try makeRequest(
             path: "/repos/\(fullName)/actions/artifacts/\(artifactID)/zip",
             method: "GET",
             body: nil
         )
+        request.timeoutInterval = 180
+        let downloader = ArtifactDownloader(progress: progress ?? { _ in })
+
+        do {
+            return try await downloader.download(request)
+        } catch let error as GitHubError {
+            throw error
+        } catch {
+            throw GitHubError.unreachable
+        }
     }
 
     private func encodePath(_ value: String) -> String {
@@ -353,11 +367,11 @@ struct GitHubClient {
         }
     }
 
-    private func perform(
+    private func makeRequest(
         path: String,
         method: String,
         body: [String: Any]?
-    ) async throws -> Data {
+    ) throws -> URLRequest {
         guard isConfigured else { throw GitHubError.notConfigured }
         guard let url = URL(string: path, relativeTo: Self.apiBase) else {
             throw GitHubError.unreachable
@@ -375,6 +389,16 @@ struct GitHubClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
+
+        return request
+    }
+
+    private func perform(
+        path: String,
+        method: String,
+        body: [String: Any]?
+    ) async throws -> Data {
+        let request = try makeRequest(path: path, method: method, body: body)
 
         let data: Data
         let response: URLResponse
