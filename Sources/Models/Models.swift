@@ -635,6 +635,7 @@ struct FormField: Decodable, Hashable {
     let placeholder: String?
     let options: [FormOption]?
     let custom: Bool?
+    let url: String?
 }
 
 struct FormRequest: Decodable, Identifiable, Hashable {

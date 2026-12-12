@@ -65,7 +65,7 @@ final class MegaCloudController: ObservableObject {
         _ = try await bridge.call(
             method: "login",
             arguments: [credentials.email, credentials.password, credentials.secondFactor],
-            timeout: 60
+            timeout: 40
         )
         needsRelogin = false
     }
@@ -82,19 +82,23 @@ final class MegaCloudController: ObservableObject {
             let result = try await bridge.call(
                 method: "login",
                 arguments: [email, password, secondFactorCode],
-                timeout: 60
+                timeout: 40
             )
             guard current == operation else { return false }
 
             let name = result["name"] as? String ?? ""
-            let spaceUsed = (result["spaceUsed"] as? NSNumber)?.int64Value ?? 0
-            let spaceTotal = (result["spaceTotal"] as? NSNumber)?.int64Value ?? 0
+            guard current == operation else { return false }
 
+            // Account quota is nice to have, but the sign-in must not wait for
+            // it: on large accounts MEGA can take many seconds to answer (or
+            // never answer at all), and the previous code showed "Входим…"
+            // until that request timed out. Show the account immediately and
+            // refresh the quota in the background.
             account = Account(
                 email: email,
                 name: name,
-                spaceUsed: spaceUsed,
-                spaceTotal: spaceTotal
+                spaceUsed: 0,
+                spaceTotal: 0
             )
             crypto = BackupCrypto.derive(email: email, password: password)
             credentials = Credentials(
@@ -104,6 +108,11 @@ final class MegaCloudController: ObservableObject {
             )
             needsRelogin = false
             defaults.set(email, forKey: emailKey)
+
+            Task { [weak self] in
+                await self?.refreshAccount()
+            }
+
             return true
         } catch {
             if current == operation {
