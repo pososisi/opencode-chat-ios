@@ -31,6 +31,12 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.askAgentAction) private var askAgentAction
     @Environment(\.selectionStateAction) private var selectionStateAction
 
+    private static let heightCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 400
+        return cache
+    }()
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             askAgent: askAgentAction,
@@ -166,10 +172,17 @@ struct SelectableText: UIViewRepresentable {
             width = maxWidth
         }
 
+        let cacheKey = "\(Int(width.rounded()))|\(font.pointSize)|\(attributed.length)|\(attributed.string.hashValue)" as NSString
+        if let cached = Self.heightCache.object(forKey: cacheKey) {
+            return CGSize(width: width, height: CGFloat(cached.doubleValue))
+        }
+
         let height = uiView.sizeThatFits(
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
-        return CGSize(width: width, height: ceil(height))
+        let size = CGSize(width: width, height: ceil(height))
+        Self.heightCache.setObject(NSNumber(value: Double(size.height)), forKey: cacheKey)
+        return size
     }
 
     static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {

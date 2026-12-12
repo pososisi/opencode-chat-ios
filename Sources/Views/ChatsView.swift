@@ -88,6 +88,7 @@ struct ChatsView: View {
                     ChatView(session: session, initialAttachments: [attachment])
                 }
             }
+            .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(isPresented: $showGitHubSettings) {
                 NavigationStack {
                     GitHubSettingsView()

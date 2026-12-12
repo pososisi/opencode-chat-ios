@@ -222,10 +222,8 @@ struct ChatView: View {
             .safeAreaInset(edge: .bottom) {
                 bottomInset
             }
-            .navigationTitle(currentSession.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
             .toolbar {
                 toolbarContent
             }
@@ -278,6 +276,7 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             messageScroll
                 .scrollDismissesKeyboard(.interactively)
+                .scrollEdgeEffectHiddenIfAvailable()
                 .simultaneousGesture(
                     TapGesture().onEnded {
                         composerFocused = false
@@ -511,6 +510,20 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Text(currentSession.displayTitle)
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background {
+                    GlassPillBackground()
+                }
+                .accessibilityAddTraits(.isHeader)
+        }
+        .glassHiddenIfAvailable()
+
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
@@ -1947,7 +1960,7 @@ private struct MessageBubble: View {
             if Task.isCancelled { return }
             value += chunk
             revealed = value
-            try? await Task.sleep(nanoseconds: 12_000_000)
+            try? await Task.sleep(nanoseconds: 35_000_000)
         }
 
         revealed = targetText
@@ -1969,7 +1982,7 @@ private struct MessageBubble: View {
         }
         guard !tokens.isEmpty else { return [text] }
 
-        let step = max(1, min(6, tokens.count / 80))
+        let step = max(1, min(5, tokens.count / 120))
         var chunks: [String] = []
         var index = 0
         while index < tokens.count {
