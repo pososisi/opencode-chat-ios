@@ -1803,16 +1803,11 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            if typing {
-                                ZStack(alignment: .topLeading) {
-                                    MarkdownText(text: targetText)
-                                        .opacity(0)
-                                        .allowsHitTesting(false)
-                                        .accessibilityHidden(true)
-                                    MarkdownText(text: shownText)
-                                        .tint(.blue)
-                                }
-                            } else {
+                            ZStack(alignment: .topLeading) {
+                                MarkdownText(text: targetText)
+                                    .opacity(0)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
                                 MarkdownText(text: shownText)
                                     .tint(.blue)
                             }
