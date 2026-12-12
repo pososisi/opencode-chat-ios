@@ -625,6 +625,12 @@ struct FormOption: Decodable, Hashable {
     let description: String?
 }
 
+struct FormCondition: Decodable, Hashable {
+    let key: String
+    let op: String
+    let value: JSONValue
+}
+
 struct FormField: Decodable, Hashable {
     let key: String
     let type: String
@@ -635,6 +641,8 @@ struct FormField: Decodable, Hashable {
     let placeholder: String?
     let options: [FormOption]?
     let custom: Bool?
+    let url: String?
+    let when: [FormCondition]?
 }
 
 struct FormRequest: Decodable, Identifiable, Hashable {

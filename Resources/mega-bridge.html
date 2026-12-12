@@ -61,7 +61,7 @@
           email: email,
           password: password,
           keepalive: false,
-          autoload: true,
+          autoload: false,
           autologin: true,
           userAgent: null
         };
@@ -71,7 +71,7 @@
         try {
           await withTimeout(
             storage.ready,
-            45000,
+            30000,
             "MEGA не ответила при входе. Проверьте сеть и попробуйте снова."
           );
         } catch (error) {
@@ -80,15 +80,28 @@
           throw error;
         }
 
-        let info = null;
-        try { info = await storage.getAccountInfo(); } catch (_) {}
-
+        // Do not load the whole account tree or account info during login:
+        // large accounts made the sign-in spinner hang for minutes. The tree
+        // is loaded lazily before the first upload/download.
         return {
           name: storage.name || "",
-          user: storage.user || "",
-          spaceUsed: info && typeof info.spaceUsed === "number" ? info.spaceUsed : 0,
-          spaceTotal: info && typeof info.spaceTotal === "number" ? info.spaceTotal : 0
+          user: storage.user || ""
         };
+      }
+
+      async function ensureTree() {
+        if (!storage) throw new Error("MEGA: нет активной сессии");
+        if (storage.root) return;
+        await withTimeout(
+          storage.reload(),
+          120000,
+          "MEGA долго не отдаёт список файлов. Попробуйте ещё раз."
+        );
+      }
+
+      async function doPrepare() {
+        await ensureTree();
+        return { ready: true };
       }
 
       const encoder = new TextEncoder();
@@ -99,6 +112,7 @@
 
       async function doSave(name, text) {
         if (!storage) throw new Error("MEGA: нет активной сессии");
+        await ensureTree();
         const tempName = name + ".tmp";
         const existing = storage.find(name);
         const staleTemp = storage.find(tempName);
@@ -116,6 +130,7 @@
 
       async function doLoad(name) {
         if (!storage) throw new Error("MEGA: нет активной сессии");
+        await ensureTree();
         const file = storage.find(name);
         if (!file) throw new Error("Файл памяти не найден в MEGA");
         const buffer = await withTimeout(
@@ -152,6 +167,7 @@
       }
 
       async function doSavePath(path, text) {
+        await ensureTree();
         const parts = pathParts(path);
         if (parts.length < 2) throw new Error("Некорректный путь: " + path);
         const name = parts.pop();
@@ -172,6 +188,7 @@
       }
 
       async function doLoadPath(path) {
+        await ensureTree();
         const parts = pathParts(path);
         if (parts.length < 2) throw new Error("Некорректный путь: " + path);
         const name = parts.pop();
@@ -201,7 +218,11 @@
 
       async function doAccount() {
         if (!storage) throw new Error("MEGA: нет активной сессии");
-        const info = await storage.getAccountInfo();
+        const info = await withTimeout(
+          storage.getAccountInfo(),
+          15000,
+          "MEGA не ответила о размере хранилища."
+        );
         return {
           spaceUsed: info && typeof info.spaceUsed === "number" ? info.spaceUsed : 0,
           spaceTotal: info && typeof info.spaceTotal === "number" ? info.spaceTotal : 0
@@ -233,6 +254,8 @@
             result = await doLoadPath(args[0]);
           } else if (method === "loadPaths") {
             result = await doLoadPaths(args[0] || []);
+          } else if (method === "prepare") {
+            result = await doPrepare();
           } else if (method === "account") {
             result = await doAccount();
           } else if (method === "logout") {
