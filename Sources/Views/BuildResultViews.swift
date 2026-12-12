@@ -34,7 +34,14 @@ enum BuildArtifactFiles {
     }
 
     static func downloadName(_ name: String) -> String {
-        name.lowercased().hasSuffix(".zip") ? name : name + ".zip"
+        let lower = name.lowercased()
+        if lower.hasSuffix(".ipa.zip") {
+            return String(name.dropLast(4))
+        }
+        if lower.hasSuffix(".zip") {
+            return name
+        }
+        return name + ".zip"
     }
 }
 
@@ -162,7 +169,7 @@ struct CodemagicBuildBubble: View {
                 Button {
                     handle(artifact, saveToProject: false)
                 } label: {
-                    Label("Скачать .zip", systemImage: "square.and.arrow.down")
+                    Label("Скачать", systemImage: "square.and.arrow.down")
                         .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
@@ -389,7 +396,7 @@ struct GitHubRunBubble: View {
                 Button {
                     handle(artifact, saveToProject: false)
                 } label: {
-                    Label("Скачать .zip", systemImage: "square.and.arrow.down")
+                    Label("Скачать", systemImage: "square.and.arrow.down")
                         .font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)

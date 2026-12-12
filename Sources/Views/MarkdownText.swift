@@ -50,21 +50,24 @@ struct MarkdownText: View {
         case .spacer:
             Color.clear.frame(height: 3)
         case .heading(let level, let text):
-            Text(Self.inline(text))
-                .font(.system(level <= 2 ? .title3 : .headline, weight: .bold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.top, level <= 2 ? 4 : 2)
+            let font = Self.headingFont(level)
+            SelectableText(
+                text: Self.attributed(text, font: font, color: .label),
+                font: font,
+                color: .label
+            )
+            .padding(.top, level <= 2 ? 4 : 2)
         case .bullet(let marker, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .top, spacing: 7) {
                 Text(marker)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
                     .frame(minWidth: 14, alignment: .trailing)
-                Text(Self.inline(text))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                SelectableText(
+                    text: Self.attributed(text, font: Self.bodyFont, color: .label),
+                    font: Self.bodyFont,
+                    color: .label
+                )
             }
             .padding(.leading, 2)
         case .quote(let text):
@@ -72,17 +75,75 @@ struct MarkdownText: View {
                 Capsule()
                     .fill(AppTheme.accent.opacity(0.5))
                     .frame(width: 3)
-                Text(Self.inline(text))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                SelectableText(
+                    text: Self.attributed(text, font: Self.bodyFont, color: .secondaryLabel),
+                    font: Self.bodyFont,
+                    color: .secondaryLabel
+                )
             }
             .padding(.vertical, 1)
         case .paragraph(let text):
-            Text(Self.inline(text))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            SelectableText(
+                text: Self.attributed(text, font: Self.bodyFont, color: .label),
+                font: Self.bodyFont,
+                color: .label
+            )
         }
+    }
+
+    static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+    static let codeFont = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+
+    private static func headingFont(_ level: Int) -> UIFont {
+        let style: UIFont.TextStyle = level <= 2 ? .title3 : .headline
+        let base = UIFont.preferredFont(forTextStyle: style)
+        let traits = base.fontDescriptor.symbolicTraits.union(.traitBold)
+        if let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+            return UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        return base
+    }
+
+    static func attributed(_ value: String, font: UIFont, color: UIColor) -> NSAttributedString {
+        let source = inline(value)
+        let result = NSMutableAttributedString()
+
+        for run in source.runs {
+            let fragment = String(source[run.range].characters)
+            let intent = run.inlinePresentationIntent
+            var runFont = font
+            var runColor = color
+
+            if intent?.contains(.code) == true {
+                runFont = UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+                runColor = UIColor(AppTheme.accent)
+            } else {
+                var traits = font.fontDescriptor.symbolicTraits
+                if intent?.contains(.stronglyEmphasized) == true {
+                    traits.insert(.traitBold)
+                }
+                if intent?.contains(.emphasized) == true {
+                    traits.insert(.traitItalic)
+                }
+                if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
+                    runFont = UIFont(descriptor: descriptor, size: font.pointSize)
+                }
+            }
+
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: runFont,
+                .foregroundColor: runColor
+            ]
+            if let link = run.link {
+                attributes[.link] = link
+                attributes[.foregroundColor] = UIColor.systemBlue
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+
+            result.append(NSAttributedString(string: fragment, attributes: attributes))
+        }
+
+        return result
     }
 
     private static func blocks(_ lines: [String]) -> [Block] {
@@ -146,13 +207,18 @@ struct MarkdownText: View {
             .background(Color.primary.opacity(0.05))
 
             ScrollView(.vertical, showsIndicators: true) {
-                Text(code)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                SelectableText(
+                    text: NSAttributedString(
+                        string: code,
+                        attributes: [
+                            .font: Self.codeFont,
+                            .foregroundColor: UIColor.label
+                        ]
+                    ),
+                    font: Self.codeFont,
+                    color: .label
+                )
+                .padding(10)
             }
             .frame(maxHeight: 360)
         }

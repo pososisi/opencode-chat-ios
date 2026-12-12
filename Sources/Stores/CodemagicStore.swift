@@ -5,6 +5,7 @@ struct CodemagicBuildRecord: Codable, Identifiable, Hashable {
     let sessionID: String
     let appID: String
     let createdAt: Date
+    var completedAt: Date?
 
     var url: URL? {
         CodemagicClient.buildURL(appID: appID, buildID: id)
@@ -264,10 +265,19 @@ final class CodemagicStore: ObservableObject {
         buildInfos[buildID]?.isTerminal != true
     }
 
+    func isBuildActive(_ record: CodemagicBuildRecord) -> Bool {
+        if record.completedAt != nil { return false }
+        if let info = buildInfos[record.id] { return !info.isTerminal }
+        return Date().timeIntervalSince(record.createdAt) < 7_200
+    }
+
     func apply(_ info: CodemagicBuildInfo, buildID: String) {
         let previous = buildInfos[buildID]
         if previous != info {
             buildInfos[buildID] = info
+        }
+        if info.isTerminal {
+            markBuildCompleted(buildID)
         }
         guard info.isTerminal, !notifiedBuilds.contains(buildID) else { return }
 
@@ -359,7 +369,8 @@ final class CodemagicStore: ObservableObject {
                         "id": record.id,
                         "sessionID": record.sessionID,
                         "appID": record.appID,
-                        "createdAt": ISO8601DateFormatter().string(from: record.createdAt)
+                        "createdAt": ISO8601DateFormatter().string(from: record.createdAt),
+                        "completedAt": record.completedAt.map { ISO8601DateFormatter().string(from: $0) } ?? ""
                     ]
                 }
             }
@@ -409,11 +420,13 @@ final class CodemagicStore: ObservableObject {
                     guard let id = item["id"] as? String,
                           let appID = item["appID"] as? String else { return nil }
                     let createdAt = (item["createdAt"] as? String).flatMap { formatter.date(from: $0) } ?? Date()
+                    let completedAt = (item["completedAt"] as? String).flatMap { formatter.date(from: $0) }
                     return CodemagicBuildRecord(
                         id: id,
                         sessionID: item["sessionID"] as? String ?? sessionID,
                         appID: appID,
-                        createdAt: createdAt
+                        createdAt: createdAt,
+                        completedAt: completedAt
                     )
                 }
             }
@@ -489,6 +502,18 @@ final class CodemagicStore: ObservableObject {
         )
         buildsBySession[sessionID, default: []].append(record)
         persistBuilds()
+    }
+
+    private func markBuildCompleted(_ buildID: String) {
+        for (sessionID, records) in buildsBySession {
+            guard let index = records.firstIndex(where: { $0.id == buildID }) else { continue }
+            guard records[index].completedAt == nil else { return }
+            var updated = records
+            updated[index].completedAt = Date()
+            buildsBySession[sessionID] = updated
+            persistBuilds()
+            return
+        }
     }
 
     private func persistConnections() {
