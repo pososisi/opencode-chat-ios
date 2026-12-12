@@ -17,6 +17,8 @@ MEGA — зашифрованный облачный архив всех дан�
 - Резерв/проверка: GitHub Actions `.github/workflows/ios-build.yml` (workflow_dispatch).
 - Локально Xcode нет. Проверка компиляции:
   `gh workflow run ios-build.yml --ref <branch>`, затем `gh run watch <id> --exit-status`.
+  Каждый запуск также публикует `OpenedChat.ipa.zip` в GitHub Release с тегом `v<версия>`
+  (существующий релиз обновляется, asset перезаписывается).
 - Синтаксис на Linux: `swiftc -frontend -parse $(find Sources -name '*.swift')`;
   SwiftUI-типы так не проверяются, нужен CI.
 - Не забывать: артефакт Codemagic должен оставаться `.ipa.zip`.
