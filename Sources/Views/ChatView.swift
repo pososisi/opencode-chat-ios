@@ -45,7 +45,7 @@ struct ChatView: View {
     @State private var showGitHubWorkflow = false
     @State private var lastAutoScroll = Date.distantPast
     @State private var isTextSelected = false
-    @State private var chatScroll = ChatScrollState()
+    @StateObject private var chatScroll = ChatScrollState()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
     @State private var agentDraftID: String?
@@ -468,7 +468,7 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             messageScroll
                 .environment(\.scrollChatToBottom) {
-                    scrollToBottom(proxy, animated: false, throttle: 0.1)
+                    scrollToBottom(proxy, animated: false, throttle: 0.05)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectHiddenIfAvailable()
@@ -525,10 +525,31 @@ struct ChatView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    ChatScrollToBottomButton(state: chatScroll) {
-                        scrollToBottom(proxy, animated: true, force: true)
+                    if !chatScroll.isFollowingBottom {
+                        Button {
+                            chatScroll.follow()
+                            scrollToBottom(proxy, animated: true, force: true)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Color.primary)
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                                )
+                                .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Вниз")
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
                 }
+                .animation(.easeOut(duration: 0.15), value: chatScroll.isFollowingBottom)
         }
     }
 
@@ -549,8 +570,6 @@ struct ChatView: View {
 
     @ViewBuilder
     private var messageListContent: some View {
-        let rules = artifactRules
-
         if store.messagesBySession[activeID] == nil && !isDraft {
             ProgressView()
                 .frame(maxWidth: .infinity)
@@ -568,10 +587,10 @@ struct ChatView: View {
                     record: record,
                     project: project,
                     sessionID: activeID,
-                    artifactRules: rules
+                    artifactRules: artifactRules
                 )
             case .github(let record):
-                GitHubRunBubble(record: record, project: project, artifactRules: rules)
+                GitHubRunBubble(record: record, project: project, artifactRules: artifactRules)
             }
         }
 
@@ -590,13 +609,13 @@ struct ChatView: View {
                 record: record,
                 project: project,
                 sessionID: activeID,
-                artifactRules: rules
+                artifactRules: artifactRules
             )
             .id("running-codemagic-\(record.id)")
         }
 
         ForEach(runningGitHubRuns) { record in
-            GitHubRunBubble(record: record, project: project, artifactRules: rules)
+            GitHubRunBubble(record: record, project: project, artifactRules: artifactRules)
                 .id("running-github-\(record.id)")
         }
 
@@ -2831,40 +2850,6 @@ private struct PermissionCard: View {
     }
 }
 
-private struct ChatScrollToBottomButton: View {
-    @ObservedObject var state: ChatScrollState
-    let action: () -> Void
-
-    var body: some View {
-        Group {
-            if !state.isFollowingBottom {
-                Button {
-                    state.follow()
-                    action()
-                } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                        )
-                        .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Вниз")
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: state.isFollowingBottom)
-    }
-}
-
 private enum TypingHistory {
     static var messageIDs: Set<String> = []
 
@@ -2936,14 +2921,6 @@ private struct RevealedMarkdown: View {
             var stepsLeft = min(32, max(1, (target.count - visible.count + 2) / 3))
 
             while !Task.isCancelled, visible.count < target.count {
-                // While the reader drags the chat, keep the layout still: no
-                // new text, no markdown parsing and no auto-scroll frames.
-                // Typing continues from the same place when the finger lifts.
-                if ChatScrollActivity.isScrolling {
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                    continue
-                }
-
                 let remaining = target.count - visible.count
                 let step = min(
                     remaining,
@@ -2987,8 +2964,6 @@ private struct MessageBubble: View {
     }
 
     var body: some View {
-        let text = targetText
-
         HStack(alignment: .top) {
             if message.isUser {
                 Spacer(minLength: 50)
@@ -3003,7 +2978,7 @@ private struct MessageBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if message.isUser ? !message.displayText.isEmpty : !text.isEmpty {
+                    if message.isUser ? !message.displayText.isEmpty : !targetText.isEmpty {
                         if message.isUser {
                             SelectableText(
                                 text: NSAttributedString(
@@ -3017,7 +2992,7 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            RevealedMarkdown(text: text, typing: typing)
+                            RevealedMarkdown(text: targetText, typing: typing)
                                 .tint(.blue)
                         }
                     }

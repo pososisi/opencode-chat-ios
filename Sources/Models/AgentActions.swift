@@ -80,9 +80,6 @@ enum AgentActionMarker {
     static let showArtifactsName = "show-artifacts"
 
     static func artifactRules(in text: String) -> ArtifactDisplayRules? {
-        // Messages without any agent marker are by far the common case; skip
-        // the regular expression entirely for them.
-        guard text.contains("[[") else { return nil }
         guard let regex = artifactRulesRegex else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.matches(in: text, range: range).last else { return nil }
@@ -153,7 +150,6 @@ enum AgentActionMarker {
     }
 
     static func githubWorkflowRequest(in text: String) -> GitHubWorkflowRequest? {
-        guard text.contains("[[") else { return nil }
         guard let regex = githubWorkflowRegex else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }
@@ -174,16 +170,13 @@ enum AgentActionMarker {
     }
 
     static func containsAny(in text: String) -> Bool {
-        guard text.contains("[[") else { return false }
-        return CodemagicConnectMarker.contains(in: text)
+        CodemagicConnectMarker.contains(in: text)
             || containsStartBuild(in: text)
             || containsGitHubWorkflowRequest(in: text)
             || containsArtifactRules(in: text)
     }
 
     static func stripping(from text: String) -> String {
-        guard text.contains("[[") else { return text }
-
         var result = text.replacingOccurrences(of: startCodemagicBuild, with: "")
         result = CodemagicConnectMarker.stripping(from: result)
 

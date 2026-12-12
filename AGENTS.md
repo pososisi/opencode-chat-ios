@@ -665,32 +665,6 @@ MEGA — зашифрованный облачный архив всех дан�
 - Проверка: только `ios-build.yml`; форма проверена curl-ом на OpenCode 2.5 в 0.9.14.
   Визуально на iPhone не прогонялось: проверить плавность печати и MEGA-вход на живом аккаунте.
 
-## Состояние 0.9.20
-
-- **Фризы при скролле.** Причины: (1) `chatScroll` был `@StateObject` в `ChatView`, и любое
-  изменение `isFollowingBottom` (порог 100 pt) перерисовывало весь `ChatView` вместе со
-  всеми видимыми `UITextView`; (2) печать ответа продолжалась во время свайпа и на каждом
-  кадре (45 мс) меняла высоту пузыря, пересобирала markdown и дёргала `scrollTo`; (3) в
-  `MessageBubble`/`hasVisibleMessageContent`/`artifactRules` на каждую перерисовку шли
-  регулярные выражения по всему тексту сообщений.
-- Исправление: состояние скролла в `@State` (без подписки), стрелка вынесена в
-  `ChatScrollToBottomButton` с собственным `@ObservedObject` — её появление не инвалидирует
-  ленту. `RevealedMarkdown` проверяет `ChatScrollActivity.isScrolling` (weak `UIScrollView`
-  в общем трекере) и замирает на время свайпа/инерции, возобновляясь с того же места.
-  Порог «у низа» снижен до 28 pt, состояние пересчитывается с задержкой 0.22 с после
-  остановки, чтобы стрелка и follow совпадали с фактической позицией.
-- `ChatScrollObserver` наблюдает только `contentOffset` (не `contentSize`) и не держит
-  `DispatchQueue.main.async` на каждый кадр; `ChatScrollState` больше не трогает
-  `UIScrollView.delegate`.
-- Markdown: в `attributed` быстрый путь для строк без `* _ ` [ < \ & ~` — без
-  `AttributedString(markdown:)`; кэш `MarkdownText.composed` использует ключ-объект
-  (`CacheKey` с accent+text), без склейки всей строки в ключ на каждый вызов.
-  `AgentActionMarker.containsAny/stripping/artifactRules/githubWorkflowRequest` выходят
-  сразу, если в тексте нет `[[`; `artifactRules` в `messageListContent` считается один раз
-  на тело, `MessageBubble.targetText` — один раз на отрисовку.
-- `project.yml`: 0.9.20, build 31. User-Agent всех клиентов — `OpenedChat/0.9.20`.
-- Проверка: только `ios-build.yml`; на устройстве плавность ещё не подтверждена.
-
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.

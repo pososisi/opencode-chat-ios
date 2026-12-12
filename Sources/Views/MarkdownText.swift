@@ -28,40 +28,15 @@ struct MarkdownText: View {
     static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
     static let codeFont = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
-    private final class CacheKey: NSObject {
-        private let accent: String
-        private let text: String
-
-        init(accent: String, text: String) {
-            self.accent = accent
-            self.text = text
-        }
-
-        override var hash: Int {
-            var hasher = Hasher()
-            hasher.combine(accent)
-            hasher.combine(text)
-            return hasher.finalize()
-        }
-
-        override func isEqual(_ object: Any?) -> Bool {
-            guard let other = object as? CacheKey else { return false }
-            return other.accent == accent && other.text == text
-        }
-    }
-
-    private static let cache: NSCache<CacheKey, NSAttributedString> = {
-        let cache = NSCache<CacheKey, NSAttributedString>()
+    private static let cache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
         cache.countLimit = 160
         return cache
     }()
 
     private static func composed(_ text: String) -> NSAttributedString {
         let theme = ThemeStore.shared
-        let key = CacheKey(
-            accent: "\(theme.accentID)|\(theme.customHex ?? "")",
-            text: text
-        )
+        let key = "\(theme.accentID)|\(theme.customHex ?? "")|\(text)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -232,18 +207,7 @@ struct MarkdownText: View {
         return base
     }
 
-    private static let inlineMarkers = CharacterSet(charactersIn: "*_`[<\\&~")
-
     static func attributed(_ value: String, font: UIFont, color: UIColor) -> NSAttributedString {
-        // Plain prose is the norm. Parsing it as markdown costs far more than
-        // copying attributes, and during streaming this runs for every frame.
-        guard value.rangeOfCharacter(from: inlineMarkers) != nil else {
-            return NSAttributedString(
-                string: value,
-                attributes: [.font: font, .foregroundColor: color]
-            )
-        }
-
         let source = inline(value)
         let result = NSMutableAttributedString()
 
