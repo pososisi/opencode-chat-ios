@@ -167,7 +167,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.18")
+                        Text("0.9.19")
                             .foregroundStyle(.secondary)
                     }
 
