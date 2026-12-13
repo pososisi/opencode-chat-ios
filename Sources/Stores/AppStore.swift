@@ -111,6 +111,14 @@ final class AppStore: ObservableObject {
     }
     @Published private(set) var deepgramKeyPresent = false
     @Published private(set) var deepgramError: String?
+    @Published private(set) var cloudflareConnected = false
+    @Published private(set) var cloudflareAccountID = ""
+    @Published private(set) var cloudflareError: String?
+    @Published var cloudflareModel: CloudflareImageModel = .flux {
+        didSet {
+            UserDefaults.standard.set(cloudflareModel.rawValue, forKey: Self.cloudflareModelKey)
+        }
+    }
     @Published var deepgramLanguage: DeepgramLanguage = .russian {
         didSet {
             UserDefaults.standard.set(
@@ -180,6 +188,9 @@ final class AppStore: ObservableObject {
     private static let speechmaticsTTSModeKey = "speechmatics.tts.mode"
     private static let speechmaticsVoiceKey = "speechmatics.tts.voice"
     private let deepgramKeyKey = "deepgram.api.key"
+    private let cloudflareTokenKey = "cloudflare.api.token"
+    private let cloudflareAccountIDKey = "cloudflare.account.id"
+    private static let cloudflareModelKey = "cloudflare.image.model"
     private static let deepgramLanguageKey = "deepgram.language"
     private static let deepgramTTSModeKey = "deepgram.tts.mode"
     private static let deepgramRussianVoiceKey = "deepgram.tts.voice.ru"
@@ -267,6 +278,17 @@ final class AppStore: ObservableObject {
            let storedVoice = DeepgramVoice(rawValue: value),
            storedVoice.language == .english {
             deepgramEnglishVoice = storedVoice
+        }
+
+        cloudflareAccountID = UserDefaults.standard.string(forKey: cloudflareAccountIDKey) ?? ""
+        if let token = KeychainStore.read(cloudflareTokenKey),
+           !token.isEmpty,
+           !cloudflareAccountID.isEmpty {
+            cloudflareConnected = true
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.cloudflareModelKey),
+           let storedModel = CloudflareImageModel(rawValue: value) {
+            cloudflareModel = storedModel
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -958,6 +980,32 @@ final class AppStore: ObservableObject {
 
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
+
+        if cloudflareConnected {
+            let text = """
+            Image generation is connected through Cloudflare Workers AI. The API token \
+            and account ID stay on the iPhone and are never available to you.
+
+            When the user asks you to draw, generate or create a picture, include one \
+            marker on its own line:
+            [[image: a detailed visual prompt]]
+            - Describe the scene, style, lighting and composition inside the marker. \
+            English prompts work best for the models.
+            - Do not put the prompt in a code block and do not repeat it outside the marker.
+            - The client generates the picture on the phone and shows it under your reply \
+            with a download button. Never claim that you generated the image yourself.
+            - Do not use the marker unless the user asked for a picture.
+            - Current model: \(cloudflareModel.title).
+            """
+            try? await client.putInstruction(
+                sessionID: sessionID,
+                key: "image-generation",
+                value: text
+            )
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "image-generation")
+        }
+
         let project = session.flatMap { self.project(for: $0) }
             ?? projects.first { $0.canonical == session?.location?.directory }
 
@@ -1830,6 +1878,86 @@ final class AppStore: ObservableObject {
         deepgramError = nil
     }
 
+    func connectCloudflare(token rawToken: String, accountID rawAccountID: String) async -> Bool {
+        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            cloudflareError = "Вставьте API-токен Cloudflare."
+            return false
+        }
+        guard let accountID = CloudflareClient.normalizedAccountID(rawAccountID) else {
+            cloudflareError = CloudflareError.invalidAccountID.localizedDescription
+            return false
+        }
+
+        cloudflareError = nil
+
+        do {
+            try await CloudflareClient().verify(apiToken: token, accountID: accountID)
+            KeychainStore.save(token, for: cloudflareTokenKey)
+            self.cloudflareAccountID = accountID
+            UserDefaults.standard.set(accountID, forKey: cloudflareAccountIDKey)
+            cloudflareConnected = true
+            await syncCloudflareInstructions()
+            return true
+        } catch {
+            cloudflareError = error.localizedDescription
+            return false
+        }
+    }
+
+    func verifyCloudflare() async -> Bool {
+        guard let token = KeychainStore.read(cloudflareTokenKey), !token.isEmpty else {
+            cloudflareError = CloudflareError.missingCredentials.localizedDescription
+            return false
+        }
+
+        do {
+            try await CloudflareClient().verify(
+                apiToken: token,
+                accountID: cloudflareAccountID
+            )
+            cloudflareError = nil
+            return true
+        } catch {
+            cloudflareError = error.localizedDescription
+            return false
+        }
+    }
+
+    func disconnectCloudflare() {
+        KeychainStore.delete(cloudflareTokenKey)
+        UserDefaults.standard.removeObject(forKey: cloudflareAccountIDKey)
+        cloudflareConnected = false
+        cloudflareAccountID = ""
+        cloudflareError = nil
+        Task { await syncCloudflareInstructions() }
+    }
+
+    func generateCloudflareImage(prompt: String) async throws -> CloudflareImageResult {
+        guard cloudflareConnected,
+              let token = KeychainStore.read(cloudflareTokenKey),
+              !token.isEmpty,
+              !cloudflareAccountID.isEmpty else {
+            throw CloudflareError.missingCredentials
+        }
+
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CloudflareError.emptyImage }
+
+        return try await CloudflareClient().generateImage(
+            prompt: trimmed,
+            model: cloudflareModel,
+            apiToken: token,
+            accountID: cloudflareAccountID
+        )
+    }
+
+    func syncCloudflareInstructions() async {
+        for project in projects {
+            await syncProjectInstructions(project: project)
+        }
+    }
+
     func setSessionModel(sessionID: String, ref: ModelRef?) async -> Bool {
         guard let client, let ref else { return false }
         errorMessage = nil
@@ -2536,6 +2664,12 @@ final class AppStore: ObservableObject {
             "deepgramEnglishVoice": deepgramEnglishVoice.rawValue
         ]
 
+        settings["cloudflare"] = [
+            "token": KeychainStore.read(cloudflareTokenKey) ?? "",
+            "accountID": cloudflareAccountID,
+            "model": cloudflareModel.rawValue
+        ]
+
         if let connection {
             settings["serverURL"] = connection.baseURL
             settings["serverToken"] = connection.password
@@ -2665,6 +2799,23 @@ final class AppStore: ObservableObject {
                voice.language == .english {
                 deepgramEnglishVoice = voice
             }
+        }
+
+        if let cloudflare = settings["cloudflare"] as? [String: Any] {
+            if let token = cloudflare["token"] as? String, !token.isEmpty {
+                KeychainStore.save(token, for: cloudflareTokenKey)
+            }
+            if let accountID = cloudflare["accountID"] as? String,
+               let normalized = CloudflareClient.normalizedAccountID(accountID) {
+                cloudflareAccountID = normalized
+                UserDefaults.standard.set(normalized, forKey: cloudflareAccountIDKey)
+            }
+            if let value = cloudflare["model"] as? String,
+               let model = CloudflareImageModel(rawValue: value) {
+                cloudflareModel = model
+            }
+            cloudflareConnected = KeychainStore.read(cloudflareTokenKey) != nil
+                && !cloudflareAccountID.isEmpty
         }
     }
 

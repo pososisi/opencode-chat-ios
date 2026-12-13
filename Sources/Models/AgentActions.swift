@@ -251,6 +251,37 @@ enum AgentActionMarker {
         return value
     }
 
+    static func imageRequests(in text: String) -> [String] {
+        guard let regex = imageRegex else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard match.numberOfRanges > 1 else { return nil }
+            let valueRange = match.range(at: 1)
+            guard valueRange.location != NSNotFound,
+                  let swiftRange = Range(valueRange, in: text) else { return nil }
+            let value = String(text[swiftRange])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : value
+        }
+    }
+
+    private static let imageCheckCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func containsImage(in text: String) -> Bool {
+        let key = text as NSString
+        if let cached = imageCheckCache.object(forKey: key) {
+            return cached.boolValue
+        }
+
+        let value = !imageRequests(in: text).isEmpty
+        imageCheckCache.setObject(NSNumber(value: value), forKey: key)
+        return value
+    }
+
     // Marker checks run on every message each time a row is created while the
     // list scrolls. They are pure functions of the text, so the answers are
     // remembered: a long error or tool output no longer pays for several
@@ -278,6 +309,7 @@ enum AgentActionMarker {
             || containsGitHubWorkflowRequest(in: text)
             || containsArtifactRules(in: text)
             || containsSpeak(in: text)
+            || containsImage(in: text)
         markerCheckCache.setObject(NSNumber(value: value), forKey: key)
         return value
     }
@@ -306,6 +338,11 @@ enum AgentActionMarker {
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
         }
 
+        if let regex = imageRegex {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+        }
+
         while result.contains("\n\n\n") {
             result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
         }
@@ -325,6 +362,11 @@ enum AgentActionMarker {
 
     private static let speakRegex = try? NSRegularExpression(
         pattern: #"\[\[speak(?::\s*([\s\S]*?))?\s*\]\]"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let imageRegex = try? NSRegularExpression(
+        pattern: #"\[\[image(?::\s*([\s\S]*?))?\s*\]\]"#,
         options: [.caseInsensitive]
     )
 }

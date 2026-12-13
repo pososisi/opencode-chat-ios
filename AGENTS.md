@@ -2,6 +2,29 @@
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
+## Состояние 0.9.39
+
+- **Cloudflare Workers AI.** `Sources/Network/CloudflareClient.swift`:
+  `GET /client/v4/user/tokens/verify` (fallback — `accounts/{id}/tokens/verify`),
+  `POST /client/v4/accounts/{accountID}/ai/run/{model}` с `{"prompt": …}`.
+  FLUX отвечает JSON `result.image` (base64 JPEG), SDXL — бинарный PNG; клиент
+  поддерживает оба формата. Модели: `@cf/black-forest-labs/flux-1-schnell`,
+  `@cf/stabilityai/stable-diffusion-xl-base-1.0`.
+- **Ключи.** Токен — Keychain `cloudflare.api.token`, Account ID — UserDefaults
+  `cloudflare.account.id`, модель — `cloudflare.image.model`. В MEGA-бэкап
+  добавлен словарь `cloudflare`. Account ID проверяется как 32 hex-символа.
+- **Маркер.** `AgentActionMarker.imageRequests(in:)` / `containsImage` /
+  `stripping` для `[[image: prompt]]`. `ChatView` рисует `GeneratedImageCard`;
+  картинки кешируются в `Caches/CloudflareImages` по SHA256(prompt+model),
+  кеш общий для всех моделей, чтобы смена модели не перерисовывала старые
+  сообщения. Скачивание — `ActivityView` с файлом «Изображение Cloudflare».
+- **Инструкция агенту.** `syncProjectInstructions` пишет ключ
+  `image-generation`: использовать маркер только по прямой просьбе, не
+  утверждать, что картинку сгенерировал агент.
+- **Настройки.** `CloudflareSettingsView` (Интеграции): токен, Account ID,
+  выбор модели, пробная генерация, отключение.
+- `project.yml`: 0.9.39, build 50. User-Agent — `OpenedChat/0.9.39`.
+
 ## Суть
 
 iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собственным спокойным интерфейсом и Liquid Glass.
