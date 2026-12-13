@@ -794,6 +794,42 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.26, build 37. User-Agent всех клиентов — `OpenedChat/0.9.26`.
 - Проверка: `ios-build.yml`; плавность на устройстве проверяет пользователь.
 
+## Состояние 0.9.28
+
+- **Композер как часть стеклянного chrome.** `GlassRoundedBackground` повторяет
+  рецепт `GlassPillBackground`: на iOS 26 — `.glassEffect(.regular, in:)`, ниже —
+  `.ultraThinMaterial` + тонкая кромка. Старый градиент/тень `liquidGlassComposer`
+  удалён. Кнопки «назад» и «…» используют `ChromeCircleBackground` (тот же серый
+  кружок, что у скрепки и кнопок Send).
+- **Меню `@` / `/` / `!`.** Кнопка `chevron.up` рядом со скрепкой открывает Menu.
+  `insertComposerSymbol` добавляет символ в конец строки, `completeComposer`
+  заменяет незавершённый trailing-токен выбранным значением. `ComposerTrigger`
+  (новый файл `ComposerAssist.swift`) распознаёт только последний токен, так что
+  почта и пути внутри текста подсказки не открывают.
+- **Подсказки.** `ComposerAssistPanel` над композером: `/` фильтрует команды из
+  `GET /api/command` (`store.fetchCommands`), `@` ищет файлы через `GET /api/fs/find`
+  (`store.searchFiles`, debounce 220 мс, limit 20), `!` показывает примеры и
+  предупреждение, что строка выполнится в папке проекта. Запросы не пишут в
+  `@Published`, поэтому лента не пересобирается.
+- **Отправка.** `submission(for:)` в `ChatView` разбирает текст: `!cmd` →
+  `AppStore.runShell` (`POST /api/session/{id}/shell`), `/name args` →
+  `CommandInvocation` в `AppStore.sendPrompt`, остальное — обычный промпт.
+  Команда/шелл не отправляют текст как промпт: сервер не парсит эти префиксы.
+  Ответ команды ждёт общий `waitForReply`; шелл после HTTP-ответа забирает
+  сообщения и повторяет запрос через 0.35 с, потому что shell-сообщение может
+  появиться на кадр позже.
+- **Shell в ленте.** `OpenCodeMessage` получил `command/status/output`;
+  `isVisible` пропускает `type == "shell"`. `ShellBubble` показывает `$ команда`,
+  статус (Готово/Таймаут/Прервано), вывод (до 40 строк, копирование) и
+  `RunningShellBubble` — индикатор выполнения. Это render-only, без polling.
+- **Вложения `@`.** Выбранные файлы запоминаются в `pickedMentions`; при отправке
+  `mentionReferences(in:)` строит `PromptFileReference` (абсолютный путь на
+  сервере), а клиент отправляет их в `files: [{uri, name}]`. Случайный `@текст`
+  без выбора из подсказок остаётся текстом и ничего не прикрепляет.
+- `project.yml`: 0.9.28, build 39. User-Agent всех клиентов — `OpenedChat/0.9.28`.
+- Проверка: `ios-build.yml`; на устройстве — прозрачность композера, кружки,
+  подсказки `@`/`/`/`!`, выполнение команд и shell-вывод.
+
 ## Состояние 0.9.27
 
 - **Карточки сборок без собственного polling.** `CodemagicBuildBubble` и

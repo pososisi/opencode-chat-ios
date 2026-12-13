@@ -190,6 +190,56 @@ struct PromptAttachment: Identifiable, Hashable {
     }
 }
 
+struct PromptFileReference: Identifiable, Hashable {
+    let id = UUID()
+    /// Path as the user sees it in the composer, relative to the project.
+    let relativePath: String
+    /// Absolute path on the OpenCode server.
+    let absolutePath: String
+
+    var name: String {
+        relativePath.isEmpty ? URL(fileURLWithPath: absolutePath).lastPathComponent : relativePath
+    }
+
+    var uri: String {
+        var value = URL(fileURLWithPath: absolutePath).absoluteString
+        if value.hasSuffix("/") { value.removeLast() }
+        return value
+    }
+}
+
+struct CommandInvocation: Hashable {
+    let name: String
+    let text: String
+}
+
+struct CommandInfo: Decodable, Identifiable, Hashable {
+    let name: String
+    let description: String?
+
+    var id: String { name }
+
+    var displayDescription: String {
+        description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+}
+
+struct CommandsResponse: Decodable {
+    let data: [CommandInfo]
+}
+
+struct FileSearchEntry: Decodable, Identifiable, Hashable {
+    let path: String
+    let type: String?
+
+    var id: String { path }
+    var isDirectory: Bool { type == "directory" }
+}
+
+struct FileSearchResponse: Decodable {
+    let data: [FileSearchEntry]
+}
+
 struct PromptReceipt {
     let id: String
     let createdAt: Date
@@ -490,6 +540,11 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         let error: MessageError?
     }
 
+    struct ShellOutput: Decodable, Hashable {
+        let output: String?
+        let truncated: Bool?
+    }
+
     let id: String
     let type: String?
     let text: String?
@@ -501,10 +556,22 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     let outcome: String?
     let error: MessageError?
     let retry: RetryInfo?
+    let command: String?
+    let status: String?
+    let output: ShellOutput?
 
     var isUser: Bool { type == "user" }
     var isAssistant: Bool { type == "assistant" }
     var isIdle: Bool { type == "idle" }
+    var isShell: Bool { type == "shell" }
+
+    var shellCommand: String {
+        (command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var shellOutputText: String {
+        output?.output ?? ""
+    }
 
     var displayText: String {
         if isUser {
@@ -568,6 +635,9 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     }
 
     var isVisible: Bool {
+        if isShell {
+            return !shellCommand.isEmpty
+        }
         guard isUser || isAssistant else { return false }
         if isUser {
             return effectiveError != nil

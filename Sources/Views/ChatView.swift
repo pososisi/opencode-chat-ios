@@ -52,6 +52,12 @@ struct ChatView: View {
     @State private var agentActiveField: String?
     @State private var agentHint: String?
     @State private var agentSubmitting = false
+    @State private var commands: [CommandInfo] = []
+    @State private var fileSuggestions: [FileSearchEntry] = []
+    @State private var isLoadingFileSuggestions = false
+    @State private var fileSearchTask: Task<Void, Never>?
+    @State private var runningShell: String?
+    @State private var pickedMentions: Set<String> = []
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -289,6 +295,28 @@ struct ChatView: View {
         }
     }
 
+    private var activeComposerTrigger: ComposerTrigger? {
+        guard activeAgentForm == nil, composerFocused else { return nil }
+        return ComposerTrigger.active(in: draft)
+    }
+
+    private func suggestedCommands(for trigger: ComposerTrigger) -> [CommandInfo] {
+        guard case .command(let query) = trigger else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return commands }
+        return commands.filter {
+            $0.name.lowercased().contains(needle)
+                || $0.displayDescription.lowercased().contains(needle)
+        }
+    }
+
+    private func suggestedFiles(for trigger: ComposerTrigger) -> [FileSearchEntry] {
+        if case .file = trigger {
+            return fileSuggestions
+        }
+        return []
+    }
+
     private var composerSendDisabled: Bool {
         if activeAgentForm != nil {
             return !agentCanSubmit || agentSubmitting
@@ -336,6 +364,10 @@ struct ChatView: View {
         store.project(for: currentSession)
     }
 
+    private var sessionDirectory: String? {
+        currentSession.location?.directory ?? project?.canonical
+    }
+
     private var gitRepo: String? {
         github.repo(for: project)
     }
@@ -368,6 +400,15 @@ struct ChatView: View {
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
             }
+            .task(id: sessionDirectory) {
+                let loaded = await store.fetchCommands(directory: sessionDirectory)
+                if !loaded.isEmpty {
+                    commands = loaded
+                }
+            }
+            .onChange(of: draft) { _ in
+                refreshFileSuggestions()
+            }
             .environment(\.askAgentAction) { snippet in
                 askAgent(about: snippet)
             }
@@ -383,6 +424,7 @@ struct ChatView: View {
                 ChatPresence.shared.enterChat()
             }
             .onDisappear {
+                fileSearchTask?.cancel()
                 guard registeredInChat else { return }
                 registeredInChat = false
                 ChatPresence.shared.leaveChat()
@@ -488,6 +530,11 @@ struct ChatView: View {
                 }
                 .onChange(of: failures.count) { _ in
                     scrollToBottom(proxy, force: true)
+                }
+                .onChange(of: runningShell) { value in
+                    if value != nil {
+                        scrollToBottom(proxy, force: true)
+                    }
                 }
                 .onChange(of: codemagic.builds(for: activeID).count) { _ in
                     scrollToBottom(proxy)
@@ -602,6 +649,11 @@ struct ChatView: View {
                 .id(item.id)
         }
 
+        if let runningShell {
+            RunningShellBubble(command: runningShell)
+                .id("running-shell")
+        }
+
         ForEach(runningCodemagicBuilds) { record in
             CodemagicBuildBubble(
                 record: record,
@@ -625,6 +677,17 @@ struct ChatView: View {
     }
 
     private func messageRow(_ message: OpenCodeMessage) -> some View {
+        Group {
+            if message.isShell {
+                ShellBubble(message: message)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                messageRowBody(message)
+            }
+        }
+    }
+
+    private func messageRowBody(_ message: OpenCodeMessage) -> some View {
         // `displayText` joins the content parts and scans for agent markers.
         // Read it once per row instead of once per check: on a long answer the
         // repeated joins show up as a hitch whenever a row is created.
@@ -743,7 +806,9 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.primary)
                         .frame(width: 40, height: 40)
+                        .background(ChromeCircleBackground(diameter: 38))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -758,6 +823,7 @@ struct ChatView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(Color.primary)
                         .frame(width: 40, height: 40)
+                        .background(ChromeCircleBackground(diameter: 38))
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("Ещё")
@@ -1288,6 +1354,28 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
             }
 
+            if let trigger = activeComposerTrigger {
+                ComposerAssistPanel(
+                    trigger: trigger,
+                    commands: suggestedCommands(for: trigger),
+                    files: suggestedFiles(for: trigger),
+                    isLoadingFiles: isLoadingFileSuggestions,
+                    onPickCommand: { command in
+                        completeComposer(with: "/" + command.name + " ")
+                    },
+                    onPickFile: { file in
+                        if !file.isDirectory {
+                            pickedMentions.insert(file.path)
+                        }
+                        completeComposer(with: "@" + file.path + (file.isDirectory ? "/" : "") + " ")
+                    },
+                    onPickShellExample: { example in
+                        completeComposer(with: "!" + example + " ")
+                    }
+                )
+                .padding(.horizontal, 6)
+            }
+
             HStack(alignment: .bottom, spacing: 9) {
                 if activeAgentForm != nil {
                     Image(systemName: "questionmark.bubble.fill")
@@ -1344,6 +1432,55 @@ struct ChatView: View {
                     .accessibilityLabel("Прикрепить файл")
                 }
 
+                if activeAgentForm == nil {
+                    Menu {
+                        Button {
+                            insertComposerSymbol("@")
+                        } label: {
+                            Label("@ — файл проекта", systemImage: "at")
+                        }
+
+                        if commands.isEmpty {
+                            Button {
+                                insertComposerSymbol("/")
+                            } label: {
+                                Label("/ — команда", systemImage: "terminal")
+                            }
+                        } else {
+                            Menu {
+                                ForEach(commands) { command in
+                                    Button {
+                                        completeComposer(with: "/" + command.name + " ")
+                                    } label: {
+                                        Label(
+                                            "/" + command.name + (command.displayDescription.isEmpty ? "" : " — " + command.displayDescription),
+                                            systemImage: "terminal"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                Label("/ — команды", systemImage: "terminal")
+                            }
+                        }
+
+                        Button {
+                            insertComposerSymbol("!")
+                        } label: {
+                            Label("! — команда оболочки", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.primary.opacity(0.66))
+                            .frame(width: 40, height: 40)
+                            .background(ChromeCircleBackground(diameter: 38))
+                            .contentShape(Circle())
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Вставить @, / или !")
+                }
+
                 TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
                     .font(.body)
                     .textFieldStyle(.plain)
@@ -1395,7 +1532,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .background(liquidGlassComposer)
+            .background(GlassRoundedBackground(cornerRadius: 22))
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(
@@ -1436,69 +1573,6 @@ struct ChatView: View {
         } message: {
             Text(attachmentError ?? "")
         }
-    }
-
-    private var liquidGlassComposer: some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(.ultraThinMaterial)
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                            ? [
-                                Color.white.opacity(0.10),
-                                Color.white.opacity(0.015),
-                                Color.white.opacity(0.045)
-                            ]
-                            : [
-                                Color.white.opacity(0.46),
-                                Color.white.opacity(0.06),
-                                Color.white.opacity(0.16)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.22 : 0.78),
-                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.22),
-                                Color.black.opacity(colorScheme == .dark ? 0.34 : 0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            )
-            .overlay(alignment: .top) {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.13 : 0.44),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(height: 16)
-                    .blur(radius: 3)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 1)
-            }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.13),
-                radius: 20,
-                x: 0,
-                y: 8
-            )
     }
 
     private var controlCircleFill: Color {
@@ -1608,6 +1682,125 @@ struct ChatView: View {
         return !messages.contains { $0.id == id }
     }
 
+    private enum SubmissionKind {
+        case prompt
+        case command(CommandInvocation)
+        case shell(String)
+    }
+
+    private func submission(for text: String) -> SubmissionKind {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmed.hasPrefix("!"), trimmed.count > 1 {
+            let command = String(trimmed.dropFirst())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !command.isEmpty {
+                return .shell(command)
+            }
+        }
+
+        if trimmed.hasPrefix("/") {
+            let body = trimmed.dropFirst()
+            let name = body.prefix { !$0.isWhitespace }
+            if !name.isEmpty {
+                let commandName = String(name)
+                let plainName = name.allSatisfy {
+                    $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+                }
+                let arguments = body.dropFirst(name.count)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let known = commands.isEmpty
+                    || commands.contains { $0.name == commandName }
+                if plainName, known {
+                    return .command(
+                        CommandInvocation(name: commandName, text: arguments)
+                    )
+                }
+            }
+        }
+
+        return .prompt
+    }
+
+    private func insertComposerSymbol(_ symbol: String) {
+        if draft.isEmpty || draft.last?.isWhitespace == true {
+            draft += symbol
+        } else if let last = draft.last, "@/!".contains(last) {
+            draft.removeLast()
+            draft += symbol
+        } else {
+            draft += " " + symbol
+        }
+        composerFocused = true
+        AppHaptics.light()
+    }
+
+    private func completeComposer(with value: String) {
+        if let trigger = ComposerTrigger.active(in: draft) {
+            draft.removeLast(trigger.tokenLength)
+        } else if !draft.isEmpty, draft.last?.isWhitespace != true {
+            draft += " "
+        }
+
+        draft += value
+        if !draft.hasSuffix(" ") {
+            draft += " "
+        }
+        composerFocused = true
+        AppHaptics.light()
+    }
+
+    private func refreshFileSuggestions() {
+        fileSearchTask?.cancel()
+
+        guard let trigger = ComposerTrigger.active(in: draft),
+              case .file(let query) = trigger else {
+            isLoadingFileSuggestions = false
+            if !fileSuggestions.isEmpty {
+                fileSuggestions = []
+            }
+            return
+        }
+
+        let directory = sessionDirectory
+        isLoadingFileSuggestions = true
+        fileSearchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+
+            let results = await store.searchFiles(directory: directory, query: query, limit: 20)
+            guard !Task.isCancelled else { return }
+
+            fileSuggestions = results
+            isLoadingFileSuggestions = false
+        }
+    }
+
+    private func mentionReferences(in text: String) -> [PromptFileReference] {
+        guard let directory = sessionDirectory, !directory.isEmpty else { return [] }
+        var seen = Set<String>()
+        var references: [PromptFileReference] = []
+
+        for part in text.split(whereSeparator: { $0.isWhitespace }) {
+            guard part.hasPrefix("@"), part.count > 1 else { continue }
+            let path = String(part.dropFirst())
+                .trimmingCharacters(in: CharacterSet(charactersIn: ",.;:)"))
+            guard !path.isEmpty, pickedMentions.contains(path), !seen.contains(path) else {
+                continue
+            }
+
+            let absolute = path.hasPrefix("/")
+                ? path
+                : (directory as NSString).appendingPathComponent(path)
+            seen.insert(path)
+            references.append(
+                PromptFileReference(relativePath: path, absolutePath: absolute)
+            )
+        }
+
+        return references
+    }
+
     private func send() {
         guard canSend else { return }
 
@@ -1622,8 +1815,15 @@ struct ChatView: View {
     }
 
     private func performSend(text: String, files: [PromptAttachment]) {
+        let kind = submission(for: text)
         let echo = OutgoingMessage(text: text, files: files)
-        outgoing.append(echo)
+
+        switch kind {
+        case .prompt, .command:
+            outgoing.append(echo)
+        case .shell(let command):
+            runningShell = command
+        }
 
         let pendingSession = currentSession
         isPreparingSession = pendingSession.isDraft
@@ -1641,6 +1841,7 @@ struct ChatView: View {
                     let message = store.errorMessage ?? "Не удалось создать чат на сервере."
                     store.clearError()
                     outgoing.removeAll { $0.id == echo.id }
+                    runningShell = nil
                     failures.append(FailedMessage(text: text, attachments: files, message: message))
                     isPreparingSession = false
                     return
@@ -1652,17 +1853,48 @@ struct ChatView: View {
             }
 
             isPreparingSession = false
-            let outcome = await store.sendPrompt(text, attachments: files, in: session)
 
-            switch outcome {
-            case .sent:
-                purgeOutgoing(with: store.messagesBySession[session.id])
-                let seed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let titleSeed = seed.isEmpty ? (files.first?.name ?? "") : seed
-                await store.autoTitleSession(session, firstMessage: titleSeed)
-            case .failed(let message):
+            switch kind {
+            case .prompt:
+                let references = mentionReferences(in: text)
+                let outcome = await store.sendPrompt(
+                    text,
+                    attachments: files,
+                    fileReferences: references,
+                    in: session
+                )
+
+                switch outcome {
+                case .sent:
+                    purgeOutgoing(with: store.messagesBySession[session.id])
+                    let seed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let titleSeed = seed.isEmpty ? (files.first?.name ?? "") : seed
+                    await store.autoTitleSession(session, firstMessage: titleSeed)
+                case .failed(let message):
+                    outgoing.removeAll { $0.id == echo.id }
+                    failures.append(FailedMessage(text: text, attachments: files, message: message))
+                }
+
+            case .command(let invocation):
+                let outcome = await store.sendPrompt(text, command: invocation, in: session)
                 outgoing.removeAll { $0.id == echo.id }
-                failures.append(FailedMessage(text: text, attachments: files, message: message))
+
+                switch outcome {
+                case .sent:
+                    let seed = invocation.text.isEmpty
+                        ? invocation.name
+                        : invocation.text
+                    await store.autoTitleSession(session, firstMessage: seed)
+                case .failed(let message):
+                    failures.append(FailedMessage(text: text, attachments: [], message: message))
+                }
+
+            case .shell(let command):
+                let outcome = await store.runShell(command, in: session)
+                runningShell = nil
+                if case .failed(let message) = outcome {
+                    failures.append(FailedMessage(text: text, attachments: [], message: message))
+                }
             }
         }
     }
@@ -2163,6 +2395,146 @@ private struct FailedBubble: View {
                     .strokeBorder(AppTheme.danger.opacity(0.28), lineWidth: 1)
             )
         }
+    }
+}
+
+private struct ShellBubble: View {
+    let message: OpenCodeMessage
+
+    @State private var copied = false
+
+    private var output: String {
+        message.shellOutputText
+    }
+
+    private var statusText: String {
+        switch message.status {
+        case "running": return "Выполняется"
+        case "timeout": return "Таймаут"
+        case "killed": return "Прервано"
+        default: return "Готово"
+        }
+    }
+
+    private var statusColor: Color {
+        switch message.status {
+        case "timeout", "killed": return AppTheme.warning
+        default: return .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+
+                Text("Shell")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Text(statusText)
+                    .font(.caption2)
+                    .foregroundStyle(statusColor)
+
+                Spacer(minLength: 0)
+
+                if !output.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = output
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(copied ? "Скопировано" : "Копировать вывод")
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            HStack(alignment: .top, spacing: 6) {
+                Text("$")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(AppTheme.accent)
+
+                Text(message.shellCommand)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 11)
+            .padding(.bottom, 9)
+
+            if !output.isEmpty {
+                Divider()
+                    .opacity(0.4)
+
+                Text(output)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(40)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
+        .frame(maxWidth: 560, alignment: .leading)
+    }
+}
+
+private struct RunningShellBubble: View {
+    let command: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            ProgressView()
+                .controlSize(.mini)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("$ " + command)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+
+                Text("Выполняю в терминале проекта…")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
+        .frame(maxWidth: 560, alignment: .leading)
     }
 }
 
