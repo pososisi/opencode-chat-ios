@@ -712,7 +712,10 @@ struct VoiceView: View {
                 ?? store.progress(for: sessionID)?.errorText
 
             if pending {
-                lastAgentText = reply?.displayText ?? "Нужен ответ в чате."
+                let pendingText = reply.map {
+                    AgentActionMarker.stripping(from: $0.displayText)
+                } ?? ""
+                lastAgentText = pendingText.isEmpty ? "Нужен ответ в чате." : pendingText
                 await speak(
                     "Нужен ваш ответ в чате.",
                     fallback: "Нужен ваш ответ в чате.",
@@ -726,13 +729,18 @@ struct VoiceView: View {
                 return
             }
 
-            let replyText = reply?.displayText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            lastAgentText = replyText.isEmpty ? "Готово." : replyText
+            let rawReply = reply?.displayText
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let displayReply = AgentActionMarker.stripping(from: rawReply)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            lastAgentText = displayReply.isEmpty
+                ? (rawReply.isEmpty ? "Готово." : "Голосовое сообщение.")
+                : displayReply
 
-            if replyText.isEmpty {
+            if rawReply.isEmpty {
                 await speak("Готово. Подробности в чате.", fallback: "Готово. Подробности в чате.")
             } else {
-                await speak(replyText)
+                await speak(rawReply)
             }
         }
     }
