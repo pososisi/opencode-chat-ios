@@ -105,21 +105,22 @@ struct VoiceView: View {
             VStack(spacing: 0) {
                 topBar
 
-                Spacer(minLength: 10)
-
-                waveBlock
-
-                Spacer(minLength: 16)
-
-                conversationBlock
-
-                Spacer(minLength: 10)
+                Spacer(minLength: 8)
 
                 answerBanner
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 6)
+
+                waveBlock
+
+                Spacer(minLength: 14)
+
+                conversationBlock
 
                 statusBlock
+                    .padding(.top, 8)
+
+                Spacer(minLength: 12)
 
                 controls
 
@@ -221,30 +222,30 @@ struct VoiceView: View {
     }
 
     private var answerBanner: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 3) {
             Text("ВАМ ОТВЕЧАЕТ")
-                .font(.system(size: 9, weight: .bold))
-                .tracking(1.3)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1.2)
                 .foregroundStyle(.tertiary)
 
             HStack(spacing: 4) {
                 Text(store.voiceSpeechModelTitle)
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(store.voiceSpeechProviderTitle)
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 4) {
                 Text("с агентом")
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(modelName)
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(providerName)
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
@@ -332,9 +333,9 @@ struct VoiceView: View {
             phaseIndicator
                 .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(statusTitle)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.medium))
 
                 if let detail = statusDetail {
                     Text(detail)
@@ -355,26 +356,26 @@ struct VoiceView: View {
         switch phase {
         case .transcribing, .thinking, .preparing:
             ProgressView()
-                .controlSize(.small)
+                .controlSize(.mini)
         case .speaking:
             Image(systemName: "speaker.wave.2.fill")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(AppTheme.accent)
         case .listening:
             Image(systemName: "mic.fill")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(AppTheme.working)
         case .error, .permissionDenied, .needsSetup:
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(AppTheme.warning)
         case .paused:
             Image(systemName: "pause.circle.fill")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         case .needsAttention:
             Image(systemName: "questionmark.bubble.fill")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(AppTheme.accent)
         }
     }
@@ -530,6 +531,8 @@ struct VoiceView: View {
             await store.refreshGroqModels()
             await ensureGroqModel()
         }
+
+        await store.setVoiceMode(true, sessionID: sessionID)
 
         let granted = await audio.requestPermission()
         guard granted else {
@@ -950,6 +953,10 @@ struct VoiceView: View {
         speechPipeline.cancelAll()
         audio.stopAll()
         UIApplication.shared.isIdleTimerDisabled = false
+
+        let sessionID = self.sessionID
+        Task { await store.setVoiceMode(false, sessionID: sessionID) }
+
         restorePreviousModel()
     }
 
@@ -1037,8 +1044,8 @@ struct VoiceView: View {
             text = fallback ?? "Готово. Подробности в чате."
         }
 
-        if text.count > 900 {
-            let limit = text.index(text.startIndex, offsetBy: 900)
+        if text.count > 6000 {
+            let limit = text.index(text.startIndex, offsetBy: 6000)
             text = String(text[..<limit])
                 .trimmingCharacters(in: .whitespacesAndNewlines) + "…"
         }

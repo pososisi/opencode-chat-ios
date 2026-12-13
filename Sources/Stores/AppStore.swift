@@ -1072,24 +1072,44 @@ final class AppStore: ObservableObject {
         if voiceProviderConfigured {
             let text = """
             Voice messages are available in this chat. The client synthesizes speech \
-            on the phone and shows a player under your reply.
+            on the phone; you never generate audio or call a speech API, and no speech \
+            key is available to you.
 
-            When the user asks to voice text, read something aloud, or send a voice \
-            message, include one marker on its own line:
+            Do not send voice messages on your own. Only when the user explicitly asks \
+            to voice text, read something aloud, or send a voice message, include one \
+            marker on its own line:
             [[speak: exact text to say]]
             - Put only the words to be spoken inside the marker, in the language they \
             should be spoken. Russian is supported.
             - Use several markers for a long text; each becomes a separate audio fragment. \
             Keep one marker under 600 characters.
-            - The marker is hidden from the visible reply. Do not repeat the same text \
-            outside it and do not add the marker to ordinary answers.
-            - Never claim that you generated audio or called a speech API yourself; the \
-            client does that on the device. No speech API key is available to you.
+            - The marker is hidden from the visible reply. Never repeat the spoken text \
+            outside it and never add the marker to ordinary answers.
             - The selected voice: \(voiceInstructionDescription)
             """
             try? await client.putInstruction(sessionID: sessionID, key: "voice", value: text)
         } else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "voice")
+        }
+    }
+
+    func setVoiceMode(_ active: Bool, sessionID: String) async {
+        guard let client else { return }
+
+        let key = "voice-mode"
+        if active {
+            let text = """
+            The user is talking to you by voice right now. Your reply will be read aloud.
+            - Answer for the ear: at most 2-4 short sentences of plain speech.
+            - No lists, tables, code blocks, markdown or links unless the user asks.
+            - Do not restate the question, do not pad, do not offer long plans. Answer \
+            directly and stop.
+            - If a longer explanation is needed, say briefly that the details are in the chat.
+            - Never add [[speak: ...]] markers unless the user explicitly asks for a voice message.
+            """
+            try? await client.putInstruction(sessionID: sessionID, key: key, value: text)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: key)
         }
     }
 
