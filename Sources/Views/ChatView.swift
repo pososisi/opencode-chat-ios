@@ -24,6 +24,7 @@ struct ChatView: View {
     @State private var draftSession: SessionInfo
     @State private var activeID: String
     @State private var draft = ""
+    @State private var draftSaveTask: Task<Void, Never>?
     @State private var attachments: [PromptAttachment] = []
     @State private var outgoing: [OutgoingMessage] = []
     @State private var failures: [FailedMessage] = []
@@ -419,6 +420,10 @@ struct ChatView: View {
                     await store.loadMessages(sessionID: activeID)
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
+
+                if draft.isEmpty, activeAgentForm == nil {
+                    draft = store.savedDraft(sessionID: activeID)
+                }
             }
             .task(id: sessionDirectory) {
                 let loaded = await store.fetchCommands(directory: sessionDirectory)
@@ -428,6 +433,7 @@ struct ChatView: View {
             }
             .onChange(of: draft) { _ in
                 refreshFileSuggestions()
+                scheduleDraftSave()
             }
             .environment(\.askAgentAction) { snippet in
                 askAgent(about: snippet)
@@ -445,10 +451,30 @@ struct ChatView: View {
             }
             .onDisappear {
                 fileSearchTask?.cancel()
+                flushDraft()
                 guard registeredInChat else { return }
                 registeredInChat = false
                 ChatPresence.shared.leaveChat()
             }
+    }
+
+    private func scheduleDraftSave() {
+        guard activeAgentForm == nil else { return }
+
+        let id = activeID
+        let text = draft
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            store.saveDraft(text, sessionID: id)
+        }
+    }
+
+    private func flushDraft() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        store.saveDraft(draft, sessionID: activeID)
     }
 
     private func askAgent(about snippet: String) {
@@ -1901,6 +1927,9 @@ struct ChatView: View {
 
         let text = draft
         let files = attachments
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        store.clearDraft(sessionID: activeID)
         draft = ""
         attachments = []
         attachmentError = nil

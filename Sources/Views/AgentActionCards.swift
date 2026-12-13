@@ -87,6 +87,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     @Published private(set) var errorText: String?
 
     private let systemVoice = VoiceAudioEngine()
+    private let pipeline = SpeechChunkPipeline()
     private var player: AVAudioPlayer?
     private var task: Task<Void, Never>?
     private var chunks: [String] = []
@@ -122,6 +123,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     func stop() {
         task?.cancel()
         task = nil
+        pipeline.cancelAll()
         player?.delegate = nil
         player?.stop()
         player = nil
@@ -173,9 +175,22 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
             return
         }
 
+        prefetchChunk(index, store: store)
+        prefetchChunk(index + 1, store: store)
+
         do {
-            let data = try await voiceData(for: chunk, store: store)
+            let data = try await pipeline.data(
+                for: index,
+                text: chunk,
+                synthesize: { [weak self] value in
+                    guard let self else { throw VoiceAudioError.playbackFailed }
+                    return try await self.voiceData(for: value, store: store)
+                }
+            )
             guard !Task.isCancelled, currentID == id else { return }
+
+            prefetchChunk(index + 1, store: store)
+            prefetchChunk(index + 2, store: store)
 
             activateSession()
             let player = try AVAudioPlayer(data: data)
@@ -193,6 +208,16 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         }
     }
 
+    private func prefetchChunk(_ chunkIndex: Int, store: AppStore) {
+        guard chunkIndex < chunks.count else { return }
+        let text = chunks[chunkIndex]
+
+        pipeline.schedule(chunkIndex, text: text) { [weak self] value in
+            guard let self else { throw VoiceAudioError.playbackFailed }
+            return try await self.voiceData(for: value, store: store)
+        }
+    }
+
     private func voiceData(for text: String, store: AppStore) async throws -> Data {
         if store.voiceUsesRemoteTTS(for: text) {
             do {
@@ -206,6 +231,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
 
     private func finish(keepError: Bool = false) {
         task = nil
+        pipeline.cancelAll()
         player?.delegate = nil
         player = nil
         activeID = nil

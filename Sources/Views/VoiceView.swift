@@ -26,6 +26,7 @@ struct VoiceView: View {
     @State private var phaseAfterSpeech: VoicePhase?
     @State private var hasSpeechInTurn = false
     @State private var expandedTranscript: ExpandedTranscript?
+    @State private var speechPipeline = SpeechChunkPipeline()
 
     private var session: SessionInfo? {
         store.session(id: sessionID)
@@ -254,19 +255,19 @@ struct VoiceView: View {
     }
 
     private var waveBlock: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             VoiceWaveView(
                 agentLevel: audio.agentLevel,
                 userLevel: audio.userLevel,
                 phase: phase
             )
-            .frame(height: 142)
+            .frame(height: 104)
             .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
             )
 
@@ -731,11 +732,17 @@ struct VoiceView: View {
 
             let rawReply = reply?.displayText
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let spokenReply = AgentActionMarker.speakRequests(in: rawReply)
+                .joined(separator: "\n\n")
             let displayReply = AgentActionMarker.stripping(from: rawReply)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            lastAgentText = displayReply.isEmpty
-                ? (rawReply.isEmpty ? "Готово." : "Голосовое сообщение.")
-                : displayReply
+            if !displayReply.isEmpty {
+                lastAgentText = displayReply
+            } else if !spokenReply.isEmpty {
+                lastAgentText = spokenReply
+            } else {
+                lastAgentText = rawReply.isEmpty ? "Готово." : "Голосовое сообщение."
+            }
 
             if rawReply.isEmpty {
                 await speak("Готово. Подробности в чате.", fallback: "Готово. Подробности в чате.")
@@ -753,7 +760,10 @@ struct VoiceView: View {
         guard !didTeardown, !Task.isCancelled else { return }
 
         phaseAfterSpeech = finishPhase
-        let text = cleanForSpeech(rawText, fallback: fallback)
+        let spoken = AgentActionMarker.speakRequests(in: rawText)
+            .joined(separator: "\n\n")
+        let source = spoken.isEmpty ? rawText : spoken
+        let text = cleanForSpeech(source, fallback: fallback)
         guard !text.isEmpty else {
             finishSpeaking()
             return
@@ -808,23 +818,30 @@ struct VoiceView: View {
             return
         }
 
+        prefetchChunk(index, chunks: chunks, engine: engine)
+        prefetchChunk(index + 1, chunks: chunks, engine: engine)
+
         do {
-            let data: Data
-            switch engine {
-            case .groq:
-                data = try await store.groqSpeech(text: chunks[index])
-            case .speechmatics:
-                data = try await store.speechmaticsSpeech(text: chunks[index])
-            case .deepgram:
-                data = try await store.deepgramSpeech(text: chunks[index])
-            }
-            guard !Task.isCancelled else { return }
+            let data = try await speechPipeline.data(
+                for: index,
+                text: chunks[index],
+                synthesize: { text in
+                    try await self.synthesizeSpeech(text, engine: engine)
+                }
+            )
+            guard !didTeardown, !Task.isCancelled else { return }
+
+            prefetchChunk(index + 1, chunks: chunks, engine: engine)
+            prefetchChunk(index + 2, chunks: chunks, engine: engine)
+
             try audio.play(data: data) {
                 Task { @MainActor in
                     await speakChunks(chunks, index: index + 1, engine: engine)
                 }
             }
         } catch {
+            speechPipeline.cancelAll()
+            guard !didTeardown, !Task.isCancelled, case .speaking = phase else { return }
             let remaining = chunks.dropFirst(index).joined(separator: " ")
             do {
                 let data = try await audio.synthesizeSystemSpeech(text: remaining)
@@ -835,6 +852,25 @@ struct VoiceView: View {
             } catch {
                 fail(error.localizedDescription)
             }
+        }
+    }
+
+    private func prefetchChunk(_ index: Int, chunks: [String], engine: SpeechEngine) {
+        guard index < chunks.count else { return }
+        let text = chunks[index]
+        speechPipeline.schedule(index, text: text) { value in
+            try await self.synthesizeSpeech(value, engine: engine)
+        }
+    }
+
+    private func synthesizeSpeech(_ text: String, engine: SpeechEngine) async throws -> Data {
+        switch engine {
+        case .groq:
+            return try await store.groqSpeech(text: text)
+        case .speechmatics:
+            return try await store.speechmaticsSpeech(text: text)
+        case .deepgram:
+            return try await store.deepgramSpeech(text: text)
         }
     }
 
@@ -862,6 +898,7 @@ struct VoiceView: View {
     }
 
     private func interruptSpeech() {
+        speechPipeline.cancelAll()
         audio.stopPlayback()
         AppHaptics.light()
         startListening()
@@ -873,6 +910,7 @@ struct VoiceView: View {
         turnTask?.cancel()
         turnTask = nil
         hasSpeechInTurn = false
+        speechPipeline.cancelAll()
         audio.stopPlayback()
         _ = audio.stopRecording()
 
@@ -909,6 +947,7 @@ struct VoiceView: View {
         turnTask?.cancel()
         turnTask = nil
         hasSpeechInTurn = false
+        speechPipeline.cancelAll()
         audio.stopAll()
         UIApplication.shared.isIdleTimerDisabled = false
         restorePreviousModel()
@@ -1031,7 +1070,7 @@ private struct VoiceWaveView: View {
                 Rectangle()
                     .fill(Color.primary.opacity(0.10))
                     .frame(width: 1)
-                    .padding(.vertical, 20)
+                    .padding(.vertical, 14)
 
                 waveHalf(
                     level: userLevel,
@@ -1042,7 +1081,7 @@ private struct VoiceWaveView: View {
                 )
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 8)
         }
     }
 
