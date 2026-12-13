@@ -30,7 +30,9 @@ struct SpeechmaticsSettingsView: View {
 
             if isConnected {
                 statusSection
+                dialogSection
                 recognitionSection
+                ttsSection
                 testSection
                 deleteSection
             }
@@ -183,6 +185,66 @@ struct SpeechmaticsSettingsView: View {
             return "Авто · Melia 1"
         }
         return "\(store.speechmaticsLanguage.title) · \(store.speechmaticsModel.title)"
+    }
+
+    private var dialogSection: some View {
+        Section {
+            if store.speechProvider == .speechmatics {
+                Label("Используется в голосовом диалоге", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(AppTheme.success)
+            } else {
+                Button {
+                    store.speechProvider = .speechmatics
+                    AppHaptics.light()
+                } label: {
+                    Label("Использовать в диалоге", systemImage: "waveform")
+                }
+            }
+        } header: {
+            Text("Голосовой диалог")
+        } footer: {
+            Text("Speechmatics расшифровывает вашу речь. Отвечает текстовая модель текущего чата — она не меняется. Groq, если подключён, остаётся вторым сервисом.")
+        }
+    }
+
+    private var ttsSection: some View {
+        Section {
+            Picker("Озвучка", selection: $store.speechmaticsTTSMode) {
+                ForEach(SpeechmaticsTTSMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if store.speechmaticsTTSMode == .speechmatics {
+                Menu {
+                    ForEach(SpeechmaticsVoice.allCases) { voice in
+                        Button {
+                            store.speechmaticsVoice = voice
+                        } label: {
+                            if voice == store.speechmaticsVoice {
+                                Label("\(voice.title) · \(voice.subtitle)", systemImage: "checkmark")
+                            } else {
+                                Text("\(voice.title) · \(voice.subtitle)")
+                            }
+                        }
+                    }
+                } label: {
+                    choiceRow(
+                        title: "Голос",
+                        value: "\(store.speechmaticsVoice.title) · \(store.speechmaticsVoice.subtitle)"
+                    )
+                }
+            }
+        } header: {
+            Text("Озвучка")
+        } footer: {
+            Text(
+                store.speechmaticsTTSMode == .speechmatics
+                    ? "Speechmatics озвучивает только английские ответы — голоса пока английские. Русский текст читает системный голос iOS, поэтому ответы всегда звучат. Распознавание при этом работает и по-русски."
+                    : "Ответ агента читает системный голос iOS — он хорошо звучит по-русски. Speechmatics по-прежнему расшифровывает речь."
+            )
+        }
     }
 
     private var recognitionSection: some View {

@@ -56,6 +56,7 @@ struct GroqSettingsView: View {
 
             if isConnected {
                 statusSection
+                dialogSection
                 textModelSection
                 audioSection
                 if store.groqServerError != nil || store.groqModelsError != nil {
@@ -220,6 +221,26 @@ struct GroqSettingsView: View {
             Text("Подключение")
         } footer: {
             Text("Если в «Речь и голос» выбран Groq, агент в диалоге отвечает этой моделью. После выхода из диалога чат возвращается к прежней модели.")
+        }
+    }
+
+    private var dialogSection: some View {
+        Section {
+            if store.speechProvider == .groq {
+                Label("Используется в голосовом диалоге", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(AppTheme.success)
+            } else {
+                Button {
+                    store.speechProvider = .groq
+                    AppHaptics.light()
+                } label: {
+                    Label("Использовать в диалоге", systemImage: "waveform")
+                }
+            }
+        } header: {
+            Text("Голосовой диалог")
+        } footer: {
+            Text("Groq расшифровывает речь в диалоге и отвечает выбранной ниже текстовой моделью. Второй сервис, Speechmatics, остаётся подключённым.")
         }
     }
 

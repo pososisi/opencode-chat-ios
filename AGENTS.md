@@ -832,6 +832,46 @@ MEGA — зашифрованный облачный архив всех дан�
   и плавность переключения вкладок, подключение/замена/удаление ключа Exa и
   тестовый поиск.
 
+## Состояние 0.9.34
+
+- **Баннер диалога.** `VoiceView.answerBanner` уменьшен и перенесён под
+  `conversationBlock` (мини-чат): строка «ВАМ ОТВЕЧАЕТ» 9 pt, затем речевая
+  модель (`AppStore.voiceSpeechModelTitle`: Whisper/`Enhanced · Русский`/`Melia 1`)
+  и её провайдер `.caption2` серым, ниже «с агентом» + текущая текстовая модель
+  сессии и провайдер (тоже `.caption2`). Раньше при Speechmatics показывалась
+  только текстовая модель.
+- **Долгое нажатие в мини-чате.** `TranscriptBubble` (новый private-структ в
+  `VoiceView.swift`) даёт `onLongPressGesture` с pressed-анимацией (opacity 0.82,
+  scale 0.97) и тактильным откликом. Полный текст открывается в `TranscriptOverlay`:
+  полноэкранный `.ultraThinMaterial`, карточка с заголовком «Ваша речь»/«Ответ
+  агента», кнопкой закрытия, `ScrollView` и `.textSelection(.enabled)`. Закрытие —
+  тап по фону или крестик; `.zIndex(20)` поверх контента.
+- **Speechmatics TTS.** В документации Speechmatics TTS — preview
+  `POST https://preview.tts.speechmatics.com/generate/{voice}?output_format=wav_16000`,
+  `Authorization: Bearer`, JSON `{"text": ...}`, ответ WAV 16 кГц. Голоса только
+  английские: `sarah` (UK ж), `theo` (UK м), `megan` (US ж), `jack` (US м),
+  русского TTS у сервиса нет (FAQ: «We support English»). Поэтому
+  `SpeechmaticsClient.speech(key:voice:text:)`, `AppStore.speechmaticsSpeech`, а в
+  `VoiceView.speechEngine` — только для текста без кириллицы, иначе системный
+  голос. Ключи: `speechmatics.tts.mode` (`speechmatics|system`, по умолчанию
+  `speechmatics`), `speechmatics.tts.voice` (`sarah`). Сохраняются в MEGA-блоке
+  `speech` вместе с языком/моделью/регионом.
+- **Выбор провайдера без верхнего списка.** `VoiceSettingsView` теперь только
+  показывает два сервиса (`NavigationLink` в Groq/Speechmatics), активный отмечен
+  `checkmark.circle.fill` и бейджем «в диалоге». Переключение — секция
+  «Голосовой диалог» внутри `GroqSettingsView`/`SpeechmaticsSettingsView`
+  (`store.speechProvider = …`). Секция «Озвучка» из общего экрана удалена:
+  Groq настраивается в `GroqSettingsView.audioSection`, Speechmatics — в
+  `SpeechmaticsSettingsView.ttsSection` (сегмент Speechmatics/Системный + голос).
+- **TTS-движок.** `VoiceView.speak` выбирает `speechEngine` по выбранному
+  провайдеру и `AppStore.voiceSpeaksText`; `speakChunks(_:index:engine:)`
+  объединяет Groq и Speechmatics, при ошибке остаток читает системный голос.
+  `shouldUseGroqTTS`/`speakGroqChunks` удалены.
+- `project.yml`: 0.9.34, build 45. User-Agent — `OpenedChat/0.9.34`.
+- Проверка: `ios-build.yml`; на устройстве — долгое нажатие в мини-чате,
+  английская озвучка Speechmatics и русский системный голос, переключение
+  сервиса из его карточки.
+
 ## Состояние 0.9.33
 
 - **Настройки «Речь и голос».** Новый экран `VoiceSettingsView` (строка в
