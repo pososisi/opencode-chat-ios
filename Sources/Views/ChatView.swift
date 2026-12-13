@@ -767,6 +767,9 @@ struct ChatView: View {
         let speakTexts = message.isUser
             ? []
             : AgentActionMarker.speakRequests(in: displayText)
+        let imagePrompts = message.isUser
+            ? []
+            : AgentActionMarker.imageRequests(in: displayText)
 
         return VStack(alignment: .leading, spacing: 7) {
             if shouldShowProcessPill(for: message), let progress {
@@ -815,6 +818,19 @@ struct ChatView: View {
                     requestedFile: workflowRequest.workflowFile
                 )
                 .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if !imagePrompts.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(imagePrompts.enumerated()), id: \.offset) { index, prompt in
+                        GeneratedImageCard(
+                            id: "\(message.id)-image-\(index)",
+                            prompt: prompt
+                        )
+                        .environmentObject(store)
+                    }
+                }
                 .frame(maxWidth: 320, alignment: .leading)
             }
 

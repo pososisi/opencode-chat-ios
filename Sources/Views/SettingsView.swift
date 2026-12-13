@@ -214,6 +214,38 @@ struct SettingsView: View {
                             }
                         }
                     }
+
+                    NavigationLink {
+                        CloudflareSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 0.98, green: 0.64, blue: 0.12),
+                                                Color(red: 0.92, green: 0.30, blue: 0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "photo.stack.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Изображения Cloudflare")
+                                    .font(.body.weight(.medium))
+                                Text(cloudflareSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 Section("Облачная память") {
@@ -224,7 +256,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.38")
+                        Text("0.9.39")
                             .foregroundStyle(.secondary)
                     }
 
@@ -280,6 +312,13 @@ struct SettingsView: View {
             return "Подключено · \(active.displayLabel)"
         }
         return "Ключ API · веб-поиск для агента"
+    }
+
+    private var cloudflareSubtitle: String {
+        if store.cloudflareConnected {
+            return "Подключено · \(store.cloudflareModel.title)"
+        }
+        return "Токен и Account ID · картинки в чате"
     }
 
     private var connectionDetail: String {

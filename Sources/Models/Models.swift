@@ -624,7 +624,11 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     }
 
     var hasVisibleAnswer: Bool {
-        if !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let text = displayText
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if AgentActionMarker.containsImage(in: text) || AgentActionMarker.containsSpeak(in: text) {
             return true
         }
         return !(files?.isEmpty ?? true)
