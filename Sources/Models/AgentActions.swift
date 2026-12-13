@@ -79,7 +79,32 @@ enum AgentActionMarker {
     static let runGitHubWorkflowName = "run-github-workflow"
     static let showArtifactsName = "show-artifacts"
 
+    private final class ArtifactRulesBox: NSObject {
+        let rules: ArtifactDisplayRules?
+
+        init(_ rules: ArtifactDisplayRules?) {
+            self.rules = rules
+        }
+    }
+
+    private static let artifactRulesCache: NSCache<NSString, ArtifactRulesBox> = {
+        let cache = NSCache<NSString, ArtifactRulesBox>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     static func artifactRules(in text: String) -> ArtifactDisplayRules? {
+        let key = text as NSString
+        if let cached = artifactRulesCache.object(forKey: key) {
+            return cached.rules
+        }
+
+        let rules = parseArtifactRules(in: text)
+        artifactRulesCache.setObject(ArtifactRulesBox(rules), forKey: key)
+        return rules
+    }
+
+    private static func parseArtifactRules(in text: String) -> ArtifactDisplayRules? {
         guard let regex = artifactRulesRegex else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         guard let match = regex.matches(in: text, range: range).last else { return nil }
@@ -145,8 +170,21 @@ enum AgentActionMarker {
         artifactRules(in: text) != nil
     }
 
+    private static let startBuildCheckCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     static func containsStartBuild(in text: String) -> Bool {
-        text.contains(startCodemagicBuild)
+        let key = text as NSString
+        if let cached = startBuildCheckCache.object(forKey: key) {
+            return cached.boolValue
+        }
+
+        let value = text.contains(startCodemagicBuild)
+        startBuildCheckCache.setObject(NSNumber(value: value), forKey: key)
+        return value
     }
 
     static func githubWorkflowRequest(in text: String) -> GitHubWorkflowRequest? {
@@ -165,8 +203,21 @@ enum AgentActionMarker {
         return GitHubWorkflowRequest(workflowFile: file)
     }
 
+    private static let githubRequestCheckCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     static func containsGitHubWorkflowRequest(in text: String) -> Bool {
-        githubWorkflowRequest(in: text) != nil
+        let key = text as NSString
+        if let cached = githubRequestCheckCache.object(forKey: key) {
+            return cached.boolValue
+        }
+
+        let value = githubWorkflowRequest(in: text) != nil
+        githubRequestCheckCache.setObject(NSNumber(value: value), forKey: key)
+        return value
     }
 
     // Marker checks run on every message each time a row is created while the

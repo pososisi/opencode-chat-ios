@@ -625,7 +625,22 @@ struct ChatView: View {
     }
 
     private func messageRow(_ message: OpenCodeMessage) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        // `displayText` joins the content parts and scans for agent markers.
+        // Read it once per row instead of once per check: on a long answer the
+        // repeated joins show up as a hitch whenever a row is created.
+        let displayText = message.displayText
+        let text = message.isUser || !AgentActionMarker.containsAny(in: displayText)
+            ? displayText
+            : AgentActionMarker.stripping(from: displayText)
+        let hasText = message.isUser
+            ? !text.isEmpty
+            : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasContent = hasText || !(message.files ?? []).isEmpty
+        let workflowRequest = message.isUser
+            ? nil
+            : AgentActionMarker.githubWorkflowRequest(in: displayText)
+
+        return VStack(alignment: .leading, spacing: 7) {
             if shouldShowProcessPill(for: message), let progress {
                 ProcessPill(progress: progress) {
                     showProcess = true
@@ -633,9 +648,10 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if hasVisibleMessageContent(message) {
+            if hasContent {
                 MessageBubble(
                     message: message,
+                    text: text,
                     typing: startsTypingMessage(message)
                 )
                 .onAppear {
@@ -645,7 +661,7 @@ struct ChatView: View {
                 }
             }
 
-            if CodemagicConnectMarker.contains(in: message.displayText), canOfferCodemagic {
+            if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
                     showCodemagicConnect = true
                 }
@@ -653,7 +669,7 @@ struct ChatView: View {
             }
 
             if !message.isUser,
-               AgentActionMarker.containsStartBuild(in: message.displayText) {
+               AgentActionMarker.containsStartBuild(in: displayText) {
                 CodemagicStartBuildCard(
                     project: project,
                     sessionID: activeID,
@@ -663,13 +679,12 @@ struct ChatView: View {
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
-            if !message.isUser,
-               AgentActionMarker.containsGitHubWorkflowRequest(in: message.displayText) {
+            if let workflowRequest {
                 GitHubWorkflowActionCard(
                     project: project,
                     sessionID: activeID,
                     repo: gitRepo,
-                    requestedFile: AgentActionMarker.githubWorkflowRequest(in: message.displayText)?.workflowFile
+                    requestedFile: workflowRequest.workflowFile
                 )
                 .environmentObject(store)
                 .frame(maxWidth: 320, alignment: .leading)
@@ -682,21 +697,6 @@ struct ChatView: View {
         guard isBusy, message.isAssistant else { return false }
         guard message.id == messages.last(where: { $0.isAssistant })?.id else { return false }
         return TypingHistory.shouldType(message.id)
-    }
-
-    private func hasVisibleMessageContent(_ message: OpenCodeMessage) -> Bool {
-        if let files = message.files, !files.isEmpty {
-            return true
-        }
-
-        if message.isUser {
-            return !message.displayText.isEmpty
-        }
-
-        let text = AgentActionMarker.containsAny(in: message.displayText)
-            ? AgentActionMarker.stripping(from: message.displayText)
-            : message.displayText
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func failedRow(_ item: FailedMessage) -> some View {
@@ -2986,18 +2986,11 @@ private struct ChatScrollToBottomButton: View {
 
 private struct MessageBubble: View {
     let message: OpenCodeMessage
+    /// Display text with agent markers already stripped by the parent row.
+    let text: String
     var typing: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
-
-    private var targetText: String {
-        if message.isUser {
-            return message.displayText
-        }
-        return AgentActionMarker.containsAny(in: message.displayText)
-            ? AgentActionMarker.stripping(from: message.displayText)
-            : message.displayText
-    }
 
     var body: some View {
         HStack(alignment: .top) {
@@ -3014,11 +3007,11 @@ private struct MessageBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if message.isUser ? !message.displayText.isEmpty : !targetText.isEmpty {
+                    if !text.isEmpty {
                         if message.isUser {
                             SelectableText(
                                 text: NSAttributedString(
-                                    string: message.displayText,
+                                    string: text,
                                     attributes: [
                                         .font: MarkdownText.bodyFont,
                                         .foregroundColor: UIColor.white
@@ -3028,7 +3021,7 @@ private struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            RevealedMarkdown(text: targetText, typing: typing)
+                            RevealedMarkdown(text: text, typing: typing)
                                 .tint(.blue)
                         }
                     }
@@ -3071,31 +3064,16 @@ private struct MessageBubble: View {
     private var bubbleBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
-        // Error bubbles stay on the material path even on iOS 26: a tinted
-        // Liquid Glass surface has to re-sample its backdrop on every scroll
-        // frame, and the orange tint made the list hitch exactly while those
-        // messages crossed the screen. The frosted material with the same
-        // orange gradient looks almost identical and costs a fraction.
-        if #available(iOS 26.0, *), !message.isError {
-            shape
-                .fill(.clear)
-                .glassEffect(.regular.tint(bubbleGlassTint), in: shape)
-        } else {
-            shape
-                .fill(.ultraThinMaterial)
-                .overlay(shape.fill(bubbleTint))
-        }
-    }
-
-    private var bubbleGlassTint: Color {
-        if message.isError {
-            return Color.orange.opacity(0.24)
-        }
-        if message.isUser {
-            return AppTheme.bubbleUser.opacity(0.55)
-        }
-        let gray = colorScheme == .dark ? UIColor.systemGray4 : UIColor.systemGray5
-        return Color(uiColor: gray).opacity(0.55)
+        // Message bubbles live in the scrolling content, and Apple's own
+        // guidance is to keep Liquid Glass out of that layer: every glass
+        // surface re-samples its backdrop on every scroll frame, and the cost
+        // grows with the area it covers. A chat screen is almost entirely
+        // bubbles, so the whole list kept paying for it. The frosted material
+        // with the same gradient looks nearly identical and scrolls smoothly.
+        // Glass stays on the chrome: the top bar, composer and buttons.
+        shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(bubbleTint))
     }
 
     private var bubbleTint: LinearGradient {
