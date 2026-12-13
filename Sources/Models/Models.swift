@@ -559,6 +559,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     let command: String?
     let status: String?
     let output: ShellOutput?
+    let exit: JSONValue?
 
     var isUser: Bool { type == "user" }
     var isAssistant: Bool { type == "assistant" }
@@ -571,6 +572,14 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
 
     var shellOutputText: String {
         output?.output ?? ""
+    }
+
+    var shellExitCode: String? {
+        guard status == "exited",
+              let value = exit?.stringValue,
+              !value.isEmpty,
+              value != "0" else { return nil }
+        return value
     }
 
     var displayText: String {

@@ -2408,6 +2408,9 @@ private struct ShellBubble: View {
     }
 
     private var statusText: String {
+        if let code = message.shellExitCode {
+            return "Код " + code
+        }
         switch message.status {
         case "running": return "Выполняется"
         case "timeout": return "Таймаут"
@@ -2417,6 +2420,9 @@ private struct ShellBubble: View {
     }
 
     private var statusColor: Color {
+        if message.shellExitCode != nil {
+            return AppTheme.warning
+        }
         switch message.status {
         case "timeout", "killed": return AppTheme.warning
         default: return .secondary
