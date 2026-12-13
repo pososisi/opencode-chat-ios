@@ -220,7 +220,7 @@ struct GitHubClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.github.com")!
-    private static let userAgent = "OpenedChat/0.9.40"
+    private static let userAgent = "OpenedChat/0.9.41"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -347,6 +347,31 @@ struct GitHubClient {
             return try await downloader.download(request)
         } catch let error as GitHubError {
             throw error
+        } catch {
+            throw GitHubError.unreachable
+        }
+    }
+
+    func artifactImportURL(fullName: String, artifactID: Int) async throws -> URL {
+        var request = try makeRequest(
+            path: "/repos/\(fullName)/actions/artifacts/\(artifactID)/zip",
+            method: "GET",
+            body: nil
+        )
+        request.timeoutInterval = 30
+
+        do {
+            return try await RedirectResolver().resolve(request)
+        } catch RedirectResolverError.httpStatus(let status) {
+            if status == 401 || status == 403 {
+                throw GitHubError.unauthorized(
+                    "GitHub не разрешил скачать артефакт. Токену нужен доступ Actions: read."
+                )
+            }
+            if status == 404 {
+                throw GitHubError.notFound
+            }
+            throw GitHubError.unreachable
         } catch {
             throw GitHubError.unreachable
         }

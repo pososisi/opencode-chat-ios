@@ -543,6 +543,14 @@ final class GitHubStore: ObservableObject {
         )
     }
 
+    func artifactImportURL(_ artifact: GitHubArtifact, repo: String) async throws -> URL {
+        guard let client else { throw GitHubError.notConfigured }
+        return try await client.artifactImportURL(
+            fullName: repo,
+            artifactID: artifact.id
+        )
+    }
+
     private func markRunCompleted(_ id: String) {
         for (sessionID, records) in workflowRunsBySession {
             guard let index = records.firstIndex(where: { $0.id == id }) else { continue }

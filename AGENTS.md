@@ -33,6 +33,40 @@
   выбор модели, пробная генерация, отключение.
 - `project.yml`: 0.9.40, build 51. User-Agent — `OpenedChat/0.9.40`.
 
+## Состояние 0.9.41
+
+- **Иконка.** Исходная картинка из чата — глянцевый фиолетово-синий пузырь
+  с белым `</>` на сером фотофоне. Для иконки фон убран по насыщенности/яркости
+  (HSV-маска, заливка внутренних дыр, обрезка каймы), пузырь положен на
+  диагональный градиент индиго → синий с мягким свечением и тенью. Все PNG
+  в `Resources/Assets.xcassets/AppIcon.appiconset` перегенерированы из
+  1024×1024 без альфы.
+- **Feather.** В исходниках Feather (`Feather/FeatherApp.swift`, `DownloadManager`,
+  `AppFileHandler`) подтверждена схема `feather://install/<сырой https-URL>`:
+  после `/install/` URL должен начинаться с `https://` без percent-кодирования,
+  иначе `validatedScheme` его не примет. Feather показывает своё подтверждение,
+  скачивает файл и распаковывает его; корень архива обязан содержать `Payload`.
+  `FeatherInstaller.importURL` склеивает строку, а SwiftUI `openURL` с
+  completion-ом показывает «Feather не установлен», если схема не открылась.
+- **Codemagic.** Кнопка «В Feather» появляется у артефактов `*.ipa`/`*.ipa.zip`
+  и передаёт `short_lived_download_url` напрямую — ссылка живёт недолго, её
+  нужно использовать сразу.
+- **GitHub.** Артефакт скачивается только с токеном, поэтому
+  `RedirectResolver` (`Sources/Network/RedirectResolver.swift`) делает запрос
+  к `/repos/{repo}/actions/artifacts/{id}/zip`, не идёт по редиректу и отдаёт
+  `Location` — временную подписанную Azure-ссылку (~10 минут). В Feather
+  уходит только она, токен не покидает приложение. Ошибки 401/403/404
+  переводятся в `GitHubError`.
+- **GitHub-артефакт = IPA.** Workflow теперь пакует `../OpenedChat.ipa.zip`
+  в `build/` (а не внутрь `build/ipa`) и загружает `path: build/ipa/*` с именем
+  `OpenedChat.ipa`; корень артефакта — `Payload/`, поэтому скачанный
+  `OpenedChat.ipa.zip` после переименования в `.ipa` сразу устанавливается, а
+  Feather распаковывает его без вложенного ZIP. Release-шаг использует
+  `build/OpenedChat.ipa.zip`.
+- `project.yml`: 0.9.41, build 52. User-Agent — `OpenedChat/0.9.41`.
+- Проверка: только Codemagic/GitHub CI; на устройстве нужно проверить кнопку
+  Feather с обеих карточек и установку IPA.
+
 ## Суть
 
 iOS-клиент (SwiftUI) к серверу **OpenCode v2** с собственным спокойным интерфейсом и Liquid Glass.
