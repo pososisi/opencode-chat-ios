@@ -109,6 +109,40 @@ final class AppStore: ObservableObject {
             )
         }
     }
+    @Published private(set) var deepgramKeyPresent = false
+    @Published private(set) var deepgramError: String?
+    @Published var deepgramLanguage: DeepgramLanguage = .russian {
+        didSet {
+            UserDefaults.standard.set(
+                deepgramLanguage.rawValue,
+                forKey: Self.deepgramLanguageKey
+            )
+        }
+    }
+    @Published var deepgramTTSMode: DeepgramTTSMode = .deepgram {
+        didSet {
+            UserDefaults.standard.set(
+                deepgramTTSMode.rawValue,
+                forKey: Self.deepgramTTSModeKey
+            )
+        }
+    }
+    @Published var deepgramRussianVoice: DeepgramVoice = .olga {
+        didSet {
+            UserDefaults.standard.set(
+                deepgramRussianVoice.rawValue,
+                forKey: Self.deepgramRussianVoiceKey
+            )
+        }
+    }
+    @Published var deepgramEnglishVoice: DeepgramVoice = .sienna {
+        didSet {
+            UserDefaults.standard.set(
+                deepgramEnglishVoice.rawValue,
+                forKey: Self.deepgramEnglishVoiceKey
+            )
+        }
+    }
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -145,6 +179,11 @@ final class AppStore: ObservableObject {
     private static let speechmaticsRegionKey = "speechmatics.region"
     private static let speechmaticsTTSModeKey = "speechmatics.tts.mode"
     private static let speechmaticsVoiceKey = "speechmatics.tts.voice"
+    private let deepgramKeyKey = "deepgram.api.key"
+    private static let deepgramLanguageKey = "deepgram.language"
+    private static let deepgramTTSModeKey = "deepgram.tts.mode"
+    private static let deepgramRussianVoiceKey = "deepgram.tts.voice.ru"
+    private static let deepgramEnglishVoiceKey = "deepgram.tts.voice.en"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
     private var monitorTask: Task<Void, Never>?
     private var latencySamples: [Int] = []
@@ -209,6 +248,25 @@ final class AppStore: ObservableObject {
         if let value = UserDefaults.standard.string(forKey: Self.speechmaticsVoiceKey),
            let storedVoice = SpeechmaticsVoice(rawValue: value) {
             speechmaticsVoice = storedVoice
+        }
+        deepgramKeyPresent = KeychainStore.read(deepgramKeyKey) != nil
+        if let value = UserDefaults.standard.string(forKey: Self.deepgramLanguageKey),
+           let storedLanguage = DeepgramLanguage(rawValue: value) {
+            deepgramLanguage = storedLanguage
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.deepgramTTSModeKey),
+           let storedMode = DeepgramTTSMode(rawValue: value) {
+            deepgramTTSMode = storedMode
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.deepgramRussianVoiceKey),
+           let storedVoice = DeepgramVoice(rawValue: value),
+           storedVoice.language == .russian {
+            deepgramRussianVoice = storedVoice
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.deepgramEnglishVoiceKey),
+           let storedVoice = DeepgramVoice(rawValue: value),
+           storedVoice.language == .english {
+            deepgramEnglishVoice = storedVoice
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -902,6 +960,7 @@ final class AppStore: ObservableObject {
         guard let project else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "github-repo")
             try? await client.deleteInstruction(sessionID: sessionID, key: "codemagic")
+            try? await client.deleteInstruction(sessionID: sessionID, key: "voice")
             return
         }
 
@@ -1004,6 +1063,40 @@ final class AppStore: ObservableObject {
             try? await client.putInstruction(sessionID: sessionID, key: "websearch", value: text)
         } else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "websearch")
+        }
+
+        if voiceProviderConfigured {
+            let text = """
+            Voice messages are available in this chat. The client synthesizes speech \
+            on the phone and shows a player under your reply.
+
+            When the user asks to voice text, read something aloud, or send a voice \
+            message, include one marker on its own line:
+            [[speak: exact text to say]]
+            - Put only the words to be spoken inside the marker, in the language they \
+            should be spoken. Russian is supported.
+            - Use several markers for a long text; each becomes a separate audio fragment. \
+            Keep one marker under 600 characters.
+            - The marker is hidden from the visible reply. Do not repeat the same text \
+            outside it and do not add the marker to ordinary answers.
+            - Never claim that you generated audio or called a speech API yourself; the \
+            client does that on the device. No speech API key is available to you.
+            - The selected voice: \(voiceInstructionDescription)
+            """
+            try? await client.putInstruction(sessionID: sessionID, key: "voice", value: text)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "voice")
+        }
+    }
+
+    private var voiceInstructionDescription: String {
+        switch speechProvider {
+        case .groq:
+            return "Groq Orpheus for English, the iOS system voice for Russian."
+        case .speechmatics:
+            return "Speechmatics for English, the iOS system voice for Russian."
+        case .deepgram:
+            return "Deepgram Flux TTS; Russian text automatically uses a Russian voice."
         }
     }
 
@@ -1441,6 +1534,8 @@ final class AppStore: ObservableObject {
             return groqKeyPresent
         case .speechmatics:
             return speechmaticsKeyPresent
+        case .deepgram:
+            return deepgramKeyPresent
         }
     }
 
@@ -1469,6 +1564,27 @@ final class AppStore: ObservableObject {
             : speechmaticsLanguage.title
     }
 
+    var deepgramLanguageTitle: String {
+        deepgramLanguage.title
+    }
+
+    var deepgramSubtitle: String {
+        guard deepgramKeyPresent else {
+            return "Ключ API · распознавание и озвучка"
+        }
+        return "Подключено · Nova-3 · \(deepgramLanguage.title)"
+    }
+
+    func deepgramVoice(for text: String) -> DeepgramVoice {
+        containsCyrillic(text) ? deepgramRussianVoice : deepgramEnglishVoice
+    }
+
+    private func containsCyrillic(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            (0x0400...0x04FF).contains(scalar.value)
+        }
+    }
+
     var voiceSpeechModelTitle: String {
         switch speechProvider {
         case .groq:
@@ -1478,6 +1594,8 @@ final class AppStore: ObservableObject {
                 return "Melia 1"
             }
             return "\(speechmaticsModel.title) · \(speechmaticsLanguage.title)"
+        case .deepgram:
+            return "Nova-3 · \(deepgramLanguage.title)"
         }
     }
 
@@ -1497,6 +1615,11 @@ final class AppStore: ObservableObject {
                 return "Speechmatics · \(speechmaticsVoice.title)"
             }
             return "Системный голос iOS"
+        case .deepgram:
+            if deepgramKeyPresent, deepgramTTSMode == .deepgram {
+                return "Deepgram · \(deepgramRussianVoice.title)"
+            }
+            return "Системный голос iOS"
         }
     }
 
@@ -1506,6 +1629,8 @@ final class AppStore: ObservableObject {
             return try await groqSpeech(text: text)
         case .speechmatics:
             return try await speechmaticsSpeech(text: text)
+        case .deepgram:
+            return try await deepgramSpeech(text: text)
         }
     }
 
@@ -1515,7 +1640,21 @@ final class AppStore: ObservableObject {
             return groqKeyPresent && groqTTSMode == .groq
         case .speechmatics:
             return speechmaticsKeyPresent && speechmaticsTTSMode == .speechmatics
+        case .deepgram:
+            return deepgramKeyPresent && deepgramTTSMode == .deepgram
         }
+    }
+
+    var voiceTTSRequiresEnglish: Bool {
+        speechProvider != .deepgram
+    }
+
+    func voiceUsesRemoteTTS(for text: String) -> Bool {
+        guard voiceTTSEnabled else { return false }
+        if voiceTTSRequiresEnglish, containsCyrillic(text) {
+            return false
+        }
+        return true
     }
 
     func voiceTranscribe(fileURL: URL) async throws -> String {
@@ -1524,6 +1663,8 @@ final class AppStore: ObservableObject {
             return try await groqTranscribe(fileURL: fileURL)
         case .speechmatics:
             return try await speechmaticsTranscribe(fileURL: fileURL)
+        case .deepgram:
+            return try await deepgramTranscribe(fileURL: fileURL)
         }
     }
 
@@ -1598,6 +1739,71 @@ final class AppStore: ObservableObject {
         KeychainStore.delete(speechmaticsKeyKey)
         speechmaticsKeyPresent = false
         speechmaticsError = nil
+    }
+
+    func connectDeepgram(key rawKey: String) async -> Bool {
+        let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            deepgramError = "Вставьте API-ключ Deepgram."
+            return false
+        }
+
+        deepgramError = nil
+
+        do {
+            try await DeepgramClient().verifyKey(trimmedKey)
+            KeychainStore.save(trimmedKey, for: deepgramKeyKey)
+            deepgramKeyPresent = true
+            speechProvider = .deepgram
+            return true
+        } catch {
+            deepgramError = error.localizedDescription
+            return false
+        }
+    }
+
+    func verifyDeepgramKey() async -> Bool {
+        guard let key = KeychainStore.read(deepgramKeyKey), !key.isEmpty else {
+            deepgramError = DeepgramError.missingKey.localizedDescription
+            return false
+        }
+
+        do {
+            try await DeepgramClient().verifyKey(key)
+            deepgramError = nil
+            return true
+        } catch {
+            deepgramError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deepgramTranscribe(fileURL: URL) async throws -> String {
+        guard let key = KeychainStore.read(deepgramKeyKey), !key.isEmpty else {
+            throw DeepgramError.missingKey
+        }
+        return try await DeepgramClient().transcribe(
+            key: key,
+            fileURL: fileURL,
+            language: deepgramLanguage
+        )
+    }
+
+    func deepgramSpeech(text: String) async throws -> Data {
+        guard let key = KeychainStore.read(deepgramKeyKey), !key.isEmpty else {
+            throw DeepgramError.missingKey
+        }
+        return try await DeepgramClient().speech(
+            key: key,
+            voice: deepgramVoice(for: text),
+            text: text
+        )
+    }
+
+    func disconnectDeepgram() {
+        KeychainStore.delete(deepgramKeyKey)
+        deepgramKeyPresent = false
+        deepgramError = nil
     }
 
     func setSessionModel(sessionID: String, ref: ModelRef?) async -> Bool {
@@ -2277,7 +2483,12 @@ final class AppStore: ObservableObject {
             "speechmaticsModel": speechmaticsModel.rawValue,
             "speechmaticsRegion": speechmaticsRegion.rawValue,
             "speechmaticsTTSMode": speechmaticsTTSMode.rawValue,
-            "speechmaticsVoice": speechmaticsVoice.rawValue
+            "speechmaticsVoice": speechmaticsVoice.rawValue,
+            "deepgramKey": KeychainStore.read(deepgramKeyKey) ?? "",
+            "deepgramLanguage": deepgramLanguage.rawValue,
+            "deepgramTTSMode": deepgramTTSMode.rawValue,
+            "deepgramRussianVoice": deepgramRussianVoice.rawValue,
+            "deepgramEnglishVoice": deepgramEnglishVoice.rawValue
         ]
 
         if let connection {
@@ -2386,6 +2597,28 @@ final class AppStore: ObservableObject {
             if let value = speech["speechmaticsVoice"] as? String,
                let voice = SpeechmaticsVoice(rawValue: value) {
                 speechmaticsVoice = voice
+            }
+            if let key = speech["deepgramKey"] as? String, !key.isEmpty {
+                KeychainStore.save(key, for: deepgramKeyKey)
+                deepgramKeyPresent = true
+            }
+            if let value = speech["deepgramLanguage"] as? String,
+               let language = DeepgramLanguage(rawValue: value) {
+                deepgramLanguage = language
+            }
+            if let value = speech["deepgramTTSMode"] as? String,
+               let mode = DeepgramTTSMode(rawValue: value) {
+                deepgramTTSMode = mode
+            }
+            if let value = speech["deepgramRussianVoice"] as? String,
+               let voice = DeepgramVoice(rawValue: value),
+               voice.language == .russian {
+                deepgramRussianVoice = voice
+            }
+            if let value = speech["deepgramEnglishVoice"] as? String,
+               let voice = DeepgramVoice(rawValue: value),
+               voice.language == .english {
+                deepgramEnglishVoice = voice
             }
         }
     }

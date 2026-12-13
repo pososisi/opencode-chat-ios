@@ -738,6 +738,9 @@ struct ChatView: View {
         let workflowRequest = message.isUser
             ? nil
             : AgentActionMarker.githubWorkflowRequest(in: displayText)
+        let speakTexts = message.isUser
+            ? []
+            : AgentActionMarker.speakRequests(in: displayText)
 
         return VStack(alignment: .leading, spacing: 7) {
             if shouldShowProcessPill(for: message), let progress {
@@ -786,6 +789,19 @@ struct ChatView: View {
                     requestedFile: workflowRequest.workflowFile
                 )
                 .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if !speakTexts.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(speakTexts.enumerated()), id: \.offset) { index, text in
+                        SpeakMessageCard(
+                            id: "\(message.id)-speak-\(index)",
+                            text: text
+                        )
+                        .environmentObject(store)
+                    }
+                }
                 .frame(maxWidth: 320, alignment: .leading)
             }
         }

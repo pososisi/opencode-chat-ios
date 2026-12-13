@@ -3,6 +3,7 @@ import Foundation
 enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
     case groq
     case speechmatics
+    case deepgram
 
     var id: String { rawValue }
 
@@ -10,6 +11,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         switch self {
         case .groq: return "Groq"
         case .speechmatics: return "Speechmatics"
+        case .deepgram: return "Deepgram"
         }
     }
 
@@ -17,6 +19,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         switch self {
         case .groq: return "Groq Whisper"
         case .speechmatics: return "Speechmatics"
+        case .deepgram: return "Deepgram Nova-3"
         }
     }
 
@@ -24,6 +27,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         switch self {
         case .groq: return "bolt.fill"
         case .speechmatics: return "waveform"
+        case .deepgram: return "dot.radiowaves.left.and.right"
         }
     }
 }
@@ -133,5 +137,128 @@ enum SpeechmaticsVoice: String, CaseIterable, Identifiable, Codable, Hashable {
         case .megan: return "Женский · US"
         case .jack: return "Мужской · US"
         }
+    }
+}
+
+enum DeepgramLanguage: String, CaseIterable, Identifiable, Codable, Hashable {
+    case russian = "ru"
+    case english = "en"
+    case auto = "multi"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .russian: return "Русский"
+        case .english: return "English"
+        case .auto: return "Авто"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .russian: return "Nova-3 · ru"
+        case .english: return "Nova-3 · en"
+        case .auto: return "Nova-3 · multi"
+        }
+    }
+}
+
+enum DeepgramTTSMode: String, CaseIterable, Identifiable, Codable, Hashable {
+    case deepgram
+    case system
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .deepgram: return "Deepgram"
+        case .system: return "Системный"
+        }
+    }
+}
+
+enum DeepgramVoice: String, CaseIterable, Identifiable, Codable, Hashable {
+    case olga = "flux-olga-ru"
+    case natalia = "flux-natalia-ru"
+    case polina = "flux-polina-ru"
+    case andrei = "flux-andrei-ru"
+    case kirill = "flux-kirill-ru"
+    case maxim = "flux-maxim-ru"
+    case mikhail = "flux-mikhail-ru"
+    case nikolai = "flux-nikolai-ru"
+    case vladimir = "flux-vladimir-ru"
+
+    case sienna = "flux-sienna-en"
+    case jordan = "flux-jordan-en"
+    case heather = "flux-heather-en"
+    case cole = "flux-cole-en"
+    case warren = "flux-warren-en"
+    case florence = "flux-florence-en"
+    case ross = "flux-ross-en"
+    case maeve = "flux-maeve-en"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .olga: return "Ольга"
+        case .natalia: return "Наталья"
+        case .polina: return "Полина"
+        case .andrei: return "Андрей"
+        case .kirill: return "Кирилл"
+        case .maxim: return "Максим"
+        case .mikhail: return "Михаил"
+        case .nikolai: return "Николай"
+        case .vladimir: return "Владимир"
+        case .sienna: return "Sienna"
+        case .jordan: return "Jordan"
+        case .heather: return "Heather"
+        case .cole: return "Cole"
+        case .warren: return "Warren"
+        case .florence: return "Florence"
+        case .ross: return "Ross"
+        case .maeve: return "Maeve"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .olga: return "Женский · тёплый"
+        case .natalia: return "Женский · энергичный"
+        case .polina: return "Женский · молодой"
+        case .andrei: return "Мужской · спокойный"
+        case .kirill: return "Мужской · чёткий"
+        case .maxim: return "Мужской · плавный"
+        case .mikhail: return "Мужской · уверенный"
+        case .nikolai: return "Мужской · энергичный"
+        case .vladimir: return "Мужской · надёжный"
+        case .sienna: return "Женский · US"
+        case .jordan: return "Мужской · US"
+        case .heather: return "Женский · US"
+        case .cole: return "Мужской · US"
+        case .warren: return "Мужской · UK"
+        case .florence: return "Женский · UK"
+        case .ross: return "Мужской · AU"
+        case .maeve: return "Женский · IE"
+        }
+    }
+
+    var language: DeepgramLanguage {
+        switch self {
+        case .olga, .natalia, .polina, .andrei, .kirill,
+             .maxim, .mikhail, .nikolai, .vladimir:
+            return .russian
+        default:
+            return .english
+        }
+    }
+
+    static var russianVoices: [DeepgramVoice] {
+        allCases.filter { $0.language == .russian }
+    }
+
+    static var englishVoices: [DeepgramVoice] {
+        allCases.filter { $0.language == .english }
     }
 }

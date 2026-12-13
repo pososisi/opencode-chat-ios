@@ -832,6 +832,42 @@ MEGA — зашифрованный облачный архив всех дан�
   и плавность переключения вкладок, подключение/замена/удаление ключа Exa и
   тестовый поиск.
 
+## Состояние 0.9.35
+
+- **Deepgram как третий провайдер.** `SpeechProvider.deepgram`; `DeepgramClient`
+  (`Sources/Network/DeepgramClient.swift`) ходит на `https://api.deepgram.com`:
+  - STT: `POST /v1/listen?model=nova-3&smart_format=true&punctuate=true&language=ru|en|multi`,
+    `Authorization: Token`, тело — WAV; ответ `results.channels[0].alternatives[0].transcript`.
+    `multi` — многоязычный Nova-3, сам переключает русский/английский внутри записи.
+  - TTS: `POST /v2/speak?model=flux-{voice}-{ru|en}&encoding=linear16&sample_rate=24000&container=wav`,
+    JSON `{"text": …}`, ответ WAV. 401/403 → «не принял ключ», 429 → лимит,
+    4xx/5xx — `err_msg`/`message`.
+  - Проверка ключа: `GET /v1/auth/token`.
+- **Голоса.** `DeepgramVoice` — 9 русских (`olga`, `natalia`, `polina`, `andrei`,
+  `kirill`, `maxim`, `mikhail`, `nikolai`, `vladimir`) и 8 английских (`sienna`,
+  `jordan`, `heather`, `cole`, `warren`, `florence`, `ross`, `maeve`).
+  `AppStore.deepgramVoice(for:)` выбирает русский голос при кириллице, иначе
+  английский; `deepgramRussianVoice`/`deepgramEnglishVoice` настраиваются отдельно.
+- **Хранение.** Keychain `deepgram.api.key`; UserDefaults `deepgram.language`,
+  `deepgram.tts.mode` (`deepgram|system`), `deepgram.tts.voice.ru|en`. MEGA
+  `backupSettings` пишет `deepgramKey/Language/TTSMode/RussianVoice/EnglishVoice`
+  в блок `speech`, `applyBackupSettings` восстанавливает. `VoiceSettingsView` +
+  `DeepgramSettingsView` (язык, голоса, проверка ключа, пример русской озвучки).
+- **TTS-движок.** `AppStore.voiceSpeech`/`voiceTTSEnabled`/`voiceTTSRequiresEnglish`/
+  `voiceUsesRemoteTTS`; `VoiceView.speechEngine` разрешает Deepgram для кириллицы,
+  а Groq/Speechmatics — только для текста без кириллицы. `speakChunks` получил
+  `.deepgram`. При ошибке TTS остаток читает системный голос.
+- **Голосовые от агента.** Маркер `[[speak: текст]]` (новый `AgentActionMarker.speakRequests`,
+  вырезается из пузыря вместе с остальными маркерами). `SpeakMessageCard` в
+  `AgentActionCards.swift` и общий `ChatSpeechPlayer` делят текст на куски ≤190
+  символов, синтезируют через выбранный сервис (Deepgram — по-русски) и играют
+  `AVAudioPlayer`; при ошибке — системный голос. `AppStore.syncProjectInstructions`
+  пишет инструкцию `voice`, когда активный провайдер настроен: агент вставляет
+  маркер по просьбе «озвучь текст», ключ ему не передаётся.
+- `project.yml`: 0.9.35, build 46. User-Agent — `OpenedChat/0.9.35`.
+- Проверка: `ios-build.yml`; на устройстве — русская озвучка Deepgram, авто-язык
+  Nova-3, карточка голосового сообщения и просьба «озвучь текст» в обычном чате.
+
 ## Состояние 0.9.34
 
 - **Баннер диалога.** `VoiceView.answerBanner` уменьшен и перенесён под

@@ -1,4 +1,275 @@
+import AVFoundation
 import SwiftUI
+
+struct SpeakMessageCard: View {
+    let id: String
+    let text: String
+
+    @EnvironmentObject private var store: AppStore
+    @ObservedObject private var player = ChatSpeechPlayer.shared
+
+    private var isLoading: Bool { player.loadingID == id }
+    private var isPlaying: Bool { player.activeID == id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(AppTheme.accent.opacity(0.14))
+                    Image(systemName: isPlaying ? "waveform" : "speaker.wave.2.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                }
+                .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Голосовое сообщение")
+                        .font(.subheadline.weight(.semibold))
+
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    AppHaptics.light()
+                    player.toggle(id: id, text: text, store: store)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(AppTheme.accent.opacity(0.14))
+                        if isLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: isPlaying ? "stop.fill" : "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "Остановить озвучку" : "Озвучить")
+            }
+
+            if let error = player.errorText, player.errorID == id {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AppTheme.accent.opacity(0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 0.8)
+        )
+    }
+}
+
+@MainActor
+final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    static let shared = ChatSpeechPlayer()
+
+    @Published private(set) var activeID: String?
+    @Published private(set) var loadingID: String?
+    @Published private(set) var errorID: String?
+    @Published private(set) var errorText: String?
+
+    private let systemVoice = VoiceAudioEngine()
+    private var player: AVAudioPlayer?
+    private var task: Task<Void, Never>?
+    private var chunks: [String] = []
+    private var index = 0
+    private var currentID: String?
+    private var currentStore: AppStore?
+
+    func toggle(id: String, text: String, store: AppStore) {
+        if activeID == id || loadingID == id {
+            stop()
+            return
+        }
+
+        stop()
+        errorID = nil
+        errorText = nil
+        loadingID = id
+        currentID = id
+        currentStore = store
+        chunks = Self.chunks(text)
+        index = 0
+
+        guard !chunks.isEmpty else {
+            finish()
+            return
+        }
+
+        task = Task { @MainActor in
+            await speakNextChunk()
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        player?.delegate = nil
+        player?.stop()
+        player = nil
+        activeID = nil
+        loadingID = nil
+        currentID = nil
+        currentStore = nil
+        chunks = []
+        index = 0
+        deactivateSession()
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(
+        _ player: AVAudioPlayer,
+        successfully flag: Bool
+    ) {
+        Task { @MainActor in
+            self.handlePlaybackFinished()
+        }
+    }
+
+    private func handlePlaybackFinished() {
+        guard !Task.isCancelled else { return }
+        self.player = nil
+        index += 1
+        if index < chunks.count {
+            task = Task { @MainActor in
+                await speakNextChunk()
+            }
+        } else {
+            finish()
+        }
+    }
+
+    private func speakNextChunk() async {
+        guard !Task.isCancelled else { return }
+        guard let store = currentStore else {
+            finish()
+            return
+        }
+        guard index < chunks.count else {
+            finish()
+            return
+        }
+
+        let chunk = chunks[index]
+        guard let id = currentID else {
+            finish()
+            return
+        }
+
+        do {
+            let data = try await voiceData(for: chunk, store: store)
+            guard !Task.isCancelled, currentID == id else { return }
+
+            activateSession()
+            let player = try AVAudioPlayer(data: data)
+            player.delegate = self
+            player.prepareToPlay()
+            guard player.play() else { throw VoiceAudioError.playbackFailed }
+            self.player = player
+            loadingID = nil
+            activeID = id
+        } catch {
+            guard currentID == id else { return }
+            errorID = id
+            errorText = error.localizedDescription
+            finish(keepError: true)
+        }
+    }
+
+    private func voiceData(for text: String, store: AppStore) async throws -> Data {
+        if store.voiceUsesRemoteTTS(for: text) {
+            do {
+                return try await store.voiceSpeech(text: text)
+            } catch {
+                return try await systemVoice.synthesizeSystemSpeech(text: text)
+            }
+        }
+        return try await systemVoice.synthesizeSystemSpeech(text: text)
+    }
+
+    private func finish(keepError: Bool = false) {
+        task = nil
+        player?.delegate = nil
+        player = nil
+        activeID = nil
+        loadingID = nil
+        currentID = nil
+        currentStore = nil
+        chunks = []
+        index = 0
+        if !keepError {
+            errorID = nil
+            errorText = nil
+        }
+        deactivateSession()
+    }
+
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(
+            .playback,
+            mode: .spokenAudio,
+            options: [.duckOthers]
+        )
+        try? session.setActive(true)
+    }
+
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+    }
+
+    private static func chunks(_ text: String, limit: Int = 190) -> [String] {
+        var result: [String] = []
+        var remaining = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        while !remaining.isEmpty {
+            if remaining.count <= limit {
+                result.append(remaining)
+                break
+            }
+
+            let boundary = remaining.index(remaining.startIndex, offsetBy: limit)
+            let prefix = remaining[..<boundary]
+            var cut = boundary
+
+            if let punctuation = prefix.lastIndex(where: { ".!?…".contains($0) }) {
+                cut = prefix.index(after: punctuation)
+            } else if let space = prefix.lastIndex(of: " ") {
+                cut = prefix.index(after: space)
+            }
+
+            let chunk = String(remaining[..<cut])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty {
+                result.append(chunk)
+            }
+            remaining = String(remaining[cut...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        return result
+    }
+}
 
 struct CodemagicStartBuildCard: View {
     let project: Project?
