@@ -25,6 +25,7 @@ struct VoiceView: View {
     @State private var vadTask: Task<Void, Never>?
     @State private var phaseAfterSpeech: VoicePhase?
     @State private var hasSpeechInTurn = false
+    @State private var expandedTranscript: ExpandedTranscript?
 
     private var session: SessionInfo? {
         store.session(id: sessionID)
@@ -105,17 +106,17 @@ struct VoiceView: View {
 
                 Spacer(minLength: 10)
 
-                answerBanner
-
-                Spacer(minLength: 16)
-
                 waveBlock
 
                 Spacer(minLength: 16)
 
                 conversationBlock
 
-                Spacer(minLength: 14)
+                Spacer(minLength: 10)
+
+                answerBanner
+
+                Spacer(minLength: 12)
 
                 statusBlock
 
@@ -138,6 +139,16 @@ struct VoiceView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 22)
+
+            if let expanded = expandedTranscript {
+                TranscriptOverlay(
+                    text: expanded.text,
+                    isUser: expanded.isUser,
+                    onClose: closeTranscript
+                )
+                .transition(.opacity)
+                .zIndex(20)
+            }
         }
         .sheet(isPresented: $showVoiceSettings, onDismiss: {
             guard store.voiceProviderConfigured else { return }
@@ -209,25 +220,37 @@ struct VoiceView: View {
     }
 
     private var answerBanner: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 2) {
             Text("ВАМ ОТВЕЧАЕТ")
-                .font(.caption2.weight(.bold))
-                .tracking(1.6)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .bold))
+                .tracking(1.3)
+                .foregroundStyle(.tertiary)
 
-            HStack(spacing: 7) {
-                Text(modelName)
-                    .font(.title3.weight(.semibold))
-                    .multilineTextAlignment(.center)
-
-                Text(providerName)
-                    .font(.subheadline.weight(.medium))
+            HStack(spacing: 4) {
+                Text(store.voiceSpeechModelTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(store.voiceSpeechProviderTitle)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            .lineLimit(2)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 4) {
+                Text("с агентом")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(modelName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(providerName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
+        .multilineTextAlignment(.center)
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
+        .frame(maxWidth: .infinity)
     }
 
     private var waveBlock: some View {
@@ -261,11 +284,21 @@ struct VoiceView: View {
     private var conversationBlock: some View {
         VStack(spacing: 8) {
             if !lastUserText.isEmpty {
-                transcriptBubble(lastUserText, isUser: true)
+                TranscriptBubble(
+                    text: lastUserText,
+                    isUser: true,
+                    colorScheme: colorScheme,
+                    onOpen: { openTranscript(lastUserText, isUser: true) }
+                )
             }
 
             if !lastAgentText.isEmpty {
-                transcriptBubble(lastAgentText, isUser: false)
+                TranscriptBubble(
+                    text: lastAgentText,
+                    isUser: false,
+                    colorScheme: colorScheme,
+                    onOpen: { openTranscript(lastAgentText, isUser: false) }
+                )
             }
 
             if lastUserText.isEmpty, lastAgentText.isEmpty, !isSetupPhase {
@@ -280,29 +313,17 @@ struct VoiceView: View {
         .frame(minHeight: 96, alignment: .center)
     }
 
-    private func transcriptBubble(_ text: String, isUser: Bool) -> some View {
-        HStack {
-            if isUser { Spacer(minLength: 26) }
-
-            Text(text)
-                .font(.footnote)
-                .lineLimit(4)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(
-                            isUser
-                                ? AppTheme.accent.opacity(0.16)
-                                : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
-                        )
-                )
-                .foregroundStyle(.primary)
-
-            if !isUser { Spacer(minLength: 26) }
+    private func openTranscript(_ text: String, isUser: Bool) {
+        AppHaptics.medium()
+        withAnimation(.easeOut(duration: 0.18)) {
+            expandedTranscript = ExpandedTranscript(text: text, isUser: isUser)
         }
-        .transition(.opacity)
+    }
+
+    private func closeTranscript() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            expandedTranscript = nil
+        }
     }
 
     private var statusBlock: some View {
@@ -732,9 +753,8 @@ struct VoiceView: View {
 
         phase = .speaking
 
-        if shouldUseGroqTTS(for: text) {
-            let chunks = speechChunks(text)
-            await speakGroqChunks(chunks, index: 0)
+        if let engine = speechEngine(for: text) {
+            await speakChunks(speechChunks(text), index: 0, engine: engine)
             return
         }
 
@@ -749,20 +769,46 @@ struct VoiceView: View {
         }
     }
 
-    private func speakGroqChunks(_ chunks: [String], index: Int) async {
+    private enum SpeechEngine {
+        case groq
+        case speechmatics
+    }
+
+    private func speechEngine(for text: String) -> SpeechEngine? {
+        guard !text.isEmpty, !containsCyrillic(text), store.voiceTTSEnabled else {
+            return nil
+        }
+        switch store.speechProvider {
+        case .groq: return .groq
+        case .speechmatics: return .speechmatics
+        }
+    }
+
+    private func containsCyrillic(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            (0x0400...0x04FF).contains(scalar.value)
+        }
+    }
+
+    private func speakChunks(_ chunks: [String], index: Int, engine: SpeechEngine) async {
         guard !didTeardown, !Task.isCancelled else { return }
         guard index < chunks.count else {
             finishSpeaking()
             return
         }
-        guard !Task.isCancelled else { return }
 
         do {
-            let data = try await store.groqSpeech(text: chunks[index])
+            let data: Data
+            switch engine {
+            case .groq:
+                data = try await store.groqSpeech(text: chunks[index])
+            case .speechmatics:
+                data = try await store.speechmaticsSpeech(text: chunks[index])
+            }
             guard !Task.isCancelled else { return }
             try audio.play(data: data) {
                 Task { @MainActor in
-                    await speakGroqChunks(chunks, index: index + 1)
+                    await speakChunks(chunks, index: index + 1, engine: engine)
                 }
             }
         } catch {
@@ -868,16 +914,6 @@ struct VoiceView: View {
             }
             _ = await store.setSessionModel(sessionID: sessionID, ref: previous)
         }
-    }
-
-    private func shouldUseGroqTTS(for text: String) -> Bool {
-        guard store.groqKeyPresent,
-              store.groqTTSMode == .groq,
-              !text.isEmpty else { return false }
-        let hasCyrillic = text.unicodeScalars.contains { scalar in
-            (0x0400...0x04FF).contains(scalar.value)
-        }
-        return !hasCyrillic
     }
 
     private func speechChunks(_ text: String) -> [String] {
@@ -1049,5 +1085,122 @@ private struct VoiceWaveView: View {
                 )
             }
         }
+    }
+}
+
+private struct ExpandedTranscript: Identifiable {
+    let id = UUID()
+    let text: String
+    let isUser: Bool
+}
+
+private struct TranscriptBubble: View {
+    let text: String
+    let isUser: Bool
+    let colorScheme: ColorScheme
+    let onOpen: () -> Void
+
+    @State private var pressed = false
+
+    var body: some View {
+        HStack {
+            if isUser { Spacer(minLength: 26) }
+
+            Text(text)
+                .font(.footnote)
+                .lineLimit(4)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(
+                            isUser
+                                ? AppTheme.accent.opacity(0.16)
+                                : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
+                        )
+                )
+                .foregroundStyle(.primary)
+                .opacity(pressed ? 0.82 : 1)
+                .scaleEffect(pressed ? 0.97 : 1)
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .onLongPressGesture(minimumDuration: 0.3) {
+                    pressed = false
+                    onOpen()
+                } onPressingChanged: { pressing in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        pressed = pressing
+                    }
+                }
+
+            if !isUser { Spacer(minLength: 26) }
+        }
+        .transition(.opacity)
+    }
+}
+
+private struct TranscriptOverlay: View {
+    let text: String
+    let isUser: Bool
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onClose)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: isUser ? "mic.fill" : "sparkles")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(isUser ? AppTheme.accent : .secondary)
+
+                    Text(isUser ? "Ваша речь" : "Ответ агента")
+                        .font(.headline)
+
+                    Spacer()
+
+                    Button(action: onClose) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Закрыть")
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 12)
+
+                Divider()
+                    .opacity(0.3)
+                    .padding(.horizontal, 20)
+
+                ScrollView {
+                    Text(text)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 18)
+                }
+                .frame(maxHeight: 430)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.42))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .padding(.horizontal, 22)
+        }
+        .accessibilityElement(children: .contain)
     }
 }

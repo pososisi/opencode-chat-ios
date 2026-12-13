@@ -94,3 +94,44 @@ enum SpeechmaticsModel: String, CaseIterable, Identifiable, Codable, Hashable {
         }
     }
 }
+
+enum SpeechmaticsTTSMode: String, CaseIterable, Identifiable, Codable, Hashable {
+    case speechmatics
+    case system
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .speechmatics: return "Speechmatics"
+        case .system: return "Системный"
+        }
+    }
+}
+
+enum SpeechmaticsVoice: String, CaseIterable, Identifiable, Codable, Hashable {
+    case sarah
+    case theo
+    case megan
+    case jack
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sarah: return "Sarah"
+        case .theo: return "Theo"
+        case .megan: return "Megan"
+        case .jack: return "Jack"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .sarah: return "Женский · UK"
+        case .theo: return "Мужской · UK"
+        case .megan: return "Женский · US"
+        case .jack: return "Мужской · US"
+        }
+    }
+}

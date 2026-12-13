@@ -142,6 +142,30 @@ struct SpeechmaticsClient {
         return transcript
     }
 
+    func speech(key: String, voice: SpeechmaticsVoice, text: String) async throws -> Data {
+        var components = URLComponents(
+            string: "https://preview.tts.speechmatics.com/generate/\(voice.rawValue)"
+        )
+        components?.queryItems = [
+            URLQueryItem(name: "output_format", value: "wav_16000")
+        ]
+        guard let url = components?.url else { throw SpeechmaticsError.decoding }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 40
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let payload: [String: Any] = ["text": text]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await send(request)
+        try validate(response: response, data: data)
+        guard data.count > 44 else { throw SpeechmaticsError.emptyAudio }
+        return data
+    }
+
     private func deleteJob(jobID: String, key: String, region: SpeechmaticsRegion) async {
         var request = URLRequest(
             url: region.baseURL

@@ -6,64 +6,31 @@ struct VoiceSettingsView: View {
     var body: some View {
         List {
             Section {
-                providerRow(
-                    .groq,
-                    detail: store.groqKeyPresent
-                        ? "Whisper · ключ подключён"
-                        : "Whisper · ключ не добавлен"
-                )
-                providerRow(
-                    .speechmatics,
-                    detail: store.speechmaticsKeyPresent
-                        ? "\(store.speechmaticsLanguageTitle) · ключ подключён"
-                        : "Ключ не добавлен"
-                )
-            } header: {
-                Text("Распознавание речи")
-            } footer: {
-                Text("Выбранный сервис расшифровывает вашу речь в голосовом диалоге. Ключ и настройки каждого сервиса — ниже.")
-            }
-
-            Section("Сервисы") {
                 NavigationLink {
                     GroqSettingsView()
                 } label: {
-                    integrationRow(
-                        title: "Groq",
-                        subtitle: store.groqSubtitle,
-                        icon: "bolt.fill",
-                        color: Color(red: 0.95, green: 0.36, blue: 0.10)
+                    serviceRow(
+                        provider: .groq,
+                        subtitle: store.groqKeyPresent
+                            ? "Whisper · ключ подключён"
+                            : "Whisper · ключ не добавлен"
                     )
                 }
 
                 NavigationLink {
                     SpeechmaticsSettingsView()
                 } label: {
-                    integrationRow(
-                        title: "Speechmatics",
-                        subtitle: store.speechmaticsSubtitle,
-                        icon: "waveform",
-                        color: Color(red: 0.16, green: 0.52, blue: 0.86)
+                    serviceRow(
+                        provider: .speechmatics,
+                        subtitle: store.speechmaticsKeyPresent
+                            ? "\(store.speechmaticsLanguageTitle) · ключ подключён"
+                            : "Ключ не добавлен"
                     )
                 }
-            }
-
-            Section {
-                LabeledContent("Ответы") {
-                    Text(ttsSummary)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                }
-
-                NavigationLink {
-                    GroqSettingsView()
-                } label: {
-                    Label("Настроить озвучку в Groq", systemImage: "speaker.wave.2.fill")
-                }
             } header: {
-                Text("Озвучка")
+                Text("Распознавание речи")
             } footer: {
-                Text("Системный голос iOS хорошо читает по-русски. Groq Orpheus доступен для английского и арабского и требует ключ Groq.")
+                Text("Откройте сервис и включите «Использовать в диалоге», чтобы он расшифровывал вашу речь. Галочка отмечает активный сервис, второй остаётся подключённым и готовым к переключению.")
             }
 
             Section {
@@ -87,81 +54,53 @@ struct VoiceSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var ttsSummary: String {
-        if store.groqTTSMode == .groq, store.groqKeyPresent {
-            return "Groq Orpheus · \(store.groqTTSVoice)"
-        }
-        return "Системный голос iOS"
-    }
-
-    private func providerRow(_ provider: SpeechProvider, detail: String) -> some View {
-        Button {
-            store.speechProvider = provider
-            AppHaptics.light()
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(providerColor(provider).opacity(0.16))
-                    Image(systemName: provider.icon)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(providerColor(provider))
-                }
-                .frame(width: 34, height: 34)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Image(systemName: store.speechProvider == provider
-                        ? "checkmark.circle.fill"
-                        : "circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(
-                        store.speechProvider == provider
-                            ? AppTheme.accent
-                            : Color.secondary.opacity(0.35)
-                    )
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Распознавание: \(provider.title)")
-        .accessibilityValue(store.speechProvider == provider ? "выбрано" : "не выбрано")
-    }
-
-    private func integrationRow(
-        title: String,
-        subtitle: String,
-        icon: String,
-        color: Color
-    ) -> some View {
+    private func serviceRow(provider: SpeechProvider, subtitle: String) -> some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(color.opacity(0.16))
-                Image(systemName: icon)
+                    .fill(providerColor(provider).opacity(0.16))
+                Image(systemName: provider.icon)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(color)
+                    .foregroundStyle(providerColor(provider))
             }
             .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    Text(provider.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+
+                    if store.speechProvider == provider {
+                        Text("в диалоге")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(AppTheme.accent.opacity(0.12))
+                            )
+                    }
+                }
+
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+
+            Spacer()
+
+            Image(systemName: store.speechProvider == provider
+                    ? "checkmark.circle.fill"
+                    : "circle")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(
+                    store.speechProvider == provider
+                        ? AppTheme.accent
+                        : Color.secondary.opacity(0.35)
+                )
         }
     }
 

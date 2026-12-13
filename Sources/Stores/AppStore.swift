@@ -93,6 +93,22 @@ final class AppStore: ObservableObject {
             )
         }
     }
+    @Published var speechmaticsTTSMode: SpeechmaticsTTSMode = .speechmatics {
+        didSet {
+            UserDefaults.standard.set(
+                speechmaticsTTSMode.rawValue,
+                forKey: Self.speechmaticsTTSModeKey
+            )
+        }
+    }
+    @Published var speechmaticsVoice: SpeechmaticsVoice = .sarah {
+        didSet {
+            UserDefaults.standard.set(
+                speechmaticsVoice.rawValue,
+                forKey: Self.speechmaticsVoiceKey
+            )
+        }
+    }
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -127,6 +143,8 @@ final class AppStore: ObservableObject {
     private static let speechmaticsLanguageKey = "speechmatics.language"
     private static let speechmaticsModelKey = "speechmatics.model"
     private static let speechmaticsRegionKey = "speechmatics.region"
+    private static let speechmaticsTTSModeKey = "speechmatics.tts.mode"
+    private static let speechmaticsVoiceKey = "speechmatics.tts.voice"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
     private var monitorTask: Task<Void, Never>?
     private var latencySamples: [Int] = []
@@ -183,6 +201,14 @@ final class AppStore: ObservableObject {
         if let value = UserDefaults.standard.string(forKey: Self.speechmaticsRegionKey),
            let storedRegion = SpeechmaticsRegion(rawValue: value) {
             speechmaticsRegion = storedRegion
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.speechmaticsTTSModeKey),
+           let storedMode = SpeechmaticsTTSMode(rawValue: value) {
+            speechmaticsTTSMode = storedMode
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.speechmaticsVoiceKey),
+           let storedVoice = SpeechmaticsVoice(rawValue: value) {
+            speechmaticsVoice = storedVoice
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -1443,6 +1469,55 @@ final class AppStore: ObservableObject {
             : speechmaticsLanguage.title
     }
 
+    var voiceSpeechModelTitle: String {
+        switch speechProvider {
+        case .groq:
+            return GroqModelInfo.displayName(for: groqTranscriptionModel)
+        case .speechmatics:
+            if speechmaticsLanguage.isMultilingual {
+                return "Melia 1"
+            }
+            return "\(speechmaticsModel.title) · \(speechmaticsLanguage.title)"
+        }
+    }
+
+    var voiceSpeechProviderTitle: String {
+        speechProvider.title
+    }
+
+    var voiceTTSSubtitle: String {
+        switch speechProvider {
+        case .groq:
+            if groqKeyPresent, groqTTSMode == .groq {
+                return "Groq Orpheus · \(groqTTSVoice)"
+            }
+            return "Системный голос iOS"
+        case .speechmatics:
+            if speechmaticsKeyPresent, speechmaticsTTSMode == .speechmatics {
+                return "Speechmatics · \(speechmaticsVoice.title)"
+            }
+            return "Системный голос iOS"
+        }
+    }
+
+    func voiceSpeech(text: String) async throws -> Data {
+        switch speechProvider {
+        case .groq:
+            return try await groqSpeech(text: text)
+        case .speechmatics:
+            return try await speechmaticsSpeech(text: text)
+        }
+    }
+
+    var voiceTTSEnabled: Bool {
+        switch speechProvider {
+        case .groq:
+            return groqKeyPresent && groqTTSMode == .groq
+        case .speechmatics:
+            return speechmaticsKeyPresent && speechmaticsTTSMode == .speechmatics
+        }
+    }
+
     func voiceTranscribe(fileURL: URL) async throws -> String {
         switch speechProvider {
         case .groq:
@@ -1505,6 +1580,17 @@ final class AppStore: ObservableObject {
             fileURL: fileURL,
             language: speechmaticsLanguage,
             model: speechmaticsModel
+        )
+    }
+
+    func speechmaticsSpeech(text: String) async throws -> Data {
+        guard let key = KeychainStore.read(speechmaticsKeyKey), !key.isEmpty else {
+            throw SpeechmaticsError.missingKey
+        }
+        return try await SpeechmaticsClient().speech(
+            key: key,
+            voice: speechmaticsVoice,
+            text: text
         )
     }
 
@@ -2189,7 +2275,9 @@ final class AppStore: ObservableObject {
             "speechmaticsKey": KeychainStore.read(speechmaticsKeyKey) ?? "",
             "speechmaticsLanguage": speechmaticsLanguage.rawValue,
             "speechmaticsModel": speechmaticsModel.rawValue,
-            "speechmaticsRegion": speechmaticsRegion.rawValue
+            "speechmaticsRegion": speechmaticsRegion.rawValue,
+            "speechmaticsTTSMode": speechmaticsTTSMode.rawValue,
+            "speechmaticsVoice": speechmaticsVoice.rawValue
         ]
 
         if let connection {
@@ -2290,6 +2378,14 @@ final class AppStore: ObservableObject {
             if let value = speech["speechmaticsRegion"] as? String,
                let region = SpeechmaticsRegion(rawValue: value) {
                 speechmaticsRegion = region
+            }
+            if let value = speech["speechmaticsTTSMode"] as? String,
+               let mode = SpeechmaticsTTSMode(rawValue: value) {
+                speechmaticsTTSMode = mode
+            }
+            if let value = speech["speechmaticsVoice"] as? String,
+               let voice = SpeechmaticsVoice(rawValue: value) {
+                speechmaticsVoice = voice
             }
         }
     }
