@@ -216,7 +216,7 @@ struct CodemagicClient {
 
     private static let apiBase = URL(string: "https://codemagic.io")!
     private static let legacyBase = URL(string: "https://api.codemagic.io")!
-    private static let userAgent = "OpenedChat/0.9.41"
+    private static let userAgent = "OpenedChat/0.9.42"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
