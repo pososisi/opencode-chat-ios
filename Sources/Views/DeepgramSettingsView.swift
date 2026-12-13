@@ -442,6 +442,9 @@ struct DeepgramSettingsView: View {
                 let data = try await store.deepgramSpeech(
                     text: "Привет! Это голос Deepgram. Русская речь звучит естественно."
                 )
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try? session.setActive(true)
                 let player = try AVAudioPlayer(data: data)
                 samplePlayer = player
                 player.prepareToPlay()
