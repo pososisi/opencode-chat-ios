@@ -125,7 +125,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.27", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.28", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -341,21 +341,35 @@ struct OpenCodeClient {
         }
     }
 
-    func sendPrompt(sessionID: String, text: String, attachments: [PromptAttachment] = []) async throws -> PromptReceipt {
+    func sendPrompt(
+        sessionID: String,
+        text: String,
+        attachments: [PromptAttachment] = [],
+        fileReferences: [PromptFileReference] = []
+    ) async throws -> PromptReceipt {
         var body: [String: Any] = ["text": text]
-        if !attachments.isEmpty {
-            var files: [[String: Any]] = []
-            for attachment in attachments {
-                guard attachment.data.count <= 20 * 1024 * 1024 else {
-                    throw OpenCodeError.server("Файл «\(attachment.name)» больше 20 МБ.")
-                }
-                files.append([
-                    "data": attachment.data.base64EncodedString(),
-                    "mime": attachment.mimeType,
-                    "name": attachment.name,
-                    "source": ["type": "inline"]
-                ])
+        var files: [[String: Any]] = []
+
+        for attachment in attachments {
+            guard attachment.data.count <= 20 * 1024 * 1024 else {
+                throw OpenCodeError.server("Файл «\(attachment.name)» больше 20 МБ.")
             }
+            files.append([
+                "data": attachment.data.base64EncodedString(),
+                "mime": attachment.mimeType,
+                "name": attachment.name,
+                "source": ["type": "inline"]
+            ])
+        }
+
+        for reference in fileReferences {
+            files.append([
+                "uri": reference.uri,
+                "name": reference.name
+            ])
+        }
+
+        if !files.isEmpty {
             body["files"] = files
         }
 
@@ -375,6 +389,43 @@ struct OpenCodeClient {
         }
 
         return PromptReceipt(id: UUID().uuidString, createdAt: Date())
+    }
+
+    func fetchCommands(directory: String? = nil) async throws -> [CommandInfo] {
+        let response: CommandsResponse = try await get("/api/command", query: locationQuery(directory))
+        return response.data
+    }
+
+    func findFiles(
+        directory: String? = nil,
+        query: String,
+        limit: Int = 20
+    ) async throws -> [FileSearchEntry] {
+        var items = locationQuery(directory)
+        items.append(URLQueryItem(name: "query", value: query))
+        items.append(URLQueryItem(name: "limit", value: String(limit)))
+        let response: FileSearchResponse = try await get("/api/fs/find", query: items)
+        return response.data
+    }
+
+    func runSessionCommand(sessionID: String, name: String, text: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/command",
+            method: "POST",
+            query: [],
+            body: ["name": name, "text": text],
+            timeout: 120
+        )
+    }
+
+    func runSessionShell(sessionID: String, command: String) async throws {
+        _ = try await perform(
+            path: "/api/session/\(sessionID)/shell",
+            method: "POST",
+            query: [],
+            body: ["command": command],
+            timeout: 180
+        )
     }
 
     func renameSession(sessionID: String, title: String) async throws {
@@ -591,7 +642,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.27", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.28", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")

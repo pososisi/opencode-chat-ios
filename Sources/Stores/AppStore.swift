@@ -357,6 +357,8 @@ final class AppStore: ObservableObject {
     func sendPrompt(
         _ text: String,
         attachments: [PromptAttachment] = [],
+        fileReferences: [PromptFileReference] = [],
+        command: CommandInvocation? = nil,
         in session: SessionInfo
     ) async -> SendOutcome {        let sessionID = session.id
 
@@ -399,11 +401,21 @@ final class AppStore: ObservableObject {
 
         let receipt: PromptReceipt
         do {
-            receipt = try await client.sendPrompt(
-                sessionID: sessionID,
-                text: outgoing,
-                attachments: attachments
-            )
+            if let command {
+                try await client.runSessionCommand(
+                    sessionID: sessionID,
+                    name: command.name,
+                    text: command.text
+                )
+                receipt = PromptReceipt(id: UUID().uuidString, createdAt: Date())
+            } else {
+                receipt = try await client.sendPrompt(
+                    sessionID: sessionID,
+                    text: outgoing,
+                    attachments: attachments,
+                    fileReferences: fileReferences
+                )
+            }
         } catch {
             busySessions.remove(sessionID)
             progressBySession.removeValue(forKey: sessionID)
@@ -451,6 +463,52 @@ final class AppStore: ObservableObject {
         }
 
         return .sent
+    }
+
+    /// Runs `!command` in the session's working directory and pulls the shell
+    /// message back into the chat. The HTTP call resolves when the command
+    /// finishes, so the output is available immediately afterwards.
+    func runShell(_ command: String, in session: SessionInfo) async -> SendOutcome {
+        guard let client else {
+            return .failed("Нет подключения к серверу OpenCode. Проверьте адрес и пароль.")
+        }
+        guard !session.isDraft else {
+            return .failed("Чат ещё не создан на сервере. Попробуйте отправить команду ещё раз.")
+        }
+
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failed("Команда оболочки пустая.")
+        }
+
+        do {
+            try await client.runSessionShell(sessionID: session.id, command: trimmed)
+            if let fresh = try? await client.fetchMessages(sessionID: session.id) {
+                setMessages(fresh, for: session.id)
+            }
+            // The shell message may be written a frame after the response.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if let fresh = try? await client.fetchMessages(sessionID: session.id) {
+                setMessages(fresh, for: session.id)
+            }
+            return .sent
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    func fetchCommands(directory: String?) async -> [CommandInfo] {
+        guard let client else { return [] }
+        return (try? await client.fetchCommands(directory: directory)) ?? []
+    }
+
+    func searchFiles(
+        directory: String?,
+        query: String,
+        limit: Int = 20
+    ) async -> [FileSearchEntry] {
+        guard let client else { return [] }
+        return (try? await client.findFiles(directory: directory, query: query, limit: limit)) ?? []
     }
 
     func interrupt(sessionID: String) async {
