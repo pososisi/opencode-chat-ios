@@ -83,6 +83,8 @@ struct VoiceView: View {
         switch phase {
         case .listening:
             return "Говорите — запись остановится сама, когда вы замолчите."
+        case .transcribing:
+            return "Превращаю запись в текст…"
         case .thinking:
             return "Ответ появится и в чате. Можно подождать или остановить."
         case .speaking:
@@ -495,7 +497,7 @@ struct VoiceView: View {
                     audio.configureSession()
                     startListening()
                 } else if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
+                    await UIApplication.shared.open(url)
                 }
             }
         case .preparing, .transcribing, .thinking:
