@@ -647,6 +647,10 @@ final class AppStore: ObservableObject {
                 providerID: providerID
             )
 
+            if let fresh = try? await client.fetchMessages(sessionID: sessionID) {
+                setMessages(fresh, for: sessionID)
+            }
+
             if hadError {
                 if let message = progressBySession[sessionID]?.errorText, !message.isEmpty {
                     recordAPIError(providerID: providerID, message: message)
@@ -2352,6 +2356,27 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func savedDraft(sessionID: String) -> String {
+        UserDefaults.standard.string(forKey: Self.draftKey(sessionID)) ?? ""
+    }
+
+    func saveDraft(_ text: String, sessionID: String) {
+        let key = Self.draftKey(sessionID)
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(text, forKey: key)
+        }
+    }
+
+    func clearDraft(sessionID: String) {
+        UserDefaults.standard.removeObject(forKey: Self.draftKey(sessionID))
+    }
+
+    private static func draftKey(_ sessionID: String) -> String {
+        "openedchat.draft.\(sessionID)"
+    }
+
     func makeMemoryBackupBundle() async throws -> MemoryBackupBundle {
         guard let client else { throw MemoryError.notConnected }
 
@@ -2818,7 +2843,8 @@ final class AppStore: ObservableObject {
         var reportedErrorIDs: Set<String> = []
         var completionHits = 0
         var consecutiveFailures = 0
-        var toolCallsWaitStart: Date?
+        var lastSignature = ""
+        var lastChangeAt = Date()
         let deadline = startedAt.addingTimeInterval(15 * 60)
 
         while Date() < deadline {
@@ -2848,6 +2874,20 @@ final class AppStore: ObservableObject {
             await refreshPermissions(sessionID: sessionID)
             await refreshQuestions(sessionID: sessionID)
             updateProgress(sessionID: sessionID, messages: messages)
+
+            let signature = messages.suffix(8).map { message in
+                let finish = message.finish ?? "-"
+                let textLength = message.displayText.count
+                let partLength = (message.content ?? []).reduce(0) { total, part in
+                    total + (part.text?.count ?? 0)
+                }
+                let running = message.hasRunningTool ? 1 : 0
+                return "\(message.id):\(finish):\(textLength):\(partLength):\(running)"
+            }.joined(separator: "|")
+            if signature != lastSignature {
+                lastSignature = signature
+                lastChangeAt = Date()
+            }
 
             let newMessages = messages.filter { message in
                 guard !baseline.contains(message.id) else { return false }
@@ -2901,26 +2941,27 @@ final class AppStore: ObservableObject {
             let hasRunningTool = assistants.contains { $0.hasRunningTool }
             if hasRunningTool {
                 completionHits = 0
-                toolCallsWaitStart = nil
                 continue
             }
 
             if last.finish == "tool-calls" {
                 completionHits = 0
-                if let toolCallsWaitStart {
-                    if Date().timeIntervalSince(toolCallsWaitStart) > 8 {
-                        return hadError
-                    }
-                } else {
-                    toolCallsWaitStart = Date()
+                if Date().timeIntervalSince(lastChangeAt) > 300 {
+                    return hadError
                 }
                 continue
             }
 
-            toolCallsWaitStart = nil
-
             guard assistants.allSatisfy({ $0.isFinished }) else {
                 completionHits = 0
+                continue
+            }
+
+            if !assistants.contains(where: \.hasVisibleAnswer) {
+                completionHits = 0
+                if Date().timeIntervalSince(lastChangeAt) > 300 {
+                    return hadError
+                }
                 continue
             }
 

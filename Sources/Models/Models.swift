@@ -623,6 +623,13 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         return finish != nil || time?.completed != nil
     }
 
+    var hasVisibleAnswer: Bool {
+        if !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return !(files?.isEmpty ?? true)
+    }
+
     var effectiveError: MessageError? {
         error ?? retry?.error
     }
