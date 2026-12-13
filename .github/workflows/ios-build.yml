@@ -43,12 +43,12 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/dd/Build/Products/Release-iphoneos/OpenedChat.app build/ipa/Payload/
           cd build/ipa
-          zip -qry OpenedChat.ipa.zip Payload
+          zip -qry ../OpenedChat.ipa.zip Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenedChat-ipa
-          path: build/ipa/OpenedChat.ipa.zip
+          name: OpenedChat.ipa
+          path: build/ipa/*
 
       - name: Publish IPA to GitHub Release
         if: github.ref == 'refs/heads/main'
@@ -59,10 +59,10 @@ jobs:
           BUILD=$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *"\(.*\)"/\1/p' project.yml | head -1)
           TAG="v$VERSION"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/ipa/OpenedChat.ipa.zip \
+            gh release upload "$TAG" build/OpenedChat.ipa.zip \
               --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" build/ipa/OpenedChat.ipa.zip \
+            gh release create "$TAG" build/OpenedChat.ipa.zip \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "OpenedChat $VERSION (build $BUILD)" \

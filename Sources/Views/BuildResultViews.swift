@@ -62,6 +62,11 @@ enum BuildArtifactFiles {
         }
         return name
     }
+
+    static func isIPAPayload(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".ipa") || lower.hasSuffix(".ipa.zip")
+    }
 }
 
 /// Keeps the last measured height of a build card in fast memory.
@@ -129,9 +134,11 @@ struct CodemagicBuildBubble: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
+    @Environment(\.openURL) private var openURL
 
     @State private var errorText: String?
     @State private var busyArtifact: String?
+    @State private var featherBusy: String?
     @State private var downloadProgress: Double?
     @State private var shareItem: BuildShareItem?
     @State private var savedNotice: String?
@@ -275,18 +282,30 @@ struct CodemagicBuildBubble: View {
                 .foregroundStyle(AppTheme.accent)
                 .disabled(busyArtifact != nil)
 
-                if busyArtifact == artifact.id {
+                if BuildArtifactFiles.isIPAPayload(artifact.name) {
+                    Button {
+                        installInFeather(artifact)
+                    } label: {
+                        Label("В Feather", systemImage: "feather")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(busyArtifact != nil || featherBusy != nil)
+                }
+
+                if busyArtifact == artifact.id || featherBusy == artifact.id {
                     ProgressView()
                         .controlSize(.mini)
                 }
             }
 
-            if busyArtifact == artifact.id {
+            if busyArtifact == artifact.id, let downloadProgress {
                 HStack(spacing: 8) {
-                    ProgressView(value: downloadProgress ?? 0)
+                    ProgressView(value: downloadProgress)
                         .progressViewStyle(.linear)
                         .frame(maxWidth: 180)
-                    Text("\(Int(((downloadProgress ?? 0) * 100).rounded())) %")
+                    Text("\(Int((downloadProgress * 100).rounded())) %")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -341,6 +360,20 @@ struct CodemagicBuildBubble: View {
         }
     }
 
+    private func installInFeather(_ artifact: CodemagicArtifact) {
+        errorText = nil
+        guard let remote = artifact.downloadURL,
+              let url = FeatherInstaller.importURL(for: remote) else {
+            errorText = "Codemagic не отдал ссылку на артефакт."
+            return
+        }
+        openURL(url) { accepted in
+            if !accepted {
+                errorText = "Feather не установлен на этом iPhone."
+            }
+        }
+    }
+
     /// The "Обновить" button. Everything else is handled by the shared store
     /// monitor, so the card has no polling loop to restart on every scroll.
     private func refresh() async {
@@ -360,9 +393,11 @@ struct GitHubRunBubble: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
+    @Environment(\.openURL) private var openURL
 
     @State private var errorText: String?
     @State private var busyArtifact: Int?
+    @State private var featherBusy: Int?
     @State private var downloadProgress: Double?
     @State private var shareItem: BuildShareItem?
     @State private var savedNotice: String?
@@ -510,18 +545,30 @@ struct GitHubRunBubble: View {
                 .foregroundStyle(AppTheme.accent)
                 .disabled(busyArtifact != nil)
 
-                if busyArtifact == artifact.id {
+                if BuildArtifactFiles.isIPAPayload(artifact.fileName) {
+                    Button {
+                        installInFeather(artifact)
+                    } label: {
+                        Label("В Feather", systemImage: "feather")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(busyArtifact != nil || featherBusy != nil)
+                }
+
+                if busyArtifact == artifact.id || featherBusy == artifact.id {
                     ProgressView()
                         .controlSize(.mini)
                 }
             }
 
-            if busyArtifact == artifact.id {
+            if busyArtifact == artifact.id, let downloadProgress {
                 HStack(spacing: 8) {
-                    ProgressView(value: downloadProgress ?? 0)
+                    ProgressView(value: downloadProgress)
                         .progressViewStyle(.linear)
                         .frame(maxWidth: 180)
-                    Text("\(Int(((downloadProgress ?? 0) * 100).rounded())) %")
+                    Text("\(Int((downloadProgress * 100).rounded())) %")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -569,6 +616,28 @@ struct GitHubRunBubble: View {
                 } else {
                     let url = try BuildArtifactFiles.temporaryURL(data: data, name: fileName)
                     shareItem = BuildShareItem(url: url)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func installInFeather(_ artifact: GitHubArtifact) {
+        errorText = nil
+        featherBusy = artifact.id
+        Task { @MainActor in
+            defer { featherBusy = nil }
+            do {
+                let remote = try await github.artifactImportURL(artifact, repo: record.repo)
+                guard let url = FeatherInstaller.importURL(for: remote) else {
+                    errorText = "GitHub не отдал ссылку на артефакт."
+                    return
+                }
+                openURL(url) { accepted in
+                    if !accepted {
+                        errorText = "Feather не установлен на этом iPhone."
+                    }
                 }
             } catch {
                 errorText = error.localizedDescription
