@@ -180,6 +180,29 @@ struct SettingsView: View {
                             }
                         }
                     }
+
+                    NavigationLink {
+                        GroqSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(red: 0.95, green: 0.36, blue: 0.10).opacity(0.16))
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.95, green: 0.36, blue: 0.10))
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Groq · голос")
+                                    .font(.body.weight(.medium))
+                                Text(store.groqSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 Section("Облачная память") {
@@ -190,7 +213,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.31")
+                        Text("0.9.32")
                             .foregroundStyle(.secondary)
                     }
 

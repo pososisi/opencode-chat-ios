@@ -832,6 +832,59 @@ MEGA — зашифрованный облачный архив всех дан�
   и плавность переключения вкладок, подключение/замена/удаление ключа Exa и
   тестовый поиск.
 
+## Состояние 0.9.32
+
+- **Groq как интеграция.** `GroqClient` (`Sources/Network/GroqClient.swift`)
+  ходит напрямую на `https://api.groq.com/openai/v1`: `GET /models`,
+  `POST /audio/transcriptions` (multipart, файл `voice.m4a`),
+  `POST /audio/speech` (`response_format: wav`). Авторизация
+  `Authorization: Bearer <ключ>`. Ошибки 401/403 → «Groq не принял ключ»,
+  остальные — текст из `error.message`/`message`, без логирования ключа и тела.
+  Проверено на локальном сервере: фейковый ключ принимается
+  `POST /api/integration/groq/connect/key` (204), затем `GET /api/provider`
+  показывает `groq`, а `GET /api/model` — `openai/gpt-oss-120b`,
+  `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`, `allam-2-7b` и др.
+  `DELETE /api/credential/{id}` убирает серверный ключ.
+- **Хранение.** Ключ — Keychain `groq.api.key`; выбранные модели/режим/голос —
+  UserDefaults `groq.text.model`, `groq.transcription.model`, `groq.tts.mode`,
+  `groq.tts.model`, `groq.tts.voice`. MEGA `backupSettings` переносит и ключ, и
+  предпочтения. Локальный ключ нужен потому, что Whisper/Orpheus вызываются с
+  iPhone напрямую; текстовая модель работает через сервер.
+- **Каталог моделей.** `GroqModels.swift`: `isText`/`isTranscription`/`isSpeech`,
+  display names, статический fallback `GroqCatalog` (если сеть недоступна).
+  `AppStore.applyGroqDefaults` выбирает `openai/gpt-oss-120b` и
+  `whisper-large-v3-turbo`, сохраняя прежний выбор, если модель ещё существует.
+- **Текстовая модель в диалоге.** Перед разговором `VoiceView.ensureGroqModel`
+  вызывает `AppStore.setSessionModel` → `POST /api/session/{id}/model` с
+  выбранной Groq-моделью; прежняя модель запоминается и возвращается после
+  закрытия (ждём окончания `busySessions`). `setSessionModel` не требует
+  `ModelInfo`, в отличие от старого `switchModel`.
+- **Голосовой цикл.** `VoiceView` + `VoiceAudioEngine`:
+  `AVAudioRecorder` (m4a, 16 кГц, metering) → VAD по `averagePower` (порог
+  ~0.16 + адаптивный шум, 5 кадров речи / 9 кадров тишины, максимум 35 с) →
+  Whisper → `AppStore.sendPrompt` в текущей сессии → озвучка → авто-прослушивание.
+  Таймер 0.06 с обновляет уровни; волна — `Canvas` в `TimelineView` 30 fps,
+  левая половина зеркальная (агент), правая — пользователь.
+- **Озвучка.** Режим `.system` рендерит `AVSpeechUtterance` в CAF через
+  `AVSpeechSynthesizer.write` и играет `AVAudioPlayer` (это даёт metering).
+  Режим `.groq` делит текст на куски ≤190 символов (лимит Orpheus 200) и вызывает
+  `/audio/speech`; для текста с кириллицей автоматически используется системный
+  голос, потому что Orpheus — только английский/арабский. При ошибке Orpheus
+  остаток читает системный голос.
+- **Перебивание и пауза.** Кнопка во время речи останавливает плеер и сразу
+  начинает запись; отдельная кнопка «Остановить» во время распознавания/ответа
+  вызывает `AppStore.interrupt`. Если есть `pendingPermissions`/`Questions`/
+  `Forms`, после ответа голос говорит «Нужен ваш ответ в чате» и встаёт в
+  `.needsAttention`.
+- **Вход.** В `ChatView` пустой композер показывает кнопку `waveform` вместо
+  неактивной стрелки. Черновик сначала создаётся на сервере тем же
+  `createSession`, что и первая отправка, затем открывается `fullScreenCover`.
+  Без ключа открывается `GroqSettingsView`, после подключения диалог стартует
+  автоматически. `NSMicrophoneUsageDescription` добавлен в `project.yml`.
+- `project.yml`: 0.9.32, build 43. User-Agent всех клиентов — `OpenedChat/0.9.32`.
+- Проверка: `ios-build.yml`; на устройстве — тактильность диалога (порог VAD,
+  пауза после ответа), качество русского системного голоса и переключение модели.
+
 ## Состояние 0.9.31
 
 - **Почему Exa «не доходила» до агента.** Ключ сам по себе создаёт credential, и

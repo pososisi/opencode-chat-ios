@@ -1,0 +1,1037 @@
+import SwiftUI
+import UIKit
+
+struct VoiceView: View {
+    let sessionID: String
+    var onClose: (() -> Void)?
+
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    @StateObject private var audio = VoiceAudioEngine()
+
+    @State private var phase: VoicePhase = .preparing
+    @State private var lastUserText = ""
+    @State private var lastAgentText = ""
+    @State private var autoLoop = true
+    @State private var prepared = false
+    @State private var didTeardown = false
+    @State private var didSwitchModel = false
+    @State private var previousModel: ModelRef?
+    @State private var didRestoreModel = false
+    @State private var showGroqSettings = false
+    @State private var turnTask: Task<Void, Never>?
+    @State private var vadTask: Task<Void, Never>?
+    @State private var phaseAfterSpeech: VoicePhase?
+
+    private var session: SessionInfo? {
+        store.session(id: sessionID)
+    }
+
+    private var modelRef: ModelRef? {
+        session?.model
+    }
+
+    private var modelName: String {
+        guard let ref = modelRef else { return "Модель не выбрана" }
+        if let match = store.models.first(where: {
+            $0.providerID == ref.providerID && $0.modelID == ref.id
+        }) {
+            return match.name
+        }
+        if ref.providerID == "groq" {
+            return store.groqModelName(for: ref.id)
+        }
+        return ref.id
+    }
+
+    private var providerName: String {
+        guard let ref = modelRef else { return "Провайдер не выбран" }
+        if let provider = store.providers.first(where: { $0.id == ref.providerID }) {
+            return provider.name
+        }
+        return ref.providerID == "groq" ? "Groq" : ref.providerID
+    }
+
+    private var statusTitle: String {
+        switch phase {
+        case .preparing:
+            return "Готовлю голосовой диалог…"
+        case .listening:
+            return "Слушаю вас"
+        case .transcribing:
+            return "Распознаю речь…"
+        case .thinking:
+            return "Агент отвечает…"
+        case .speaking:
+            return "Агент говорит"
+        case .paused:
+            return "Пауза"
+        case .needsAttention:
+            return "Нужен ответ в чате"
+        case .permissionDenied:
+            return "Нет доступа к микрофону"
+        case .needsSetup:
+            return "Groq не подключён"
+        case .error:
+            return "Не получилось"
+        }
+    }
+
+    private var statusDetail: String? {
+        switch phase {
+        case .listening:
+            return "Говорите — запись остановится сама, когда вы замолчите."
+        case .thinking:
+            return "Ответ появится и в чате. Можно подождать или остановить."
+        case .speaking:
+            return "Можно перебить и сразу сказать новое."
+        case .paused:
+            return "Нажмите микрофон, чтобы продолжить разговор."
+        case .needsAttention:
+            return "Агент ждёт разрешения или ответа. Откройте чат и ответьте там."
+        case .permissionDenied:
+            return "Разрешите доступ к микрофону в настройках iOS."
+        case .needsSetup:
+            return "Подключите API-ключ Groq — он нужен для распознавания речи."
+        case .error(let message):
+            return message
+        case .preparing:
+            return nil
+        }
+    }
+
+    private var isSetupPhase: Bool {
+        switch phase {
+        case .needsSetup, .permissionDenied:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            AppTheme.chatBackground.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+
+                Spacer(minLength: 10)
+
+                answerBanner
+
+                Spacer(minLength: 16)
+
+                waveBlock
+
+                Spacer(minLength: 16)
+
+                conversationBlock
+
+                Spacer(minLength: 14)
+
+                statusBlock
+
+                controls
+
+                if phase.isBusy {
+                    Button {
+                        stopTurn()
+                    } label: {
+                        Text("Остановить")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 22)
+        }
+        .sheet(isPresented: $showGroqSettings, onDismiss: {
+            guard store.groqKeyPresent else { return }
+            Task { await startAfterSetup() }
+        }) {
+            NavigationStack {
+                GroqSettingsView()
+                    .environmentObject(store)
+            }
+        }
+        .task {
+            await prepare()
+        }
+        .onDisappear {
+            teardown()
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                close()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.primary.opacity(0.66))
+                    .frame(width: 38, height: 38)
+                    .background(ChromeCircleBackground(diameter: 38))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Закрыть голосовой диалог")
+
+            Spacer()
+
+            Text("Голосовой диалог")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Button {
+                autoLoop.toggle()
+                AppHaptics.light()
+                if !autoLoop {
+                    vadTask?.cancel()
+                } else if case .paused = phase {
+                    startListening()
+                }
+            } label: {
+                Text(autoLoop ? "Авто" : "Вручную")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(autoLoop ? AppTheme.accent : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        Capsule()
+                            .fill(
+                                autoLoop
+                                    ? AppTheme.accent.opacity(0.14)
+                                    : Color.primary.opacity(0.06)
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(autoLoop ? "Автоматический диалог включён" : "Автоматический диалог выключен")
+        }
+        .frame(height: 40)
+    }
+
+    private var answerBanner: some View {
+        VStack(spacing: 7) {
+            Text("ВАМ ОТВЕЧАЕТ")
+                .font(.caption2.weight(.bold))
+                .tracking(1.6)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 7) {
+                Text(modelName)
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+
+                Text(providerName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var waveBlock: some View {
+        VStack(spacing: 10) {
+            VoiceWaveView(
+                agentLevel: audio.agentLevel,
+                userLevel: audio.userLevel,
+                phase: phase
+            )
+            .frame(height: 142)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
+            )
+
+            HStack {
+                Label("агент", systemImage: "waveform")
+                Spacer()
+                Label("вы", systemImage: "mic.fill")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+        }
+    }
+
+    private var conversationBlock: some View {
+        VStack(spacing: 8) {
+            if !lastUserText.isEmpty {
+                transcriptBubble(lastUserText, isUser: true)
+            }
+
+            if !lastAgentText.isEmpty {
+                transcriptBubble(lastAgentText, isUser: false)
+            }
+
+            if lastUserText.isEmpty, lastAgentText.isEmpty, !isSetupPhase {
+                Text("Скажите что-нибудь — агент ответит голосом.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 96, alignment: .center)
+    }
+
+    private func transcriptBubble(_ text: String, isUser: Bool) -> some View {
+        HStack {
+            if isUser { Spacer(minLength: 26) }
+
+            Text(text)
+                .font(.footnote)
+                .lineLimit(4)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(
+                            isUser
+                                ? AppTheme.accent.opacity(0.16)
+                                : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
+                        )
+                )
+                .foregroundStyle(.primary)
+
+            if !isUser { Spacer(minLength: 26) }
+        }
+        .transition(.opacity)
+    }
+
+    private var statusBlock: some View {
+        HStack(alignment: .top, spacing: 10) {
+            phaseIndicator
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(statusTitle)
+                    .font(.subheadline.weight(.semibold))
+
+                if let detail = statusDetail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+    }
+
+    @ViewBuilder
+    private var phaseIndicator: some View {
+        switch phase {
+        case .transcribing, .thinking, .preparing:
+            ProgressView()
+                .controlSize(.small)
+        case .speaking:
+            Image(systemName: "speaker.wave.2.fill")
+                .font(.caption)
+                .foregroundStyle(AppTheme.accent)
+        case .listening:
+            Image(systemName: "mic.fill")
+                .font(.caption)
+                .foregroundStyle(AppTheme.working)
+        case .error, .permissionDenied, .needsSetup:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(AppTheme.warning)
+        case .paused:
+            Image(systemName: "pause.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .needsAttention:
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.caption)
+                .foregroundStyle(AppTheme.accent)
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 8) {
+            Button {
+                primaryAction()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(primaryFill)
+                        .frame(width: 68, height: 68)
+                        .shadow(
+                            color: primaryShadow,
+                            radius: 10,
+                            x: 0,
+                            y: 5
+                        )
+
+                    switch phase {
+                    case .preparing, .transcribing, .thinking:
+                        ProgressView()
+                            .controlSize(.regular)
+                            .tint(.white)
+                    case .speaking:
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                    case .paused, .needsAttention, .error:
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                    case .needsSetup:
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                    case .permissionDenied:
+                        Image(systemName: "mic.slash.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                    case .listening:
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 23, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(phase == .preparing || phase == .transcribing || phase == .thinking)
+            .accessibilityLabel(primaryLabel)
+
+            Text(primaryLabel)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var primaryFill: Color {
+        switch phase {
+        case .listening:
+            return AppTheme.accent
+        case .speaking:
+            return Color(red: 0.95, green: 0.36, blue: 0.10)
+        case .paused, .needsAttention, .error, .needsSetup, .permissionDenied:
+            return AppTheme.working
+        case .preparing, .transcribing, .thinking:
+            return AppTheme.working.opacity(0.65)
+        }
+    }
+
+    private var primaryShadow: Color {
+        switch phase {
+        case .listening:
+            return AppTheme.accent.opacity(0.30)
+        case .speaking:
+            return Color(red: 0.95, green: 0.36, blue: 0.10).opacity(0.28)
+        default:
+            return AppTheme.working.opacity(0.22)
+        }
+    }
+
+    private var primaryLabel: String {
+        switch phase {
+        case .preparing:
+            return "Подготовка…"
+        case .listening:
+            return "Закончить и ответить"
+        case .transcribing:
+            return "Распознаю…"
+        case .thinking:
+            return "Агент думает…"
+        case .speaking:
+            return "Перебить"
+        case .paused:
+            return "Продолжить"
+        case .needsAttention:
+            return "Открыть чат"
+        case .permissionDenied:
+            return "Открыть настройки"
+        case .needsSetup:
+            return "Подключить Groq"
+        case .error:
+            return "Повторить"
+        }
+    }
+
+    private func primaryAction() {
+        AppHaptics.light()
+
+        switch phase {
+        case .listening:
+            finishListening()
+        case .speaking:
+            interruptSpeech()
+        case .paused, .error:
+            startListening()
+        case .needsAttention:
+            close()
+        case .needsSetup:
+            showGroqSettings = true
+        case .permissionDenied:
+            Task { @MainActor in
+                if await audio.requestPermission() {
+                    audio.configureSession()
+                    startListening()
+                } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+        case .preparing, .transcribing, .thinking:
+            break
+        }
+    }
+
+    private func prepare() async {
+        guard !prepared else { return }
+        prepared = true
+        phase = .preparing
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        await startAfterSetup()
+    }
+
+    private func startAfterSetup() async {
+        guard store.groqKeyPresent else {
+            phase = .needsSetup
+            return
+        }
+
+        phase = .preparing
+        await store.refreshGroqModels()
+        await ensureGroqModel()
+
+        let granted = await audio.requestPermission()
+        guard granted else {
+            phase = .permissionDenied
+            return
+        }
+
+        audio.configureSession()
+        startListening()
+    }
+
+    private func ensureGroqModel() async {
+        guard let ref = store.groqVoiceModelRef else { return }
+        let current = store.session(id: sessionID)?.model
+        if current?.id == ref.id, current?.providerID == ref.providerID {
+            return
+        }
+
+        previousModel = current
+        if await store.setSessionModel(sessionID: sessionID, ref: ref) {
+            didSwitchModel = true
+            previousModel = current
+        } else {
+            store.clearError()
+        }
+    }
+
+    private func startListening() {
+        guard store.groqKeyPresent else {
+            phase = .needsSetup
+            return
+        }
+
+        vadTask?.cancel()
+        audio.configureSession()
+
+        do {
+            try audio.startRecording()
+        } catch {
+            fail(error.localizedDescription)
+            return
+        }
+
+        phase = .listening
+        startVoiceDetection()
+    }
+
+    private func startVoiceDetection() {
+        vadTask?.cancel()
+
+        vadTask = Task { @MainActor in
+            var speechFrames = 0
+            var silenceFrames = 0
+            var totalFrames = 0
+            var noiseFloor: CGFloat = 0.06
+
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { break }
+                guard case .listening = phase else { break }
+
+                totalFrames += 1
+                let level = audio.userLevel
+                let threshold = max(0.16, noiseFloor + 0.09)
+
+                if level > threshold {
+                    speechFrames += 1
+                    silenceFrames = 0
+                } else {
+                    noiseFloor = noiseFloor * 0.92 + level * 0.08
+                    if speechFrames >= 5 {
+                        silenceFrames += 1
+                    }
+                }
+
+                if speechFrames >= 5, silenceFrames >= 9 {
+                    finishListening()
+                    break
+                }
+
+                if totalFrames >= 350 {
+                    finishListening()
+                    break
+                }
+            }
+        }
+    }
+
+    private func finishListening() {
+        guard case .listening = phase else { return }
+
+        vadTask?.cancel()
+        vadTask = nil
+        AppHaptics.light()
+
+        guard let url = audio.stopRecording() else {
+            phase = .paused
+            return
+        }
+
+        phase = .transcribing
+        turnTask?.cancel()
+        turnTask = Task { @MainActor in
+            do {
+                let text = try await store.groqTranscribe(fileURL: url)
+                try? FileManager.default.removeItem(at: url)
+
+                guard !Task.isCancelled else { return }
+
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    startListening()
+                    return
+                }
+
+                lastUserText = trimmed
+                await sendToAgent(trimmed)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                guard !Task.isCancelled else { return }
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    private func sendToAgent(_ text: String) async {
+        let baseline = Set((store.messagesBySession[sessionID] ?? []).map(\.id))
+        let startedAt = Date()
+
+        guard let session = store.session(id: sessionID) else {
+            fail("Чат больше не существует.")
+            return
+        }
+
+        phase = .thinking
+        let outcome = await store.sendPrompt(text, in: session)
+
+        guard !Task.isCancelled else { return }
+        guard case .thinking = phase else { return }
+
+        switch outcome {
+        case .failed(let message):
+            fail(message)
+        case .sent:
+            let pending = !(store.pendingPermissions[sessionID]?.isEmpty ?? true)
+                || !(store.pendingQuestions[sessionID]?.isEmpty ?? true)
+                || !(store.pendingForms[sessionID]?.isEmpty ?? true)
+
+            let fresh = (store.messagesBySession[sessionID] ?? []).filter { message in
+                !baseline.contains(message.id)
+                    && message.isAssistant
+                    && (message.createdAt ?? .distantPast) >= startedAt.addingTimeInterval(-3)
+            }
+            let reply = fresh.last {
+                !$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let errorMessage = fresh.last?.errorText
+                ?? store.progress(for: sessionID)?.errorText
+
+            if pending {
+                lastAgentText = reply?.displayText ?? "Нужен ответ в чате."
+                await speak(
+                    "Нужен ваш ответ в чате.",
+                    fallback: "Нужен ваш ответ в чате.",
+                    finishPhase: .needsAttention
+                )
+                return
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                fail(errorMessage)
+                return
+            }
+
+            let replyText = reply?.displayText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            lastAgentText = replyText.isEmpty ? "Готово." : replyText
+
+            if replyText.isEmpty {
+                await speak("Готово. Подробности в чате.", fallback: "Готово. Подробности в чате.")
+            } else {
+                await speak(replyText)
+            }
+        }
+    }
+
+    private func speak(
+        _ rawText: String,
+        fallback: String? = nil,
+        finishPhase: VoicePhase? = nil
+    ) async {
+        guard !didTeardown, !Task.isCancelled else { return }
+
+        phaseAfterSpeech = finishPhase
+        let text = cleanForSpeech(rawText, fallback: fallback)
+        guard !text.isEmpty else {
+            finishSpeaking()
+            return
+        }
+
+        phase = .speaking
+
+        if shouldUseGroqTTS(for: text) {
+            let chunks = speechChunks(text)
+            await speakGroqChunks(chunks, index: 0)
+            return
+        }
+
+        do {
+            let data = try await audio.synthesizeSystemSpeech(text: text)
+            guard !Task.isCancelled else { return }
+            try audio.play(data: data) {
+                finishSpeaking()
+            }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    private func speakGroqChunks(_ chunks: [String], index: Int) async {
+        guard !didTeardown, !Task.isCancelled else { return }
+        guard index < chunks.count else {
+            finishSpeaking()
+            return
+        }
+        guard !Task.isCancelled else { return }
+
+        do {
+            let data = try await store.groqSpeech(text: chunks[index])
+            guard !Task.isCancelled else { return }
+            try audio.play(data: data) {
+                Task { @MainActor in
+                    await speakGroqChunks(chunks, index: index + 1)
+                }
+            }
+        } catch {
+            let remaining = chunks.dropFirst(index).joined(separator: " ")
+            do {
+                let data = try await audio.synthesizeSystemSpeech(text: remaining)
+                guard !Task.isCancelled else { return }
+                try audio.play(data: data) {
+                    finishSpeaking()
+                }
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishSpeaking() {
+        guard !didTeardown else { return }
+
+        if let nextPhase = phaseAfterSpeech {
+            phaseAfterSpeech = nil
+            phase = nextPhase
+            return
+        }
+
+        if autoLoop {
+            phase = .preparing
+            turnTask?.cancel()
+            turnTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 420_000_000)
+                guard !Task.isCancelled else { return }
+                guard case .preparing = phase else { return }
+                startListening()
+            }
+        } else {
+            phase = .paused
+        }
+    }
+
+    private func interruptSpeech() {
+        audio.stopPlayback()
+        AppHaptics.light()
+        startListening()
+    }
+
+    private func stopTurn() {
+        vadTask?.cancel()
+        vadTask = nil
+        audio.stopPlayback()
+        _ = audio.stopRecording()
+
+        Task { @MainActor in
+            await store.interrupt(sessionID: sessionID)
+        }
+
+        phase = .paused
+    }
+
+    private func fail(_ message: String) {
+        audio.stopPlayback()
+        _ = audio.stopRecording()
+        lastAgentText = ""
+        phase = .error(message)
+    }
+
+    private func close() {
+        teardown()
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func teardown() {
+        guard !didTeardown else { return }
+        didTeardown = true
+
+        prepared = false
+        vadTask?.cancel()
+        vadTask = nil
+        turnTask?.cancel()
+        turnTask = nil
+        audio.stopAll()
+        UIApplication.shared.isIdleTimerDisabled = false
+        restorePreviousModel()
+    }
+
+    private func restorePreviousModel() {
+        guard didSwitchModel, !didRestoreModel, let previous = previousModel else { return }
+        didRestoreModel = true
+
+        let sessionID = self.sessionID
+        Task { @MainActor in
+            var waited = 0
+            while store.busySessions.contains(sessionID), waited < 30 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                waited += 1
+            }
+            _ = await store.setSessionModel(sessionID: sessionID, ref: previous)
+        }
+    }
+
+    private func shouldUseGroqTTS(for text: String) -> Bool {
+        guard store.groqTTSMode == .groq, !text.isEmpty else { return false }
+        let hasCyrillic = text.unicodeScalars.contains { scalar in
+            (0x0400...0x04FF).contains(scalar.value)
+        }
+        return !hasCyrillic
+    }
+
+    private func speechChunks(_ text: String) -> [String] {
+        var result: [String] = []
+        var remaining = text
+
+        while !remaining.isEmpty {
+            if remaining.count <= 190 {
+                let trimmed = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { result.append(trimmed) }
+                break
+            }
+
+            let limit = remaining.index(remaining.startIndex, offsetBy: 190)
+            let prefix = remaining[..<limit]
+            let cut = prefix.lastIndex(where: { ".!?;:".contains($0) })
+                ?? prefix.lastIndex(where: { $0 == " " })
+                ?? limit
+            let chunk = remaining[..<cut]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty { result.append(chunk) }
+            remaining = String(remaining[cut...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        return result
+    }
+
+    private func cleanForSpeech(_ rawText: String, fallback: String? = nil) -> String {
+        var text = rawText
+
+        text = text.replacingOccurrences(
+            of: "(?s)```.*?```",
+            with: " Код в чате. ",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: "\\[\\[[^\\]]*\\]\\]",
+            with: " ",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: "\\[([^\\]]+)\\]\\([^)]+\\)",
+            with: "$1",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: "https?://\\S+",
+            with: " ссылка ",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: "(?m)^\\s{0,3}#{1,6}\\s*",
+            with: "",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(of: "`", with: "")
+        text = text.replacingOccurrences(of: "*", with: "")
+        text = text.replacingOccurrences(of: "_", with: "")
+        text = text.replacingOccurrences(of: ">", with: "")
+        text = text.replacingOccurrences(
+            of: "\\s+",
+            with: " ",
+            options: .regularExpression
+        )
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if text.isEmpty {
+            text = fallback ?? "Готово. Подробности в чате."
+        }
+
+        if text.count > 900 {
+            let limit = text.index(text.startIndex, offsetBy: 900)
+            text = String(text[..<limit])
+                .trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+
+        return text
+    }
+}
+
+private struct VoiceWaveView: View {
+    let agentLevel: CGFloat
+    let userLevel: CGFloat
+    let phase: VoicePhase
+
+    private let barCount = 26
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let time = timeline.date.timeIntervalSinceReferenceDate
+
+            HStack(spacing: 0) {
+                waveHalf(
+                    level: agentLevel,
+                    color: AppTheme.accent,
+                    phaseOffset: 0,
+                    mirrored: true,
+                    time: time
+                )
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 1)
+                    .padding(.vertical, 20)
+
+                waveHalf(
+                    level: userLevel,
+                    color: AppTheme.working,
+                    phaseOffset: 1.7,
+                    mirrored: false,
+                    time: time
+                )
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private func waveHalf(
+        level: CGFloat,
+        color: Color,
+        phaseOffset: Double,
+        mirrored: Bool,
+        time: TimeInterval
+    ) -> some View {
+        Canvas { context, size in
+            let count = barCount
+            let step = size.width / CGFloat(count)
+            let barWidth = max(2.5, step * 0.42)
+            let base = max(0.04, min(1, level))
+
+            for index in 0..<count {
+                let progress = CGFloat(index) / CGFloat(count)
+                let envelope = CGFloat(pow(Double(1 - progress), 0.52))
+                let wobble = CGFloat(
+                    0.50 + 0.50 * abs(
+                        sin(time * 3.1 + Double(index) * 0.52 + phaseOffset)
+                    )
+                )
+                let breathing = CGFloat(
+                    0.04 + 0.035 * abs(
+                        sin(time * 1.6 + Double(index) * 0.20 + phaseOffset)
+                    )
+                )
+                let height = size.height * (
+                    breathing + base * 0.88 * envelope * wobble
+                )
+                let ratio = max(0.05, min(1, height / size.height))
+
+                let center = size.height / 2
+                let barHeight = max(4, height)
+                let x = mirrored
+                    ? size.width - (CGFloat(index) + 0.5) * step
+                    : (CGFloat(index) + 0.5) * step
+                let rect = CGRect(
+                    x: x - barWidth / 2,
+                    y: center - barHeight / 2,
+                    width: barWidth,
+                    height: barHeight
+                )
+                let path = Path(
+                    roundedRect: rect,
+                    cornerRadius: barWidth / 2
+                )
+                context.fill(
+                    path,
+                    with: .color(color.opacity(0.28 + Double(ratio) * 0.68))
+                )
+            }
+        }
+    }
+}
