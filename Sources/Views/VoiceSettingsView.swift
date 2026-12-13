@@ -27,19 +27,33 @@ struct VoiceSettingsView: View {
                             : "Ключ не добавлен"
                     )
                 }
+
+                NavigationLink {
+                    DeepgramSettingsView()
+                } label: {
+                    serviceRow(
+                        provider: .deepgram,
+                        subtitle: store.deepgramSubtitle
+                    )
+                }
             } header: {
-                Text("Распознавание речи")
+                Text("Сервисы")
             } footer: {
-                Text("Откройте сервис и включите «Использовать в диалоге», чтобы он расшифровывал вашу речь. Галочка отмечает активный сервис, второй остаётся подключённым и готовым к переключению.")
+                Text("Откройте сервис и включите «Использовать в диалоге», чтобы он расшифровывал вашу речь и озвучивал ответы. Галочка отмечает активный сервис, остальные остаются подключёнными и готовыми к переключению.")
             }
 
             Section {
                 Label("Ключи хранятся в Keychain на iPhone", systemImage: "lock.shield")
                     .font(.footnote.weight(.semibold))
-                Text("Groq дополнительно подключается к вашему серверу OpenCode — только чтобы текстовые модели появились в каталоге. Аудио и Speechmatics работают напрямую с телефона, сервер OpenCode его не получает.")
+                Text("Groq дополнительно подключается к вашему серверу OpenCode — только чтобы текстовые модели появились в каталоге. Аудио, Speechmatics и Deepgram работают напрямую с телефона, сервер OpenCode его не получает.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Link(destination: URL(string: "https://developers.deepgram.com/")!) {
+                    Label("Документация Deepgram", systemImage: "book")
+                }
+                .font(.footnote)
 
                 Link(destination: URL(string: "https://docs.speechmatics.com/")!) {
                     Label("Документация Speechmatics", systemImage: "book")
@@ -110,6 +124,8 @@ struct VoiceSettingsView: View {
             return Color(red: 0.95, green: 0.36, blue: 0.10)
         case .speechmatics:
             return Color(red: 0.16, green: 0.52, blue: 0.86)
+        case .deepgram:
+            return Color(red: 0.13, green: 0.72, blue: 0.52)
         }
     }
 }

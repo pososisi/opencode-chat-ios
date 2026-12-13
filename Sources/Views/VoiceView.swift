@@ -772,15 +772,18 @@ struct VoiceView: View {
     private enum SpeechEngine {
         case groq
         case speechmatics
+        case deepgram
     }
 
     private func speechEngine(for text: String) -> SpeechEngine? {
-        guard !text.isEmpty, !containsCyrillic(text), store.voiceTTSEnabled else {
+        guard !text.isEmpty, store.voiceTTSEnabled else { return nil }
+        if store.voiceTTSRequiresEnglish, containsCyrillic(text) {
             return nil
         }
         switch store.speechProvider {
         case .groq: return .groq
         case .speechmatics: return .speechmatics
+        case .deepgram: return .deepgram
         }
     }
 
@@ -804,6 +807,8 @@ struct VoiceView: View {
                 data = try await store.groqSpeech(text: chunks[index])
             case .speechmatics:
                 data = try await store.speechmaticsSpeech(text: chunks[index])
+            case .deepgram:
+                data = try await store.deepgramSpeech(text: chunks[index])
             }
             guard !Task.isCancelled else { return }
             try audio.play(data: data) {
