@@ -64,6 +64,35 @@ final class AppStore: ObservableObject {
     @Published var groqTTSVoice = "hannah" {
         didSet { UserDefaults.standard.set(groqTTSVoice, forKey: Self.groqTTSVoiceKey) }
     }
+    @Published var speechProvider: SpeechProvider = .groq {
+        didSet { UserDefaults.standard.set(speechProvider.rawValue, forKey: Self.speechProviderKey) }
+    }
+    @Published private(set) var speechmaticsKeyPresent = false
+    @Published private(set) var speechmaticsError: String?
+    @Published var speechmaticsLanguage: SpeechmaticsLanguage = .russian {
+        didSet {
+            UserDefaults.standard.set(
+                speechmaticsLanguage.rawValue,
+                forKey: Self.speechmaticsLanguageKey
+            )
+        }
+    }
+    @Published var speechmaticsModel: SpeechmaticsModel = .enhanced {
+        didSet {
+            UserDefaults.standard.set(
+                speechmaticsModel.rawValue,
+                forKey: Self.speechmaticsModelKey
+            )
+        }
+    }
+    @Published var speechmaticsRegion: SpeechmaticsRegion = .eu {
+        didSet {
+            UserDefaults.standard.set(
+                speechmaticsRegion.rawValue,
+                forKey: Self.speechmaticsRegionKey
+            )
+        }
+    }
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -93,6 +122,11 @@ final class AppStore: ObservableObject {
     private static let groqDefaultTranscriptionModel = "whisper-large-v3-turbo"
     private static let groqDefaultTTSModel = "canopylabs/orpheus-v1-english"
     private static let groqDefaultTTSVoice = "hannah"
+    private let speechmaticsKeyKey = "speechmatics.api.key"
+    private static let speechProviderKey = "speech.provider"
+    private static let speechmaticsLanguageKey = "speechmatics.language"
+    private static let speechmaticsModelKey = "speechmatics.model"
+    private static let speechmaticsRegionKey = "speechmatics.region"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
     private var monitorTask: Task<Void, Never>?
     private var latencySamples: [Int] = []
@@ -131,6 +165,24 @@ final class AppStore: ObservableObject {
         if let storedVoice = UserDefaults.standard.string(forKey: Self.groqTTSVoiceKey),
            !storedVoice.isEmpty {
             groqTTSVoice = storedVoice
+        }
+
+        if let rawProvider = UserDefaults.standard.string(forKey: Self.speechProviderKey),
+           let storedProvider = SpeechProvider(rawValue: rawProvider) {
+            speechProvider = storedProvider
+        }
+        speechmaticsKeyPresent = KeychainStore.read(speechmaticsKeyKey) != nil
+        if let value = UserDefaults.standard.string(forKey: Self.speechmaticsLanguageKey),
+           let storedLanguage = SpeechmaticsLanguage(rawValue: value) {
+            speechmaticsLanguage = storedLanguage
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.speechmaticsModelKey),
+           let storedModel = SpeechmaticsModel(rawValue: value) {
+            speechmaticsModel = storedModel
+        }
+        if let value = UserDefaults.standard.string(forKey: Self.speechmaticsRegionKey),
+           let storedRegion = SpeechmaticsRegion(rawValue: value) {
+            speechmaticsRegion = storedRegion
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -1355,6 +1407,113 @@ final class AppStore: ObservableObject {
         )
     }
 
+    // MARK: - Речь и голос (выбор провайдера распознавания)
+
+    var voiceProviderConfigured: Bool {
+        switch speechProvider {
+        case .groq:
+            return groqKeyPresent
+        case .speechmatics:
+            return speechmaticsKeyPresent
+        }
+    }
+
+    var voiceProviderTitle: String {
+        speechProvider.serviceTitle
+    }
+
+    var voiceSettingsSubtitle: String {
+        let status = voiceProviderConfigured ? "подключено" : "нужен ключ"
+        return "\(speechProvider.serviceTitle) · \(status)"
+    }
+
+    var speechmaticsSubtitle: String {
+        guard speechmaticsKeyPresent else {
+            return "Ключ API · распознавание речи"
+        }
+        if speechmaticsLanguage.isMultilingual {
+            return "Подключено · Melia 1 · \(speechmaticsRegion.title)"
+        }
+        return "Подключено · \(speechmaticsLanguage.title) · \(speechmaticsModel.title)"
+    }
+
+    var speechmaticsLanguageTitle: String {
+        speechmaticsLanguage.isMultilingual
+            ? "Авто · Melia 1"
+            : speechmaticsLanguage.title
+    }
+
+    func voiceTranscribe(fileURL: URL) async throws -> String {
+        switch speechProvider {
+        case .groq:
+            return try await groqTranscribe(fileURL: fileURL)
+        case .speechmatics:
+            return try await speechmaticsTranscribe(fileURL: fileURL)
+        }
+    }
+
+    func connectSpeechmatics(key rawKey: String) async -> Bool {
+        let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            speechmaticsError = "Вставьте API-ключ Speechmatics."
+            return false
+        }
+
+        speechmaticsError = nil
+
+        do {
+            try await SpeechmaticsClient().verifyKey(
+                trimmedKey,
+                region: speechmaticsRegion
+            )
+            KeychainStore.save(trimmedKey, for: speechmaticsKeyKey)
+            speechmaticsKeyPresent = true
+            speechProvider = .speechmatics
+            return true
+        } catch {
+            speechmaticsError = error.localizedDescription
+            return false
+        }
+    }
+
+    func verifySpeechmaticsKey() async -> Bool {
+        guard let key = KeychainStore.read(speechmaticsKeyKey), !key.isEmpty else {
+            speechmaticsError = SpeechmaticsError.missingKey.localizedDescription
+            return false
+        }
+
+        do {
+            try await SpeechmaticsClient().verifyKey(
+                key,
+                region: speechmaticsRegion
+            )
+            speechmaticsError = nil
+            return true
+        } catch {
+            speechmaticsError = error.localizedDescription
+            return false
+        }
+    }
+
+    func speechmaticsTranscribe(fileURL: URL) async throws -> String {
+        guard let key = KeychainStore.read(speechmaticsKeyKey), !key.isEmpty else {
+            throw SpeechmaticsError.missingKey
+        }
+        return try await SpeechmaticsClient().transcribe(
+            key: key,
+            region: speechmaticsRegion,
+            fileURL: fileURL,
+            language: speechmaticsLanguage,
+            model: speechmaticsModel
+        )
+    }
+
+    func disconnectSpeechmatics() {
+        KeychainStore.delete(speechmaticsKeyKey)
+        speechmaticsKeyPresent = false
+        speechmaticsError = nil
+    }
+
     func setSessionModel(sessionID: String, ref: ModelRef?) async -> Bool {
         guard let client, let ref else { return false }
         errorMessage = nil
@@ -2025,6 +2184,14 @@ final class AppStore: ObservableObject {
             ]
         }
 
+        settings["speech"] = [
+            "provider": speechProvider.rawValue,
+            "speechmaticsKey": KeychainStore.read(speechmaticsKeyKey) ?? "",
+            "speechmaticsLanguage": speechmaticsLanguage.rawValue,
+            "speechmaticsModel": speechmaticsModel.rawValue,
+            "speechmaticsRegion": speechmaticsRegion.rawValue
+        ]
+
         if let connection {
             settings["serverURL"] = connection.baseURL
             settings["serverToken"] = connection.password
@@ -2100,6 +2267,29 @@ final class AppStore: ObservableObject {
             }
             if let value = groq["ttsVoice"] as? String, !value.isEmpty {
                 groqTTSVoice = value
+            }
+        }
+
+        if let speech = settings["speech"] as? [String: Any] {
+            if let value = speech["provider"] as? String,
+               let provider = SpeechProvider(rawValue: value) {
+                speechProvider = provider
+            }
+            if let key = speech["speechmaticsKey"] as? String, !key.isEmpty {
+                KeychainStore.save(key, for: speechmaticsKeyKey)
+                speechmaticsKeyPresent = true
+            }
+            if let value = speech["speechmaticsLanguage"] as? String,
+               let language = SpeechmaticsLanguage(rawValue: value) {
+                speechmaticsLanguage = language
+            }
+            if let value = speech["speechmaticsModel"] as? String,
+               let model = SpeechmaticsModel(rawValue: value) {
+                speechmaticsModel = model
+            }
+            if let value = speech["speechmaticsRegion"] as? String,
+               let region = SpeechmaticsRegion(rawValue: value) {
+                speechmaticsRegion = region
             }
         }
     }

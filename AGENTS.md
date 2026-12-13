@@ -832,11 +832,53 @@ MEGA — зашифрованный облачный архив всех дан�
   и плавность переключения вкладок, подключение/замена/удаление ключа Exa и
   тестовый поиск.
 
+## Состояние 0.9.33
+
+- **Настройки «Речь и голос».** Новый экран `VoiceSettingsView` (строка в
+  `SettingsView` между сервером и «Интеграциями»): выбор провайдера
+  распознавания `SpeechProvider` (`.groq` / `.speechmatics`), статусы ключей и
+  переходы в `GroqSettingsView` / `SpeechmaticsSettingsView`. Groq убран из
+  секции «Интеграции». Выбор хранится в UserDefaults `speech.provider`.
+- **Speechmatics как STT.** `SpeechmaticsClient` (`Sources/Network/`) работает с
+  Batch API: `POST https://{eu1|us1|au1}.asr.api.speechmatics.com/v2/jobs/?wait=60&format=txt`,
+  multipart `config` (JSON) + `data_file` (wav PCM 16 кГц). Config:
+  `{"type":"transcription","transcription_config":{"language":"ru|en|multi","model":"enhanced|standard|melia-1"}}`.
+  Для `language=multi` клиент всегда ставит `model=melia-1`. Ответ с `txt`
+  используется сразу; если `status=created`, клиент опрашивает
+  `GET /jobs/{id}/transcript?format=txt&wait=20` (404 = ещё не готов) до ~75 с.
+  Проверка ключа — `GET /jobs/?limit=1` с Bearer. Ошибки 401/403 → «не принял
+  ключ», 429 → «слишком много запросов», остальные — `detail/message/error`.
+- **Хранение Speechmatics.** Keychain `speechmatics.api.key`; настройки —
+  `speechmatics.language`, `speechmatics.model`, `speechmatics.region`.
+  Серверный credential не создаётся: аудио идёт с iPhone напрямую, OpenCode его
+  не получает. MEGA `backupSettings` пишет блок `speech` (провайдер + ключ +
+  язык/модель/регион), `applyBackupSettings` восстанавливает.
+- **Голосовой цикл с провайдером.** `AppStore.voiceTranscribe(fileURL:)`
+  выбирает `groqTranscribe` или `speechmaticsTranscribe`; `voiceProviderConfigured`
+  проверяет ключ выбранного сервиса. Если провайдер — Speechmatics, сессия не
+  переключается на Groq-модель: отвечает текущая модель чата. Groq-модель
+  включается только при `speechProvider == .groq`; при выходе возвращается
+  прежняя. Orpheus используется только при наличии ключа Groq и режиме
+  `.groq`, иначе системный голос.
+- **Пауза вместо пустой отправки.** `VoiceView.hasSpeechInTurn` ставится в true
+  после 5 кадров речи в VAD. Пока речи не было, главная кнопка показывает
+  `pause.fill` и вызывает `pauseListening()` (останавливает запись, фаза
+  `.paused`); после речи — `finishListening()`. По таймауту 35 с без речи также
+  пауза. Подпись под кнопкой удалена, `statusDetail` показывает только текст
+  ошибки; осталась короткая строка состояния.
+- `SpeechmaticsSettingsView`: ключ, статус, язык (ru/en/multi), модель
+  Enhanced/Standard (для multi — Melia 1), регион EU/US/AU, проверка ключа,
+  удаление. Ссылки — portal.speechmatics.com и docs.speechmatics.com.
+- `project.yml`: 0.9.33, build 44. User-Agent всех клиентов — `OpenedChat/0.9.33`.
+- Проверка: `ios-build.yml`; на устройстве — задержка пакетного Speechmatics
+  (1–3 с), пауза до начала речи, переключение провайдера и русский системный
+  голос.
+
 ## Состояние 0.9.32
 
 - **Groq как интеграция.** `GroqClient` (`Sources/Network/GroqClient.swift`)
   ходит напрямую на `https://api.groq.com/openai/v1`: `GET /models`,
-  `POST /audio/transcriptions` (multipart, файл `voice.m4a`),
+  `POST /audio/transcriptions` (multipart, файл `voice.wav`),
   `POST /audio/speech` (`response_format: wav`). Авторизация
   `Authorization: Bearer <ключ>`. Ошибки 401/403 → «Groq не принял ключ»,
   остальные — текст из `error.message`/`message`, без логирования ключа и тела.
@@ -860,7 +902,7 @@ MEGA — зашифрованный облачный архив всех дан�
   закрытия (ждём окончания `busySessions`). `setSessionModel` не требует
   `ModelInfo`, в отличие от старого `switchModel`.
 - **Голосовой цикл.** `VoiceView` + `VoiceAudioEngine`:
-  `AVAudioRecorder` (m4a, 16 кГц, metering) → VAD по `averagePower` (порог
+  `AVAudioRecorder` (WAV PCM 16 кГц, metering) → VAD по `averagePower` (порог
   ~0.16 + адаптивный шум, 5 кадров речи / 9 кадров тишины, максимум 35 с) →
   Whisper → `AppStore.sendPrompt` в текущей сессии → озвучка → авто-прослушивание.
   Таймер 0.06 с обновляет уровни; волна — `Canvas` в `TimelineView` 30 fps,

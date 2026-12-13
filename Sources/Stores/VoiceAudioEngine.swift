@@ -63,12 +63,14 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         stopPlayback()
 
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("openedchat-voice-\(UUID().uuidString).m4a")
+            .appendingPathComponent("openedchat-voice-\(UUID().uuidString).wav")
         let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
             AVSampleRateKey: 16_000,
             AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false
         ]
 
         let recorder = try AVAudioRecorder(url: url, settings: settings)

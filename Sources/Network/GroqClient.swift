@@ -82,8 +82,8 @@ struct GroqClient {
         }
 
         append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.m4a\"\r\n")
-        append("Content-Type: audio/m4a\r\n\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n")
+        append("Content-Type: audio/wav\r\n\r\n")
         body.append(audio)
         append("\r\n--\(boundary)--\r\n")
 
