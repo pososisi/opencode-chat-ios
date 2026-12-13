@@ -5,11 +5,18 @@ struct MarkdownText: View {
     let text: String
 
     var body: some View {
-        SelectableText(
-            text: Self.composed(text),
-            font: Self.bodyFont,
-            color: .label
-        )
+        let segments = Self.parse(text)
+
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(segments.indices, id: \.self) { index in
+                switch segments[index] {
+                case .prose(let value):
+                    ProseText(text: value)
+                case .code(let language, let code):
+                    CodeBlockView(language: language, code: code)
+                }
+            }
+        }
     }
 
     private enum Segment {
@@ -34,7 +41,7 @@ struct MarkdownText: View {
         return cache
     }()
 
-    private static func composed(_ text: String) -> NSAttributedString {
+    fileprivate static func composed(_ text: String) -> NSAttributedString {
         let theme = ThemeStore.shared
         let key = "\(theme.accentID)|\(theme.customHex ?? "")|\(text)" as NSString
         if let cached = cache.object(forKey: key) {
@@ -397,5 +404,82 @@ struct MarkdownText: View {
 
         flush()
         return result.isEmpty ? [.prose(text)] : result
+    }
+}
+
+/// One run of regular message text. Kept separate from code blocks so a fence
+/// becomes a real card instead of a few lines with a painted background.
+private struct ProseText: View {
+    let text: String
+
+    var body: some View {
+        SelectableText(
+            text: MarkdownText.composed(
+                text.trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            font: MarkdownText.bodyFont,
+            color: .label
+        )
+    }
+}
+
+/// A fenced code block rendered as its own card inside the message. Long lines
+/// scroll horizontally instead of wrapping into ragged continuation rows, the
+/// language is labelled, and the whole block can be copied in one tap.
+private struct CodeBlockView: View {
+    let language: String
+    let code: String
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(language.isEmpty ? "код" : language.lowercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Скопировано" : "Копировать код")
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 7)
+            .padding(.bottom, 1)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: code)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
