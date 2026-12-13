@@ -73,14 +73,13 @@ struct VoiceSettingsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("Как это работает")
-            }
 
-            Section {
                 Link(destination: URL(string: "https://docs.speechmatics.com/")!) {
                     Label("Документация Speechmatics", systemImage: "book")
                 }
+                .font(.footnote)
+            } header: {
+                Text("Как это работает")
             }
         }
         .listStyle(.insetGrouped)
