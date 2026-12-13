@@ -135,7 +135,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.39", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.40", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -364,9 +364,12 @@ struct OpenCodeClient {
             guard attachment.data.count <= 20 * 1024 * 1024 else {
                 throw OpenCodeError.server("Файл «\(attachment.name)» больше 20 МБ.")
             }
+            let mime = attachment.mimeType.isEmpty
+                ? "application/octet-stream"
+                : attachment.mimeType
+            let dataURL = "data:\(mime);base64,\(attachment.data.base64EncodedString())"
             files.append([
-                "data": attachment.data.base64EncodedString(),
-                "mime": attachment.mimeType,
+                "uri": dataURL,
                 "name": attachment.name,
                 "source": ["type": "inline"]
             ])
@@ -682,7 +685,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.39", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.40", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
