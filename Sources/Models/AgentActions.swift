@@ -169,14 +169,42 @@ enum AgentActionMarker {
         githubWorkflowRequest(in: text) != nil
     }
 
+    // Marker checks run on every message each time a row is created while the
+    // list scrolls. They are pure functions of the text, so the answers are
+    // remembered: a long error or tool output no longer pays for several
+    // regular-expression passes every time it re-enters the viewport.
+    private static let markerCheckCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    private static let strippedTextCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     static func containsAny(in text: String) -> Bool {
-        CodemagicConnectMarker.contains(in: text)
+        let key = text as NSString
+        if let cached = markerCheckCache.object(forKey: key) {
+            return cached.boolValue
+        }
+
+        let value = CodemagicConnectMarker.contains(in: text)
             || containsStartBuild(in: text)
             || containsGitHubWorkflowRequest(in: text)
             || containsArtifactRules(in: text)
+        markerCheckCache.setObject(NSNumber(value: value), forKey: key)
+        return value
     }
 
     static func stripping(from text: String) -> String {
+        let key = text as NSString
+        if let cached = strippedTextCache.object(forKey: key) {
+            return cached as String
+        }
+
         var result = text.replacingOccurrences(of: startCodemagicBuild, with: "")
         result = CodemagicConnectMarker.stripping(from: result)
 
@@ -193,7 +221,9 @@ enum AgentActionMarker {
         while result.contains("\n\n\n") {
             result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
         }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        strippedTextCache.setObject(result as NSString, forKey: key)
+        return result
     }
 
     private static let githubWorkflowRegex = try? NSRegularExpression(

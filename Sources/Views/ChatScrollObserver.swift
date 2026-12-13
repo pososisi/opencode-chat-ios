@@ -41,13 +41,61 @@ final class ChatScrollState: ObservableObject {
     }
 
     /// Stops UIKit's inertia so a programmatic scroll is not overridden by the
-    /// deceleration that is still running. Toggling `isScrollEnabled` is the
-    /// reliable way: setting `contentOffset` alone can be swallowed while the
-    /// scroll view is coasting.
+    /// deceleration that is still running. Both steps are needed: setting the
+    /// offset alone is not always enough, and toggling `isScrollEnabled`
+    /// cancels the coasting on every iOS version.
     func cancelInertia() {
-        guard let scrollView, scrollView.isDecelerating else { return }
+        guard let scrollView else { return }
+        stopDeceleration(scrollView)
+    }
+
+    /// Scrolls the tracked scroll view to the very bottom. The down arrow uses
+    /// this instead of `ScrollViewProxy.scrollTo`, because the proxy ignores or
+    /// overrides a scroll issued while the scroll view is still coasting after
+    /// a flick. Returns `false` when the scroll view is not attached yet, so
+    /// the caller can fall back to the proxy.
+    @discardableResult
+    func scrollToBottomAnimated(duration: TimeInterval = 0.45) -> Bool {
+        guard let scrollView else { return false }
+
+        stopDeceleration(scrollView)
+
+        let target = CGPoint(
+            x: scrollView.contentOffset.x,
+            y: bottomOffset(of: scrollView)
+        )
+        guard abs(scrollView.contentOffset.y - target.y) > 0.5 else { return true }
+
+        // Animating the offset through a UIView block keeps the movement
+        // smooth and lets the user grab the list mid-flight.
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]
+        ) {
+            scrollView.setContentOffset(target, animated: false)
+        }
+        return true
+    }
+
+    private func stopDeceleration(_ scrollView: UIScrollView) {
+        guard scrollView.isDecelerating else { return }
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         scrollView.isScrollEnabled = false
         scrollView.isScrollEnabled = true
+    }
+
+    private func bottomOffset(of scrollView: UIScrollView) -> CGFloat {
+        let maximum = scrollView.contentSize.height
+            + scrollView.adjustedContentInset.bottom
+            - scrollView.bounds.height
+        return max(-scrollView.adjustedContentInset.top, maximum)
+    }
+
+    var distanceToBottom: CGFloat {
+        guard let scrollView else { return 0 }
+        return scrollView.contentSize.height
+            - (scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom)
     }
 
     private func updateFollowing() {
