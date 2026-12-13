@@ -261,6 +261,46 @@ final class CodemagicStore: ObservableObject {
         buildInfos[buildID]
     }
 
+    private var infoRequests: Set<String> = []
+    private var failedInfoLoads: Set<String> = []
+
+    /// Fetches a build at most once, no matter how many times the card is
+    /// recreated. `LazyVStack` builds and drops rows while the finger moves,
+    /// and the card used to start its own polling task on every appearance:
+    /// each recreation fired a request and republished the store, and every
+    /// publish rebuilt the whole chat. One shared fetch per build keeps the
+    /// list still while the reader scrolls over the cards.
+    func ensureInfo(buildID: String) async {
+        if buildInfos[buildID] != nil { return }
+        guard !infoRequests.contains(buildID), !failedInfoLoads.contains(buildID) else { return }
+        infoRequests.insert(buildID)
+        defer { infoRequests.remove(buildID) }
+
+        guard let client else { return }
+        do {
+            let info = try await client.build(id: buildID)
+            failedInfoLoads.remove(buildID)
+            apply(info, buildID: buildID)
+        } catch {
+            // A row scrolled out of view cancels its task; that is not a
+            // failed load, and the next appearance must be allowed to retry.
+            if !Task.isCancelled {
+                failedInfoLoads.insert(buildID)
+            }
+        }
+    }
+
+    /// Explicit "Обновить" tap: always goes to the network, even if a previous
+    /// attempt failed or a terminal result is already cached.
+    @discardableResult
+    func reloadInfo(buildID: String) async throws -> CodemagicBuildInfo {
+        guard let client else { throw CodemagicError.notConfigured }
+        let info = try await client.build(id: buildID)
+        failedInfoLoads.remove(buildID)
+        apply(info, buildID: buildID)
+        return info
+    }
+
     func isBuildActive(_ buildID: String) -> Bool {
         buildInfos[buildID]?.isTerminal != true
     }

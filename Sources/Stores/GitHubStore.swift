@@ -46,6 +46,9 @@ final class GitHubStore: ObservableObject {
     @Published private(set) var projectRepos: [String: String] = [:]
     @Published private(set) var workflowRunsBySession: [String: [GitHubWorkflowRunRecord]] = [:]
     @Published private(set) var runCache: [String: GitHubWorkflowRun] = [:]
+    /// Bumped when artifact lists arrive, so cards that read the cache learn
+    /// about them without owning a loading task of their own.
+    @Published private(set) var artifactsRevision = 0
     /// Artifact lists of finished workflows. They never change, so keeping them
     /// in memory avoids reloading and resizing the card when a row is recreated.
     private var artifactCacheByRecord: [String: [GitHubArtifact]] = [:]
@@ -383,6 +386,71 @@ final class GitHubStore: ObservableObject {
         runCache[record.id]
     }
 
+    private var runRequests: Set<String> = []
+    private var artifactRequests: Set<String> = []
+    private var failedRunLoads: Set<String> = []
+    private var failedArtifactLoads: Set<String> = []
+
+    /// Same contract as `CodemagicStore.ensureInfo`: the card asks once, the
+    /// store remembers the answer, and recreating the row never starts another
+    /// request. Once a run is terminal its artifacts are fetched exactly once.
+    func ensureRun(for record: GitHubWorkflowRunRecord) async {
+        if let run = runCache[record.id] {
+            if run.isTerminal {
+                await loadArtifactsIfNeeded(for: record, runID: run.id)
+            }
+            return
+        }
+        guard !runRequests.contains(record.id), !failedRunLoads.contains(record.id) else { return }
+        runRequests.insert(record.id)
+        defer { runRequests.remove(record.id) }
+
+        do {
+            guard let run = try await resolvedRun(for: record) else { return }
+            failedRunLoads.remove(record.id)
+            apply(run, for: record)
+            if run.isTerminal {
+                await loadArtifactsIfNeeded(for: record, runID: run.id)
+            }
+        } catch {
+            if !Task.isCancelled {
+                failedRunLoads.insert(record.id)
+            }
+        }
+    }
+
+    /// Explicit "Обновить" tap.
+    @discardableResult
+    func reloadRun(for record: GitHubWorkflowRunRecord) async throws -> GitHubWorkflowRun? {
+        guard let run = try await resolvedRun(for: record) else { return nil }
+        failedRunLoads.remove(record.id)
+        apply(run, for: record)
+        if run.isTerminal {
+            failedArtifactLoads.remove(record.id)
+            let items = try await artifacts(repo: record.repo, runID: run.id)
+            rememberArtifacts(items, forRecordID: record.id)
+        }
+        return run
+    }
+
+    private func loadArtifactsIfNeeded(for record: GitHubWorkflowRunRecord, runID: Int) async {
+        guard artifactCacheByRecord[record.id] == nil else { return }
+        guard !artifactRequests.contains(record.id),
+              !failedArtifactLoads.contains(record.id) else { return }
+        artifactRequests.insert(record.id)
+        defer { artifactRequests.remove(record.id) }
+
+        guard let client else { return }
+        do {
+            let items = try await client.artifacts(fullName: record.repo, runID: runID)
+            rememberArtifacts(items, forRecordID: record.id)
+        } catch {
+            if !Task.isCancelled {
+                failedArtifactLoads.insert(record.id)
+            }
+        }
+    }
+
     func isRunActive(_ record: GitHubWorkflowRunRecord) -> Bool {
         if record.completedAt != nil { return false }
         if let run = runCache[record.id] { return !run.isTerminal }
@@ -420,7 +488,7 @@ final class GitHubStore: ObservableObject {
         guard let client else { throw GitHubError.notConfigured }
         guard let runID = record.runID else { return [] }
         let items = try await client.artifacts(fullName: record.repo, runID: runID)
-        artifactCacheByRecord[record.id] = items
+        rememberArtifacts(items, forRecordID: record.id)
         return items
     }
 
@@ -429,7 +497,9 @@ final class GitHubStore: ObservableObject {
     }
 
     func rememberArtifacts(_ items: [GitHubArtifact], forRecordID id: String) {
+        guard artifactCacheByRecord[id] != items else { return }
         artifactCacheByRecord[id] = items
+        artifactsRevision &+= 1
     }
 
     func startMonitoring() {

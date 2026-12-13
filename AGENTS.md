@@ -794,6 +794,38 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.26, build 37. User-Agent всех клиентов — `OpenedChat/0.9.26`.
 - Проверка: `ios-build.yml`; плавность на устройстве проверяет пользователь.
 
+## Состояние 0.9.27
+
+- **Карточки сборок без собственного polling.** `CodemagicBuildBubble` и
+  `GitHubRunBubble` больше не держат `@State info/run/artifacts` и не запускают
+  `poll()` из `.task`. Раньше `LazyVStack` при прокрутке постоянно пересоздавал
+  строки, каждая новая карточка сразу шла в сеть и писала в `@Published` стор,
+  а любая публикация пересобирала весь чат — отсюда подлагивания именно на
+  карточках. Теперь карточка читает `CodemagicStore.buildInfos` /
+  `GitHubStore.runCache` и просит `ensureInfo(buildID:)` / `ensureRun(for:)`:
+  запрос один на сборку, повторные вызовы coalesce-ятся, ошибки запоминаются,
+  чтобы пересоздание строки не долбило сеть. Активные сборки обновляет
+  `startMonitoring()` (раз в 20 с). Кнопка «Обновить» — `reloadInfo`/`reloadRun`.
+- **Артефакты GitHub.** Список терминального run грузится один раз и кэшируется;
+  `rememberArtifacts` теперь бампает `artifactsRevision` (`@Published`), чтобы
+  карточка увидела кэш без собственного `@State`.
+- **Подсветка кода.** `CodeSyntaxHighlighter` (новый файл) строит
+  `AttributedString` с цветами для комментариев, строк, чисел, ключевых слов,
+  типов и вызовов; профили языков (swift, python, js/ts, go, rust, c-family,
+  ruby, sql, json, yaml, shell, html/xml, generic), результат кэшируется
+  `NSCache` (64 записи по «язык|код»). `CodeBlockView` рендерит
+  `Text(highlighted(...))`; шрифт 12.5 monospaced задаётся в атрибутах.
+  Регэксп — numbered groups, чтобы не зависеть от named-group API.
+- **Анимация вкладок.** `RootView` оборачивает содержимое каждой вкладки в
+  `TabScreenAppearance`: при активации opacity 0→1, offset 10→0, scale
+  0.985→1 за 0.28 с `easeOut`. Это только render-трансформация, offset/scale
+  не трогают layout и scroll offset чата. `shown=false` фиксируется до
+  `withAnimation` в следующем цикле run loop, иначе SwiftUI склеивает оба
+  значения и анимации нет.
+- `project.yml`: 0.9.27, build 38. User-Agent всех клиентов — `OpenedChat/0.9.27`.
+- Проверка: `ios-build.yml`; на устройстве — плавность на карточках, подсветка
+  и анимация вкладок.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.

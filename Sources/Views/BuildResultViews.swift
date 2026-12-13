@@ -130,7 +130,6 @@ struct CodemagicBuildBubble: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
 
-    @State private var info: CodemagicBuildInfo?
     @State private var errorText: String?
     @State private var busyArtifact: String?
     @State private var downloadProgress: Double?
@@ -144,18 +143,21 @@ struct CodemagicBuildBubble: View {
         }
         .modifier(BuildCardHeightMemory(cardKey: "codemagic-\(record.id)"))
         .task(id: record.id) {
-            await poll()
+            BuildNotifications.shared.requestAuthorization()
+            // Ask once per build. The store coalesces the request, so a row
+            // that is recreated while scrolling costs nothing.
+            await codemagic.ensureInfo(buildID: record.id)
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
         }
     }
 
-    /// The store already keeps the last fetched info for every build. Reading
-    /// it here lets a recreated row render the full card immediately instead
-    /// of showing the short loading state again.
+    /// The store keeps the last fetched info for every build. The card only
+    /// reads it, so a recreated row renders the full card immediately and
+    /// never starts its own polling loop.
     private var displayedInfo: CodemagicBuildInfo? {
-        info ?? codemagic.cachedInfo(for: record.id)
+        codemagic.cachedInfo(for: record.id)
     }
 
     private var bubbleContent: some View {
@@ -339,28 +341,14 @@ struct CodemagicBuildBubble: View {
         }
     }
 
-    private func poll() async {
-        BuildNotifications.shared.requestAuthorization()
-        // A finished build never changes again; don't hit the network when
-        // the card is recreated during scrolling.
-        if displayedInfo?.isTerminal == true { return }
-        await refresh()
-        while !Task.isCancelled, displayedInfo?.isTerminal != true {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
-            if Task.isCancelled { return }
-            await refresh()
-        }
-    }
-
+    /// The "Обновить" button. Everything else is handled by the shared store
+    /// monitor, so the card has no polling loop to restart on every scroll.
     private func refresh() async {
         do {
-            let info = try await codemagic.buildInfo(buildID: record.id)
-            self.info = info
-            codemagic.apply(info, buildID: record.id)
+            _ = try await codemagic.reloadInfo(buildID: record.id)
+            errorText = nil
         } catch {
-            if displayedInfo == nil {
-                errorText = error.localizedDescription
-            }
+            errorText = error.localizedDescription
         }
     }
 }
@@ -373,8 +361,6 @@ struct GitHubRunBubble: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
 
-    @State private var run: GitHubWorkflowRun?
-    @State private var artifacts: [GitHubArtifact] = []
     @State private var errorText: String?
     @State private var busyArtifact: Int?
     @State private var downloadProgress: Double?
@@ -388,21 +374,24 @@ struct GitHubRunBubble: View {
         }
         .modifier(BuildCardHeightMemory(cardKey: "github-\(record.id)"))
         .task(id: record.id) {
-            await poll()
+            BuildNotifications.shared.requestAuthorization()
+            // One shared fetch per workflow run, no matter how often the row
+            // is rebuilt during scrolling.
+            await github.ensureRun(for: record)
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
         }
     }
 
-    /// Same as the Codemagic card: reuse the run and artifact lists the store
-    /// already fetched, so a recreated row is full-size from the first frame.
+    /// Same as the Codemagic card: the card only reads the store, so a
+    /// recreated row is full-size from the first frame.
     private var displayedRun: GitHubWorkflowRun? {
-        run ?? github.cachedRun(for: record)
+        github.cachedRun(for: record)
     }
 
     private var displayedArtifacts: [GitHubArtifact] {
-        artifacts.isEmpty ? (github.cachedArtifacts(for: record) ?? []) : artifacts
+        github.cachedArtifacts(for: record) ?? []
     }
 
     private var bubbleContent: some View {
@@ -438,7 +427,8 @@ struct GitHubRunBubble: View {
                         artifactRow(displayedArtifacts[index])
                     }
                 }
-            } else if displayedRun?.isTerminal == true {
+            } else if displayedRun?.isTerminal == true,
+                      github.cachedArtifacts(for: record)?.isEmpty == true {
                 Text("Workflow завершился без артефактов.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -586,44 +576,13 @@ struct GitHubRunBubble: View {
         }
     }
 
-    private func poll() async {
-        BuildNotifications.shared.requestAuthorization()
-        if let run = displayedRun,
-           run.isTerminal,
-           github.cachedArtifacts(for: record) != nil {
-            return
-        }
-        await refresh()
-        while !Task.isCancelled, displayedRun?.isTerminal != true {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
-            if Task.isCancelled { return }
-            await refresh()
-        }
-    }
-
+    /// The "Обновить" button; refreshing is otherwise owned by the store.
     private func refresh() async {
         do {
-            let resolved = try await github.resolvedRun(for: record)
-            if let resolved {
-                run = resolved
-                github.apply(resolved, for: record)
-                if resolved.isTerminal {
-                    if let cached = github.cachedArtifacts(for: record) {
-                        artifacts = cached
-                    } else {
-                        let loaded = try await github.artifacts(
-                            repo: record.repo,
-                            runID: resolved.id
-                        )
-                        artifacts = loaded
-                        github.rememberArtifacts(loaded, forRecordID: record.id)
-                    }
-                }
-            }
+            _ = try await github.reloadRun(for: record)
+            errorText = nil
         } catch {
-            if displayedRun == nil {
-                errorText = error.localizedDescription
-            }
+            errorText = error.localizedDescription
         }
     }
 }
