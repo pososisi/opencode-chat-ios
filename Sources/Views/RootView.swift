@@ -12,73 +12,67 @@ struct RootView: View {
             if store.connection == nil {
                 LinkServerView()
             } else {
-                GeometryReader { proxy in
-                    TabView(selection: tabSelection) {
-                        ChatsView()
-                            .modifier(
-                                TabScreenAppearance(
-                                    isActive: router.selectedTab == 0,
-                                    direction: tabDirection,
-                                    travel: proxy.size.width
-                                )
+                TabView(selection: tabSelection) {
+                    ChatsView()
+                        .modifier(
+                            TabScreenAppearance(
+                                isActive: router.selectedTab == 0,
+                                direction: tabDirection
                             )
-                            .tabItem {
-                                Label("Чаты", systemImage: "bubble.left.and.bubble.right")
-                                    .symbolVariant(.fill)
-                            }
-                            .tag(0)
-
-                        ModelsView()
-                            .modifier(
-                                TabScreenAppearance(
-                                    isActive: router.selectedTab == 1,
-                                    direction: tabDirection,
-                                    travel: proxy.size.width
-                                )
-                            )
-                            .tabItem {
-                                Label("Модели", systemImage: "cpu")
-                                    .symbolVariant(.fill)
-                            }
-                            .tag(1)
-
-                        FilesTabView()
-                            .modifier(
-                                TabScreenAppearance(
-                                    isActive: router.selectedTab == 2,
-                                    direction: tabDirection,
-                                    travel: proxy.size.width
-                                )
-                            )
-                            .tabItem {
-                                Label("Файлы", systemImage: "folder")
-                                    .symbolVariant(.fill)
-                            }
-                            .tag(2)
-
-                        SettingsView()
-                            .modifier(
-                                TabScreenAppearance(
-                                    isActive: router.selectedTab == 3,
-                                    direction: tabDirection,
-                                    travel: proxy.size.width
-                                )
-                            )
-                            .tabItem {
-                                Label("Настройки", systemImage: "gearshape")
-                                    .symbolVariant(.fill)
-                            }
-                            .tag(3)
-                    }
-                    .id(theme.accentID)
-                    .tint(AppTheme.accent)
-                    .alert("Ошибка", isPresented: errorBinding) {
-                        Button("OK") {
-                            store.clearError()
+                        )
+                        .tabItem {
+                            Label("Чаты", systemImage: "bubble.left.and.bubble.right")
+                                .symbolVariant(.fill)
                         }
-                    } message: {
-                        Text(store.errorMessage ?? "")
+                        .tag(0)
+
+                    ModelsView()
+                        .modifier(
+                            TabScreenAppearance(
+                                isActive: router.selectedTab == 1,
+                                direction: tabDirection
+                            )
+                        )
+                        .tabItem {
+                            Label("Модели", systemImage: "cpu")
+                                .symbolVariant(.fill)
+                        }
+                        .tag(1)
+
+                    FilesTabView()
+                        .modifier(
+                            TabScreenAppearance(
+                                isActive: router.selectedTab == 2,
+                                direction: tabDirection
+                            )
+                        )
+                        .tabItem {
+                            Label("Файлы", systemImage: "folder")
+                                .symbolVariant(.fill)
+                        }
+                        .tag(2)
+
+                    SettingsView()
+                        .modifier(
+                            TabScreenAppearance(
+                                isActive: router.selectedTab == 3,
+                                direction: tabDirection
+                            )
+                        )
+                        .tabItem {
+                            Label("Настройки", systemImage: "gearshape")
+                                .symbolVariant(.fill)
+                        }
+                        .tag(3)
+                }
+                .id(theme.accentID)
+                .tint(AppTheme.accent)
+                .alert("Ошибка", isPresented: errorBinding) {
+                    Button("OK") {
+                        store.clearError()
                     }
+                } message: {
+                    Text(store.errorMessage ?? "")
                 }
             }
         }
@@ -112,22 +106,24 @@ struct RootView: View {
     }
 }
 
-/// A soft entrance for tab content. `TabView` switches instantly, which made
-/// the bar feel like it was moving separate screens. Sliding the incoming
-/// screen in from the same edge as a pushed chat — instead of lifting it from
-/// the bottom — makes the change read as one horizontal movement. The
-/// animation is a render transform only, so it cannot disturb the chat's
-/// scroll offset.
+/// A soft edge nudge for tab content. `TabView` switches instantly, which made
+/// the bar feel like it was moving separate screens. A short horizontal offset
+/// in the same direction as the tab order, combined with a quick fade, reads as
+/// one lateral movement. The offset stays small on purpose: a full-width slide
+/// has to composite the whole screen (including Liquid Glass) on every frame
+/// and felt sluggish on device. This is a render transform only, so it cannot
+/// disturb the chat's scroll offset.
 private struct TabScreenAppearance: ViewModifier {
     let isActive: Bool
     let direction: CGFloat
-    let travel: CGFloat
     @State private var shown = true
+
+    private let travel: CGFloat = 26
 
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(x: shown ? 0 : max(travel, 1) * direction)
+            .offset(x: shown ? 0 : travel * direction)
             .onAppear {
                 guard isActive else { return }
                 replay()
@@ -147,7 +143,7 @@ private struct TabScreenAppearance: ViewModifier {
         // values and the screen would appear without any movement.
         shown = false
         DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.3)) {
+            withAnimation(.easeOut(duration: 0.2)) {
                 shown = true
             }
         }

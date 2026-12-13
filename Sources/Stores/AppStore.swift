@@ -40,6 +40,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var credentials: [CredentialInfo] = []
     @Published private(set) var credentialsAvailable = false
     @Published private(set) var exaIntegration: IntegrationInfo?
+    @Published private(set) var exaMCPConnected = false
+    @Published private(set) var exaMCPError: String?
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -176,6 +178,8 @@ final class AppStore: ObservableObject {
         credentials = []
         credentialsAvailable = false
         exaIntegration = nil
+        exaMCPConnected = false
+        exaMCPError = nil
         apiTimeouts = [:]
         apiErrorHistory = [:]
         latencySamples = []
@@ -851,6 +855,22 @@ final class AppStore: ObservableObject {
         } else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "codemagic")
         }
+
+        if exaMCPConnected {
+            let text = """
+            Web search is connected to Exa for this session.
+
+            Prefer the Exa tools `web_search_exa` and `web_fetch_exa` for internet \
+            research. They take natural-language queries (not just keywords) and return \
+            page highlights, so use them to gather specific facts, dates, versions and \
+            numbers. Run several focused queries in parallel when a topic is broad. \
+            Use the built-in `websearch` tool only as a fallback; it is also routed to Exa \
+            but returns less page detail.
+            """
+            try? await client.putInstruction(sessionID: sessionID, key: "websearch", value: text)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "websearch")
+        }
     }
 
     func syncProjectInstructions(project: Project) async {
@@ -1103,11 +1123,127 @@ final class AppStore: ObservableObject {
                 label: label
             )
             await reloadAPIProfiles()
+            _ = await configureExaAgentTools(key: trimmedKey)
             return true
         } catch {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    private static let exaMCPServerName = "openedchat-exa"
+    private static let exaMCPURL = "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa"
+
+    /// OpenCode's built-in `websearch` tool does not always use the Exa
+    /// credential, so the agent also gets Exa's own tools through the hosted MCP
+    /// server. The key lives in the server's global `opencode.json`, never on
+    /// the phone.
+    private func configureExaAgentTools(key: String) async -> Bool {
+        guard let client else { return false }
+        exaMCPError = nil
+
+        var configError: Error?
+        do {
+            try await writeExaConfig(enabled: true, key: key)
+        } catch {
+            configError = error
+        }
+
+        try? await client.reloadLocations()
+
+        let connected = await waitForExaMCP(client: client)
+        exaMCPConnected = connected
+
+        if !connected {
+            exaMCPError = configError?.localizedDescription
+                ?? "Сервер принял настройки, но инструменты Exa ещё не подключились."
+        }
+        return connected
+    }
+
+    private func removeExaAgentTools() async {
+        guard let client else { return }
+        exaMCPError = nil
+
+        do {
+            try await writeExaConfig(enabled: false)
+        } catch {
+            exaMCPError = error.localizedDescription
+        }
+
+        try? await client.reloadLocations()
+        exaMCPConnected = false
+    }
+
+    private func waitForExaMCP(client: OpenCodeClient) async -> Bool {
+        for attempt in 0..<7 {
+            if let servers = try? await client.fetchMCPServers(),
+               servers.contains(where: {
+                   $0.name == Self.exaMCPServerName && $0.isConnected
+               }) {
+                return true
+            }
+            if attempt < 6 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+        return false
+    }
+
+    private func writeExaConfig(enabled: Bool, key: String = "") async throws {
+        guard let client else { throw OpenCodeError.unreachable }
+
+        let documents = try await client.fetchConfigDocuments()
+        let documentPath = documents.last { $0.type == "document" }?.path
+        let directoryPath = documents.last { $0.type == "directory" }?.path
+        guard let targetPath = documentPath
+            ?? directoryPath.map({ "\($0)/opencode.json" })
+        else {
+            throw OpenCodeError.server("Не удалось найти конфиг OpenCode на сервере.")
+        }
+
+        var root: [String: Any] = [:]
+        if let text = try? await client.readTextFile(path: targetPath),
+           let data = text.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = object
+        }
+        if root["$schema"] == nil {
+            root["$schema"] = "https://opencode.ai/config.json"
+        }
+
+        if enabled {
+            var mcp = root["mcp"] as? [String: Any] ?? [:]
+            mcp[Self.exaMCPServerName] = [
+                "type": "remote",
+                "url": Self.exaMCPURL,
+                "headers": ["x-api-key": key]
+            ]
+            root["mcp"] = mcp
+            root["websearch"] = ["provider": "exa"]
+        } else {
+            if var mcp = root["mcp"] as? [String: Any] {
+                mcp.removeValue(forKey: Self.exaMCPServerName)
+                if mcp.isEmpty {
+                    root.removeValue(forKey: "mcp")
+                } else {
+                    root["mcp"] = mcp
+                }
+            }
+            if let websearch = root["websearch"] as? [String: Any],
+               (websearch["provider"] as? String) == "exa" {
+                root.removeValue(forKey: "websearch")
+            }
+        }
+
+        let data = try JSONSerialization.data(
+            withJSONObject: root,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw OpenCodeError.decoding
+        }
+        try await client.writeTextFile(path: targetPath, text: text)
     }
 
     func searchWithExa(_ rawQuery: String) async -> [WebSearchResult] {
@@ -1254,7 +1390,12 @@ final class AppStore: ObservableObject {
         do {
             switch profile.source {
             case .server:
+                let isLastExaKey = profile.integrationID == "exa"
+                    && apiProfiles(for: "exa").count <= 1
                 try await client.deleteCredential(id: profile.id)
+                if isLastExaKey {
+                    await removeExaAgentTools()
+                }
             case .local:
                 let wasActive = localActiveID(for: profile.integrationID) == profile.id
                     || (localActiveID(for: profile.integrationID) == nil
@@ -2028,6 +2169,7 @@ final class AppStore: ObservableObject {
     private func refreshExaIntegration() async {
         guard let client else {
             exaIntegration = nil
+            exaMCPConnected = false
             return
         }
 
@@ -2037,6 +2179,32 @@ final class AppStore: ObservableObject {
         } catch {
             // Keep the last known state: the settings screen can still show
             // credentials that were loaded earlier.
+        }
+
+        await refreshExaMCPStatus()
+    }
+
+    private func refreshExaMCPStatus() async {
+        guard let client else {
+            exaMCPConnected = false
+            return
+        }
+        guard exaIntegration?.connections?.isEmpty == false else {
+            exaMCPConnected = false
+            return
+        }
+
+        do {
+            let servers = try await client.fetchMCPServers()
+            exaMCPConnected = servers.contains {
+                $0.name == Self.exaMCPServerName && $0.isConnected
+            }
+            if exaMCPConnected {
+                exaMCPError = nil
+            }
+        } catch {
+            // Keep the last known state: the config can still be valid even if
+            // this status probe failed.
         }
     }
 

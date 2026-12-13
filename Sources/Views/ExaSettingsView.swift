@@ -13,6 +13,7 @@ struct ExaSettingsView: View {
     @State private var results: [WebSearchResult] = []
     @State private var searchStatus: String?
     @State private var profileToDelete: APIProfile?
+    @State private var isRefreshingTools = false
 
     private let keysURL = URL(string: "https://dashboard.exa.ai/api-keys")!
     private let docsURL = URL(string: "https://exa.ai/docs")!
@@ -49,6 +50,7 @@ struct ExaSettingsView: View {
 
             if isConnected {
                 connectedSection
+                agentToolsSection
                 searchSection
                 if activeProfile != nil {
                     deleteSection
@@ -173,7 +175,7 @@ struct ExaSettingsView: View {
         } header: {
             Text(isConnected ? "Новый ключ" : "API-ключ Exa")
         } footer: {
-            Text("Ключ отправляется на сервер OpenCode и хранится там как credential интеграции Exa. В приложении он не сохраняется.")
+            Text("Ключ отправляется на сервер OpenCode: он сохраняется в credential интеграции и в глобальном opencode.json, чтобы агент мог пользоваться Exa. На iPhone ключ не сохраняется.")
         }
     }
 
@@ -219,6 +221,52 @@ struct ExaSettingsView: View {
                     ? "Агент использует активный ключ Exa для веб-поиска."
                     : "Ключ задан переменной окружения на сервере OpenCode (EXA_API_KEY)."
             )
+        }
+    }
+
+    private var agentToolsSection: some View {
+        Section {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: store.exaMCPConnected ? "checkmark.seal.fill" : "wrench.and.screwdriver")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(store.exaMCPConnected ? AppTheme.success : AppTheme.warning)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.exaMCPConnected ? "Инструменты Exa доступны" : "Инструменты Exa не подключены")
+                        .font(.subheadline.weight(.medium))
+
+                    Text(
+                        store.exaMCPConnected
+                            ? "web_search_exa · web_fetch_exa"
+                            : (store.exaMCPError ?? "Проверяем подключение…")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    refreshTools()
+                } label: {
+                    if isRefreshingTools {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(isRefreshingTools)
+                .accessibilityLabel("Проверить инструменты Exa")
+            }
+        } header: {
+            Text("Для агента")
+        } footer: {
+            Text("Агент получает прямой доступ к Exa — поиск и чтение страниц, а не только встроенный websearch. Начните новый чат, чтобы инструменты появились в сессии.")
         }
     }
 
@@ -310,7 +358,7 @@ struct ExaSettingsView: View {
                 Label("Ключ остаётся на сервере", systemImage: "lock.shield")
                     .font(.footnote.weight(.semibold))
 
-                Text("Приложение отправляет ключ только на ваш сервер OpenCode. Он хранится как credential интеграции Exa и используется агентом для веб-поиска. На iPhone ключ не сохраняется.")
+                Text("Приложение отправляет ключ только на ваш сервер OpenCode. Там он хранится в credential интеграции Exa и в глобальном opencode.json как MCP-сервер Exa, чтобы агент мог искать и читать страницы. На iPhone ключ не сохраняется.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -350,6 +398,15 @@ struct ExaSettingsView: View {
                 errorText = store.errorMessage
                 store.clearError()
             }
+        }
+    }
+
+    private func refreshTools() {
+        guard !isRefreshingTools else { return }
+        isRefreshingTools = true
+        Task { @MainActor in
+            await store.reloadAPIProfiles()
+            isRefreshingTools = false
         }
     }
 
