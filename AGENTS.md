@@ -772,6 +772,28 @@ MEGA — зашифрованный облачный архив всех дан�
 - `project.yml`: 0.9.25, build 36. User-Agent всех клиентов — `OpenedChat/0.9.25`.
 - Проверка: `ios-build.yml`; на устройстве — стрелка, разовый подлаг, код в ответе.
 
+## Состояние 0.9.26
+
+- **Пузыри без Liquid Glass.** `MessageBubble.bubbleBackground` больше не вызывает
+  `.glassEffect` даже на iOS 26: ветка `bubbleGlassTint` удалена. Каждая стеклянная
+  поверхность пересэмплирует фон на каждом кадре, а чат почти целиком из пузырей;
+  Apple в WWDC прямо не рекомендует Liquid Glass в контентной части скролла. Теперь
+  всегда `.ultraThinMaterial` + прежний градиент `bubbleTint`, кромка и тень. Glass
+  остаётся в `GlassPillBackground` верхней панели, композере и кнопках.
+- **Один `displayText` на строку.** `messageRow` читает `message.displayText` один раз
+  и передаёт готовый текст в `MessageBubble` (`let text`). `hasVisibleMessageContent`
+  удалён: видимость, маркеры, карточки Codemagic/GitHub используют локальные значения.
+  `githubWorkflowRequest` больше не считается дважды.
+- **Кэш правил артефактов.** `AgentActionMarker.artifactRules` кэширует результат
+  (`NSCache<NSString, ArtifactRulesBox>`, 128 записей, включая `nil`), поэтому
+  `ChatView.artifactRules` при пересборке body не прогоняет regex по всем сообщениям.
+  `containsStartBuild` и `containsGitHubWorkflowRequest` тоже кэшируются (256 записей).
+- **Почему не профайлер.** В окружении агента нет Xcode/SwiftUI и устройства: проверка
+  только сборкой `ios-build.yml`. Дальнейшие гипотезы (пул `UITextView`, прогрев
+  `MarkdownText.composed`) требуют Instruments на устройстве.
+- `project.yml`: 0.9.26, build 37. User-Agent всех клиентов — `OpenedChat/0.9.26`.
+- Проверка: `ios-build.yml`; плавность на устройстве проверяет пользователь.
+
 ## Дальше
 
 1. Собрать Codemagic IPA и проверить на устройстве drag-and-drop, API-меню, таймауты и MEGA на живом аккаунте.
