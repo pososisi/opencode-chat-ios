@@ -37,7 +37,7 @@ enum CloudflareError: LocalizedError {
 
 enum CloudflareImageModel: String, CaseIterable, Identifiable {
     case flux = "@cf/black-forest-labs/flux-1-schnell"
-    case sdxl = "@cf/stabilityai/stable-diffusion-xl-base-1.0"
+    case lucid = "@cf/leonardo/lucid-origin"
 
     var id: String { rawValue }
 
@@ -45,8 +45,8 @@ enum CloudflareImageModel: String, CaseIterable, Identifiable {
         switch self {
         case .flux:
             return "FLUX.1 schnell"
-        case .sdxl:
-            return "Stable Diffusion XL"
+        case .lucid:
+            return "Lucid Origin"
         }
     }
 
@@ -54,8 +54,8 @@ enum CloudflareImageModel: String, CaseIterable, Identifiable {
         switch self {
         case .flux:
             return "Быстрая модель, хорошо понимает русские описания"
-        case .sdxl:
-            return "Больше деталей, генерация дольше"
+        case .lucid:
+            return "Детальная модель Leonardo, аккуратно рисует текст"
         }
     }
 
@@ -63,8 +63,8 @@ enum CloudflareImageModel: String, CaseIterable, Identifiable {
         switch self {
         case .flux:
             return "FLUX.1 schnell"
-        case .sdxl:
-            return "SDXL"
+        case .lucid:
+            return "Lucid Origin"
         }
     }
 }

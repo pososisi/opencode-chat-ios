@@ -2,14 +2,22 @@
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
-## Состояние 0.9.39
+## Состояние 0.9.40
 
+- **Вложения OpenCode 2.5.** `POST /api/session/{id}/prompt` принимает
+  `files:[{uri, name?, source?}]`; старый формат `{data, mime, name, source}`
+  отклоняется с `Missing key at ["files"][0]["uri"]`. Клиент отправляет
+  вложения как `uri: "data:<mime>;base64,…"` + `source:{type:"inline"}`,
+  упоминания `@` — как `file:///…` URL. Проверено curl-ом на OpenCode 2.5.1:
+  новый формат отвечает 200, старый — 400.
 - **Cloudflare Workers AI.** `Sources/Network/CloudflareClient.swift`:
   `GET /client/v4/user/tokens/verify` (fallback — `accounts/{id}/tokens/verify`),
   `POST /client/v4/accounts/{accountID}/ai/run/{model}` с `{"prompt": …}`.
-  FLUX отвечает JSON `result.image` (base64 JPEG), SDXL — бинарный PNG; клиент
-  поддерживает оба формата. Модели: `@cf/black-forest-labs/flux-1-schnell`,
-  `@cf/stabilityai/stable-diffusion-xl-base-1.0`.
+  FLUX и Lucid Origin отвечают JSON `result.image` (base64); клиент также
+  понимает бинарный PNG. Модели: `@cf/black-forest-labs/flux-1-schnell`,
+  `@cf/leonardo/lucid-origin`. SDXL удалён: Cloudflare пометил
+  `@cf/stabilityai/stable-diffusion-xl-base-1.0` устаревшим 20.11.2026, запрос
+  отвечает `Model has been deprecated`.
 - **Ключи.** Токен — Keychain `cloudflare.api.token`, Account ID — UserDefaults
   `cloudflare.account.id`, модель — `cloudflare.image.model`. В MEGA-бэкап
   добавлен словарь `cloudflare`. Account ID проверяется как 32 hex-символа.
@@ -23,7 +31,7 @@
   утверждать, что картинку сгенерировал агент.
 - **Настройки.** `CloudflareSettingsView` (Интеграции): токен, Account ID,
   выбор модели, пробная генерация, отключение.
-- `project.yml`: 0.9.39, build 50. User-Agent — `OpenedChat/0.9.39`.
+- `project.yml`: 0.9.40, build 51. User-Agent — `OpenedChat/0.9.40`.
 
 ## Суть
 
