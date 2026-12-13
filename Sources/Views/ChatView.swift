@@ -59,7 +59,7 @@ struct ChatView: View {
     @State private var runningShell: String?
     @State private var pickedMentions: Set<String> = []
     @State private var showVoice = false
-    @State private var showGroqSetup = false
+    @State private var showVoiceSetup = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -524,13 +524,13 @@ struct ChatView: View {
                         .environmentObject(store)
                 }
             }
-            .sheet(isPresented: $showGroqSetup, onDismiss: {
-                if store.groqKeyPresent {
+            .sheet(isPresented: $showVoiceSetup, onDismiss: {
+                if store.voiceProviderConfigured {
                     openVoice()
                 }
             }) {
                 NavigationStack {
-                    GroqSettingsView()
+                    VoiceSettingsView()
                         .environmentObject(store)
                 }
             }
@@ -1847,8 +1847,8 @@ struct ChatView: View {
 
         AppHaptics.medium()
 
-        guard store.groqKeyPresent else {
-            showGroqSetup = true
+        guard store.voiceProviderConfigured else {
+            showVoiceSetup = true
             return
         }
 

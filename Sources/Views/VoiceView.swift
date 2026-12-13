@@ -20,10 +20,11 @@ struct VoiceView: View {
     @State private var didSwitchModel = false
     @State private var previousModel: ModelRef?
     @State private var didRestoreModel = false
-    @State private var showGroqSettings = false
+    @State private var showVoiceSettings = false
     @State private var turnTask: Task<Void, Never>?
     @State private var vadTask: Task<Void, Never>?
     @State private var phaseAfterSpeech: VoicePhase?
+    @State private var hasSpeechInTurn = false
 
     private var session: SessionInfo? {
         store.session(id: sessionID)
@@ -73,35 +74,17 @@ struct VoiceView: View {
         case .permissionDenied:
             return "Нет доступа к микрофону"
         case .needsSetup:
-            return "Groq не подключён"
+            return "Речь не подключена"
         case .error:
             return "Не получилось"
         }
     }
 
     private var statusDetail: String? {
-        switch phase {
-        case .listening:
-            return "Говорите — запись остановится сама, когда вы замолчите."
-        case .transcribing:
-            return "Превращаю запись в текст…"
-        case .thinking:
-            return "Ответ появится и в чате. Можно подождать или остановить."
-        case .speaking:
-            return "Можно перебить и сразу сказать новое."
-        case .paused:
-            return "Нажмите микрофон, чтобы продолжить разговор."
-        case .needsAttention:
-            return "Агент ждёт разрешения или ответа. Откройте чат и ответьте там."
-        case .permissionDenied:
-            return "Разрешите доступ к микрофону в настройках iOS."
-        case .needsSetup:
-            return "Подключите API-ключ Groq — он нужен для распознавания речи."
-        case .error(let message):
+        if case .error(let message) = phase {
             return message
-        case .preparing:
-            return nil
         }
+        return nil
     }
 
     private var isSetupPhase: Bool {
@@ -156,12 +139,12 @@ struct VoiceView: View {
             .padding(.top, 8)
             .padding(.bottom, 22)
         }
-        .sheet(isPresented: $showGroqSettings, onDismiss: {
-            guard store.groqKeyPresent else { return }
+        .sheet(isPresented: $showVoiceSettings, onDismiss: {
+            guard store.voiceProviderConfigured else { return }
             Task { await startAfterSetup() }
         }) {
             NavigationStack {
-                GroqSettingsView()
+                VoiceSettingsView()
                     .environmentObject(store)
             }
         }
@@ -412,7 +395,7 @@ struct VoiceView: View {
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.white)
                     case .listening:
-                        Image(systemName: "mic.fill")
+                        Image(systemName: hasSpeechInTurn ? "mic.fill" : "pause.fill")
                             .font(.system(size: 23, weight: .bold))
                             .foregroundStyle(.white)
                     }
@@ -421,10 +404,6 @@ struct VoiceView: View {
             .buttonStyle(.plain)
             .disabled(phase == .preparing || phase == .transcribing || phase == .thinking)
             .accessibilityLabel(primaryLabel)
-
-            Text(primaryLabel)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -457,7 +436,7 @@ struct VoiceView: View {
         case .preparing:
             return "Подготовка…"
         case .listening:
-            return "Закончить и ответить"
+            return hasSpeechInTurn ? "Закончить и ответить" : "Пауза"
         case .transcribing:
             return "Распознаю…"
         case .thinking:
@@ -471,7 +450,7 @@ struct VoiceView: View {
         case .permissionDenied:
             return "Открыть настройки"
         case .needsSetup:
-            return "Подключить Groq"
+            return "Настроить речь"
         case .error:
             return "Повторить"
         }
@@ -482,7 +461,11 @@ struct VoiceView: View {
 
         switch phase {
         case .listening:
-            finishListening()
+            if hasSpeechInTurn {
+                finishListening()
+            } else {
+                pauseListening()
+            }
         case .speaking:
             interruptSpeech()
         case .paused, .error:
@@ -490,7 +473,7 @@ struct VoiceView: View {
         case .needsAttention:
             close()
         case .needsSetup:
-            showGroqSettings = true
+            showVoiceSettings = true
         case .permissionDenied:
             Task { @MainActor in
                 if await audio.requestPermission() {
@@ -515,14 +498,16 @@ struct VoiceView: View {
     }
 
     private func startAfterSetup() async {
-        guard store.groqKeyPresent else {
+        guard store.voiceProviderConfigured else {
             phase = .needsSetup
             return
         }
 
         phase = .preparing
-        await store.refreshGroqModels()
-        await ensureGroqModel()
+        if store.speechProvider == .groq, store.groqKeyPresent {
+            await store.refreshGroqModels()
+            await ensureGroqModel()
+        }
 
         let granted = await audio.requestPermission()
         guard granted else {
@@ -551,12 +536,13 @@ struct VoiceView: View {
     }
 
     private func startListening() {
-        guard store.groqKeyPresent else {
+        guard store.voiceProviderConfigured else {
             phase = .needsSetup
             return
         }
 
         vadTask?.cancel()
+        hasSpeechInTurn = false
         audio.configureSession()
 
         do {
@@ -591,6 +577,9 @@ struct VoiceView: View {
                 if level > threshold {
                     speechFrames += 1
                     silenceFrames = 0
+                    if speechFrames == 5 {
+                        hasSpeechInTurn = true
+                    }
                 } else {
                     noiseFloor = noiseFloor * 0.92 + level * 0.08
                     if speechFrames >= 5 {
@@ -604,7 +593,11 @@ struct VoiceView: View {
                 }
 
                 if totalFrames >= 350 {
-                    finishListening()
+                    if hasSpeechInTurn {
+                        finishListening()
+                    } else {
+                        pauseListening()
+                    }
                     break
                 }
             }
@@ -613,6 +606,11 @@ struct VoiceView: View {
 
     private func finishListening() {
         guard case .listening = phase else { return }
+
+        if !hasSpeechInTurn {
+            pauseListening()
+            return
+        }
 
         vadTask?.cancel()
         vadTask = nil
@@ -627,7 +625,7 @@ struct VoiceView: View {
         turnTask?.cancel()
         turnTask = Task { @MainActor in
             do {
-                let text = try await store.groqTranscribe(fileURL: url)
+                let text = try await store.voiceTranscribe(fileURL: url)
                 try? FileManager.default.removeItem(at: url)
 
                 guard !Task.isCancelled else { return }
@@ -646,6 +644,16 @@ struct VoiceView: View {
                 fail(error.localizedDescription)
             }
         }
+    }
+
+    private func pauseListening() {
+        guard case .listening = phase else { return }
+
+        vadTask?.cancel()
+        vadTask = nil
+        hasSpeechInTurn = false
+        _ = audio.stopRecording()
+        phase = .paused
     }
 
     private func sendToAgent(_ text: String) async {
@@ -803,6 +811,9 @@ struct VoiceView: View {
     private func stopTurn() {
         vadTask?.cancel()
         vadTask = nil
+        turnTask?.cancel()
+        turnTask = nil
+        hasSpeechInTurn = false
         audio.stopPlayback()
         _ = audio.stopRecording()
 
@@ -838,6 +849,7 @@ struct VoiceView: View {
         vadTask = nil
         turnTask?.cancel()
         turnTask = nil
+        hasSpeechInTurn = false
         audio.stopAll()
         UIApplication.shared.isIdleTimerDisabled = false
         restorePreviousModel()
@@ -859,7 +871,9 @@ struct VoiceView: View {
     }
 
     private func shouldUseGroqTTS(for text: String) -> Bool {
-        guard store.groqTTSMode == .groq, !text.isEmpty else { return false }
+        guard store.groqKeyPresent,
+              store.groqTTSMode == .groq,
+              !text.isEmpty else { return false }
         let hasCyrillic = text.unicodeScalars.contains { scalar in
             (0x0400...0x04FF).contains(scalar.value)
         }

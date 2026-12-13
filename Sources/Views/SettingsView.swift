@@ -110,6 +110,40 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Речь и голос") {
+                    NavigationLink {
+                        VoiceSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 0.95, green: 0.36, blue: 0.10),
+                                                Color(red: 0.16, green: 0.52, blue: 0.86)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Речь и голос")
+                                    .font(.body.weight(.medium))
+                                Text(store.voiceSettingsSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("Интеграции") {
                     NavigationLink {
                         GitHubSettingsView()
@@ -180,29 +214,6 @@ struct SettingsView: View {
                             }
                         }
                     }
-
-                    NavigationLink {
-                        GroqSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color(red: 0.95, green: 0.36, blue: 0.10).opacity(0.16))
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Color(red: 0.95, green: 0.36, blue: 0.10))
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Groq · голос")
-                                    .font(.body.weight(.medium))
-                                Text(store.groqSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
                 }
 
                 Section("Облачная память") {
@@ -213,7 +224,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.32")
+                        Text("0.9.33")
                             .foregroundStyle(.secondary)
                     }
 
