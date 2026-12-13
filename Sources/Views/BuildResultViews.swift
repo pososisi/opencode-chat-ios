@@ -286,8 +286,7 @@ struct CodemagicBuildBubble: View {
                     Button {
                         installInFeather(artifact)
                     } label: {
-                        Label("В Feather", systemImage: "feather")
-                            .font(.caption2.weight(.semibold))
+                        FeatherImportLabel()
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(AppTheme.accent)
@@ -551,8 +550,7 @@ struct GitHubRunBubble: View {
                     Button {
                         installInFeather(artifact)
                     } label: {
-                        Label("В Feather", systemImage: "feather")
-                            .font(.caption2.weight(.semibold))
+                        FeatherImportLabel()
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(AppTheme.accent)
