@@ -1555,7 +1555,7 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 2)
-        .animation(.easeOut(duration: 0.24), value: activeComposerKind)
+        .animation(.easeOut(duration: 0.28), value: activeComposerKind)
         .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
             Button("OK") {
                 attachmentError = nil
@@ -1743,6 +1743,17 @@ struct ChatView: View {
 
         guard let trigger = ComposerTrigger.active(in: draft),
               case .file(let query) = trigger else {
+            isLoadingFileSuggestions = false
+            if !fileSuggestions.isEmpty {
+                fileSuggestions = []
+            }
+            return
+        }
+
+        // `/api/fs/find` returns nothing for an empty query, so don't spend a
+        // round-trip (and a spinner) right after the user typed only "@".
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
             isLoadingFileSuggestions = false
             if !fileSuggestions.isEmpty {
                 fileSuggestions = []
