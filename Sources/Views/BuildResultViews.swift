@@ -367,9 +367,11 @@ struct CodemagicBuildBubble: View {
             errorText = "Codemagic не отдал ссылку на артефакт."
             return
         }
-        openURL(url) { accepted in
-            if !accepted {
-                errorText = "Feather не установлен на этом iPhone."
+        Task { @MainActor in
+            openURL(url) { accepted in
+                if !accepted {
+                    errorText = "Feather не установлен на этом iPhone."
+                }
             }
         }
     }
