@@ -527,10 +527,17 @@ struct ChatView: View {
                 .overlay(alignment: .bottomTrailing) {
                     ChatScrollToBottomButton(state: chatScroll) {
                         // A tap during inertia must win over the coasting
-                        // scroll view, otherwise the button looks dead.
-                        chatScroll.cancelInertia()
+                        // scroll view, otherwise the button looks dead. The
+                        // scroll itself is issued on the next run loop: the
+                        // touch that stops a fling is still being processed in
+                        // this cycle, and a scroll started right now is
+                        // swallowed by the deceleration.
                         chatScroll.follow()
-                        scrollToBottom(proxy, animated: true, force: true)
+                        DispatchQueue.main.async {
+                            if !chatScroll.scrollToBottomAnimated() {
+                                scrollToBottom(proxy, animated: true, force: true)
+                            }
+                        }
                     }
                 }
         }
@@ -3054,7 +3061,12 @@ private struct MessageBubble: View {
     private var bubbleBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
-        if #available(iOS 26.0, *) {
+        // Error bubbles stay on the material path even on iOS 26: a tinted
+        // Liquid Glass surface has to re-sample its backdrop on every scroll
+        // frame, and the orange tint made the list hitch exactly while those
+        // messages crossed the screen. The frosted material with the same
+        // orange gradient looks almost identical and costs a fraction.
+        if #available(iOS 26.0, *), !message.isError {
             shape
                 .fill(.clear)
                 .glassEffect(.regular.tint(bubbleGlassTint), in: shape)
