@@ -1,0 +1,281 @@
+import AVFoundation
+import Foundation
+
+enum VoiceAudioError: LocalizedError {
+    case recordingFailed
+    case playbackFailed
+    case speechFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .recordingFailed:
+            return "Не удалось начать запись. Проверьте доступ к микрофону."
+        case .playbackFailed:
+            return "Не удалось воспроизвести голос агента."
+        case .speechFailed:
+            return "Не удалось синтезировать речь на устройстве."
+        }
+    }
+}
+
+final class VoiceAudioEngine: NSObject, ObservableObject {
+    @Published private(set) var userLevel: CGFloat = 0
+    @Published private(set) var agentLevel: CGFloat = 0
+    @Published private(set) var isRecording = false
+    @Published private(set) var isPlaying = false
+
+    private var recorder: AVAudioRecorder?
+    private var player: AVAudioPlayer?
+    private var meterTimer: Timer?
+    private var recordingURL: URL?
+    private var speechSynthesizer: AVSpeechSynthesizer?
+    private var playbackCompletion: (() -> Void)?
+
+    func requestPermission() async -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted:
+            return true
+        case .denied:
+            return false
+        case .undetermined:
+            return await withCheckedContinuation { continuation in
+                session.requestRecordPermission { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        @unknown default:
+            return false
+        }
+    }
+
+    func configureSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(
+            .playAndRecord,
+            mode: .default,
+            options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
+        )
+        try? session.setActive(true)
+    }
+
+    func startRecording() throws {
+        stopPlayback()
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openedchat-voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+
+        let recorder = try AVAudioRecorder(url: url, settings: settings)
+        recorder.isMeteringEnabled = true
+        recorder.prepareToRecord()
+
+        guard recorder.record() else {
+            throw VoiceAudioError.recordingFailed
+        }
+
+        self.recorder = recorder
+        recordingURL = url
+        isRecording = true
+        userLevel = 0
+        startMeters()
+    }
+
+    func stopRecording() -> URL? {
+        guard let recorder else { return nil }
+
+        recorder.stop()
+        recorder.isMeteringEnabled = false
+        self.recorder = nil
+        isRecording = false
+        userLevel = 0
+        stopMetersIfIdle()
+
+        let url = recordingURL
+        recordingURL = nil
+        return url
+    }
+
+    func play(data: Data, completion: @escaping () -> Void) throws {
+        stopPlayback()
+
+        let player = try AVAudioPlayer(data: data)
+        player.isMeteringEnabled = true
+        player.delegate = self
+        player.prepareToPlay()
+
+        guard player.play() else {
+            throw VoiceAudioError.playbackFailed
+        }
+
+        self.player = player
+        playbackCompletion = completion
+        isPlaying = true
+        agentLevel = 0
+        startMeters()
+    }
+
+    func stopPlayback() {
+        player?.stop()
+        player = nil
+        isPlaying = false
+        agentLevel = 0
+        playbackCompletion = nil
+        stopMetersIfIdle()
+    }
+
+    func stopAll() {
+        stopPlayback()
+        _ = stopRecording()
+        speechSynthesizer?.stopSpeaking(at: .immediate)
+        speechSynthesizer = nil
+        playbackCompletion = nil
+        meterTimer?.invalidate()
+        meterTimer = nil
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+    }
+
+    func synthesizeSystemSpeech(text: String) async throws -> Data {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openedchat-tts-\(UUID().uuidString).caf")
+        let synthesizer = AVSpeechSynthesizer()
+        speechSynthesizer = synthesizer
+
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: speechLanguage(for: text))
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.preUtteranceDelay = 0
+        utterance.postUtteranceDelay = 0
+
+        let renderer = SpeechRenderer(url: url)
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            renderer.continuation = continuation
+            synthesizer.write(utterance) { buffer in
+                renderer.consume(buffer)
+            }
+        }
+
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        guard !data.isEmpty else { throw VoiceAudioError.speechFailed }
+        return data
+    }
+
+    private func startMeters() {
+        meterTimer?.invalidate()
+
+        let timer = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
+            self?.tickMeters()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
+    }
+
+    private func tickMeters() {
+        if let recorder {
+            recorder.updateMeters()
+            let level = normalized(recorder.averagePower(forChannel: 0))
+            userLevel = userLevel * 0.55 + level * 0.45
+        }
+
+        if let player {
+            player.updateMeters()
+            let level = normalized(player.averagePower(forChannel: 0))
+            agentLevel = agentLevel * 0.55 + level * 0.45
+        }
+    }
+
+    private func stopMetersIfIdle() {
+        guard !isRecording, !isPlaying else { return }
+        meterTimer?.invalidate()
+        meterTimer = nil
+        userLevel = 0
+        agentLevel = 0
+    }
+
+    private func normalized(_ decibels: Float) -> CGFloat {
+        guard decibels.isFinite else { return 0 }
+        let value = (decibels + 55) / 50
+        return CGFloat(max(0, min(1, value)))
+    }
+
+    private func speechLanguage(for text: String) -> String {
+        let hasCyrillic = text.unicodeScalars.contains { scalar in
+            (0x0400...0x04FF).contains(scalar.value)
+        }
+        return hasCyrillic ? "ru-RU" : "en-US"
+    }
+}
+
+extension VoiceAudioEngine: AVAudioPlayerDelegate {
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        // The delegate can fire off the main thread; all published levels and
+        // the completion must be updated on main so SwiftUI stays consistent.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.player === player else { return }
+
+            self.player = nil
+            self.isPlaying = false
+            self.agentLevel = 0
+            self.stopMetersIfIdle()
+
+            let completion = self.playbackCompletion
+            self.playbackCompletion = nil
+            completion?()
+        }
+    }
+}
+
+private final class SpeechRenderer {
+    private let url: URL
+    private var file: AVAudioFile?
+    private var finished = false
+    var continuation: CheckedContinuation<Void, Error>?
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    func consume(_ buffer: AVAudioBuffer) {
+        guard !finished, let pcm = buffer as? AVAudioPCMBuffer else { return }
+
+        if pcm.frameLength == 0 {
+            finish(nil)
+            return
+        }
+
+        do {
+            if file == nil {
+                file = try AVAudioFile(
+                    forWriting: url,
+                    settings: pcm.format.settings
+                )
+            }
+            try file?.write(from: pcm)
+        } catch {
+            finish(error)
+        }
+    }
+
+    private func finish(_ error: Error?) {
+        guard !finished else { return }
+        finished = true
+        file = nil
+
+        if let error {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume()
+        }
+        continuation = nil
+    }
+}

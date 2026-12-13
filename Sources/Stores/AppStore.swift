@@ -42,6 +42,28 @@ final class AppStore: ObservableObject {
     @Published private(set) var exaIntegration: IntegrationInfo?
     @Published private(set) var exaMCPConnected = false
     @Published private(set) var exaMCPError: String?
+    @Published private(set) var groqModels: [GroqModelInfo] = []
+    @Published private(set) var groqKeyPresent = false
+    @Published private(set) var groqServerConnected = false
+    @Published private(set) var groqServerError: String?
+    @Published private(set) var groqModelsError: String?
+    @Published var groqTextModel = "" {
+        didSet { UserDefaults.standard.set(groqTextModel, forKey: Self.groqTextModelKey) }
+    }
+    @Published var groqTranscriptionModel = "whisper-large-v3-turbo" {
+        didSet {
+            UserDefaults.standard.set(groqTranscriptionModel, forKey: Self.groqTranscriptionModelKey)
+        }
+    }
+    @Published var groqTTSMode: GroqTTSMode = .system {
+        didSet { UserDefaults.standard.set(groqTTSMode.rawValue, forKey: Self.groqTTSModeKey) }
+    }
+    @Published var groqTTSModel = "canopylabs/orpheus-v1-english" {
+        didSet { UserDefaults.standard.set(groqTTSModel, forKey: Self.groqTTSModelKey) }
+    }
+    @Published var groqTTSVoice = "hannah" {
+        didSet { UserDefaults.standard.set(groqTTSVoice, forKey: Self.groqTTSVoiceKey) }
+    }
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -61,6 +83,16 @@ final class AppStore: ObservableObject {
     private let localActiveAPIsKey = "opencode.local.api.active"
     private let apiTimeoutsKey = "opencode.api.timeouts"
     private let closedProjectsKey = "openedchat.closed.projects"
+    private let groqKeyKey = "groq.api.key"
+    private static let groqTextModelKey = "groq.text.model"
+    private static let groqTranscriptionModelKey = "groq.transcription.model"
+    private static let groqTTSModeKey = "groq.tts.mode"
+    private static let groqTTSModelKey = "groq.tts.model"
+    private static let groqTTSVoiceKey = "groq.tts.voice"
+    private static let groqDefaultTextModel = "openai/gpt-oss-120b"
+    private static let groqDefaultTranscriptionModel = "whisper-large-v3-turbo"
+    private static let groqDefaultTTSModel = "canopylabs/orpheus-v1-english"
+    private static let groqDefaultTTSVoice = "hannah"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
     private var monitorTask: Task<Void, Never>?
     private var latencySamples: [Int] = []
@@ -77,6 +109,28 @@ final class AppStore: ObservableObject {
         if let data = KeychainStore.read(localAPIsKey)?.data(using: .utf8),
            let stored = try? JSONDecoder().decode([StoredAPIProfile].self, from: data) {
             localAPIs = stored
+        }
+
+        groqKeyPresent = KeychainStore.read(groqKeyKey) != nil
+        if let storedModel = UserDefaults.standard.string(forKey: Self.groqTextModelKey),
+           !storedModel.isEmpty {
+            groqTextModel = storedModel
+        }
+        if let storedModel = UserDefaults.standard.string(forKey: Self.groqTranscriptionModelKey),
+           !storedModel.isEmpty {
+            groqTranscriptionModel = storedModel
+        }
+        if let rawMode = UserDefaults.standard.string(forKey: Self.groqTTSModeKey),
+           let storedMode = GroqTTSMode(rawValue: rawMode) {
+            groqTTSMode = storedMode
+        }
+        if let storedModel = UserDefaults.standard.string(forKey: Self.groqTTSModelKey),
+           !storedModel.isEmpty {
+            groqTTSModel = storedModel
+        }
+        if let storedVoice = UserDefaults.standard.string(forKey: Self.groqTTSVoiceKey),
+           !storedVoice.isEmpty {
+            groqTTSVoice = storedVoice
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -219,6 +273,7 @@ final class AppStore: ObservableObject {
 
         await refreshCredentials()
         await refreshExaIntegration()
+        refreshGroqServerState()
         startConnectionMonitor()
     }
 
@@ -276,6 +331,7 @@ final class AppStore: ObservableObject {
     func reloadAPIProfiles() async {
         await refreshCredentials()
         await refreshExaIntegration()
+        refreshGroqServerState()
     }
 
     func loadSessions(projectID: String) async {
@@ -1131,6 +1187,233 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - Groq (text on the server, audio on the device)
+
+    var groqSubtitle: String {
+        if !groqKeyPresent {
+            return "Ключ, текст и голос"
+        }
+        let model = groqModelName(for: groqTextModel)
+        if groqServerConnected {
+            return model.isEmpty ? "Подключено" : "Подключено · \(model)"
+        }
+        return "Аудио готово · текст на сервере недоступен"
+    }
+
+    var groqTextModelInfo: ModelInfo? {
+        guard !groqTextModel.isEmpty else { return nil }
+        return models.first {
+            $0.providerID == "groq"
+                && ($0.modelID == groqTextModel || $0.id == groqTextModel)
+        }
+    }
+
+    var groqVoiceModelRef: ModelRef? {
+        guard groqKeyPresent, !groqTextModel.isEmpty else { return nil }
+        let provider = providers.first {
+            $0.id == "groq" || $0.apiIntegrationID == "groq"
+        }
+        return ModelRef(id: groqTextModel, providerID: provider?.id ?? "groq")
+    }
+
+    var groqProviderName: String {
+        providers.first {
+            $0.id == "groq" || $0.apiIntegrationID == "groq"
+        }?.name ?? "Groq"
+    }
+
+    func groqModelName(for id: String) -> String {
+        guard !id.isEmpty else { return "" }
+        if let match = models.first(where: {
+            $0.providerID == "groq" && ($0.modelID == id || $0.id == id)
+        }) {
+            return match.name
+        }
+        return GroqModelInfo.displayName(for: id)
+    }
+
+    func connectGroq(key rawKey: String, label: String = "Groq") async -> Bool {
+        let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            errorMessage = "Вставьте API-ключ Groq."
+            return false
+        }
+
+        errorMessage = nil
+        groqModelsError = nil
+        groqServerError = nil
+
+        do {
+            let fetched = try await GroqClient().fetchModels(key: trimmedKey)
+            groqModels = fetched.sorted {
+                $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending
+            }
+            KeychainStore.save(trimmedKey, for: groqKeyKey)
+            groqKeyPresent = true
+            applyGroqDefaults(from: fetched)
+
+            guard let client else {
+                groqServerConnected = false
+                groqServerError = "Нет подключения к серверу OpenCode: текст Groq будет недоступен, аудио продолжит работать на устройстве."
+                return true
+            }
+
+            do {
+                try await client.connectKey(
+                    integrationID: "groq",
+                    key: trimmedKey,
+                    label: label
+                )
+                groqServerConnected = true
+                await reloadAPIProfiles()
+                let appeared = await waitForGroqProvider()
+                if !appeared {
+                    groqServerError = "Ключ сохранён на сервере, но модели Groq ещё не появились в каталоге. Обновите список моделей."
+                }
+            } catch {
+                groqServerConnected = false
+                groqServerError = error.localizedDescription
+            }
+
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func refreshGroqModels() async {
+        guard let key = KeychainStore.read(groqKeyKey), !key.isEmpty else {
+            groqKeyPresent = false
+            groqModels = []
+            return
+        }
+
+        groqKeyPresent = true
+        groqModelsError = nil
+
+        do {
+            let fetched = try await GroqClient().fetchModels(key: key)
+            groqModels = fetched.sorted {
+                $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending
+            }
+            applyGroqDefaults(from: fetched)
+        } catch {
+            groqModelsError = error.localizedDescription
+        }
+
+        refreshGroqServerState()
+    }
+
+    func disconnectGroq() async -> Bool {
+        errorMessage = nil
+
+        if let client {
+            let ids = credentials
+                .filter { $0.integrationID == "groq" }
+                .map(\.id)
+            for id in ids {
+                try? await client.deleteCredential(id: id)
+            }
+        }
+
+        KeychainStore.delete(groqKeyKey)
+        groqKeyPresent = false
+        groqServerConnected = false
+        groqServerError = nil
+        groqModelsError = nil
+        groqModels = []
+
+        UserDefaults.standard.removeObject(forKey: Self.groqTextModelKey)
+        groqTextModel = ""
+
+        await reloadAPIProfiles()
+        await refreshCatalog()
+        return true
+    }
+
+    func groqTranscribe(fileURL: URL) async throws -> String {
+        guard let key = KeychainStore.read(groqKeyKey), !key.isEmpty else {
+            throw GroqError.missingKey
+        }
+        return try await GroqClient().transcribe(
+            key: key,
+            model: groqTranscriptionModel,
+            fileURL: fileURL
+        )
+    }
+
+    func groqSpeech(text: String) async throws -> Data {
+        guard let key = KeychainStore.read(groqKeyKey), !key.isEmpty else {
+            throw GroqError.missingKey
+        }
+        return try await GroqClient().speech(
+            key: key,
+            model: groqTTSModel,
+            voice: groqTTSVoice,
+            input: text
+        )
+    }
+
+    func setSessionModel(sessionID: String, ref: ModelRef?) async -> Bool {
+        guard let client, let ref else { return false }
+        errorMessage = nil
+
+        do {
+            try await client.switchModel(sessionID: sessionID, model: ref)
+            if let projectID = projectID(containing: sessionID) {
+                await loadSessions(projectID: projectID)
+            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func applyGroqDefaults(from fetched: [GroqModelInfo]) {
+        let text = fetched.filter(\.isText)
+        let transcription = fetched.filter(\.isTranscription)
+
+        if groqTextModel.isEmpty || !text.contains(where: { $0.id == groqTextModel }) {
+            if text.contains(where: { $0.id == Self.groqDefaultTextModel }) {
+                groqTextModel = Self.groqDefaultTextModel
+            } else if let first = text.first {
+                groqTextModel = first.id
+            }
+        }
+
+        if groqTranscriptionModel.isEmpty
+            || !transcription.contains(where: { $0.id == groqTranscriptionModel }) {
+            if transcription.contains(where: { $0.id == Self.groqDefaultTranscriptionModel }) {
+                groqTranscriptionModel = Self.groqDefaultTranscriptionModel
+            } else if let first = transcription.first {
+                groqTranscriptionModel = first.id
+            }
+        }
+    }
+
+    private func waitForGroqProvider() async -> Bool {
+        for attempt in 0..<6 {
+            await refreshCatalog()
+            if models.contains(where: { $0.providerID == "groq" }) {
+                return true
+            }
+            if attempt < 5 {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+        return false
+    }
+
+    private func refreshGroqServerState() {
+        guard groqKeyPresent else {
+            groqServerConnected = false
+            return
+        }
+        groqServerConnected = credentials.contains { $0.integrationID == "groq" }
+    }
+
     private static let exaMCPServerName = "openedchat-exa"
     private static let exaMCPURL = "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa"
 
@@ -1731,6 +2014,17 @@ final class AppStore: ObservableObject {
             "localActiveAPIs": UserDefaults.standard.dictionary(forKey: localActiveAPIsKey) ?? [:]
         ]
 
+        if let groqKey = KeychainStore.read(groqKeyKey), !groqKey.isEmpty {
+            settings["groq"] = [
+                "key": groqKey,
+                "textModel": groqTextModel,
+                "transcriptionModel": groqTranscriptionModel,
+                "ttsMode": groqTTSMode.rawValue,
+                "ttsModel": groqTTSModel,
+                "ttsVoice": groqTTSVoice
+            ]
+        }
+
         if let connection {
             settings["serverURL"] = connection.baseURL
             settings["serverToken"] = connection.password
@@ -1784,6 +2078,29 @@ final class AppStore: ObservableObject {
 
         if let active = settings["localActiveAPIs"] as? [String: String] {
             UserDefaults.standard.set(active, forKey: localActiveAPIsKey)
+        }
+
+        if let groq = settings["groq"] as? [String: Any] {
+            if let key = groq["key"] as? String, !key.isEmpty {
+                KeychainStore.save(key, for: groqKeyKey)
+                groqKeyPresent = true
+            }
+            if let value = groq["textModel"] as? String {
+                groqTextModel = value
+            }
+            if let value = groq["transcriptionModel"] as? String, !value.isEmpty {
+                groqTranscriptionModel = value
+            }
+            if let value = groq["ttsMode"] as? String,
+               let mode = GroqTTSMode(rawValue: value) {
+                groqTTSMode = mode
+            }
+            if let value = groq["ttsModel"] as? String, !value.isEmpty {
+                groqTTSModel = value
+            }
+            if let value = groq["ttsVoice"] as? String, !value.isEmpty {
+                groqTTSVoice = value
+            }
         }
     }
 
@@ -2215,10 +2532,12 @@ final class AppStore: ObservableObject {
             credentialsAvailable = true
             apiTimeouts = apiTimeouts.filter { $0.value > Date() }
             persistTimeouts()
+            refreshGroqServerState()
         } catch {
             credentials = []
             credentialsAvailable = false
             localAPIs = loadLocalAPIs()
+            refreshGroqServerState()
         }
     }
 
@@ -2234,6 +2553,7 @@ final class AppStore: ObservableObject {
             localAPIs = loadLocalAPIs()
         }
 
+        refreshGroqServerState()
         await refreshCatalog()
     }
 

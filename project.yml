@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.31"
-    CURRENT_PROJECT_VERSION: "42"
+    MARKETING_VERSION: "0.9.32"
+    CURRENT_PROJECT_VERSION: "43"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -47,6 +47,7 @@ targets:
         NSLocalNetworkUsageDescription: "Приложение подключается к вашему серверу OpenCode в локальной сети."
         NSPhotoLibraryUsageDescription: "Фото прикрепляются к сообщению в чате."
         NSCameraUsageDescription: "Снимок с камеры прикрепляется к сообщению в чате."
+        NSMicrophoneUsageDescription: "Микрофон нужен для голосового диалога с агентом."
 
 schemes:
   OpenedChat:

@@ -58,6 +58,8 @@ struct ChatView: View {
     @State private var fileSearchTask: Task<Void, Never>?
     @State private var runningShell: String?
     @State private var pickedMentions: Set<String> = []
+    @State private var showVoice = false
+    @State private var showGroqSetup = false
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -321,9 +323,20 @@ struct ChatView: View {
         return []
     }
 
+    private var voiceButtonVisible: Bool {
+        activeAgentForm == nil
+            && !isBusy
+            && !isPreparingSession
+            && !isLoadingAttachments
+            && !canSend
+    }
+
     private var composerSendDisabled: Bool {
         if activeAgentForm != nil {
             return !agentCanSubmit || agentSubmitting
+        }
+        if voiceButtonVisible {
+            return false
         }
         return (!isBusy && !canSend) || isPreparingSession
     }
@@ -332,12 +345,15 @@ struct ChatView: View {
         if activeAgentForm != nil {
             return agentCanSubmit && !agentSubmitting ? 1 : 0.9
         }
-        return isBusy || isPreparingSession || canSend ? 1 : 0.9
+        return isBusy || isPreparingSession || canSend || voiceButtonVisible ? 1 : 0.9
     }
 
     private var composerSendLabel: String {
         if activeAgentForm != nil {
             return "Отправить ответ"
+        }
+        if voiceButtonVisible {
+            return "Голосовой диалог"
         }
         return isBusy ? "Остановить ответ" : "Отправить сообщение"
     }
@@ -507,6 +523,22 @@ struct ChatView: View {
                     GitHubWorkflowSheet(project: project, sessionID: activeID)
                         .environmentObject(store)
                 }
+            }
+            .sheet(isPresented: $showGroqSetup, onDismiss: {
+                if store.groqKeyPresent {
+                    openVoice()
+                }
+            }) {
+                NavigationStack {
+                    GroqSettingsView()
+                        .environmentObject(store)
+                }
+            }
+            .fullScreenCover(isPresented: $showVoice) {
+                VoiceView(sessionID: activeID, onClose: {
+                    showVoice = false
+                })
+                .environmentObject(store)
             }
     }
 
@@ -1477,8 +1509,10 @@ struct ChatView: View {
                         submitAgentForm()
                     } else if isBusy {
                         stop()
-                    } else {
+                    } else if canSend {
                         send()
+                    } else if voiceButtonVisible {
+                        openVoice()
                     }
                 } label: {
                     ZStack {
@@ -1499,6 +1533,10 @@ struct ChatView: View {
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
                                 .fill(Color.black.opacity(0.76))
                                 .frame(width: 12, height: 12)
+                        } else if voiceButtonVisible {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(sendArrowColor)
                         } else {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 16, weight: .bold))
@@ -1564,19 +1602,28 @@ struct ChatView: View {
     }
 
     private var sendCircleFill: Color {
-        isBusy || isPreparingSession || canSend
+        if voiceButtonVisible {
+            return AppTheme.accent
+        }
+        return isBusy || isPreparingSession || canSend
             ? Color.white
             : controlCircleFill
     }
 
     private var sendArrowColor: Color {
-        isBusy || isPreparingSession || canSend
+        if voiceButtonVisible {
+            return .white
+        }
+        return isBusy || isPreparingSession || canSend
             ? Color.black.opacity(0.82)
             : Color.primary.opacity(0.34)
     }
 
     private var sendCircleShadow: Color {
-        isBusy || isPreparingSession || canSend
+        if voiceButtonVisible {
+            return AppTheme.accent.opacity(0.28)
+        }
+        return isBusy || isPreparingSession || canSend
             ? Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16)
             : Color.clear
     }
@@ -1790,6 +1837,47 @@ struct ChatView: View {
         }
 
         return references
+    }
+
+    private func openVoice() {
+        guard activeAgentForm == nil,
+              !isBusy,
+              !isPreparingSession,
+              !isLoadingAttachments else { return }
+
+        AppHaptics.medium()
+
+        guard store.groqKeyPresent else {
+            showGroqSetup = true
+            return
+        }
+
+        let pending = currentSession
+        if pending.isDraft {
+            isPreparingSession = true
+
+            Task { @MainActor in
+                let project = store.projects.first { $0.id == pending.projectID }
+                guard let created = await store.createSession(
+                    in: project,
+                    directory: pending.location?.directory,
+                    model: pending.model
+                ) else {
+                    isPreparingSession = false
+                    store.errorMessage = store.errorMessage
+                        ?? "Не удалось создать чат для голосового диалога."
+                    return
+                }
+
+                draftSession = created
+                activeID = created.id
+                await store.syncProjectInstructions(sessionID: created.id, session: created)
+                isPreparingSession = false
+                showVoice = true
+            }
+        } else {
+            showVoice = true
+        }
     }
 
     private func send() {
