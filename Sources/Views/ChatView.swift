@@ -2443,7 +2443,7 @@ private struct ShellBubble: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
 
-                Text("Shell")
+                Text("Терминал")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
 

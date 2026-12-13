@@ -98,7 +98,6 @@ struct ComposerAssistPanel: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.8)
         )
-        .shadow(color: Color.black.opacity(0.10), radius: 12, y: 4)
     }
 
     @ViewBuilder
