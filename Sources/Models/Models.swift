@@ -819,6 +819,28 @@ struct WebSearchEnvelope: Decodable {
     let data: WebSearchResponse
 }
 
+struct MCPServerStatus: Decodable, Hashable {
+    let status: String?
+    let error: String?
+}
+
+struct MCPServerInfo: Decodable, Identifiable, Hashable {
+    let name: String
+    let status: MCPServerStatus?
+    let title: String?
+    let integrationID: String?
+
+    var id: String { name }
+
+    var isConnected: Bool {
+        status?.status == "connected"
+    }
+}
+
+struct MCPServersResponse: Decodable {
+    let data: [MCPServerInfo]
+}
+
 struct MemoryImportResult {
     let imported: Int
     let skipped: Int
