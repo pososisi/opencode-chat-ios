@@ -5,6 +5,7 @@ enum VoiceAudioError: LocalizedError {
     case recordingFailed
     case playbackFailed
     case speechFailed
+    case exportFailed
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +15,8 @@ enum VoiceAudioError: LocalizedError {
             return "Не удалось воспроизвести голос агента."
         case .speechFailed:
             return "Не удалось синтезировать речь на устройстве."
+        case .exportFailed:
+            return "Не удалось подготовить голосовое сообщение для скачивания."
         }
     }
 }

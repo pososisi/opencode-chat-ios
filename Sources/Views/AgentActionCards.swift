@@ -1,12 +1,21 @@
 import AVFoundation
 import SwiftUI
 
+private struct VoiceAudioFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct SpeakMessageCard: View {
     let id: String
     let text: String
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var player = ChatSpeechPlayer.shared
+
+    @State private var isExporting = false
+    @State private var exportItem: VoiceAudioFile?
+    @State private var exportError: String?
 
     private var isLoading: Bool { player.loadingID == id }
     private var isPlaying: Bool { player.activeID == id }
@@ -36,26 +45,48 @@ struct SpeakMessageCard: View {
 
                 Spacer(minLength: 0)
 
-                Button {
-                    AppHaptics.light()
-                    player.toggle(id: id, text: text, store: store)
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(AppTheme.accent.opacity(0.14))
-                        if isLoading {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: isPlaying ? "stop.fill" : "play.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(AppTheme.accent)
+                HStack(spacing: 8) {
+                    Button {
+                        exportAudio()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(AppTheme.accent.opacity(0.14))
+                            if isExporting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
                         }
+                        .frame(width: 34, height: 34)
                     }
-                    .frame(width: 34, height: 34)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Скачать голосовое сообщение")
+
+                    Button {
+                        AppHaptics.light()
+                        player.toggle(id: id, text: text, store: store)
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(AppTheme.accent.opacity(0.14))
+                            if isLoading {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: isPlaying ? "stop.fill" : "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isPlaying ? "Остановить озвучку" : "Озвучить")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isPlaying ? "Остановить озвучку" : "Озвучить")
             }
 
             if let error = player.errorText, player.errorID == id {
@@ -64,6 +95,16 @@ struct SpeakMessageCard: View {
                     .foregroundStyle(AppTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            if let exportError {
+                Text(exportError)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .sheet(item: $exportItem) { item in
+            ActivityView(items: [item.url])
         }
         .padding(12)
         .background(
@@ -74,6 +115,25 @@ struct SpeakMessageCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 0.8)
         )
+    }
+
+    private func exportAudio() {
+        guard !isExporting else { return }
+
+        isExporting = true
+        exportError = nil
+        let text = text
+
+        Task { @MainActor in
+            do {
+                let url = try await player.exportAudio(text: text, store: store)
+                isExporting = false
+                exportItem = VoiceAudioFile(url: url)
+            } catch {
+                isExporting = false
+                exportError = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -227,6 +287,135 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
             }
         }
         return try await systemVoice.synthesizeSystemSpeech(text: text)
+    }
+
+    func exportAudio(text: String, store: AppStore) async throws -> URL {
+        let chunks = Self.chunks(text)
+        guard !chunks.isEmpty else { throw VoiceAudioError.exportFailed }
+
+        if store.voiceUsesRemoteTTS(for: text) {
+            let parts = try await synthesizeParts(chunks, store: store)
+            if let merged = try? Self.mergeWAV(parts) {
+                return try Self.writeAudio(merged, ext: "wav")
+            }
+        }
+
+        let data = try await systemVoice.synthesizeSystemSpeech(text: text)
+        return try Self.writeAudio(data, ext: "caf")
+    }
+
+    private func synthesizeParts(_ chunks: [String], store: AppStore) async throws -> [Data] {
+        var tasks: [Task<Data, Error>] = []
+        tasks.reserveCapacity(chunks.count)
+
+        for chunk in chunks {
+            tasks.append(Task { @MainActor in
+                try await self.voiceData(for: chunk, store: store)
+            })
+        }
+
+        var parts: [Data] = []
+        parts.reserveCapacity(chunks.count)
+
+        for task in tasks {
+            parts.append(try await task.value)
+        }
+
+        return parts
+    }
+
+    private static func writeAudio(_ data: Data, ext: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openedchat-voice-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let url = directory.appendingPathComponent("Голосовое сообщение.\(ext)")
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    private static func mergeWAV(_ parts: [Data]) throws -> Data {
+        guard let first = wavPCM(parts[0]) else {
+            throw VoiceAudioError.exportFailed
+        }
+
+        var format = first.format
+        var samples = first.samples
+
+        for part in parts.dropFirst() {
+            guard let parsed = wavPCM(part), parsed.format == format else {
+                throw VoiceAudioError.exportFailed
+            }
+            samples.append(contentsOf: parsed.samples)
+        }
+
+        guard samples.count < Int(UInt32.max) else {
+            throw VoiceAudioError.exportFailed
+        }
+
+        var output = Data()
+        output.append(contentsOf: Array("RIFF".utf8))
+        output.append(contentsOf: littleEndian(UInt32(20 + format.count + samples.count)))
+        output.append(contentsOf: Array("WAVE".utf8))
+        output.append(contentsOf: Array("fmt ".utf8))
+        output.append(contentsOf: littleEndian(UInt32(format.count)))
+        output.append(contentsOf: format)
+        if format.count % 2 == 1 {
+            output.append(0)
+        }
+        output.append(contentsOf: Array("data".utf8))
+        output.append(contentsOf: littleEndian(UInt32(samples.count)))
+        output.append(contentsOf: samples)
+        return output
+    }
+
+    private static func wavPCM(_ data: Data) -> (format: [UInt8], samples: [UInt8])? {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 44,
+              Array(bytes[0..<4]) == Array("RIFF".utf8),
+              Array(bytes[8..<12]) == Array("WAVE".utf8) else {
+            return nil
+        }
+
+        var offset = 12
+        var format: [UInt8]?
+        var samples: [UInt8] = []
+
+        while offset + 8 <= bytes.count {
+            let id = Array(bytes[offset..<(offset + 4)])
+            let size = Int(readUInt32(bytes, at: offset + 4))
+            let start = offset + 8
+            guard size >= 0, start + size <= bytes.count else { break }
+
+            let payload = Array(bytes[start..<(start + size)])
+            if id == Array("fmt ".utf8) {
+                format = payload
+            } else if id == Array("data".utf8) {
+                samples.append(contentsOf: payload)
+            }
+
+            offset = start + size + (size % 2)
+        }
+
+        guard let format, !samples.isEmpty else { return nil }
+        return (format, samples)
+    }
+
+    private static func readUInt32(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+        guard offset + 4 <= bytes.count else { return 0 }
+        return UInt32(bytes[offset])
+            | (UInt32(bytes[offset + 1]) << 8)
+            | (UInt32(bytes[offset + 2]) << 16)
+            | (UInt32(bytes[offset + 3]) << 24)
+    }
+
+    private static func littleEndian(_ value: UInt32) -> [UInt8] {
+        [
+            UInt8(value & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 24) & 0xFF)
+        ]
     }
 
     private func finish(keepError: Bool = false) {

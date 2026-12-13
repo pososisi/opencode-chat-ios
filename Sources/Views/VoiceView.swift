@@ -27,6 +27,9 @@ struct VoiceView: View {
     @State private var hasSpeechInTurn = false
     @State private var expandedTranscript: ExpandedTranscript?
     @State private var speechPipeline = SpeechChunkPipeline()
+    @State private var audioExport: VoiceShareFile?
+    @State private var isExportingSpeech = false
+    @State private var exportError: String?
 
     private var session: SessionInfo? {
         store.session(id: sessionID)
@@ -146,11 +149,27 @@ struct VoiceView: View {
                 TranscriptOverlay(
                     text: expanded.text,
                     isUser: expanded.isUser,
+                    isDownloading: isExportingSpeech,
+                    onDownload: expanded.isUser ? nil : { downloadSpeech(expanded.text) },
                     onClose: closeTranscript
                 )
                 .transition(.opacity)
                 .zIndex(20)
             }
+        }
+        .sheet(item: $audioExport) { item in
+            ActivityView(items: [item.url])
+        }
+        .alert(
+            "Не удалось скачать",
+            isPresented: Binding(
+                get: { exportError != nil },
+                set: { if !$0 { exportError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
         }
         .sheet(isPresented: $showVoiceSettings, onDismiss: {
             guard store.voiceProviderConfigured else { return }
@@ -313,6 +332,30 @@ struct VoiceView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 96, alignment: .center)
+    }
+
+    private func downloadSpeech(_ text: String) {
+        guard !isExportingSpeech else { return }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        isExportingSpeech = true
+        exportError = nil
+
+        Task { @MainActor in
+            do {
+                let url = try await ChatSpeechPlayer.shared.exportAudio(
+                    text: trimmed,
+                    store: store
+                )
+                isExportingSpeech = false
+                audioExport = VoiceShareFile(url: url)
+            } catch {
+                isExportingSpeech = false
+                exportError = error.localizedDescription
+            }
+        }
     }
 
     private func openTranscript(_ text: String, isUser: Bool) {
@@ -1153,6 +1196,11 @@ private struct ExpandedTranscript: Identifiable {
     let isUser: Bool
 }
 
+private struct VoiceShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 private struct TranscriptBubble: View {
     let text: String
     let isUser: Bool
@@ -1201,6 +1249,8 @@ private struct TranscriptBubble: View {
 private struct TranscriptOverlay: View {
     let text: String
     let isUser: Bool
+    let isDownloading: Bool
+    let onDownload: (() -> Void)?
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1222,6 +1272,23 @@ private struct TranscriptOverlay: View {
                         .font(.headline)
 
                     Spacer()
+
+                    if let onDownload {
+                        Button(action: onDownload) {
+                            if isDownloading {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                                    .contentShape(Circle())
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDownloading)
+                        .accessibilityLabel("Скачать голосовое сообщение")
+                    }
 
                     Button(action: onClose) {
                         Image(systemName: "xmark.circle.fill")
