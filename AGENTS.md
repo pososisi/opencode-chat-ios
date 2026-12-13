@@ -64,6 +64,15 @@ MEGA — зашифрованный облачный архив всех дан�
     пути в ответе root-relative; `GET /api/fs/read/<path>?location[directory]=…`.
   - `GET /api/experimental/session/{id}/export` → `{data:{info,messages}}`.
   - `POST /api/experimental/session/import {info,messages,location}`; 409 = уже существует.
+  - Веб-поиск: `GET /api/websearch/provider?location[directory]=…` →
+    `{location,data:[{id,name}]}` (exa, firecrawl, parallel, tavily, tinyfish).
+    `POST /api/websearch?location[directory]=… {query,providerID?}` →
+    `{location,data:{providerID,results:[{url,title?,content?,time:{published}}]}}`;
+    ошибка провайдера — 503 `{_tag:"ServiceUnavailableError",message:"Web search request failed: …"}`.
+    Exa подключается как обычная интеграция:
+    `POST /api/integration/exa/connect/key {key,label?}` (204), затем
+    `GET /api/integration/exa` → `connections:[{type:"credential"|"env",…}]`.
+    Env-вариант — `EXA_API_KEY` на сервере.
 - ATS: arbitrary loads + local networking; иначе HTTP-сервер OpenCode недоступен с телефона.
 
 ## Состояние 0.7.0
@@ -793,6 +802,35 @@ MEGA — зашифрованный облачный архив всех дан�
   `MarkdownText.composed`) требуют Instruments на устройстве.
 - `project.yml`: 0.9.26, build 37. User-Agent всех клиентов — `OpenedChat/0.9.26`.
 - Проверка: `ios-build.yml`; плавность на устройстве проверяет пользователь.
+
+## Состояние 0.9.30
+
+- **`@ / !` в меню скрепки.** `ChatView` больше не рисует отдельную кнопку
+  `chevron.up`: меню скрепки содержит «Фото», «Файлы», «Камера», разделитель и
+  вложенное `Menu("Команды")` с `@`, `/`, `!`. Все три пункта по-прежнему вызывают
+  `insertComposerSymbol`, поэтому подсказки `ComposerAssistPanel` и реальные
+  `POST /api/session/{id}/command|shell` не менялись.
+- **Переключение вкладок с края.** `TabScreenAppearance` вместо fade + `offset(y:10)`
+  + `scaleEffect(0.985)` использует `offset(x: shown ? 0 : max(travel,1) * direction)`
+  и короткий fade 0.3 с. `RootView` оборачивает `TabView` в `GeometryReader` и
+  передаёт `travel = proxy.size.width`, а `tabDirection` (+1 при переходе на вкладку
+  с большим индексом, −1 с меньшим) задаётся в `Binding` выбора `TabView`. Входящая
+  вкладка въезжает с правого/левого края экрана, как при push чата. Анимация — только
+  render-трансформация, `ScrollView` и его `contentOffset` не трогаются.
+- **Exa как веб-поиск.** Новый `ExaSettingsView` (Настройки → Интеграции →
+  «Веб-поиск Exa») и `AppStore.connectExa/searchWithExa`. Ключ уходит на сервер
+  через `connectKey(integrationID:"exa")`, на телефоне не кэшируется (в отличие
+  от провайдеров моделей). Статус берётся из
+  `GET /api/integration` → `connections` (`credential` или `env EXA_API_KEY`),
+  поэтому ключ, заданный на сервере переменной окружения, тоже виден.
+  Проверка поиска — `POST /api/websearch {query,providerID:"exa"}`.
+- **Ошибки сервера текстом.** `OpenCodeClient.performRaw` сначала пробует
+  распарсить `{message,_tag}` и показывает `message` (например,
+  «Web search request failed: exa»), иначе — прежний сырой текст.
+- `project.yml`: 0.9.30, build 41. User-Agent всех клиентов — `OpenedChat/0.9.30`.
+- Проверка: `ios-build.yml`; на устройстве — меню скрепки с «Команды», направление
+  и плавность переключения вкладок, подключение/замена/удаление ключа Exa и
+  тестовый поиск.
 
 ## Состояние 0.9.29
 
