@@ -463,9 +463,7 @@ private struct CodeBlockView: View {
             .padding(.bottom, 1)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(verbatim: code)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(Color.primary)
+                Text(CodeSyntaxHighlighter.highlighted(code, language: language))
                     .textSelection(.enabled)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)

@@ -12,6 +12,7 @@ struct RootView: View {
             } else {
                 TabView(selection: $router.selectedTab) {
                     ChatsView()
+                        .modifier(TabScreenAppearance(isActive: router.selectedTab == 0))
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right")
                                 .symbolVariant(.fill)
@@ -19,6 +20,7 @@ struct RootView: View {
                         .tag(0)
 
                     ModelsView()
+                        .modifier(TabScreenAppearance(isActive: router.selectedTab == 1))
                         .tabItem {
                             Label("Модели", systemImage: "cpu")
                                 .symbolVariant(.fill)
@@ -26,6 +28,7 @@ struct RootView: View {
                         .tag(1)
 
                     FilesTabView()
+                        .modifier(TabScreenAppearance(isActive: router.selectedTab == 2))
                         .tabItem {
                             Label("Файлы", systemImage: "folder")
                                 .symbolVariant(.fill)
@@ -33,6 +36,7 @@ struct RootView: View {
                         .tag(2)
 
                     SettingsView()
+                        .modifier(TabScreenAppearance(isActive: router.selectedTab == 3))
                         .tabItem {
                             Label("Настройки", systemImage: "gearshape")
                                 .symbolVariant(.fill)
@@ -65,5 +69,44 @@ struct RootView: View {
                 }
             }
         )
+    }
+}
+
+/// A soft entrance for tab content. `TabView` switches instantly, which made
+/// the bar feel like it was moving separate screens; fading and lifting the
+/// incoming screen makes the change read as one movement. The animation is a
+/// render transform only, so it cannot disturb the chat's scroll offset.
+private struct TabScreenAppearance: ViewModifier {
+    let isActive: Bool
+    @State private var shown = true
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 10)
+            .scaleEffect(shown ? 1 : 0.985)
+            .onAppear {
+                guard isActive else { return }
+                replay()
+            }
+            .onChange(of: isActive) { active in
+                if active {
+                    replay()
+                } else {
+                    shown = false
+                }
+            }
+    }
+
+    private func replay() {
+        // Commit the hidden state first, then animate on the next run loop.
+        // Resetting inside the same transaction SwiftUI would coalesce both
+        // values and the screen would appear without any movement.
+        shown = false
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.28)) {
+                shown = true
+            }
+        }
     }
 }
