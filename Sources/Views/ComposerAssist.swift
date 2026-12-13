@@ -61,11 +61,11 @@ struct ComposerAssistPanel: View {
     let onPickShellExample: (String) -> Void
 
     private static let shellExamples = [
-        "git status",
-        "git diff",
+        "pwd",
         "ls -la",
-        "swift build",
-        "npm test"
+        "git status",
+        "git diff --stat",
+        "git log --oneline -5"
     ]
 
     var body: some View {
@@ -85,9 +85,14 @@ struct ComposerAssistPanel: View {
             .frame(maxHeight: 216)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Matte instead of a live blur: the panel slides/fades in while the
+        // chat is scrolling behind it, and animating `.ultraThinMaterial`
+        // re-samples the backdrop on every frame (the source of the visible
+        // stutter reported on device). A near-opaque surface keeps the
+        // transition at display refresh rate.
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(AppTheme.cardBackground.opacity(0.97))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -129,7 +134,7 @@ struct ComposerAssistPanel: View {
         switch trigger {
         case .file: return "Файлы проекта"
         case .command: return "Команды OpenCode"
-        case .shell: return "Команда оболочки"
+        case .shell: return "Терминал проекта"
         }
     }
 
@@ -158,6 +163,8 @@ struct ComposerAssistPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 10)
+                } else if trigger.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    emptyRow("Начните вводить имя файла")
                 } else {
                     emptyRow("Файлов не найдено")
                 }
@@ -168,7 +175,7 @@ struct ComposerAssistPanel: View {
             }
 
         case .shell:
-            Text("Строка начнётся с «!» и выполнится в папке проекта. Вывод появится в чате.")
+            Text("Выполнится в папке проекта. Это обычный терминал, а не подключение к GitHub. Если репозиторий вложен — начните с cd папка && …")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -273,5 +280,36 @@ struct ComposerAssistPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 10)
+    }
+}
+
+/// Fade + short upward move and a barely visible scale, matching
+/// `TabScreenAppearance` (the tab/chat opening animation) instead of a hard
+/// pop. Only render properties animate, so the composer inset keeps its layout.
+extension AnyTransition {
+    static var composerPanel: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: ComposerPanelTransition(offset: 16, opacity: 0, scale: 0.985),
+                identity: ComposerPanelTransition(offset: 0, opacity: 1, scale: 1)
+            ),
+            removal: .modifier(
+                active: ComposerPanelTransition(offset: 8, opacity: 0, scale: 0.99),
+                identity: ComposerPanelTransition(offset: 0, opacity: 1, scale: 1)
+            )
+        )
+    }
+}
+
+private struct ComposerPanelTransition: ViewModifier {
+    let offset: CGFloat
+    let opacity: Double
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .scaleEffect(scale, anchor: .bottom)
+            .offset(y: offset)
     }
 }

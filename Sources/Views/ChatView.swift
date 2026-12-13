@@ -300,6 +300,10 @@ struct ChatView: View {
         return ComposerTrigger.active(in: draft)
     }
 
+    private var activeComposerKind: String? {
+        activeComposerTrigger?.symbol
+    }
+
     private func suggestedCommands(for trigger: ComposerTrigger) -> [CommandInfo] {
         guard case .command(let query) = trigger else { return [] }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -650,7 +654,7 @@ struct ChatView: View {
         }
 
         if let runningShell {
-            RunningShellBubble(command: runningShell)
+            RunningShellBubble(command: runningShell, directory: sessionDirectory)
                 .id("running-shell")
         }
 
@@ -679,7 +683,7 @@ struct ChatView: View {
     private func messageRow(_ message: OpenCodeMessage) -> some View {
         Group {
             if message.isShell {
-                ShellBubble(message: message)
+                ShellBubble(message: message, directory: sessionDirectory)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 messageRowBody(message)
@@ -1374,6 +1378,8 @@ struct ChatView: View {
                     }
                 )
                 .padding(.horizontal, 6)
+                .id(trigger.symbol)
+                .transition(.composerPanel)
             }
 
             HStack(alignment: .bottom, spacing: 9) {
@@ -1440,27 +1446,10 @@ struct ChatView: View {
                             Label("@ — файл проекта", systemImage: "at")
                         }
 
-                        if commands.isEmpty {
-                            Button {
-                                insertComposerSymbol("/")
-                            } label: {
-                                Label("/ — команда", systemImage: "terminal")
-                            }
-                        } else {
-                            Menu {
-                                ForEach(commands) { command in
-                                    Button {
-                                        completeComposer(with: "/" + command.name + " ")
-                                    } label: {
-                                        Label(
-                                            "/" + command.name + (command.displayDescription.isEmpty ? "" : " — " + command.displayDescription),
-                                            systemImage: "terminal"
-                                        )
-                                    }
-                                }
-                            } label: {
-                                Label("/ — команды", systemImage: "terminal")
-                            }
+                        Button {
+                            insertComposerSymbol("/")
+                        } label: {
+                            Label("/ — команды", systemImage: "terminal")
                         }
 
                         Button {
@@ -1566,6 +1555,7 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 2)
+        .animation(.easeOut(duration: 0.28), value: activeComposerKind)
         .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
             Button("OK") {
                 attachmentError = nil
@@ -1709,9 +1699,7 @@ struct ChatView: View {
                 }
                 let arguments = body.dropFirst(name.count)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let known = commands.isEmpty
-                    || commands.contains { $0.name == commandName }
-                if plainName, known {
+                if plainName {
                     return .command(
                         CommandInvocation(name: commandName, text: arguments)
                     )
@@ -1755,6 +1743,17 @@ struct ChatView: View {
 
         guard let trigger = ComposerTrigger.active(in: draft),
               case .file(let query) = trigger else {
+            isLoadingFileSuggestions = false
+            if !fileSuggestions.isEmpty {
+                fileSuggestions = []
+            }
+            return
+        }
+
+        // `/api/fs/find` returns nothing for an empty query, so don't spend a
+        // round-trip (and a spinner) right after the user typed only "@".
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
             isLoadingFileSuggestions = false
             if !fileSuggestions.isEmpty {
                 fileSuggestions = []
@@ -1819,9 +1818,16 @@ struct ChatView: View {
         let echo = OutgoingMessage(text: text, files: files)
 
         switch kind {
-        case .prompt, .command:
+        case .prompt:
             outgoing.append(echo)
-        case .shell(let command):
+        case .command, .shell:
+            // Commands are not chat messages: the server creates its own
+            // synthetic/progress messages, so showing the typed "/name" as a
+            // client bubble only makes it look like a prompt was sent.
+            break
+        }
+
+        if case .shell(let command) = kind {
             runningShell = command
         }
 
@@ -2400,6 +2406,7 @@ private struct FailedBubble: View {
 
 private struct ShellBubble: View {
     let message: OpenCodeMessage
+    let directory: String?
 
     @State private var copied = false
 
@@ -2409,7 +2416,7 @@ private struct ShellBubble: View {
 
     private var statusText: String {
         if let code = message.shellExitCode {
-            return "Код " + code
+            return "Ошибка · код " + code
         }
         switch message.status {
         case "running": return "Выполняется"
@@ -2436,7 +2443,7 @@ private struct ShellBubble: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
 
-                Text("Shell")
+                Text("Терминал")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
 
@@ -2480,7 +2487,17 @@ private struct ShellBubble: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 11)
-            .padding(.bottom, 9)
+            .padding(.bottom, output.isEmpty ? 9 : 3)
+
+            if let directory, !directory.isEmpty {
+                Text(directory)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 11)
+                    .padding(.bottom, output.isEmpty ? 9 : 6)
+            }
 
             if !output.isEmpty {
                 Divider()
@@ -2510,6 +2527,7 @@ private struct ShellBubble: View {
 
 private struct RunningShellBubble: View {
     let command: String
+    let directory: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
@@ -2526,6 +2544,14 @@ private struct RunningShellBubble: View {
                 Text("Выполняю в терминале проекта…")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+
+                if let directory, !directory.isEmpty {
+                    Text(directory)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
 
             Spacer(minLength: 0)
