@@ -76,6 +76,12 @@ struct VoiceSettingsView: View {
             } header: {
                 Text("Как это работает")
             }
+
+            Section {
+                Link(destination: URL(string: "https://docs.speechmatics.com/")!) {
+                    Label("Документация Speechmatics", systemImage: "book")
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Речь и голос")
