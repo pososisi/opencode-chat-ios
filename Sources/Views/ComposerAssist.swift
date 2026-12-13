@@ -61,11 +61,11 @@ struct ComposerAssistPanel: View {
     let onPickShellExample: (String) -> Void
 
     private static let shellExamples = [
-        "git status",
-        "git diff",
+        "pwd",
         "ls -la",
-        "swift build",
-        "npm test"
+        "git status",
+        "git diff --stat",
+        "git log --oneline -5"
     ]
 
     var body: some View {
@@ -129,7 +129,7 @@ struct ComposerAssistPanel: View {
         switch trigger {
         case .file: return "Файлы проекта"
         case .command: return "Команды OpenCode"
-        case .shell: return "Команда оболочки"
+        case .shell: return "Терминал проекта"
         }
     }
 
@@ -168,7 +168,7 @@ struct ComposerAssistPanel: View {
             }
 
         case .shell:
-            Text("Строка начнётся с «!» и выполнится в папке проекта. Вывод появится в чате.")
+            Text("Выполнится в папке проекта. Это обычный терминал, а не подключение к GitHub. Если репозиторий вложен — начните с cd папка && …")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -273,5 +273,34 @@ struct ComposerAssistPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 10)
+    }
+}
+
+/// Fade + short upward move, matching `TabScreenAppearance` (the tab/chat
+/// opening animation) instead of a hard pop. Only render properties animate,
+/// so the composer inset keeps its layout.
+extension AnyTransition {
+    static var composerPanel: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: ComposerPanelTransition(offset: 14, opacity: 0),
+                identity: ComposerPanelTransition(offset: 0, opacity: 1)
+            ),
+            removal: .modifier(
+                active: ComposerPanelTransition(offset: 8, opacity: 0),
+                identity: ComposerPanelTransition(offset: 0, opacity: 1)
+            )
+        )
+    }
+}
+
+private struct ComposerPanelTransition: ViewModifier {
+    let offset: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .offset(y: offset)
     }
 }
