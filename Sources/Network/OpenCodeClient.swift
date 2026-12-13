@@ -135,7 +135,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.42", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.43", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -469,6 +469,58 @@ struct OpenCodeClient {
         )
     }
 
+    func createShell(directory: String, command: String) async throws -> ShellCommandInfo {
+        let data = try await perform(
+            path: "/api/shell",
+            method: "POST",
+            query: [URLQueryItem(name: "location[directory]", value: directory)],
+            body: ["command": command],
+            timeout: 30
+        )
+        do {
+            let envelope = try JSONDecoder().decode(ShellEnvelope<ShellCommandInfo>.self, from: data)
+            return envelope.data
+        } catch {
+            throw OpenCodeError.decoding
+        }
+    }
+
+    func shellStatus(id: String, directory: String) async throws -> ShellCommandInfo {
+        let envelope: ShellEnvelope<ShellCommandInfo> = try await get(
+            "/api/shell/\(id)",
+            query: [URLQueryItem(name: "location[directory]", value: directory)]
+        )
+        return envelope.data
+    }
+
+    func shellOutput(
+        id: String,
+        directory: String,
+        cursor: Int,
+        limit: Int = 65_536
+    ) async throws -> ShellOutputPage {
+        let envelope: ShellEnvelope<ShellOutputPage> = try await get(
+            "/api/shell/\(id)/output",
+            query: [
+                URLQueryItem(name: "location[directory]", value: directory),
+                URLQueryItem(name: "cursor", value: String(cursor)),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+        return envelope.data
+    }
+
+    func removeShell(id: String, directory: String) async throws {
+        _ = try await performRaw(
+            path: "/api/shell/\(id)",
+            method: "DELETE",
+            query: [URLQueryItem(name: "location[directory]", value: directory)],
+            body: nil,
+            contentType: nil,
+            timeout: 20
+        )
+    }
+
     func putInstruction(sessionID: String, key: String, value: String) async throws {
         _ = try await perform(
             path: "/api/experimental/session/\(sessionID)/instructions/entries/\(key)",
@@ -685,7 +737,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.42", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.43", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
