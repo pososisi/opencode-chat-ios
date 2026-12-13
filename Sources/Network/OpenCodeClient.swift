@@ -37,6 +37,16 @@ struct OpenCodeClient {
         let token: String
     }
 
+    private struct ServerErrorPayload: Decodable {
+        let message: String?
+        let tag: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case message
+            case tag = "_tag"
+        }
+    }
+
     private var authorizationHeader: String {
         let raw = "opencode:\(password)"
         let encoded = Data(raw.utf8).base64EncodedString()
@@ -125,7 +135,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.29", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.30", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -496,6 +506,31 @@ struct OpenCodeClient {
         )
     }
 
+    func webSearch(
+        query: String,
+        providerID: String? = nil,
+        directory: String? = nil
+    ) async throws -> WebSearchResponse {
+        var body: [String: Any] = ["query": query]
+        if let providerID, !providerID.isEmpty {
+            body["providerID"] = providerID
+        }
+
+        let data = try await perform(
+            path: "/api/websearch",
+            method: "POST",
+            query: locationQuery(directory),
+            body: body,
+            timeout: 60
+        )
+
+        do {
+            return try JSONDecoder().decode(WebSearchEnvelope.self, from: data).data
+        } catch {
+            throw OpenCodeError.decoding
+        }
+    }
+
     func fetchCredentials() async throws -> [CredentialInfo] {
         let response: CredentialsResponse = try await get("/api/credential")
         return response.data
@@ -642,7 +677,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.29", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.30", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -672,6 +707,12 @@ struct OpenCodeClient {
         }
 
         guard (200..<300).contains(http.statusCode) else {
+            if let payload = try? JSONDecoder().decode(ServerErrorPayload.self, from: data),
+               let message = payload.message?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty {
+                throw OpenCodeError.server(message)
+            }
+
             let text = String(data: data, encoding: .utf8) ?? ""
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {

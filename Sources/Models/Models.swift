@@ -750,6 +750,23 @@ struct IntegrationsResponse: Decodable {
     let data: [IntegrationInfo]
 }
 
+struct IntegrationConnection: Decodable, Hashable {
+    let type: String?
+    let id: String?
+    let label: String?
+    let method: String?
+    let name: String?
+
+    var isEnvironment: Bool {
+        type == "env"
+    }
+
+    var displayLabel: String {
+        let value = label ?? name ?? method ?? type ?? "Подключение"
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct IntegrationInfo: Decodable, Identifiable, Hashable {
     struct Method: Decodable, Hashable {
         let type: String?
@@ -759,6 +776,7 @@ struct IntegrationInfo: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
     let methods: [Method]
+    var connections: [IntegrationConnection]? = nil
 
     var supportsKey: Bool {
         methods.contains { $0.type == "key" }
@@ -767,6 +785,38 @@ struct IntegrationInfo: Decodable, Identifiable, Hashable {
     var keyLabel: String {
         methods.first { $0.type == "key" }?.label ?? "API key"
     }
+}
+
+struct WebSearchResult: Decodable, Identifiable, Hashable {
+    struct TimeInfo: Decodable, Hashable {
+        let published: Double?
+    }
+
+    let url: String
+    let title: String?
+    let content: String?
+    let time: TimeInfo?
+
+    var id: String { url }
+
+    var displayTitle: String {
+        let value = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? url : value
+    }
+
+    var publishedAt: Date? {
+        guard let milliseconds = time?.published else { return nil }
+        return Date(timeIntervalSince1970: milliseconds / 1000)
+    }
+}
+
+struct WebSearchResponse: Decodable {
+    let providerID: String
+    let results: [WebSearchResult]
+}
+
+struct WebSearchEnvelope: Decodable {
+    let data: WebSearchResponse
 }
 
 struct MemoryImportResult {

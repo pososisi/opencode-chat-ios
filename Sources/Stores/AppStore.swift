@@ -39,6 +39,7 @@ final class AppStore: ObservableObject {
     @Published var progressBySession: [String: SessionProgress] = [:]
     @Published private(set) var credentials: [CredentialInfo] = []
     @Published private(set) var credentialsAvailable = false
+    @Published private(set) var exaIntegration: IntegrationInfo?
     @Published private(set) var localAPIs: [StoredAPIProfile] = []
     @Published private(set) var disabledProviderIDs: Set<String> = []
     @Published private(set) var disabledModelKeys: Set<String> = []
@@ -174,6 +175,7 @@ final class AppStore: ObservableObject {
         progressBySession = [:]
         credentials = []
         credentialsAvailable = false
+        exaIntegration = nil
         apiTimeouts = [:]
         apiErrorHistory = [:]
         latencySamples = []
@@ -212,6 +214,7 @@ final class AppStore: ObservableObject {
         }
 
         await refreshCredentials()
+        await refreshExaIntegration()
         startConnectionMonitor()
     }
 
@@ -268,6 +271,7 @@ final class AppStore: ObservableObject {
 
     func reloadAPIProfiles() async {
         await refreshCredentials()
+        await refreshExaIntegration()
     }
 
     func loadSessions(projectID: String) async {
@@ -1073,6 +1077,54 @@ final class AppStore: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             return false
+        }
+    }
+
+    /// Connects Exa as the server-side web search provider. Unlike model
+    /// providers, the key is never cached on the phone: Exa is only useful to
+    /// the OpenCode agent, so the credential belongs to the server.
+    func connectExa(key rawKey: String, label: String = "Exa") async -> Bool {
+        guard let client else {
+            errorMessage = "Нет подключения к серверу OpenCode. Проверьте адрес и пароль."
+            return false
+        }
+
+        let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            errorMessage = "Вставьте API-ключ Exa."
+            return false
+        }
+
+        errorMessage = nil
+        do {
+            try await client.connectKey(
+                integrationID: "exa",
+                key: trimmedKey,
+                label: label
+            )
+            await reloadAPIProfiles()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func searchWithExa(_ rawQuery: String) async -> [WebSearchResult] {
+        guard let client else {
+            errorMessage = "Нет подключения к серверу OpenCode. Проверьте адрес и пароль."
+            return []
+        }
+
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+
+        errorMessage = nil
+        do {
+            return try await client.webSearch(query: query, providerID: "exa").results
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
         }
     }
 
@@ -1971,6 +2023,21 @@ final class AppStore: ObservableObject {
             result[entry.key] = entry.value.timeIntervalSince1970
         }
         UserDefaults.standard.set(raw, forKey: apiTimeoutsKey)
+    }
+
+    private func refreshExaIntegration() async {
+        guard let client else {
+            exaIntegration = nil
+            return
+        }
+
+        do {
+            let integrations = try await client.fetchIntegrations()
+            exaIntegration = integrations.first { $0.id == "exa" }
+        } catch {
+            // Keep the last known state: the settings screen can still show
+            // credentials that were loaded earlier.
+        }
     }
 
     private func refreshCredentials() async {

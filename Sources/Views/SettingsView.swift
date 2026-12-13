@@ -157,6 +157,29 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(!github.isConfigured)
+
+                    NavigationLink {
+                        ExaSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(red: 0.16, green: 0.56, blue: 0.52).opacity(0.16))
+                                Image(systemName: "globe.americas.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.16, green: 0.56, blue: 0.52))
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Веб-поиск Exa")
+                                    .font(.body.weight(.medium))
+                                Text(exaSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 Section("Облачная память") {
@@ -167,7 +190,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Версия")
                         Spacer()
-                        Text("0.9.29")
+                        Text("0.9.30")
                             .foregroundStyle(.secondary)
                     }
 
@@ -215,6 +238,14 @@ struct SettingsView: View {
             return "Проектов: \(codemagic.connections.count)"
         }
         return "Сборки из чата"
+    }
+
+    private var exaSubtitle: String {
+        let profiles = store.apiProfiles(for: "exa")
+        if let active = profiles.first(where: \.isActive) ?? profiles.first {
+            return "Подключено · \(active.displayLabel)"
+        }
+        return "Ключ API · веб-поиск для агента"
     }
 
     private var connectionDetail: String {

@@ -1402,7 +1402,7 @@ struct ChatView: View {
                         Button {
                             showPhotoPicker = true
                         } label: {
-                            Label("Фото из галереи", systemImage: "photo.on.rectangle")
+                            Label("Фото", systemImage: "photo.on.rectangle")
                         }
 
                         Button {
@@ -1417,6 +1417,30 @@ struct ChatView: View {
                             } label: {
                                 Label("Камера", systemImage: "camera")
                             }
+                        }
+
+                        Divider()
+
+                        Menu {
+                            Button {
+                                insertComposerSymbol("@")
+                            } label: {
+                                Label("@ — файл проекта", systemImage: "at")
+                            }
+
+                            Button {
+                                insertComposerSymbol("/")
+                            } label: {
+                                Label("/ — команды", systemImage: "terminal")
+                            }
+
+                            Button {
+                                insertComposerSymbol("!")
+                            } label: {
+                                Label("! — терминал проекта", systemImage: "chevron.left.forwardslash.chevron.right")
+                            }
+                        } label: {
+                            Label("Команды", systemImage: "command")
                         }
                     } label: {
                         Image(systemName: "paperclip")
@@ -1435,39 +1459,7 @@ struct ChatView: View {
                     }
                     .menuIndicator(.hidden)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Прикрепить файл")
-                }
-
-                if activeAgentForm == nil {
-                    Menu {
-                        Button {
-                            insertComposerSymbol("@")
-                        } label: {
-                            Label("@ — файл проекта", systemImage: "at")
-                        }
-
-                        Button {
-                            insertComposerSymbol("/")
-                        } label: {
-                            Label("/ — команды", systemImage: "terminal")
-                        }
-
-                        Button {
-                            insertComposerSymbol("!")
-                        } label: {
-                            Label("! — команда оболочки", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                    } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.primary.opacity(0.66))
-                            .frame(width: 40, height: 40)
-                            .background(ChromeCircleBackground(diameter: 38))
-                            .contentShape(Circle())
-                    }
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Вставить @, / или !")
+                    .accessibilityLabel("Прикрепить файл или команду")
                 }
 
                 TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
