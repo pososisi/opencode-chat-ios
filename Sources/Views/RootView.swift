@@ -52,7 +52,7 @@ struct RootView: View {
                         }
                         .tag(2)
 
-                    SettingsView()
+                    TerminalTabView()
                         .modifier(
                             TabScreenAppearance(
                                 isActive: router.selectedTab == 3,
@@ -60,10 +60,23 @@ struct RootView: View {
                             )
                         )
                         .tabItem {
-                            Label("Настройки", systemImage: "gearshape")
+                            Label("Терминал", systemImage: "terminal")
                                 .symbolVariant(.fill)
                         }
                         .tag(3)
+
+                    SettingsView()
+                        .modifier(
+                            TabScreenAppearance(
+                                isActive: router.selectedTab == 4,
+                                direction: tabDirection
+                            )
+                        )
+                        .tabItem {
+                            Label("Настройки", systemImage: "gearshape")
+                                .symbolVariant(.fill)
+                        }
+                        .tag(4)
                 }
                 .id(theme.accentID)
                 .tint(AppTheme.accent)

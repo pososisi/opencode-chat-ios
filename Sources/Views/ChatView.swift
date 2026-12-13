@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var activeID: String
     @State private var draft = ""
     @State private var draftSaveTask: Task<Void, Never>?
+    @State private var attachmentSaveTask: Task<Void, Never>?
     @State private var attachments: [PromptAttachment] = []
     @State private var outgoing: [OutgoingMessage] = []
     @State private var failures: [FailedMessage] = []
@@ -66,9 +67,15 @@ struct ChatView: View {
     private let maxAttachmentBytes = 20 * 1024 * 1024
 
     init(session: SessionInfo, initialAttachments: [PromptAttachment] = []) {
+        let saved = DraftStore.load(sessionID: session.id)
         _draftSession = State(initialValue: session)
         _activeID = State(initialValue: session.id)
-        _attachments = State(initialValue: initialAttachments)
+        _draft = State(initialValue: saved.text)
+        _attachments = State(
+            initialValue: initialAttachments.isEmpty
+                ? saved.attachments
+                : saved.attachments + initialAttachments
+        )
     }
 
     private var currentSession: SessionInfo {
@@ -420,10 +427,6 @@ struct ChatView: View {
                     await store.loadMessages(sessionID: activeID)
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
-
-                if draft.isEmpty, activeAgentForm == nil {
-                    draft = store.savedDraft(sessionID: activeID)
-                }
             }
             .task(id: sessionDirectory) {
                 let loaded = await store.fetchCommands(directory: sessionDirectory)
@@ -434,6 +437,9 @@ struct ChatView: View {
             .onChange(of: draft) { _ in
                 refreshFileSuggestions()
                 scheduleDraftSave()
+            }
+            .onChange(of: attachments) { _ in
+                scheduleAttachmentSave()
             }
             .environment(\.askAgentAction) { snippet in
                 askAgent(about: snippet)
@@ -471,10 +477,25 @@ struct ChatView: View {
         }
     }
 
+    private func scheduleAttachmentSave() {
+        let id = activeID
+        let files = attachments
+        attachmentSaveTask?.cancel()
+        attachmentSaveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            DraftStore.saveAttachments(files, sessionID: id)
+        }
+    }
+
     private func flushDraft() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
         store.saveDraft(draft, sessionID: activeID)
+
+        attachmentSaveTask?.cancel()
+        attachmentSaveTask = nil
+        DraftStore.saveAttachments(attachments, sessionID: activeID)
     }
 
     private func askAgent(about snippet: String) {
@@ -1945,6 +1966,8 @@ struct ChatView: View {
         let files = attachments
         draftSaveTask?.cancel()
         draftSaveTask = nil
+        attachmentSaveTask?.cancel()
+        attachmentSaveTask = nil
         store.clearDraft(sessionID: activeID)
         draft = ""
         attachments = []

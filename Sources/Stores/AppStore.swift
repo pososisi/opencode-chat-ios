@@ -728,6 +728,45 @@ final class AppStore: ObservableObject {
         return (try? await client.fetchCommands(directory: directory)) ?? []
     }
 
+    func createShell(command: String, directory: String) async throws -> ShellCommandInfo {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.createShell(directory: directory, command: command)
+    }
+
+    func shellStatus(id: String, directory: String) async throws -> ShellCommandInfo {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.shellStatus(id: id, directory: directory)
+    }
+
+    func shellOutput(
+        id: String,
+        directory: String,
+        cursor: Int,
+        limit: Int = 65_536
+    ) async throws -> ShellOutputPage {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.shellOutput(id: id, directory: directory, cursor: cursor, limit: limit)
+    }
+
+    func stopShell(id: String, directory: String) async throws {
+        guard let client else { throw OpenCodeError.unreachable }
+        try await client.removeShell(id: id, directory: directory)
+    }
+
+    /// Directories the terminal may use. The project list is the short list;
+    /// the terminal adds `/` so the whole server is reachable.
+    func terminalDirectories() -> [String] {
+        var seen = Set<String>()
+        var values: [String] = []
+        for project in projects {
+            let path = project.canonical
+            guard !path.isEmpty, !seen.contains(path) else { continue }
+            seen.insert(path)
+            values.append(path)
+        }
+        return values
+    }
+
     func searchFiles(
         directory: String?,
         query: String,
@@ -2505,24 +2544,15 @@ final class AppStore: ObservableObject {
     }
 
     func savedDraft(sessionID: String) -> String {
-        UserDefaults.standard.string(forKey: Self.draftKey(sessionID)) ?? ""
+        DraftStore.text(sessionID: sessionID)
     }
 
     func saveDraft(_ text: String, sessionID: String) {
-        let key = Self.draftKey(sessionID)
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(text, forKey: key)
-        }
+        DraftStore.saveText(text, sessionID: sessionID)
     }
 
     func clearDraft(sessionID: String) {
-        UserDefaults.standard.removeObject(forKey: Self.draftKey(sessionID))
-    }
-
-    private static func draftKey(_ sessionID: String) -> String {
-        "openedchat.draft.\(sessionID)"
+        DraftStore.clear(sessionID: sessionID)
     }
 
     func makeMemoryBackupBundle() async throws -> MemoryBackupBundle {
