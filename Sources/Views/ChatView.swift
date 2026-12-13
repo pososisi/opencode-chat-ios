@@ -512,31 +512,39 @@ struct ChatView: View {
                     purgeOutgoing(with: updated)
                 }
                 .onAppear {
+                    // The delayed jumps exist because the list is still
+                    // measuring itself on the first frames. Never run them
+                    // while the reader has already grabbed the list: a forced
+                    // scroll under a moving finger reads as a hitch.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        guard !chatScroll.isUserInteracting else { return }
                         scrollToBottom(proxy, animated: false, force: true)
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        guard !chatScroll.isUserInteracting else { return }
                         scrollToBottom(proxy, animated: false, force: true)
                     }
                 }
                 .onChange(of: activeID) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        guard !chatScroll.isUserInteracting else { return }
                         scrollToBottom(proxy, animated: false, force: true)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     ChatScrollToBottomButton(state: chatScroll) {
                         // A tap during inertia must win over the coasting
-                        // scroll view, otherwise the button looks dead. The
-                        // scroll itself is issued on the next run loop: the
-                        // touch that stops a fling is still being processed in
-                        // this cycle, and a scroll started right now is
-                        // swallowed by the deceleration.
+                        // scroll view, otherwise the button looks dead. Stop
+                        // the deceleration right away, then let the proxy do
+                        // the scroll on the next run loop: the touch that
+                        // stops a fling is still being processed in this
+                        // cycle, and a scroll started now is swallowed.
+                        // The target stays SwiftUI's own bottom marker, so the
+                        // list can never be sent past the end of the content.
+                        chatScroll.cancelInertia()
                         chatScroll.follow()
-                        DispatchQueue.main.async {
-                            if !chatScroll.scrollToBottomAnimated() {
-                                scrollToBottom(proxy, animated: true, force: true)
-                            }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                            scrollToBottom(proxy, animated: true, force: true)
                         }
                     }
                 }
@@ -2948,28 +2956,30 @@ private struct ChatScrollToBottomButton: View {
     let onTap: () -> Void
 
     var body: some View {
-        Group {
-            if !state.isFollowingBottom {
-                Button(action: onTap) {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                        )
-                        .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Вниз")
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-            }
+        // The button is always in the hierarchy and only fades in. Inserting
+        // it on the first scroll-up created its material surface right as the
+        // list started moving, which showed up as a single hitch.
+        Button(action: onTap) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Color.primary)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Вниз")
+        .accessibilityHidden(state.isFollowingBottom)
+        .padding(.trailing, 16)
+        .padding(.bottom, 12)
+        .opacity(state.isFollowingBottom ? 0 : 1)
+        .scaleEffect(state.isFollowingBottom ? 0.85 : 1)
+        .allowsHitTesting(!state.isFollowingBottom)
         .animation(.easeOut(duration: 0.15), value: state.isFollowingBottom)
     }
 }
