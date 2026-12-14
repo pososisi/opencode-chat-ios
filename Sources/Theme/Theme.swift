@@ -14,6 +14,12 @@ final class ThemeStore: ObservableObject {
 
     static let presets: [AccentPreset] = [
         AccentPreset(
+            id: "amber",
+            name: "Янтарь",
+            base: Color(red: 1.00, green: 0.478, blue: 0.094),
+            bright: Color(red: 1.00, green: 0.635, blue: 0.227)
+        ),
+        AccentPreset(
             id: "iris",
             name: "Ирис",
             base: Color(red: 0.35, green: 0.34, blue: 0.84),
@@ -59,10 +65,10 @@ final class ThemeStore: ObservableObject {
 
     private init() {
         let savedCustom = UserDefaults.standard.string(forKey: customKey)
-        let stored = UserDefaults.standard.string(forKey: storageKey) ?? "iris"
+        let stored = UserDefaults.standard.string(forKey: storageKey) ?? "amber"
         customHex = savedCustom
         if stored == Self.customID && savedCustom == nil {
-            accentID = "iris"
+            accentID = "amber"
         } else {
             accentID = stored
         }
@@ -112,7 +118,7 @@ final class ThemeStore: ObservableObject {
             self.customHex = customHex
             UserDefaults.standard.set(customHex, forKey: customKey)
         }
-        let resolved = (accentID == Self.customID && self.customHex == nil) ? "iris" : accentID
+        let resolved = (accentID == Self.customID && self.customHex == nil) ? "amber" : accentID
         if resolved == Self.customID || Self.presets.contains(where: { $0.id == resolved }) {
             self.accentID = resolved
             UserDefaults.standard.set(resolved, forKey: storageKey)
@@ -123,8 +129,8 @@ final class ThemeStore: ObservableObject {
         customHex = nil
         UserDefaults.standard.removeObject(forKey: customKey)
         if accentID == Self.customID {
-            accentID = "iris"
-            UserDefaults.standard.set("iris", forKey: storageKey)
+            accentID = "amber"
+            UserDefaults.standard.set("amber", forKey: storageKey)
         }
     }
 
@@ -177,19 +183,72 @@ enum AppTheme {
     static var accent: Color { ThemeStore.shared.accent }
     static var accentBright: Color { ThemeStore.shared.accentBright }
     static var bubbleUser: Color { ThemeStore.shared.accent }
-    static let bubbleAssistant = Color(uiColor: .secondarySystemBackground)
-    static let chatBackground = Color(uiColor: .systemBackground)
-    static let cardBackground = Color(uiColor: .secondarySystemBackground)
-    static let glassTint = Color(uiColor: .systemGray5).opacity(0.72)
-    static let glassStroke = Color.primary.opacity(0.09)
-    static let glassHighlight = Color.white.opacity(0.22)
-    static let controlFill = Color(uiColor: .systemGray4).opacity(0.72)
-    static let controlFillDark = Color(uiColor: .systemGray3).opacity(0.52)
-    static let working = Color(red: 0.42, green: 0.55, blue: 0.95)
-    static let workingWarm = Color(red: 0.76, green: 0.48, blue: 0.94)
-    static let warning = Color.orange
-    static let danger = Color.red
-    static let success = Color(red: 0.18, green: 0.72, blue: 0.40)
+
+    // MARK: Juice design direction
+    // Deep ink in the dark, warm paper in the light, with a single amber
+    // gradient carrying every action. Everything else is glass and hairline.
+    static let ink = Color(red: 0.039, green: 0.039, blue: 0.043)
+    static let inkDeep = Color(red: 0.020, green: 0.020, blue: 0.024)
+    static let paper = Color(red: 0.965, green: 0.961, blue: 0.949)
+    static let paperDeep = Color(red: 0.937, green: 0.929, blue: 0.910)
+    static let amberStart = Color(red: 1.00, green: 0.635, blue: 0.227)
+    static let amberEnd = Color(red: 1.00, green: 0.478, blue: 0.094)
+    static let mint = Color(red: 0.349, green: 0.878, blue: 0.659)
+    static let coral = Color(red: 1.00, green: 0.420, blue: 0.420)
+    static let terminalInk = Color(red: 0.024, green: 0.024, blue: 0.031)
+
+    static var chatBackground: Color {
+        adaptive(light: paper, dark: ink)
+    }
+
+    static var groupedBackground: Color {
+        adaptive(light: paperDeep, dark: ink)
+    }
+
+    static var bubbleAssistant: Color { adaptive(light: .white, dark: Color.white.opacity(0.055)) }
+    static var cardBackground: Color { adaptive(light: .white, dark: Color.white.opacity(0.055)) }
+    static var glassTint: Color { adaptive(light: Color.white.opacity(0.72), dark: Color.white.opacity(0.06)) }
+    static var glassStroke: Color { adaptive(light: Color.black.opacity(0.07), dark: Color.white.opacity(0.11)) }
+    static var glassHighlight: Color { Color.white.opacity(0.18) }
+    static var controlFill: Color { adaptive(light: Color.black.opacity(0.05), dark: Color.white.opacity(0.085)) }
+    static var controlFillDark: Color { adaptive(light: Color.black.opacity(0.09), dark: Color.white.opacity(0.13)) }
+    static var working: Color { Color(red: 1.00, green: 0.635, blue: 0.227) }
+    static var workingWarm: Color { Color(red: 1.00, green: 0.478, blue: 0.094) }
+    static let warning = Color(red: 0.98, green: 0.62, blue: 0.22)
+    static let danger = Color(red: 1.00, green: 0.42, blue: 0.42)
+    static let success = Color(red: 0.18, green: 0.72, blue: 0.46)
     static let toggleOn = Color(red: 0.17, green: 0.71, blue: 0.39)
     static let corner: CGFloat = 22
+
+    /// Amber action gradient used by the send button and the brand mark.
+    static var actionGradient: LinearGradient {
+        LinearGradient(
+            colors: [amberStart, amberEnd],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    static func adaptive(light: Color, dark: Color) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light)
+        })
+    }
+}
+
+/// Typography for the Juice direction: tight UI sizes and a monospace micro
+/// layer for ids, paths and commands.
+enum AppFont {
+    static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight)
+    }
+
+    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    /// Small uppercase mono label: "shell · dotnet test", "готово 2.4s".
+    static func micro(_ size: CGFloat = 10.5) -> Font {
+        .system(size: size, weight: .medium, design: .monospaced)
+    }
 }

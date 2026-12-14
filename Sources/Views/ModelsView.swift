@@ -101,6 +101,8 @@ struct ModelsView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(AppBackdrop())
             .navigationTitle("Модели")
             .searchable(text: $search, prompt: "Поиск модели или провайдера")
             .refreshable {

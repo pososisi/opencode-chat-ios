@@ -1,5 +1,98 @@
 import SwiftUI
 
+/// The page backdrop from the Juice design direction: deep ink (or warm paper
+/// in light mode), two soft amber glows bleeding in from the corners and a
+/// barely visible 24pt technical grid. Static, so it costs nothing to scroll.
+struct AppBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            AppTheme.chatBackground
+
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                let height = proxy.size.height
+
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                                    AppTheme.amberEnd.opacity(0.03),
+                                    .clear
+                                ],
+                                center: .center,
+                                startRadius: 8,
+                                endRadius: 190
+                            )
+                        )
+                        .frame(width: 380, height: 380)
+                        .blur(radius: 52)
+                        .position(x: width * 0.86, y: -30)
+
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    AppTheme.amberStart.opacity(colorScheme == .dark ? 0.13 : 0.10),
+                                    .clear
+                                ],
+                                center: .center,
+                                startRadius: 6,
+                                endRadius: 180
+                            )
+                        )
+                        .frame(width: 360, height: 360)
+                        .blur(radius: 64)
+                        .position(x: width * 0.06, y: height * 0.42)
+
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                                    .clear
+                                ],
+                                center: .center,
+                                startRadius: 4,
+                                endRadius: 150
+                            )
+                        )
+                        .frame(width: 300, height: 300)
+                        .blur(radius: 58)
+                        .position(x: width * 0.92, y: height * 0.92)
+                }
+            }
+
+            Canvas { context, size in
+                var path = Path()
+                let step: CGFloat = 24
+                var x: CGFloat = 0
+                while x <= size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = 0
+                while y <= size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                context.stroke(
+                    path,
+                    with: .color(Color.primary.opacity(colorScheme == .dark ? 0.026 : 0.032)),
+                    lineWidth: 0.5
+                )
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
 struct GlassPillBackground: View {
     var body: some View {
         if #available(iOS 26.0, *) {
@@ -9,9 +102,10 @@ struct GlassPillBackground: View {
         } else {
             Capsule()
                 .fill(.ultraThinMaterial)
+                .overlay(Capsule().fill(AppTheme.glassTint))
                 .overlay(
                     Capsule()
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                        .strokeBorder(AppTheme.glassStroke, lineWidth: 0.8)
                 )
         }
     }
@@ -31,10 +125,40 @@ struct GlassRoundedBackground: View {
         } else {
             shape
                 .fill(.ultraThinMaterial)
+                .overlay(shape.fill(AppTheme.glassTint))
                 .overlay(
-                    shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                    shape.strokeBorder(AppTheme.glassStroke, lineWidth: 0.8)
                 )
         }
+    }
+}
+
+/// A glass card for tool calls and terminal output in the feed. These sit in
+/// the scroll layer, so they use a cheap translucent fill instead of
+/// `glassEffect` rather than re-sampling the backdrop every frame.
+struct JuiceCardBackground: View {
+    var cornerRadius: CGFloat = 18
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape
+            .fill(AppTheme.cardBackground)
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.035 : 0.30),
+                            Color.white.opacity(0.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(AppTheme.glassStroke, lineWidth: 0.8)
+            )
     }
 }
 
@@ -45,17 +169,23 @@ struct ChromeCircleBackground: View {
 
     var body: some View {
         Circle()
-            .fill(
-                colorScheme == .dark
-                    ? Color(uiColor: .systemGray4).opacity(0.82)
-                    : Color(uiColor: .systemGray5)
+            .fill(AppTheme.controlFill)
+            .overlay(
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.10 : 0.55),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
             )
             .overlay(
                 Circle()
-                    .strokeBorder(
-                        Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50),
-                        lineWidth: 0.7
-                    )
+                    .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
             )
             .frame(width: diameter, height: diameter)
     }
