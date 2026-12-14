@@ -3,6 +3,7 @@ import Foundation
 struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
     let id: String
     let sessionID: String
+    var messageID: String? = nil
     let repo: String
     let workflowID: Int
     let workflowFile: String
@@ -23,6 +24,7 @@ struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
         GitHubWorkflowRunRecord(
             id: id,
             sessionID: sessionID,
+            messageID: messageID,
             repo: repo,
             workflowID: workflowID,
             workflowFile: workflowFile,
@@ -203,6 +205,7 @@ final class GitHubStore: ObservableObject {
                     [
                         "id": record.id,
                         "sessionID": record.sessionID,
+                        "messageID": record.messageID ?? "",
                         "repo": record.repo,
                         "workflowID": record.workflowID,
                         "workflowFile": record.workflowFile,
@@ -250,6 +253,7 @@ final class GitHubStore: ObservableObject {
                     return GitHubWorkflowRunRecord(
                         id: id,
                         sessionID: item["sessionID"] as? String ?? sessionID,
+                        messageID: (item["messageID"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                         repo: repo,
                         workflowID: item["workflowID"] as? Int ?? 0,
                         workflowFile: item["workflowFile"] as? String ?? "",
@@ -297,6 +301,7 @@ final class GitHubStore: ObservableObject {
     func runWorkflow(
         project: Project,
         sessionID: String,
+        messageID: String? = nil,
         requestedFile: String?
     ) async throws -> GitHubWorkflowRunRecord {
         guard let client else { throw GitHubError.notConfigured }
@@ -346,6 +351,7 @@ final class GitHubStore: ObservableObject {
         let record = GitHubWorkflowRunRecord(
             id: UUID().uuidString,
             sessionID: sessionID,
+            messageID: messageID,
             repo: repo,
             workflowID: workflow.id,
             workflowFile: workflow.fileName,

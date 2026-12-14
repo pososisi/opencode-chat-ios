@@ -19,23 +19,26 @@ struct AccentColorView: View {
             }
 
             Section {
-                ColorPicker(
-                    "Первый цвет",
-                    selection: Binding(
-                        get: { theme.accent },
-                        set: { theme.applyCustom($0) }
-                    ),
-                    supportsOpacity: false
-                )
+                HStack(alignment: .top, spacing: 10) {
+                    colorTile(
+                        title: "Первый цвет",
+                        subtitle: "Акценты",
+                        selection: Binding(
+                            get: { theme.accent },
+                            set: { theme.applyCustom($0) }
+                        )
+                    )
 
-                ColorPicker(
-                    "Второй цвет",
-                    selection: Binding(
-                        get: { theme.secondary },
-                        set: { theme.setSecondary($0) }
-                    ),
-                    supportsOpacity: false
-                )
+                    colorTile(
+                        title: "Второй цвет",
+                        subtitle: "Градиент",
+                        selection: Binding(
+                            get: { theme.secondary },
+                            set: { theme.setSecondary($0) }
+                        )
+                    )
+                }
+                .padding(.vertical, 4)
             }
 
             Section {
@@ -136,11 +139,34 @@ struct AccentColorView: View {
         .padding(.vertical, 2)
     }
 
+    private func colorTile(
+        title: String,
+        subtitle: String,
+        selection: Binding<Color>
+    ) -> some View {
+        VStack(spacing: 7) {
+            ColorPicker(title, selection: selection, supportsOpacity: false)
+                .labelsHidden()
+                .accessibilityLabel(title)
+
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 84)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .tertiarySystemBackground))
+        )
+    }
+
     private var customButton: some View {
         let selected = theme.isCustom
-        let colors: [Color] = selected
-            ? [theme.secondary, theme.accent]
-            : [.pink, .orange, .yellow, .green, .cyan, .blue, .purple]
 
         return Button {
             showCustomColor = true
@@ -148,15 +174,24 @@ struct AccentColorView: View {
             HStack(spacing: 10) {
                 Circle()
                     .fill(
-                        LinearGradient(
-                            colors: colors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                        selected
+                            ? AnyShapeStyle(LinearGradient(
+                                colors: [theme.secondary, theme.accent],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ))
+                            : AnyShapeStyle(AngularGradient(
+                                colors: [
+                                    .red, .orange, .yellow, .green,
+                                    .cyan, .blue, .purple, .red
+                                ],
+                                center: .center
+                            ))
                     )
                     .frame(width: 32, height: 32)
                     .overlay(
-                        Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
                     )
                     .shadow(color: theme.accent.opacity(selected ? 0.30 : 0), radius: 4, y: 2)
 
@@ -178,6 +213,7 @@ struct AccentColorView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(selected ? theme.accent.opacity(0.10) : Color(uiColor: .tertiarySystemBackground))
@@ -226,6 +262,7 @@ struct AccentColorView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(selected ? preset.base.opacity(0.10) : Color(uiColor: .tertiarySystemBackground))

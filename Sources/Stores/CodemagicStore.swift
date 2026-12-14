@@ -3,6 +3,7 @@ import Foundation
 struct CodemagicBuildRecord: Codable, Identifiable, Hashable {
     let id: String
     let sessionID: String
+    var messageID: String? = nil
     let appID: String
     let createdAt: Date
     var completedAt: Date?
@@ -224,6 +225,7 @@ final class CodemagicStore: ObservableObject {
     func startBuild(
         project: Project?,
         sessionID: String? = nil,
+        messageID: String? = nil,
         workflowID: String? = nil
     ) async throws -> CodemagicBuildLink {
         guard isAvailable, let client else {
@@ -244,7 +246,12 @@ final class CodemagicStore: ObservableObject {
             branch: connection.branch
         )
         if let sessionID, !sessionID.isEmpty {
-            recordBuild(sessionID: sessionID, appID: connection.appID, buildID: buildID)
+            recordBuild(
+                sessionID: sessionID,
+                appID: connection.appID,
+                buildID: buildID,
+                messageID: messageID
+            )
         }
         return CodemagicBuildLink(
             id: buildID,
@@ -408,6 +415,7 @@ final class CodemagicStore: ObservableObject {
                     [
                         "id": record.id,
                         "sessionID": record.sessionID,
+                        "messageID": record.messageID ?? "",
                         "appID": record.appID,
                         "createdAt": ISO8601DateFormatter().string(from: record.createdAt),
                         "completedAt": record.completedAt.map { ISO8601DateFormatter().string(from: $0) } ?? ""
@@ -464,6 +472,7 @@ final class CodemagicStore: ObservableObject {
                     return CodemagicBuildRecord(
                         id: id,
                         sessionID: item["sessionID"] as? String ?? sessionID,
+                        messageID: (item["messageID"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                         appID: appID,
                         createdAt: createdAt,
                         completedAt: completedAt
@@ -533,10 +542,16 @@ final class CodemagicStore: ObservableObject {
         return value.isEmpty ? nil : value.lowercased()
     }
 
-    private func recordBuild(sessionID: String, appID: String, buildID: String) {
+    private func recordBuild(
+        sessionID: String,
+        appID: String,
+        buildID: String,
+        messageID: String? = nil
+    ) {
         let record = CodemagicBuildRecord(
             id: buildID,
             sessionID: sessionID,
+            messageID: messageID,
             appID: appID,
             createdAt: Date()
         )

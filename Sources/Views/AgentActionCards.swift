@@ -489,6 +489,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
 struct CodemagicStartBuildCard: View {
     let project: Project?
     let sessionID: String
+    let messageID: String
     let isConnected: Bool
     let onConnect: () -> Void
 
@@ -610,6 +611,7 @@ struct CodemagicStartBuildCard: View {
                 let build = try await codemagic.startBuild(
                     project: project,
                     sessionID: sessionID,
+                    messageID: messageID,
                     workflowID: workflow.id
                 )
                 isStarting = false
@@ -632,6 +634,7 @@ struct CodemagicStartBuildCard: View {
 struct GitHubWorkflowActionCard: View {
     let project: Project?
     let sessionID: String
+    let messageID: String
     let repo: String?
     let requestedFile: String?
 
@@ -818,6 +821,7 @@ struct GitHubWorkflowActionCard: View {
                 let record = try await github.runWorkflow(
                     project: project,
                     sessionID: sessionID,
+                    messageID: messageID,
                     requestedFile: file
                 )
                 isStarting = false

@@ -62,6 +62,41 @@ final class ChatScrollState: ObservableObject {
             - (scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom)
     }
 
+    var isTracking: Bool { scrollView != nil }
+
+    /// Scrolls the tracked scroll view to its true end. `scrollRectToVisible`
+    /// is used instead of a hand-computed content offset: UIKit clamps the
+    /// target itself, so the list can never be sent past the content and
+    /// leave an empty strip under the chat.
+    @discardableResult
+    func scrollToBottom(animated: Bool) -> Bool {
+        guard let scrollView else { return false }
+        scrollView.layoutIfNeeded()
+
+        let end = CGRect(
+            x: 0,
+            y: max(0, scrollView.contentSize.height - 1),
+            width: 1,
+            height: 1
+        )
+        scrollView.scrollRectToVisible(end, animated: animated)
+        return true
+    }
+
+    /// Pulls the viewport back if it ended up below the content, which used to
+    /// show as a blank strip under the last message after jumping to the end.
+    func clampToContent() {
+        guard let scrollView, !isUserInteracting else { return }
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(
+            minY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        )
+        let clamped = min(max(scrollView.contentOffset.y, minY), maxY)
+        guard abs(clamped - scrollView.contentOffset.y) > 0.5 else { return }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clamped), animated: false)
+    }
+
     private func updateFollowing() {
         guard let scrollView,
               scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating

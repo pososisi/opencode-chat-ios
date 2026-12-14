@@ -91,19 +91,23 @@ struct ChatView: View {
     }
 
     private var runningCodemagicBuilds: [CodemagicBuildRecord] {
-        codemagic.builds(for: activeID).filter { codemagic.isBuildActive($0) }
+        codemagic.builds(for: activeID)
+            .filter { codemagic.isBuildActive($0) && $0.messageID == nil }
     }
 
     private var finishedCodemagicBuilds: [CodemagicBuildRecord] {
-        codemagic.builds(for: activeID).filter { !codemagic.isBuildActive($0) }
+        codemagic.builds(for: activeID)
+            .filter { !codemagic.isBuildActive($0) && $0.messageID == nil }
     }
 
     private var runningGitHubRuns: [GitHubWorkflowRunRecord] {
-        github.workflowRuns(for: activeID).filter { github.isRunActive($0) }
+        github.workflowRuns(for: activeID)
+            .filter { github.isRunActive($0) && $0.messageID == nil }
     }
 
     private var finishedGitHubRuns: [GitHubWorkflowRunRecord] {
-        github.workflowRuns(for: activeID).filter { !github.isRunActive($0) }
+        github.workflowRuns(for: activeID)
+            .filter { !github.isRunActive($0) && $0.messageID == nil }
     }
 
     private var timeline: [ChatTimelineEntry] {
@@ -604,6 +608,9 @@ struct ChatView: View {
                 )
                 .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        chatScroll.clampToContent()
+                    }
                 }
                 .onChange(of: messages.last?.displayText) { _ in
                     scrollToBottom(proxy, animated: false, throttle: 0.15)
@@ -648,33 +655,47 @@ struct ChatView: View {
                     // scroll under a moving finger reads as a hitch.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         guard !chatScroll.isUserInteracting else { return }
-                        scrollToBottom(proxy, animated: false, force: true)
+                        if !chatScroll.scrollToBottom(animated: false) {
+                            scrollToBottom(proxy, animated: false, force: true)
+                        }
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         guard !chatScroll.isUserInteracting else { return }
-                        scrollToBottom(proxy, animated: false, force: true)
+                        if !chatScroll.scrollToBottom(animated: false) {
+                            scrollToBottom(proxy, animated: false, force: true)
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        chatScroll.clampToContent()
                     }
                 }
                 .onChange(of: activeID) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                         guard !chatScroll.isUserInteracting else { return }
-                        scrollToBottom(proxy, animated: false, force: true)
+                        if !chatScroll.scrollToBottom(animated: false) {
+                            scrollToBottom(proxy, animated: false, force: true)
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        chatScroll.clampToContent()
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     ChatScrollToBottomButton(state: chatScroll) {
                         // A tap during inertia must win over the coasting
                         // scroll view, otherwise the button looks dead. Stop
-                        // the deceleration right away, then let the proxy do
-                        // the scroll on the next run loop: the touch that
-                        // stops a fling is still being processed in this
-                        // cycle, and a scroll started now is swallowed.
-                        // The target stays SwiftUI's own bottom marker, so the
-                        // list can never be sent past the end of the content.
+                        // the deceleration right away, then scroll on the next
+                        // run loop: the touch that stops a fling is still being
+                        // processed in this cycle.
                         chatScroll.cancelInertia()
                         chatScroll.follow()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-                            scrollToBottom(proxy, animated: true, force: true)
+                            if !chatScroll.scrollToBottom(animated: true) {
+                                scrollToBottom(proxy, animated: true, force: true)
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                                chatScroll.clampToContent()
+                            }
                         }
                     }
                 }
@@ -794,6 +815,10 @@ struct ChatView: View {
         let juicePrompts = message.isUser
             ? []
             : AgentActionMarker.juiceRequests(in: displayText)
+        let attachedBuilds = codemagic.builds(for: activeID)
+            .filter { $0.messageID == message.id }
+        let attachedRuns = github.workflowRuns(for: activeID)
+            .filter { $0.messageID == message.id }
 
         return VStack(alignment: .leading, spacing: 7) {
             if shouldShowProcessPill(for: message), let progress {
@@ -828,6 +853,7 @@ struct ChatView: View {
                 CodemagicStartBuildCard(
                     project: project,
                     sessionID: activeID,
+                    messageID: message.id,
                     isConnected: codemagic.isProjectConnected(project),
                     onConnect: { showCodemagicConnect = true }
                 )
@@ -838,10 +864,38 @@ struct ChatView: View {
                 GitHubWorkflowActionCard(
                     project: project,
                     sessionID: activeID,
+                    messageID: message.id,
                     repo: gitRepo,
                     requestedFile: workflowRequest.workflowFile
                 )
                 .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if !attachedBuilds.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(attachedBuilds) { record in
+                        CodemagicBuildBubble(
+                            record: record,
+                            project: project,
+                            sessionID: activeID,
+                            artifactRules: artifactRules
+                        )
+                    }
+                }
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if !attachedRuns.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(attachedRuns) { record in
+                        GitHubRunBubble(
+                            record: record,
+                            project: project,
+                            artifactRules: artifactRules
+                        )
+                    }
+                }
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
@@ -922,7 +976,7 @@ struct ChatView: View {
             topBar
 
             if let gitRepo {
-                GitStatusBar(repo: gitRepo, directory: sessionDirectory) {
+                GitStatusBar(repo: gitRepo) {
                     showGit = true
                 }
             }
@@ -3565,6 +3619,24 @@ private struct MessageBubble: View {
     var typing: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var expanded = false
+
+    /// Very long client messages are the expensive ones: one selectable text
+    /// view with thousands of characters, laid out again on every scroll.
+    /// The first screenful is shown by default; the rest opens on demand.
+    private var isCollapsible: Bool {
+        message.isUser && !typing && text.count > 1200
+    }
+
+    private var visibleText: String {
+        guard isCollapsible, !expanded else { return text }
+        let cut = text.index(text.startIndex, offsetBy: 700)
+        var snippet = String(text[..<cut])
+        if let lastBreak = snippet.lastIndex(where: { $0 == " " || $0 == "\n" }) {
+            snippet = String(snippet[..<lastBreak])
+        }
+        return snippet.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
 
     var body: some View {
         HStack(alignment: .top) {
@@ -3594,7 +3666,7 @@ private struct MessageBubble: View {
                         if message.isUser {
                             SelectableText(
                                 text: NSAttributedString(
-                                    string: text,
+                                    string: visibleText,
                                     attributes: [
                                         .font: MarkdownText.bodyFont,
                                         .foregroundColor: UIColor.white
@@ -3607,6 +3679,23 @@ private struct MessageBubble: View {
                             RevealedMarkdown(text: text, typing: typing)
                                 .tint(AppTheme.accent)
                         }
+                    }
+
+                    if isCollapsible {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                expanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(expanded ? "Свернуть" : "Показать полностью")
+                                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     if let files = message.files, !files.isEmpty {
@@ -3626,16 +3715,23 @@ private struct MessageBubble: View {
 
                 }
             }
-            .padding(.horizontal, message.isUser ? 14 : 2)
-            .padding(.vertical, message.isUser ? 10 : 2)
+            .padding(.horizontal, message.isUser || message.isError ? 14 : 2)
+            .padding(.vertical, message.isUser || message.isError ? 10 : 2)
             .background {
                 bubbleBackground
             }
             .overlay(
-                JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
-                    .stroke(bubbleStroke, lineWidth: 0.8)
+                Group {
+                    if message.isError {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(bubbleStroke, lineWidth: 0.8)
+                    } else {
+                        JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
+                            .stroke(bubbleStroke, lineWidth: 0.8)
+                    }
+                }
             )
-            .shadow(color: bubbleShadow, radius: message.isUser ? 10 : 0, x: 0, y: 3)
+            .shadow(color: bubbleShadow, radius: message.isUser || message.isError ? 7 : 0, x: 0, y: 3)
 
             if !message.isUser {
                 Spacer(minLength: 30)
@@ -3657,7 +3753,14 @@ private struct MessageBubble: View {
         //
         // The Juice direction gives the user one warm gradient bubble and leaves
         // the assistant on the bare backdrop, like a printed answer.
-        if message.isUser || message.isError {
+        if message.isError {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(bubbleTint)
+                )
+        } else if message.isUser {
             shape
                 .fill(.ultraThinMaterial)
                 .overlay(shape.fill(bubbleTint))
@@ -3702,7 +3805,7 @@ private struct MessageBubble: View {
 
     private var bubbleStroke: Color {
         if message.isError {
-            return AppTheme.coral.opacity(0.40)
+            return Color.orange.opacity(0.36)
         }
         if message.isUser {
             return AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.42 : 0.55)
@@ -3711,6 +3814,9 @@ private struct MessageBubble: View {
     }
 
     private var bubbleShadow: Color {
+        if message.isError {
+            return Color.orange.opacity(0.18)
+        }
         if message.isUser {
             return AppTheme.accent.opacity(colorScheme == .dark ? 0.26 : 0.20)
         }

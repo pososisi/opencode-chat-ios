@@ -2,6 +2,45 @@
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
+## Состояние 0.9.47
+
+- **Длинные сообщения клиента.** `MessageBubble` сворачивает пользовательский
+  текст длиннее 1200 символов: показывает первые ~700 символов до последнего
+  пробела и кнопку «Показать полностью» / «Свернуть» (`@State expanded`).
+  Ответы ассистента не сворачиваются, чтобы не ломать печать и выделение.
+- **Конец ленты.** `ChatScrollState` получил `scrollToBottom(animated:)` через
+  `UIScrollView.scrollRectToVisible` (прямоугольник 1×1 в конце `contentSize`)
+  и `clampToContent()`: UIKit сам ограничивает цель, поэтому лента не уходит
+  ниже содержимого. Кнопка «вниз», `onAppear` и смена чата используют этот
+  путь, затем через 0.55–0.6 с вызывается `clampToContent()`. Если
+  `UIScrollView` ещё не найден, остаётся прежний `ScrollViewProxy` к
+  `chat-bottom`. `onChange(messages.count)` тоже прижимается к концу.
+- **Ошибки.** Пузырь `message.isError` снова `RoundedRectangle` 20 +
+  `.ultraThinMaterial` + оранжевый градиент (0.30→0.16), кромка
+  `orange 0.36` и тень `orange 0.18`. Liquid Glass в ошибки не возвращался:
+  material дешевле при прокрутке.
+- **Карточки сборок по месту.** У `CodemagicBuildRecord` и
+  `GitHubWorkflowRunRecord` появился `messageID` (Codable, старые записи
+  читаются через `var messageID: String? = nil`). `CodemagicStartBuildCard` и
+  `GitHubWorkflowActionCard` принимают id сообщения и передают его в
+  `startBuild`/`runWorkflow`; `ChatView.messageRowBody` рисует записи с этим id
+  под ответом. Записи без `messageID` (запуск из меню и история до 0.9.47)
+  по-прежнему идут в ленту/внизу. Блок «События клиента» из
+  `ProcessSummaryView` удалён: история запусков теперь в самом сообщении.
+  `messageID` входит в MEGA-бэкап Codemagic/GitHub.
+- **Git-счётчик убран.** `GitStatusBar` больше не принимает `directory`,
+  `AppStore.gitWorkingChanges` и `git status --porcelain` удалены. Полоса
+  показывает файлы и ветку; в `GitHubRepoView` убран бейдж «N изменений»
+  (это были открытые PR, а не локальные правки).
+- **Экран акцента.** «Первый цвет» (акценты) и «Второй цвет» (градиент) —
+  две плитки в `HStack`, слева и справа, каждая с `ColorPicker` без подписи и
+  подписью снизу. «Свой цвет» в `LazyVGrid` получил `minHeight: 52`, как у
+  пресетов.
+- `project.yml`: 0.9.47, build 58. User-Agent — `OpenedChat/0.9.47`.
+- Проверка: только Codemagic; на устройстве — сворачивание длинного текста,
+  вход в чат и кнопка «вниз», вид ошибок, карточки под сообщением и экран
+  акцента.
+
 ## Состояние 0.9.46
 
 - **tryjuice.ai.** `Sources/Network/JuiceClient.swift`: `GET /me`

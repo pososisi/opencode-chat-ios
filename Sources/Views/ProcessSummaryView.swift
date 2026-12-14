@@ -11,44 +11,11 @@ struct ProcessSummaryView: View {
         store.progress(for: sessionID)
     }
 
-    private var events: [SessionProgress.Step] {
-        let messages = store.messagesBySession[sessionID] ?? []
-        return messages.filter(\.isAgentEvent).suffix(40).map { message in
-            let text = message.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let firstLine = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                .first.map(String.init) ?? text
-            let title = firstLine
-                .replacingOccurrences(of: AgentSignals.prefix, with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return SessionProgress.Step(
-                id: message.id,
-                kind: .event,
-                title: title.isEmpty ? "Событие клиента" : title,
-                subtitle: nil,
-                detail: text,
-                icon: "sparkles",
-                startedAt: message.createdAt,
-                finishedAt: message.completedAt ?? message.createdAt,
-                isRunning: false,
-                isFailed: false
-            )
-        }
-    }
-
     var body: some View {
         NavigationStack {
             Group {
                 if let progress {
                     content(progress)
-                } else if !events.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 16) {
-                            eventsCard
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-                        .padding(.bottom, 28)
-                    }
                 } else {
                     ContentUnavailableViewCompat(
                         title: "Нет данных",
@@ -84,50 +51,11 @@ struct ProcessSummaryView: View {
             VStack(spacing: 16) {
                 header(progress)
                 metrics(progress)
-                eventsCard
                 steps(progress)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 28)
-        }
-    }
-
-    @ViewBuilder
-    private var eventsCard: some View {
-        if !events.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("События клиента")
-                        .font(.headline)
-                    Spacer()
-                    Text("\(events.count)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-                ForEach(Array(events.enumerated()), id: \.element.id) { index, step in
-                    NavigationLink {
-                        ProcessStepDetailView(step: step)
-                    } label: {
-                        stepRow(step, isLast: index == events.count - 1)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(AppTheme.glassStroke, lineWidth: 1)
-            )
         }
     }
 
