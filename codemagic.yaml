@@ -3,12 +3,16 @@ workflows:
     name: iOS unsigned (sideload)
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: 26.2
       vars:
         APP_NAME: OpenedChat
         XCODE_PROJECT: OpenedChat.xcodeproj
         XCODE_SCHEME: OpenedChat
     scripts:
+      - name: Show Xcode version
+        script: |
+          xcodebuild -version
+
       - name: Generate Xcode project
         script: |
           if ! command -v xcodegen >/dev/null 2>&1; then

@@ -79,9 +79,12 @@ final class JuiceStore: ObservableObject {
         }
 
         let url = try await JuiceClient().share(id: generationID, apiKey: key)
-        jobs[id]?.shareURL = url.absoluteString
-        jobs[id]?.updatedAt = Date()
-        save()
+        if var job = jobs[id] {
+            job.shareURL = url.absoluteString
+            job.updatedAt = Date()
+            jobs[id] = job
+            save()
+        }
         return url
     }
 
@@ -213,7 +216,7 @@ final class JuiceStore: ObservableObject {
 
     private func prune() {
         let cutoff = Date().addingTimeInterval(-14 * 24 * 60 * 60)
-        let stale = jobs.filter { $0.value.updatedAt < cutoff }.map(\.key)
+        let stale = jobs.filter { $0.value.updatedAt < cutoff }.map { $0.key }
         guard !stale.isEmpty else { return }
         for key in stale {
             jobs.removeValue(forKey: key)
