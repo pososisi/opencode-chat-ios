@@ -2208,6 +2208,14 @@ struct ChatView: View {
             lastAutoScroll = now
         }
 
+        // A direct scroll of the tracked UIScrollView is clamped by UIKit, so
+        // the proxy can never carry the list past the last message. The proxy
+        // stays as a fallback for the first frames, before the observer finds
+        // the scroll view.
+        if chatScroll.scrollToBottom(animated: animated) {
+            return
+        }
+
         func scroll(to id: AnyHashable) {
             if animated {
                 // 0.2 s covered a long history in a dozen frames and read as a
