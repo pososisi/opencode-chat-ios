@@ -14,6 +14,13 @@ private extension EnvironmentValues {
     }
 }
 
+private struct ChatContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -606,11 +613,11 @@ struct ChatView: View {
                         composerFocused = false
                     }
                 )
+                .onPreferenceChange(ChatContentHeightKey.self) { _ in
+                    scrollToBottom(proxy, animated: false, throttle: 0.08)
+                }
                 .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        chatScroll.clampToContent()
-                    }
                 }
                 .onChange(of: messages.last?.displayText) { _ in
                     scrollToBottom(proxy, animated: false, throttle: 0.15)
@@ -665,9 +672,6 @@ struct ChatView: View {
                             scrollToBottom(proxy, animated: false, force: true)
                         }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                        chatScroll.clampToContent()
-                    }
                 }
                 .onChange(of: activeID) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -675,9 +679,6 @@ struct ChatView: View {
                         if !chatScroll.scrollToBottom(animated: false) {
                             scrollToBottom(proxy, animated: false, force: true)
                         }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                        chatScroll.clampToContent()
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -692,9 +693,6 @@ struct ChatView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                             if !chatScroll.scrollToBottom(animated: true) {
                                 scrollToBottom(proxy, animated: true, force: true)
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                                chatScroll.clampToContent()
                             }
                         }
                     }
@@ -713,7 +711,20 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 18)
+
+                ChatBottomAnchor(state: chatScroll)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 1)
+                    .id("chat-bottom")
             }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ChatContentHeightKey.self,
+                        value: proxy.size.height
+                    )
+                }
+            )
         }
     }
 
@@ -774,10 +785,6 @@ struct ChatView: View {
         }
 
         bottomStatusRow
-
-        Color.clear
-            .frame(height: 1)
-            .id("chat-bottom")
     }
 
     private func messageRow(_ message: OpenCodeMessage) -> some View {
@@ -2208,10 +2215,9 @@ struct ChatView: View {
             lastAutoScroll = now
         }
 
-        // A direct scroll of the tracked UIScrollView is clamped by UIKit, so
-        // the proxy can never carry the list past the last message. The proxy
-        // stays as a fallback for the first frames, before the observer finds
-        // the scroll view.
+        // Scroll to the real bottom-anchor view so UIKit never overshoots past
+        // the content. The proxy stays as a fallback for the first frames,
+        // before the observer finds the scroll view.
         if chatScroll.scrollToBottom(animated: animated) {
             return
         }

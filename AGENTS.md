@@ -2,6 +2,41 @@
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
+## Состояние 0.9.48
+
+- **Скролл к реальному якорю.** `ChatScrollState.scrollToBottom` больше не
+  использует `contentSize.height - 1`: `ChatBottomAnchor` (`UIViewRepresentable`
+  1 pt в конце ленты, `.id("chat-bottom")`) сообщает свой реальный frame через
+  `attachBottomAnchor`, и `scrollRectToVisible` идёт к нему. `clampToContent`
+  удалён. `ChatContentHeightKey` (preference по высоте VStack) ловит рост
+  карточек/Activity без изменения числа сообщений и прижимает ленту к низу,
+  если читатель внизу. `onAppear`/смена чата/кнопка «вниз» используют тот же
+  путь; `ScrollViewProxy` остаётся fallback до нахождения `UIScrollView`.
+- **Экран акцента.** `AccentColorView` переписан: `roleRow` — два вертикальных
+  переключаемых сегмента «Основной» / «Дополнительный» с цветными кружками и
+  галочкой; у выбранного «Дополнительного» тумблер
+  `opencode.accent.secondary.enabled` (в `ThemeStore.secondaryEnabled`,
+  входит в MEGA-бэкап как `accentSecondaryEnabled`). При выключении
+  `ThemeStore.secondary` возвращает `accent` (сплошной цвет вместо градиента).
+  На сегментах и плитках нет `ColorPicker`; свой цвет выбирается в
+  `CustomColorSheet` из ячейки «Свой цвет» рядом с палитрами.
+  `paletteButton` даёт всем ячейкам одинаковые 54 pt, `listRowBackground`
+  сетки прозрачный.
+- **«Думаю…».** `AppTheme.working`/`workingWarm` теперь алиасы `accent` и
+  `accentSecondary`; `ThinkingGlyph`, `WorkingBubble`, `ProcessPill`,
+  `ProcessSummaryView`, голосовой экран и градиенты иконок Exa/API следуют
+  теме.
+- **Ошибки отмены.** В `AppStore` все `errorMessage = error.localizedDescription`
+  заменены на `reportError(error)` (28 мест) + проверки в `loadCatalog` /
+  `refreshCatalog`: `CancellationError`, `URLError.cancelled` и
+  `NSURLErrorCancelled` игнорируются, `loadMessages` при отмене не идёт дальше
+  к permissions/questions. Это убирает случайные глобальные алерты «Ошибка»
+  при уходе с экрана/отмене `.task`.
+- `project.yml`: 0.9.48, build 59. User-Agent — `OpenedChat/0.9.48`.
+- Проверка: только Codemagic; на устройстве — вход в чат без дёрганья,
+  кнопка «вниз», чат с Codemagic/Activity-карточкой, экран акцента с
+  выключенным вторым цветом, цвет «Думаю…», отсутствие случайных алертов.
+
 ## Состояние 0.9.47
 
 - **Длинные сообщения клиента.** `MessageBubble` сворачивает пользовательский

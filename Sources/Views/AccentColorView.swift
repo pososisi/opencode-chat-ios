@@ -1,8 +1,14 @@
 import SwiftUI
 
+private enum AccentColorTarget: Hashable {
+    case primary
+    case secondary
+}
+
 struct AccentColorView: View {
     @ObservedObject private var theme = ThemeStore.shared
 
+    @State private var target: AccentColorTarget = .primary
     @State private var showCustomColor = false
 
     private let columns = [
@@ -19,48 +25,93 @@ struct AccentColorView: View {
             }
 
             Section {
-                HStack(alignment: .top, spacing: 10) {
-                    colorTile(
-                        title: "Первый цвет",
-                        subtitle: "Акценты",
-                        selection: Binding(
-                            get: { theme.accent },
-                            set: { theme.applyCustom($0) }
-                        )
+                VStack(spacing: 0) {
+                    roleRow(
+                        .primary,
+                        title: "Основной",
+                        subtitle: "Акценты и иконки",
+                        color: theme.accent
                     )
 
-                    colorTile(
-                        title: "Второй цвет",
-                        subtitle: "Градиент",
-                        selection: Binding(
-                            get: { theme.secondary },
-                            set: { theme.setSecondary($0) }
-                        )
+                    Divider()
+                        .padding(.leading, 50)
+
+                    roleRow(
+                        .secondary,
+                        title: "Дополнительный",
+                        subtitle: theme.secondaryEnabled ? "Градиент и свечение" : "Выключен",
+                        color: theme.secondaryEnabled
+                            ? theme.secondary
+                            : Color.secondary.opacity(0.35)
                     )
                 }
-                .padding(.vertical, 4)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
 
-            Section {
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(ThemeStore.presets) { preset in
-                        presetButton(preset)
+            if target == .secondary {
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { theme.secondaryEnabled },
+                        set: { theme.setSecondaryEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Использовать дополнительный цвет")
+                                .font(.subheadline.weight(.medium))
+                            Text(theme.secondaryEnabled
+                                 ? "Вторая точка градиента"
+                                 : "Только основной цвет")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-
-                    customButton
+                    .tint(theme.accent)
                 }
-                .padding(.vertical, 4)
-            } header: {
-                Text("Готовая палитра")
-            } footer: {
-                Text("Первый цвет — акценты, выделение и иконки. Второй задаёт вторую точку градиента сообщений, кнопки отправки и свечения фона.")
+            }
+
+            if target == .primary || theme.secondaryEnabled {
+                Section {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(ThemeStore.presets) { preset in
+                            paletteButton(
+                                title: preset.name,
+                                subtitle: target == .primary ? "Акцент" : "Градиент",
+                                swatch: AnyShapeStyle(LinearGradient(
+                                    colors: [preset.bright, preset.base],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )),
+                                selected: isPresetSelected(preset),
+                                tint: target == .primary ? preset.base : preset.bright
+                            ) {
+                                selectPreset(preset)
+                            }
+                        }
+
+                        customButton
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Color.clear)
+                } header: {
+                    Text("Готовая палитра")
+                } footer: {
+                    Text(paletteFooter)
+                }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Акцентный цвет")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCustomColor) {
-            CustomColorSheet()
+            CustomColorSheet(target: target)
+        }
+    }
+
+    private var paletteFooter: String {
+        switch target {
+        case .primary:
+            return "Основной цвет задаёт акценты, выделение, иконки и кнопки."
+        case .secondary:
+            return "Дополнительный цвет — вторая точка градиента сообщений, кнопки отправки и свечения фона."
         }
     }
 
@@ -71,9 +122,11 @@ struct AccentColorView: View {
                     Circle()
                         .fill(AppTheme.accent)
                         .frame(width: 9, height: 9)
-                    Circle()
-                        .fill(AppTheme.accentSecondary)
-                        .frame(width: 9, height: 9)
+                    if theme.secondaryEnabled {
+                        Circle()
+                            .fill(AppTheme.accentSecondary)
+                            .frame(width: 9, height: 9)
+                    }
                 }
                 Text("Предпросмотр")
                     .font(.caption.weight(.semibold))
@@ -139,67 +192,40 @@ struct AccentColorView: View {
         .padding(.vertical, 2)
     }
 
-    private func colorTile(
+    private func roleRow(
+        _ value: AccentColorTarget,
         title: String,
         subtitle: String,
-        selection: Binding<Color>
+        color: Color
     ) -> some View {
-        VStack(spacing: 7) {
-            ColorPicker(title, selection: selection, supportsOpacity: false)
-                .labelsHidden()
-                .accessibilityLabel(title)
-
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 84)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemBackground))
-        )
-    }
-
-    private var customButton: some View {
-        let selected = theme.isCustom
+        let selected = target == value
 
         return Button {
-            showCustomColor = true
+            withAnimation(.easeInOut(duration: 0.18)) {
+                target = value
+            }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Circle()
-                    .fill(
-                        selected
-                            ? AnyShapeStyle(LinearGradient(
-                                colors: [theme.secondary, theme.accent],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ))
-                            : AnyShapeStyle(AngularGradient(
-                                colors: [
-                                    .red, .orange, .yellow, .green,
-                                    .cyan, .blue, .purple, .red
-                                ],
-                                center: .center
-                            ))
-                    )
-                    .frame(width: 32, height: 32)
+                    .fill(color)
+                    .frame(width: 24, height: 24)
                     .overlay(
                         Circle()
                             .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
                     )
-                    .shadow(color: theme.accent.opacity(selected ? 0.30 : 0), radius: 4, y: 2)
+                    .overlay {
+                        if value == .secondary && !theme.secondaryEnabled {
+                            Image(systemName: "minus")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Свой цвет")
-                        .font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(selected ? (theme.customHex ?? "Акцент") : "Выбрать")
+                    Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -208,87 +234,159 @@ struct AccentColorView: View {
 
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(theme.accent)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(selected ? theme.accent.opacity(0.10) : Color(uiColor: .tertiarySystemBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(selected ? theme.accent.opacity(0.35) : Color.clear, lineWidth: 1)
-            )
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(title) цвет")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func isPresetSelected(_ preset: AccentPreset) -> Bool {
+        switch target {
+        case .primary:
+            return theme.accentID == preset.id
+        case .secondary:
+            return theme.secondaryPresetID == preset.id
+        }
+    }
+
+    private func selectPreset(_ preset: AccentPreset) {
+        switch target {
+        case .primary:
+            theme.select(preset.id)
+        case .secondary:
+            theme.setSecondary(preset.bright)
+        }
+    }
+
+    private var customButton: some View {
+        let selected: Bool
+        let subtitle: String
+        let tint: Color
+
+        switch target {
+        case .primary:
+            selected = theme.isCustom
+            subtitle = selected ? (theme.customHex ?? "Акцент") : "Выбрать"
+            tint = theme.accent
+        case .secondary:
+            selected = theme.isCustomSecondary
+            subtitle = selected ? (theme.secondaryHex ?? "Цвет") : "Выбрать"
+            tint = theme.secondary
+        }
+
+        return paletteButton(
+            title: "Свой цвет",
+            subtitle: subtitle,
+            swatch: selected
+                ? AnyShapeStyle(LinearGradient(
+                    colors: [theme.secondary, theme.accent],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+                : AnyShapeStyle(AngularGradient(
+                    colors: [
+                        .red, .orange, .yellow, .green,
+                        .cyan, .blue, .purple, .red
+                    ],
+                    center: .center
+                )),
+            selected: selected,
+            tint: tint
+        ) {
+            showCustomColor = true
+        }
         .accessibilityLabel("Свой цвет")
     }
 
-    private func presetButton(_ preset: AccentPreset) -> some View {
-        let selected = theme.accentID == preset.id
-        return Button {
-            theme.select(preset.id)
-        } label: {
-            HStack(spacing: 10) {
+    private func paletteButton(
+        title: String,
+        subtitle: String,
+        swatch: AnyShapeStyle,
+        selected: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [preset.bright, preset.base],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                    .fill(swatch)
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
                     )
-                    .frame(width: 32, height: 32)
-                    .shadow(color: preset.base.opacity(0.30), radius: 4, y: 2)
+                    .shadow(color: tint.opacity(selected ? 0.28 : 0), radius: 4, y: 2)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preset.name)
-                        .font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
-                    Text("Акцент")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(preset.base)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(tint)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(selected ? preset.base.opacity(0.10) : Color(uiColor: .tertiarySystemBackground))
+                    .fill(selected
+                          ? tint.opacity(0.10)
+                          : Color(uiColor: .tertiarySystemBackground))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(selected ? preset.base.opacity(0.35) : Color.clear, lineWidth: 1)
+                    .strokeBorder(selected ? tint.opacity(0.35) : Color.clear, lineWidth: 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Палитра \(preset.name)")
+        .frame(maxWidth: .infinity)
     }
 }
 
 private struct CustomColorSheet: View {
+    let target: AccentColorTarget
+
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var theme = ThemeStore.shared
 
     @State private var draft = Color.orange
     @State private var loaded = false
 
+    private var title: String {
+        switch target {
+        case .primary:
+            return "Основной цвет"
+        case .secondary:
+            return "Дополнительный цвет"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    ColorPicker("Первый цвет", selection: $draft, supportsOpacity: false)
+                    ColorPicker(title, selection: $draft, supportsOpacity: false)
 
                     HStack {
                         Text("HEX")
@@ -298,16 +396,27 @@ private struct CustomColorSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("Цвет сохранится только на этом устройстве. Второй цвет пары настраивается на предыдущем экране.")
+                    Text("Цвет сохранится только на этом устройстве и попадёт в облачную копию MEGA.")
                 }
 
-                if theme.isCustom {
+                if target == .primary, theme.isCustom {
                     Section {
                         Button(role: .destructive) {
                             theme.resetCustom()
                             dismiss()
                         } label: {
                             Label("Убрать свой цвет", systemImage: "trash")
+                        }
+                    }
+                }
+
+                if target == .secondary, theme.secondaryHex != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            theme.resetSecondary()
+                            dismiss()
+                        } label: {
+                            Label("Сбросить дополнительный цвет", systemImage: "trash")
                         }
                     }
                 }
@@ -323,7 +432,12 @@ private struct CustomColorSheet: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") {
-                        theme.applyCustom(draft)
+                        switch target {
+                        case .primary:
+                            theme.applyCustom(draft)
+                        case .secondary:
+                            theme.setSecondary(draft)
+                        }
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -331,7 +445,12 @@ private struct CustomColorSheet: View {
             }
             .onAppear {
                 guard !loaded else { return }
-                draft = theme.accent
+                switch target {
+                case .primary:
+                    draft = theme.accent
+                case .secondary:
+                    draft = theme.secondary
+                }
                 loaded = true
             }
         }

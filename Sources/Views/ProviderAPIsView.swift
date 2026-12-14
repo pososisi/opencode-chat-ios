@@ -27,7 +27,7 @@ struct ProviderAPIsView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(
                                 LinearGradient(
-                                    colors: [AppTheme.accent, AppTheme.working],
+                                    colors: [AppTheme.accent, AppTheme.accentSecondary],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )

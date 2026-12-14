@@ -8,6 +8,7 @@ final class ChatScrollState: ObservableObject {
     @Published private(set) var isFollowingBottom = true
 
     private weak var scrollView: UIScrollView?
+    private weak var bottomAnchor: UIView?
     private var updateScheduled = false
 
     var isUserInteracting: Bool {
@@ -21,6 +22,13 @@ final class ChatScrollState: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 self?.isFollowingBottom = true
             }
+        }
+    }
+
+    func attachBottomAnchor(_ view: UIView, in scrollView: UIScrollView) {
+        bottomAnchor = view
+        if self.scrollView !== scrollView {
+            self.scrollView = scrollView
         }
     }
 
@@ -64,37 +72,29 @@ final class ChatScrollState: ObservableObject {
 
     var isTracking: Bool { scrollView != nil }
 
-    /// Scrolls the tracked scroll view to its true end. `scrollRectToVisible`
-    /// is used instead of a hand-computed content offset: UIKit clamps the
-    /// target itself, so the list can never be sent past the content and
-    /// leave an empty strip under the chat.
+    /// Scrolls the tracked scroll view to its true end. The target is the
+    /// actual bottom-anchor view, not `contentSize`: a 1×1 rect at the end of
+    /// a SwiftUI list can sit past the real content because of safe-area
+    /// padding, which used to leave a blank strip and made the chat jump up
+    /// and back on open. `scrollRectToVisible` only moves the minimum needed
+    /// to reveal the anchor and UIKit clamps the result.
     @discardableResult
     func scrollToBottom(animated: Bool) -> Bool {
-        guard let scrollView else { return false }
+        guard let scrollView,
+              let anchor = bottomAnchor,
+              anchor.isDescendant(of: scrollView)
+        else { return false }
         scrollView.layoutIfNeeded()
 
-        let end = CGRect(
-            x: 0,
-            y: max(0, scrollView.contentSize.height - 1),
-            width: 1,
-            height: 1
+        let rect = anchor.convert(anchor.bounds, to: scrollView)
+        let target = CGRect(
+            x: rect.minX,
+            y: rect.minY,
+            width: max(1, rect.width),
+            height: max(1, rect.height)
         )
-        scrollView.scrollRectToVisible(end, animated: animated)
+        scrollView.scrollRectToVisible(target, animated: animated)
         return true
-    }
-
-    /// Pulls the viewport back if it ended up below the content, which used to
-    /// show as a blank strip under the last message after jumping to the end.
-    func clampToContent() {
-        guard let scrollView, !isUserInteracting else { return }
-        let minY = -scrollView.adjustedContentInset.top
-        let maxY = max(
-            minY,
-            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
-        )
-        let clamped = min(max(scrollView.contentOffset.y, minY), maxY)
-        guard abs(clamped - scrollView.contentOffset.y) > 0.5 else { return }
-        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clamped), animated: false)
     }
 
     private func updateFollowing() {
@@ -164,6 +164,62 @@ struct ChatScrollObserver: UIViewRepresentable {
                     self?.state.scheduleUpdate()
                 }
             ]
+        }
+
+        private func enclosingScrollView(of view: UIView) -> UIScrollView? {
+            var candidate: UIView? = view
+            while let current = candidate {
+                if let scrollView = current as? UIScrollView {
+                    return scrollView
+                }
+                candidate = current.superview
+            }
+            return nil
+        }
+    }
+}
+
+struct ChatBottomAnchor: UIViewRepresentable {
+    let state: ChatScrollState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        context.coordinator.attach(to: view, attempt: 0)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.attach(to: uiView, attempt: 0)
+    }
+
+    final class Coordinator {
+        private let state: ChatScrollState
+        private weak var attachedScrollView: UIScrollView?
+
+        init(state: ChatScrollState) {
+            self.state = state
+        }
+
+        func attach(to view: UIView, attempt: Int) {
+            guard let scrollView = enclosingScrollView(of: view) else {
+                guard attempt < 20 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak view] in
+                    guard let self, let view else { return }
+                    self.attach(to: view, attempt: attempt + 1)
+                }
+                return
+            }
+
+            if attachedScrollView !== scrollView {
+                attachedScrollView = scrollView
+            }
+            state.attachBottomAnchor(view, in: scrollView)
         }
 
         private func enclosingScrollView(of view: UIView) -> UIScrollView? {

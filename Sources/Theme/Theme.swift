@@ -61,6 +61,7 @@ final class ThemeStore: ObservableObject {
     @Published private(set) var accentID: String
     @Published private(set) var customHex: String?
     @Published private(set) var secondaryHex: String?
+    @Published private(set) var secondaryEnabled: Bool
     /// Changes only after a short pause, so dragging a colour picker does not
     /// rebuild every tab on each frame.
     @Published private(set) var revision = 0
@@ -68,6 +69,7 @@ final class ThemeStore: ObservableObject {
     private let storageKey = "opencode.accent.preset"
     private let customKey = "opencode.accent.custom"
     private let secondaryKey = "opencode.accent.secondary"
+    private let secondaryEnabledKey = "opencode.accent.secondary.enabled"
     private var revisionGeneration = 0
 
     private init() {
@@ -75,6 +77,11 @@ final class ThemeStore: ObservableObject {
         let stored = UserDefaults.standard.string(forKey: storageKey) ?? "amber"
         customHex = savedCustom
         secondaryHex = UserDefaults.standard.string(forKey: secondaryKey)
+        if UserDefaults.standard.object(forKey: secondaryEnabledKey) == nil {
+            secondaryEnabled = true
+        } else {
+            secondaryEnabled = UserDefaults.standard.bool(forKey: secondaryEnabledKey)
+        }
         if stored == Self.customID && savedCustom == nil {
             accentID = "amber"
         } else {
@@ -97,10 +104,22 @@ final class ThemeStore: ObservableObject {
     var accent: Color { preset.base }
     var accentBright: Color { preset.bright }
     /// Second colour of the pair: the far end of the bubble and action
-    /// gradients. Falls back to the preset's bright tone.
-    var secondary: Color { secondaryHex.flatMap(Self.color(hex:)) ?? preset.bright }
+    /// gradients. Falls back to the preset's bright tone. When the user turns
+    /// the second colour off, the gradient becomes a solid accent.
+    var secondary: Color {
+        guard secondaryEnabled else { return accent }
+        return secondaryHex.flatMap(Self.color(hex:)) ?? preset.bright
+    }
     var isCustom: Bool { accentID == Self.customID && customHex != nil }
-    var isCustomSecondary: Bool { secondaryHex != nil }
+    var isCustomSecondary: Bool {
+        guard secondaryEnabled, secondaryHex != nil else { return false }
+        return secondaryPresetID == nil
+    }
+    /// Preset whose bright tone matches the resolved second colour, if any.
+    var secondaryPresetID: String? {
+        guard secondaryEnabled, let resolved = Self.hex(from: secondary) else { return nil }
+        return Self.presets.first { Self.hex(from: $0.bright) == resolved }?.id
+    }
 
     private var customColor: Color? {
         customHex.flatMap(Self.color(hex:))
@@ -135,6 +154,17 @@ final class ThemeStore: ObservableObject {
         guard let hex = Self.hex(from: color) else { return }
         secondaryHex = hex
         UserDefaults.standard.set(hex, forKey: secondaryKey)
+        if !secondaryEnabled {
+            secondaryEnabled = true
+            UserDefaults.standard.set(true, forKey: secondaryEnabledKey)
+        }
+        scheduleRevision()
+    }
+
+    func setSecondaryEnabled(_ enabled: Bool) {
+        guard secondaryEnabled != enabled else { return }
+        secondaryEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: secondaryEnabledKey)
         scheduleRevision()
     }
 
@@ -145,7 +175,12 @@ final class ThemeStore: ObservableObject {
         scheduleRevision()
     }
 
-    func restore(accentID: String, customHex: String?, secondaryHex: String? = nil) {
+    func restore(
+        accentID: String,
+        customHex: String?,
+        secondaryHex: String? = nil,
+        secondaryEnabled: Bool? = nil
+    ) {
         if let customHex, Self.color(hex: customHex) != nil {
             self.customHex = customHex
             UserDefaults.standard.set(customHex, forKey: customKey)
@@ -157,6 +192,9 @@ final class ThemeStore: ObservableObject {
             self.secondaryHex = nil
             UserDefaults.standard.removeObject(forKey: secondaryKey)
         }
+        let resolvedEnabled = secondaryEnabled ?? true
+        self.secondaryEnabled = resolvedEnabled
+        UserDefaults.standard.set(resolvedEnabled, forKey: secondaryEnabledKey)
         let resolved = (accentID == Self.customID && self.customHex == nil) ? "amber" : accentID
         if resolved == Self.customID || Self.presets.contains(where: { $0.id == resolved }) {
             self.accentID = resolved
@@ -272,8 +310,8 @@ enum AppTheme {
     static var glassHighlight: Color { Color.white.opacity(0.18) }
     static var controlFill: Color { adaptive(light: Color.black.opacity(0.05), dark: Color.white.opacity(0.085)) }
     static var controlFillDark: Color { adaptive(light: Color.black.opacity(0.09), dark: Color.white.opacity(0.13)) }
-    static var working: Color { Color(red: 1.00, green: 0.635, blue: 0.227) }
-    static var workingWarm: Color { Color(red: 1.00, green: 0.478, blue: 0.094) }
+    static var working: Color { accent }
+    static var workingWarm: Color { accentSecondary }
     static let warning = Color(red: 0.98, green: 0.62, blue: 0.22)
     static let danger = Color(red: 1.00, green: 0.42, blue: 0.42)
     static let success = Color(red: 0.18, green: 0.72, blue: 0.46)

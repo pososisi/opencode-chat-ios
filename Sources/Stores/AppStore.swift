@@ -354,7 +354,7 @@ final class AppStore: ObservableObject {
             await refreshAll()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -383,7 +383,7 @@ final class AppStore: ObservableObject {
             await refreshAll()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -441,7 +441,7 @@ final class AppStore: ObservableObject {
             self.defaultModel = await defaultTask
             recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             connectionQuality = .offline
         }
 
@@ -475,6 +475,7 @@ final class AppStore: ObservableObject {
             self.defaultModel = await defaultTask
             catalogError = nil
         } catch {
+            if Self.isCancellation(error) || Task.isCancelled { return }
             catalogError = error.localizedDescription
         }
     }
@@ -491,6 +492,7 @@ final class AppStore: ObservableObject {
             defaultModel = await defaultTask
             catalogError = nil
         } catch {
+            if Self.isCancellation(error) || Task.isCancelled { return }
             // Keep the last known catalog and show an inline banner on the
             // chats screen. A global alert here fired right after project
             // creation and looked like the project itself had failed.
@@ -515,7 +517,7 @@ final class AppStore: ObservableObject {
             let sessions = try await client.fetchSessions(projectID: projectID)
             sessionsByProject[projectID] = sessions
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -557,7 +559,7 @@ final class AppStore: ObservableObject {
             }
             return session
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return nil
         }
     }
@@ -572,7 +574,8 @@ final class AppStore: ObservableObject {
             if messagesBySession[sessionID] == nil {
                 messagesBySession[sessionID] = []
             }
-            errorMessage = error.localizedDescription
+            reportError(error)
+            if Self.isCancellation(error) || Task.isCancelled { return }
         }
 
         await refreshPermissions(sessionID: sessionID)
@@ -806,7 +809,7 @@ final class AppStore: ObservableObject {
                 progressBySession[sessionID] = progress
             }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -817,7 +820,7 @@ final class AppStore: ObservableObject {
             try await client.replyPermission(sessionID: sessionID, requestID: requestID, decision: decision)
             pendingPermissions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -872,7 +875,7 @@ final class AppStore: ObservableObject {
             try await client.replyForm(sessionID: sessionID, formID: formID, answer: answer)
             pendingForms[sessionID]?.removeAll { $0.id == formID }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -883,7 +886,7 @@ final class AppStore: ObservableObject {
             try await client.cancelForm(sessionID: sessionID, formID: formID)
             pendingForms[sessionID]?.removeAll { $0.id == formID }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -894,7 +897,7 @@ final class AppStore: ObservableObject {
             try await client.replyQuestion(sessionID: sessionID, requestID: requestID, answers: answers)
             pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -905,7 +908,7 @@ final class AppStore: ObservableObject {
             try await client.rejectQuestion(sessionID: sessionID, requestID: requestID)
             pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -914,7 +917,7 @@ final class AppStore: ObservableObject {
         do {
             return try await client.fetchModels(directory: session.location?.directory)
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return []
         }
     }
@@ -930,7 +933,7 @@ final class AppStore: ObservableObject {
             }
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -947,7 +950,7 @@ final class AppStore: ObservableObject {
                 await loadSessions(projectID: projectID)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -1389,7 +1392,7 @@ final class AppStore: ObservableObject {
         do {
             sessions = try await client.fetchSessions(projectID: project.id)
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return (0, 0)
         }
 
@@ -1416,7 +1419,7 @@ final class AppStore: ObservableObject {
             removeSessionLocally(sessionID: session.id)
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -1431,7 +1434,7 @@ final class AppStore: ObservableObject {
             try await client.renameProject(projectID: project.id, name: trimmed)
             await refreshProjects()
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
         }
     }
 
@@ -1442,7 +1445,7 @@ final class AppStore: ObservableObject {
             let integrations = try await client.fetchIntegrations()
             return integrations.filter { $0.supportsKey }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return []
         }
     }
@@ -1479,7 +1482,7 @@ final class AppStore: ObservableObject {
             await finishCredentialChange()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -1510,7 +1513,7 @@ final class AppStore: ObservableObject {
             _ = await configureExaAgentTools(key: trimmedKey)
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -1605,7 +1608,7 @@ final class AppStore: ObservableObject {
 
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2116,7 +2119,7 @@ final class AppStore: ObservableObject {
             }
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2292,7 +2295,7 @@ final class AppStore: ObservableObject {
         do {
             return try await client.webSearch(query: query, providerID: "exa").results
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return []
         }
     }
@@ -2381,7 +2384,7 @@ final class AppStore: ObservableObject {
             await finishCredentialChange()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2411,7 +2414,7 @@ final class AppStore: ObservableObject {
             await finishCredentialChange()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2445,7 +2448,7 @@ final class AppStore: ObservableObject {
             await finishCredentialChange()
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2471,7 +2474,7 @@ final class AppStore: ObservableObject {
             }
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error)
             return false
         }
     }
@@ -2645,6 +2648,18 @@ final class AppStore: ObservableObject {
         errorMessage = nil
     }
 
+    private func reportError(_ error: Error) {
+        guard !Self.isCancellation(error), !Task.isCancelled else { return }
+        errorMessage = error.localizedDescription
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     func prepareDraftMessages(sessionID: String) {
         if messagesBySession[sessionID] == nil {
             messagesBySession[sessionID] = []
@@ -2763,6 +2778,7 @@ final class AppStore: ObservableObject {
             "accentID": ThemeStore.shared.accentID,
             "accentCustom": ThemeStore.shared.customHex ?? "",
             "accentSecondary": ThemeStore.shared.secondaryHex ?? "",
+            "accentSecondaryEnabled": ThemeStore.shared.secondaryEnabled,
             "selectedProject": UserDefaults.standard.string(forKey: "openedchat.selected.project") ?? "",
             "disabledProviders": Array(disabledProviderIDs).sorted(),
             "disabledModels": Array(disabledModelKeys).sorted(),
@@ -2835,7 +2851,13 @@ final class AppStore: ObservableObject {
         let accentID = settings["accentID"] as? String ?? "iris"
         let custom = (settings["accentCustom"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let secondary = (settings["accentSecondary"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        ThemeStore.shared.restore(accentID: accentID, customHex: custom, secondaryHex: secondary)
+        let secondaryEnabled = settings["accentSecondaryEnabled"] as? Bool
+        ThemeStore.shared.restore(
+            accentID: accentID,
+            customHex: custom,
+            secondaryHex: secondary,
+            secondaryEnabled: secondaryEnabled
+        )
 
         if let selected = settings["selectedProject"] as? String {
             UserDefaults.standard.set(selected, forKey: "openedchat.selected.project")
