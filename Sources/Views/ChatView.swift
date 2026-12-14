@@ -791,6 +791,9 @@ struct ChatView: View {
         let imagePrompts = message.isUser
             ? []
             : AgentActionMarker.imageRequests(in: displayText)
+        let juicePrompts = message.isUser
+            ? []
+            : AgentActionMarker.juiceRequests(in: displayText)
 
         return VStack(alignment: .leading, spacing: 7) {
             if shouldShowProcessPill(for: message), let progress {
@@ -847,6 +850,19 @@ struct ChatView: View {
                     ForEach(Array(imagePrompts.enumerated()), id: \.offset) { index, prompt in
                         GeneratedImageCard(
                             id: "\(message.id)-image-\(index)",
+                            prompt: prompt
+                        )
+                        .environmentObject(store)
+                    }
+                }
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if !juicePrompts.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(juicePrompts.enumerated()), id: \.offset) { index, prompt in
+                        JuiceDesignCard(
+                            id: "\(message.id)-juice-\(index)",
                             prompt: prompt
                         )
                         .environmentObject(store)

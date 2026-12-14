@@ -119,6 +119,11 @@ final class AppStore: ObservableObject {
             UserDefaults.standard.set(cloudflareModel.rawValue, forKey: Self.cloudflareModelKey)
         }
     }
+    @Published private(set) var juiceConnected = false
+    @Published private(set) var juiceAccountName = ""
+    @Published private(set) var juiceKeyPrefix = ""
+    @Published private(set) var juiceMaxActiveJobs = 0
+    @Published private(set) var juiceError: String?
     @Published var deepgramLanguage: DeepgramLanguage = .russian {
         didSet {
             UserDefaults.standard.set(
@@ -191,6 +196,10 @@ final class AppStore: ObservableObject {
     private let cloudflareTokenKey = "cloudflare.api.token"
     private let cloudflareAccountIDKey = "cloudflare.account.id"
     private static let cloudflareModelKey = "cloudflare.image.model"
+    private let juiceKeyKey = JuiceCredentials.keychainKey
+    private static let juiceAccountKey = "juice.account.name"
+    private static let juicePrefixKey = "juice.key.prefix"
+    private static let juiceMaxJobsKey = "juice.max.jobs"
     private static let deepgramLanguageKey = "deepgram.language"
     private static let deepgramTTSModeKey = "deepgram.tts.mode"
     private static let deepgramRussianVoiceKey = "deepgram.tts.voice.ru"
@@ -289,6 +298,13 @@ final class AppStore: ObservableObject {
         if let value = UserDefaults.standard.string(forKey: Self.cloudflareModelKey),
            let storedModel = CloudflareImageModel(rawValue: value) {
             cloudflareModel = storedModel
+        }
+
+        if let key = KeychainStore.read(juiceKeyKey), !key.isEmpty {
+            juiceConnected = true
+            juiceAccountName = UserDefaults.standard.string(forKey: Self.juiceAccountKey) ?? ""
+            juiceKeyPrefix = UserDefaults.standard.string(forKey: Self.juicePrefixKey) ?? ""
+            juiceMaxActiveJobs = UserDefaults.standard.integer(forKey: Self.juiceMaxJobsKey)
         }
 
         closedProjectIDs = Set(UserDefaults.standard.stringArray(forKey: closedProjectsKey) ?? [])
@@ -1095,6 +1111,36 @@ final class AppStore: ObservableObject {
             )
         } else {
             try? await client.deleteInstruction(sessionID: sessionID, key: "image-generation")
+        }
+
+        if juiceConnected {
+            let text = """
+            Design generation is connected through tryjuice.ai (the Juice-1 API). The API \
+            key stays on the iPhone and is never available to you.
+
+            When the user asks you to design a screen, a page or an interface, include one \
+            marker on its own line:
+            [[juice: a detailed design prompt]]
+            - Describe the product, the screen and every section, the language of the UI \
+            (usually Russian), the style, palette, typography, mood and the device \
+            (portrait iPhone). English prompts work best for Juice-1.
+            - Keep the interface copy in Russian when the product is Russian, and mention \
+            that explicitly in the prompt.
+            - Use one marker per design. Use several markers only when the user explicitly \
+            asks for alternatives.
+            - Generation takes 1-3 minutes. The client shows a card under your reply with \
+            the live status, an HTML preview and a public link. Do not paste the HTML into \
+            the chat and do not wait for it before answering.
+            - Never claim that you created the design yourself and never ask for the key.
+            - Do not use the marker unless the user asks for a design.
+            """
+            try? await client.putInstruction(
+                sessionID: sessionID,
+                key: "design-generation",
+                value: text
+            )
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "design-generation")
         }
 
         let project = session.flatMap { self.project(for: $0) }
@@ -2024,6 +2070,68 @@ final class AppStore: ObservableObject {
         Task { await syncCloudflareInstructions() }
     }
 
+    func connectJuice(key rawKey: String) async -> Bool {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            juiceError = "Вставьте API-ключ tryjuice.ai."
+            return false
+        }
+
+        juiceError = nil
+
+        do {
+            let account = try await JuiceClient().verify(apiKey: key)
+            KeychainStore.save(key, for: juiceKeyKey)
+            juiceConnected = true
+            applyJuiceAccount(account)
+            await syncJuiceInstructions()
+            return true
+        } catch {
+            juiceError = error.localizedDescription
+            return false
+        }
+    }
+
+    func verifyJuice() async {
+        guard let key = KeychainStore.read(juiceKeyKey), !key.isEmpty else {
+            juiceConnected = false
+            juiceError = JuiceError.missingKey.localizedDescription
+            return
+        }
+
+        do {
+            let account = try await JuiceClient().verify(apiKey: key)
+            juiceConnected = true
+            juiceError = nil
+            applyJuiceAccount(account)
+        } catch {
+            juiceError = error.localizedDescription
+        }
+    }
+
+    func disconnectJuice() {
+        KeychainStore.delete(juiceKeyKey)
+        juiceConnected = false
+        juiceError = nil
+        applyJuiceAccount(JuiceAccount(name: "", prefix: "", activeJobs: 0, maxActiveJobs: 0))
+        Task { await syncJuiceInstructions() }
+    }
+
+    private func applyJuiceAccount(_ account: JuiceAccount) {
+        juiceAccountName = account.name
+        juiceKeyPrefix = account.prefix
+        juiceMaxActiveJobs = account.maxActiveJobs
+        UserDefaults.standard.set(account.name, forKey: Self.juiceAccountKey)
+        UserDefaults.standard.set(account.prefix, forKey: Self.juicePrefixKey)
+        UserDefaults.standard.set(account.maxActiveJobs, forKey: Self.juiceMaxJobsKey)
+    }
+
+    func syncJuiceInstructions() async {
+        for project in projects {
+            await syncProjectInstructions(project: project)
+        }
+    }
+
     func generateCloudflareImage(prompt: String) async throws -> CloudflareImageResult {
         guard cloudflareConnected,
               let token = KeychainStore.read(cloudflareTokenKey),
@@ -2753,6 +2861,13 @@ final class AppStore: ObservableObject {
             "model": cloudflareModel.rawValue
         ]
 
+        settings["juice"] = [
+            "key": KeychainStore.read(juiceKeyKey) ?? "",
+            "account": juiceAccountName,
+            "prefix": juiceKeyPrefix,
+            "maxJobs": juiceMaxActiveJobs
+        ]
+
         if let connection {
             settings["serverURL"] = connection.baseURL
             settings["serverToken"] = connection.password
@@ -2900,6 +3015,21 @@ final class AppStore: ObservableObject {
             }
             cloudflareConnected = KeychainStore.read(cloudflareTokenKey) != nil
                 && !cloudflareAccountID.isEmpty
+        }
+
+        if let juice = settings["juice"] as? [String: Any] {
+            if let key = juice["key"] as? String, !key.isEmpty {
+                KeychainStore.save(key, for: juiceKeyKey)
+            }
+            applyJuiceAccount(
+                JuiceAccount(
+                    name: juice["account"] as? String ?? "",
+                    prefix: juice["prefix"] as? String ?? "",
+                    activeJobs: 0,
+                    maxActiveJobs: juice["maxJobs"] as? Int ?? 0
+                )
+            )
+            juiceConnected = KeychainStore.read(juiceKeyKey) != nil
         }
     }
 
