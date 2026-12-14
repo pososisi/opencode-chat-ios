@@ -251,6 +251,38 @@ struct SettingsView: View {
                             }
                         }
                     }
+
+                    NavigationLink {
+                        JuiceSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 0.36, green: 0.30, blue: 0.92),
+                                                Color(red: 0.86, green: 0.32, blue: 0.62)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "paintpalette.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Дизайн tryjuice.ai")
+                                    .font(.body.weight(.medium))
+                                Text(juiceSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 Section("Облачная память") {
@@ -326,6 +358,14 @@ struct SettingsView: View {
             return "Подключено · \(store.cloudflareModel.title)"
         }
         return "Токен и Account ID · картинки в чате"
+    }
+
+    private var juiceSubtitle: String {
+        if store.juiceConnected {
+            let name = store.juiceAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? "Подключено · Juice-1" : "Подключено · \(name)"
+        }
+        return "Ключ API · дизайн экранов для агента"
     }
 
     private var connectionDetail: String {

@@ -2,6 +2,39 @@
 
 Память проекта для будущих сессий. Читай это первым, чтобы не тратить токены на повторное исследование.
 
+## Состояние 0.9.46
+
+- **tryjuice.ai.** `Sources/Network/JuiceClient.swift`: `GET /me`
+  (`api_key.name/prefix`, `limits.max_active_jobs`), `POST /generations`
+  (`prompt`, `count: 1`, `wait: "completed"`, `wait_timeout_ms: 60000`,
+  `Idempotency-Key` = id карточки), `GET /generations/{id}`,
+  `GET /generations/{id}/html`, `POST /generations/{id}/share`. База —
+  `https://api.tryjuice.ai/v1`, авторизация `Bearer ms_live_…`, ошибки
+  `{error:{code,message}}`. Статусы: `pending → processing → completed |
+  failed | canceled | deleted`; дизайн идёт 1–3 минуты.
+- **Хранение.** Ключ — Keychain `juice.api.key` (`JuiceCredentials`), аккаунт и
+  лимит — UserDefaults `juice.account.name`, `juice.key.prefix`,
+  `juice.max.jobs`, флаг `AppStore.juiceConnected`. MEGA-бэкап — блок `juice`
+  (`key/account/prefix/maxJobs`); `AppStore.connectJuice/verifyJuice/
+  disconnectJuice/syncJuiceInstructions`.
+- **Работа из чата.** Маркер `[[juice: prompt]]` в `AgentActionMarker`
+  (`juiceRequests/containsJuice/stripping`). `JuiceStore` (`@MainActor`)
+  держит задания в UserDefaults `juice.jobs.v1` по id `message.id-juice-N`,
+  чтобы карточка пережила закрытие чата/приложения; `run` создаёт генерацию,
+  опрашивает `GET /generations/{id}` каждые 4 с, `retry` перезапускает,
+  `html` кеширует HTML в `Caches/JuiceDesigns/<gen>.html`, `share` создаёт
+  публичную ссылку. `JuiceDesignCard` показывает статус, превью в `WKWebView`,
+  кнопки «Открыть» и «Ссылка»; `ChatView` рендерит карточки после ответа.
+- **Инструкция агенту.** Ключ `design-generation` (при подключённом Juice):
+  один маркер на дизайн, подробное описание экрана/разделов/русского UI/стиля,
+  не вставлять HTML в чат, не утверждать, что дизайн создал агент, не
+  использовать маркер без прямой просьбы. Ключ не передаётся агенту.
+- **Экран акцента.** `AccentColorView`: «Первый цвет» и «Второй цвет» над
+  секцией «Готовая палитра»; пресеты в `LazyVGrid` 2 колонки, «Свой цвет» —
+  восьмая ячейка (нижняя правая после «Графита») и открывает
+  `CustomColorSheet`; подпись плитки — «Акцент».
+- `project.yml`: 0.9.46, build 57. User-Agent — `OpenedChat/0.9.46`.
+
 ## Состояние 0.9.45
 
 - **Второй цвет градиента.** `ThemeStore` получил `secondaryHex`
