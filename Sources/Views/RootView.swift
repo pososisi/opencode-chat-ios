@@ -25,6 +25,7 @@ struct RootView: View {
                                 direction: tabDirection
                             )
                         )
+                        .id(theme.revision)
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right")
                                 .symbolVariant(.fill)
@@ -38,6 +39,7 @@ struct RootView: View {
                                 direction: tabDirection
                             )
                         )
+                        .id(theme.revision)
                         .tabItem {
                             Label("Модели", systemImage: "cpu")
                                 .symbolVariant(.fill)
@@ -51,6 +53,7 @@ struct RootView: View {
                                 direction: tabDirection
                             )
                         )
+                        .id(theme.revision)
                         .tabItem {
                             Label("Файлы", systemImage: "folder")
                                 .symbolVariant(.fill)
@@ -64,6 +67,7 @@ struct RootView: View {
                                 direction: tabDirection
                             )
                         )
+                        .id(theme.revision)
                         .tabItem {
                             Label("Терминал", systemImage: "terminal")
                                 .symbolVariant(.fill)
@@ -83,12 +87,14 @@ struct RootView: View {
                         }
                         .tag(4)
                 }
-                .id(theme.accentID)
                 .tint(AppTheme.accent)
                 .onAppear {
                     Self.applyTabBarAppearance()
                 }
                 .onChange(of: theme.accentID) { _ in
+                    Self.applyTabBarAppearance()
+                }
+                .onChange(of: theme.secondaryHex) { _ in
                     Self.applyTabBarAppearance()
                 }
                 .alert("Ошибка", isPresented: errorBinding) {
@@ -106,7 +112,7 @@ struct RootView: View {
         }
     }
 
-    /// The tab bar follows the Juice direction: glass chrome, amber selected
+    /// The tab bar follows the Juice direction: glass chrome, accent selected
     /// item, quiet gray for the rest. Called from `init` so the appearance is
     /// in place before the bar is built.
     private static func applyTabBarAppearance() {

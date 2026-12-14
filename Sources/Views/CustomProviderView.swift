@@ -22,7 +22,7 @@ struct CustomProviderView: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(
                                     LinearGradient(
-                                        colors: [AppTheme.accentBright, AppTheme.accent],
+                                        colors: [AppTheme.accentSecondary, AppTheme.accent],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )

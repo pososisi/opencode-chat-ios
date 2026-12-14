@@ -723,6 +723,58 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Number of files with uncommitted changes in the project working tree.
+    /// The GitHub client can only count open pull requests, which is always
+    /// zero for an ordinary checkout; `git status` is what the git tab means.
+    func gitWorkingChanges(directory: String) async -> Int? {
+        guard let client, !directory.isEmpty else { return nil }
+        do {
+            let info = try await client.createShell(
+                directory: directory,
+                command: "git status --porcelain=v1 -uall"
+            )
+            var cursor = 0
+            var output = ""
+            var status = info
+            let deadline = Date().addingTimeInterval(10)
+
+            while status.isRunning && Date() < deadline {
+                if let page = try? await client.shellOutput(
+                    id: info.id,
+                    directory: directory,
+                    cursor: cursor
+                ) {
+                    if page.cursor > cursor {
+                        output += page.output
+                        cursor = page.cursor
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if let fresh = try? await client.shellStatus(id: info.id, directory: directory) {
+                    status = fresh
+                }
+            }
+
+            if let page = try? await client.shellOutput(
+                id: info.id,
+                directory: directory,
+                cursor: cursor
+            ), page.cursor > cursor {
+                output += page.output
+            }
+            try? await client.removeShell(id: info.id, directory: directory)
+
+            guard status.status != "timeout", status.status != "killed" else { return nil }
+            guard (status.exit ?? 0) == 0 else { return nil }
+            return output
+                .split(whereSeparator: \.isNewline)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                .count
+        } catch {
+            return nil
+        }
+    }
+
     func fetchCommands(directory: String?) async -> [CommandInfo] {
         guard let client else { return [] }
         return (try? await client.fetchCommands(directory: directory)) ?? []
@@ -2654,6 +2706,7 @@ final class AppStore: ObservableObject {
             "backupVersion": 2,
             "accentID": ThemeStore.shared.accentID,
             "accentCustom": ThemeStore.shared.customHex ?? "",
+            "accentSecondary": ThemeStore.shared.secondaryHex ?? "",
             "selectedProject": UserDefaults.standard.string(forKey: "openedchat.selected.project") ?? "",
             "disabledProviders": Array(disabledProviderIDs).sorted(),
             "disabledModels": Array(disabledModelKeys).sorted(),
@@ -2718,7 +2771,8 @@ final class AppStore: ObservableObject {
 
         let accentID = settings["accentID"] as? String ?? "iris"
         let custom = (settings["accentCustom"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        ThemeStore.shared.restore(accentID: accentID, customHex: custom)
+        let secondary = (settings["accentSecondary"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ThemeStore.shared.restore(accentID: accentID, customHex: custom, secondaryHex: secondary)
 
         if let selected = settings["selectedProject"] as? String {
             UserDefaults.standard.set(selected, forKey: "openedchat.selected.project")

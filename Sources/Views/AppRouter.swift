@@ -13,6 +13,9 @@ final class AppRouter: ObservableObject {
 
     @Published var selectedTab = 0
     @Published var pendingChat: PendingChat?
+    /// Kept here, not in `ChatsView`, so rebuilding the tab after an accent
+    /// change does not throw the reader out of the open chat.
+    @Published var chatsPath: [ProjectRoute] = []
 
     func openChat(project: Project, attachment: PromptAttachment) {
         pendingChat = PendingChat(project: project, attachment: attachment)

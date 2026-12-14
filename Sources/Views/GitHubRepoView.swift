@@ -2,10 +2,13 @@ import SwiftUI
 
 struct GitStatusBar: View {
     let repo: String
+    let directory: String?
     let onTap: () -> Void
 
+    @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @State private var summary: GitHubRepoSummary?
+    @State private var workingChanges: Int?
     @State private var errorText: String?
     @State private var isLoading = true
 
@@ -63,19 +66,27 @@ struct GitStatusBar: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .task(id: repo) {
+        .task(id: "\(repo)|\(directory ?? "")") {
             await load()
         }
     }
 
     private func summaryLine(_ summary: GitHubRepoSummary) -> String {
-        let changes = summary.openChanges.map { "\($0) изменений" } ?? "изменения недоступны"
-        return "\(changes) · \(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
+        return "\(changesLabel(summary)) · \(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
+    }
+
+    private func changesLabel(_ summary: GitHubRepoSummary) -> String {
+        if let workingChanges {
+            return workingChanges == 0 ? "нет изменений" : "\(workingChanges) изменений"
+        }
+        guard let openChanges = summary.openChanges else { return "изменения недоступны" }
+        return openChanges == 0 ? "нет изменений" : "\(openChanges) изменений"
     }
 
     private func load() async {
         isLoading = true
         errorText = nil
+        workingChanges = nil
         do {
             summary = try await github.summary(for: repo)
         } catch {
@@ -87,6 +98,9 @@ struct GitStatusBar: View {
             }
         }
         isLoading = false
+        if let directory {
+            workingChanges = await store.gitWorkingChanges(directory: directory)
+        }
     }
 }
 

@@ -906,7 +906,7 @@ struct ChatView: View {
             topBar
 
             if let gitRepo {
-                GitStatusBar(repo: gitRepo) {
+                GitStatusBar(repo: gitRepo, directory: sessionDirectory) {
                     showGit = true
                 }
             }
@@ -1411,13 +1411,7 @@ struct ChatView: View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [AppTheme.accentBright.opacity(0.95), AppTheme.accent],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(AppTheme.actionGradient)
                     .frame(width: 64, height: 64)
                     .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
 
@@ -1697,7 +1691,7 @@ struct ChatView: View {
         AppTheme.controlFill
     }
 
-    /// The send control is the one solid amber element on the screen.
+    /// The send control is the one solid gradient element on the screen.
     private var sendIsAccent: Bool {
         voiceButtonVisible || isBusy || isPreparingSession || canSend
     }
@@ -1711,7 +1705,7 @@ struct ChatView: View {
     }
 
     private var sendCircleShadow: Color {
-        sendIsAccent ? AppTheme.amberEnd.opacity(0.42) : Color.clear
+        sendIsAccent ? AppTheme.accent.opacity(0.42) : Color.clear
     }
 
     private var attachmentStrip: some View {
@@ -2497,11 +2491,13 @@ private struct OutgoingBubble: View {
                     shape
                         .fill(.clear)
                         .glassEffect(
-                            .regular.tint(AppTheme.bubbleUser.opacity(0.55)),
+                            .regular.tint(AppTheme.accent.opacity(0.55)),
                             in: shape
                         )
                 } else {
-                    shape.fill(AppTheme.bubbleUser.opacity(0.72))
+                    shape
+                        .fill(AppTheme.userBubbleGradient)
+                        .opacity(0.78)
                 }
             }
             .overlay(
@@ -2602,7 +2598,7 @@ private struct ShellBubble: View {
             return AppTheme.coral
         }
         switch message.status {
-        case "running": return AppTheme.amberStart
+        case "running": return AppTheme.accentSecondary
         case "timeout", "killed": return AppTheme.warning
         default: return AppTheme.mint
         }
@@ -2702,12 +2698,12 @@ private struct RunningShellBubble: View {
 
                 Text("выполняется")
                     .font(AppFont.micro(10))
-                    .foregroundStyle(AppTheme.amberStart)
+                    .foregroundStyle(AppTheme.accentSecondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(AppTheme.amberStart.opacity(0.12)))
+                    .background(Capsule().fill(AppTheme.accentSecondary.opacity(0.12)))
                     .overlay(
-                        Capsule().strokeBorder(AppTheme.amberStart.opacity(0.26), lineWidth: 0.8)
+                        Capsule().strokeBorder(AppTheme.accentSecondary.opacity(0.26), lineWidth: 0.8)
                     )
             }
             .padding(.horizontal, 12)
@@ -3643,7 +3639,7 @@ private struct MessageBubble: View {
         // with the same gradient looks nearly identical and scrolls smoothly.
         // Glass stays on the chrome: the top bar, composer and buttons.
         //
-        // The Juice direction gives the user one warm amber bubble and leaves
+        // The Juice direction gives the user one warm gradient bubble and leaves
         // the assistant on the bare backdrop, like a printed answer.
         if message.isUser || message.isError {
             shape
@@ -3669,8 +3665,8 @@ private struct MessageBubble: View {
         if message.isUser {
             return LinearGradient(
                 colors: [
-                    AppTheme.bubbleUser.opacity(colorScheme == .dark ? 0.34 : 0.94),
-                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.20 : 0.80)
+                    AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.34 : 0.94),
+                    AppTheme.accent.opacity(colorScheme == .dark ? 0.20 : 0.80)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -3693,14 +3689,14 @@ private struct MessageBubble: View {
             return AppTheme.coral.opacity(0.40)
         }
         if message.isUser {
-            return AppTheme.amberStart.opacity(colorScheme == .dark ? 0.42 : 0.55)
+            return AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.42 : 0.55)
         }
         return .clear
     }
 
     private var bubbleShadow: Color {
         if message.isUser {
-            return AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.26 : 0.20)
+            return AppTheme.accent.opacity(colorScheme == .dark ? 0.26 : 0.20)
         }
         return .clear
     }

@@ -59,14 +59,21 @@ final class ThemeStore: ObservableObject {
 
     @Published private(set) var accentID: String
     @Published private(set) var customHex: String?
+    @Published private(set) var secondaryHex: String?
+    /// Changes only after a short pause, so dragging a colour picker does not
+    /// rebuild every tab on each frame.
+    @Published private(set) var revision = 0
 
     private let storageKey = "opencode.accent.preset"
     private let customKey = "opencode.accent.custom"
+    private let secondaryKey = "opencode.accent.secondary"
+    private var revisionGeneration = 0
 
     private init() {
         let savedCustom = UserDefaults.standard.string(forKey: customKey)
         let stored = UserDefaults.standard.string(forKey: storageKey) ?? "amber"
         customHex = savedCustom
+        secondaryHex = UserDefaults.standard.string(forKey: secondaryKey)
         if stored == Self.customID && savedCustom == nil {
             accentID = "amber"
         } else {
@@ -88,7 +95,11 @@ final class ThemeStore: ObservableObject {
 
     var accent: Color { preset.base }
     var accentBright: Color { preset.bright }
+    /// Second colour of the pair: the far end of the bubble and action
+    /// gradients. Falls back to the preset's bright tone.
+    var secondary: Color { secondaryHex.flatMap(Self.color(hex:)) ?? preset.bright }
     var isCustom: Bool { accentID == Self.customID && customHex != nil }
+    var isCustomSecondary: Bool { secondaryHex != nil }
 
     private var customColor: Color? {
         customHex.flatMap(Self.color(hex:))
@@ -103,6 +114,11 @@ final class ThemeStore: ObservableObject {
         guard accentID != id else { return }
         accentID = id
         UserDefaults.standard.set(id, forKey: storageKey)
+        if secondaryHex != nil {
+            secondaryHex = nil
+            UserDefaults.standard.removeObject(forKey: secondaryKey)
+        }
+        scheduleRevision()
     }
 
     func applyCustom(_ color: Color) {
@@ -111,18 +127,41 @@ final class ThemeStore: ObservableObject {
         UserDefaults.standard.set(hex, forKey: customKey)
         accentID = Self.customID
         UserDefaults.standard.set(Self.customID, forKey: storageKey)
+        scheduleRevision()
     }
 
-    func restore(accentID: String, customHex: String?) {
+    func setSecondary(_ color: Color) {
+        guard let hex = Self.hex(from: color) else { return }
+        secondaryHex = hex
+        UserDefaults.standard.set(hex, forKey: secondaryKey)
+        scheduleRevision()
+    }
+
+    func resetSecondary() {
+        guard secondaryHex != nil else { return }
+        secondaryHex = nil
+        UserDefaults.standard.removeObject(forKey: secondaryKey)
+        scheduleRevision()
+    }
+
+    func restore(accentID: String, customHex: String?, secondaryHex: String? = nil) {
         if let customHex, Self.color(hex: customHex) != nil {
             self.customHex = customHex
             UserDefaults.standard.set(customHex, forKey: customKey)
+        }
+        if let secondaryHex, Self.color(hex: secondaryHex) != nil {
+            self.secondaryHex = secondaryHex
+            UserDefaults.standard.set(secondaryHex, forKey: secondaryKey)
+        } else if secondaryHex == nil {
+            self.secondaryHex = nil
+            UserDefaults.standard.removeObject(forKey: secondaryKey)
         }
         let resolved = (accentID == Self.customID && self.customHex == nil) ? "amber" : accentID
         if resolved == Self.customID || Self.presets.contains(where: { $0.id == resolved }) {
             self.accentID = resolved
             UserDefaults.standard.set(resolved, forKey: storageKey)
         }
+        scheduleRevision()
     }
 
     func resetCustom() {
@@ -131,6 +170,18 @@ final class ThemeStore: ObservableObject {
         if accentID == Self.customID {
             accentID = "amber"
             UserDefaults.standard.set("amber", forKey: storageKey)
+            secondaryHex = nil
+            UserDefaults.standard.removeObject(forKey: secondaryKey)
+        }
+        scheduleRevision()
+    }
+
+    private func scheduleRevision() {
+        revisionGeneration += 1
+        let generation = revisionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            guard let self, self.revisionGeneration == generation else { return }
+            self.revision += 1
         }
     }
 
@@ -182,10 +233,18 @@ final class ThemeStore: ObservableObject {
 enum AppTheme {
     static var accent: Color { ThemeStore.shared.accent }
     static var accentBright: Color { ThemeStore.shared.accentBright }
+    static var accentSecondary: Color { ThemeStore.shared.secondary }
     static var bubbleUser: Color { ThemeStore.shared.accent }
+    static var userBubbleGradient: LinearGradient {
+        LinearGradient(
+            colors: [accentSecondary, accent],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 
     // MARK: Juice design direction
-    // Deep ink in the dark, warm paper in the light, with a single amber
+    // Deep ink in the dark, warm paper in the light, with a two-colour
     // gradient carrying every action. Everything else is glass and hairline.
     static let ink = Color(red: 0.039, green: 0.039, blue: 0.043)
     static let inkDeep = Color(red: 0.020, green: 0.020, blue: 0.024)
@@ -220,10 +279,10 @@ enum AppTheme {
     static let toggleOn = Color(red: 0.17, green: 0.71, blue: 0.39)
     static let corner: CGFloat = 22
 
-    /// Amber action gradient used by the send button and the brand mark.
+    /// Two-colour pair used by the send button, the brand mark and user bubbles.
     static var actionGradient: LinearGradient {
         LinearGradient(
-            colors: [amberStart, amberEnd],
+            colors: [accentSecondary, accent],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )

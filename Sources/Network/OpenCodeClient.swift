@@ -135,7 +135,7 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("OpenedChat/0.9.44", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.45", forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
@@ -737,7 +737,7 @@ struct OpenCodeClient {
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        request.setValue("OpenedChat/0.9.44", forHTTPHeaderField: "User-Agent")
+        request.setValue("OpenedChat/0.9.45", forHTTPHeaderField: "User-Agent")
 
         if let body {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
