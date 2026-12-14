@@ -39,6 +39,8 @@ struct FilesTabView: View {
                 contentSection
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(AppBackdrop())
             .navigationTitle("Файлы")
             .refreshable {
                 await load()

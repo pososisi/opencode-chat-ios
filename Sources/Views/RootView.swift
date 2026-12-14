@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
@@ -6,6 +7,10 @@ struct RootView: View {
     @ObservedObject private var router = AppRouter.shared
 
     @State private var tabDirection: CGFloat = 1
+
+    init() {
+        Self.applyTabBarAppearance()
+    }
 
     var body: some View {
         Group {
@@ -80,6 +85,12 @@ struct RootView: View {
                 }
                 .id(theme.accentID)
                 .tint(AppTheme.accent)
+                .onAppear {
+                    Self.applyTabBarAppearance()
+                }
+                .onChange(of: theme.accentID) { _ in
+                    Self.applyTabBarAppearance()
+                }
                 .alert("Ошибка", isPresented: errorBinding) {
                     Button("OK") {
                         store.clearError()
@@ -93,6 +104,33 @@ struct RootView: View {
             CodemagicStore.shared.startMonitoring()
             GitHubStore.shared.startMonitoring()
         }
+    }
+
+    /// The tab bar follows the Juice direction: glass chrome, amber selected
+    /// item, quiet gray for the rest. Called from `init` so the appearance is
+    /// in place before the bar is built.
+    private static func applyTabBarAppearance() {
+        let accent = UIColor(AppTheme.accent)
+        let normal = UIColor.secondaryLabel
+
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
+        appearance.shadowColor = UIColor(AppTheme.glassStroke)
+
+        for layout in [
+            appearance.stackedLayoutAppearance,
+            appearance.inlineLayoutAppearance,
+            appearance.compactInlineLayoutAppearance
+        ] {
+            layout.selected.iconColor = accent
+            layout.selected.titleTextAttributes = [.foregroundColor: accent]
+            layout.normal.iconColor = normal
+            layout.normal.titleTextAttributes = [.foregroundColor: normal]
+        }
+
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     private var tabSelection: Binding<Int> {

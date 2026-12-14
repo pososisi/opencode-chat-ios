@@ -288,7 +288,7 @@ struct ChatView: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return title.isEmpty ? "Свой ответ" : "Свой ответ: \(title)"
         }
-        return isBusy ? "Можно печатать…" : "Сообщение"
+        return isBusy ? "Можно печатать…" : "Сообщение OpenCode…"
     }
 
     private var composerKeyboardType: UIKeyboardType {
@@ -515,7 +515,7 @@ struct ChatView: View {
 
     private var mainContent: some View {
         scrollingMessages
-            .background(AppTheme.chatBackground)
+            .background(AppBackdrop())
             .background(
                 InteractivePopGesture()
                     .frame(width: 0, height: 0)
@@ -690,7 +690,7 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     messageListContent
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 18)
             }
         }
@@ -914,52 +914,71 @@ struct ChatView: View {
     }
 
     private var topBar: some View {
-        ZStack {
-            HStack(spacing: 0) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 40, height: 40)
-                        .background(ChromeCircleBackground(diameter: 38))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Назад")
-
-                Spacer(minLength: 0)
-
-                Menu {
-                    chatMenu
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 40, height: 40)
-                        .background(ChromeCircleBackground(diameter: 38))
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("Ещё")
+        HStack(spacing: 8) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 38, height: 38)
+                    .background(ChromeCircleBackground(diameter: 38))
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Назад")
 
-            Text(currentSession.displayTitle)
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 48)
-                .allowsHitTesting(false)
-                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+
+            VStack(spacing: 1) {
+                Text(currentSession.displayTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .tracking(-0.2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityAddTraits(.isHeader)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(AppTheme.mint)
+                        .frame(width: 5, height: 5)
+                        .shadow(color: AppTheme.mint.opacity(0.8), radius: 3)
+
+                    Text(modelName)
+                        .font(AppFont.micro(9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .allowsHitTesting(false)
+
+            Spacer(minLength: 4)
+
+            Menu {
+                chatMenu
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 38, height: 38)
+                    .background(ChromeCircleBackground(diameter: 38))
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("Ещё")
         }
-        .padding(.horizontal, 6)
-        .frame(height: 52)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 7)
         .background {
             GlassPillBackground()
         }
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
+        )
         .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 4)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
     }
 
     private var bottomInset: some View {
@@ -1598,7 +1617,7 @@ struct ChatView: View {
                         Circle()
                             .fill(sendCircleFill)
                             .frame(width: 40, height: 40)
-                            .shadow(color: sendCircleShadow, radius: 6, x: 0, y: 3)
+                            .shadow(color: sendCircleShadow, radius: 9, x: 0, y: 3)
 
                         if isPreparingSession {
                             ProgressView()
@@ -1628,20 +1647,20 @@ struct ChatView: View {
                 .disabled(composerSendDisabled)
                 .accessibilityLabel(composerSendLabel)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 7)
             .padding(.vertical, 6)
-            .background(GlassRoundedBackground(cornerRadius: 22))
+            .background(GlassRoundedBackground(cornerRadius: 28))
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .strokeBorder(
                         isDropTargeted ? AppTheme.accent : Color.clear,
                         lineWidth: 2
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .strokeBorder(
-                        composerFocused ? AppTheme.accent.opacity(0.40) : Color.clear,
+                        composerFocused ? AppTheme.accent.opacity(0.45) : Color.clear,
                         lineWidth: 1.1
                     )
                     .animation(.easeInOut(duration: 0.2), value: composerFocused)
@@ -1675,36 +1694,24 @@ struct ChatView: View {
     }
 
     private var controlCircleFill: Color {
-        colorScheme == .dark
-            ? Color(uiColor: .systemGray4).opacity(0.82)
-            : Color(uiColor: .systemGray5)
+        AppTheme.controlFill
     }
 
-    private var sendCircleFill: Color {
-        if voiceButtonVisible {
-            return AppTheme.accent
-        }
-        return isBusy || isPreparingSession || canSend
-            ? Color.white
-            : controlCircleFill
+    /// The send control is the one solid amber element on the screen.
+    private var sendIsAccent: Bool {
+        voiceButtonVisible || isBusy || isPreparingSession || canSend
+    }
+
+    private var sendCircleFill: AnyShapeStyle {
+        sendIsAccent ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(controlCircleFill)
     }
 
     private var sendArrowColor: Color {
-        if voiceButtonVisible {
-            return .white
-        }
-        return isBusy || isPreparingSession || canSend
-            ? Color.black.opacity(0.82)
-            : Color.primary.opacity(0.34)
+        sendIsAccent ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34)
     }
 
     private var sendCircleShadow: Color {
-        if voiceButtonVisible {
-            return AppTheme.accent.opacity(0.28)
-        }
-        return isBusy || isPreparingSession || canSend
-            ? Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16)
-            : Color.clear
+        sendIsAccent ? AppTheme.amberEnd.opacity(0.42) : Color.clear
     }
 
     private var attachmentStrip: some View {
@@ -2580,23 +2587,24 @@ private struct ShellBubble: View {
 
     private var statusText: String {
         if let code = message.shellExitCode {
-            return "Ошибка · код " + code
+            return "ошибка · " + code
         }
         switch message.status {
-        case "running": return "Выполняется"
-        case "timeout": return "Таймаут"
-        case "killed": return "Прервано"
-        default: return "Готово"
+        case "running": return "выполняется"
+        case "timeout": return "таймаут"
+        case "killed": return "прервано"
+        default: return "готово"
         }
     }
 
     private var statusColor: Color {
         if message.shellExitCode != nil {
-            return AppTheme.warning
+            return AppTheme.coral
         }
         switch message.status {
+        case "running": return AppTheme.amberStart
         case "timeout", "killed": return AppTheme.warning
-        default: return .secondary
+        default: return AppTheme.mint
         }
     }
 
@@ -2604,18 +2612,16 @@ private struct ShellBubble: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "terminal")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
 
-                Text("Терминал")
-                    .font(.caption2.weight(.semibold))
+                Text(message.shellCommand)
+                    .font(AppFont.mono(11.5, .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-                Text(statusText)
-                    .font(.caption2)
-                    .foregroundStyle(statusColor)
-
-                Spacer(minLength: 0)
+                Spacer(minLength: 6)
 
                 if !output.isEmpty {
                     Button {
@@ -2626,65 +2632,52 @@ private struct ShellBubble: View {
                         }
                     } label: {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(copied ? "Скопировано" : "Копировать вывод")
                 }
-            }
-            .padding(.horizontal, 11)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
 
-            HStack(alignment: .top, spacing: 6) {
-                Text("$")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AppTheme.accent)
-
-                Text(message.shellCommand)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(statusText)
+                    .font(AppFont.micro(10))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(statusColor.opacity(0.12)))
+                    .overlay(
+                        Capsule().strokeBorder(statusColor.opacity(0.26), lineWidth: 0.8)
+                    )
             }
-            .padding(.horizontal, 11)
-            .padding(.bottom, output.isEmpty ? 9 : 3)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
 
             if let directory, !directory.isEmpty {
                 Text(directory)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(AppFont.mono(9))
+                    .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .padding(.horizontal, 11)
-                    .padding(.bottom, output.isEmpty ? 9 : 6)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, output.isEmpty ? 10 : 8)
             }
 
             if !output.isEmpty {
-                Divider()
-                    .opacity(0.4)
-
                 Text(output)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .font(AppFont.mono(11))
+                    .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .lineLimit(40)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(AppTheme.terminalInk.opacity(0.55))
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-        )
+        .background(JuiceCardBackground(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .frame(maxWidth: 560, alignment: .leading)
     }
 }
@@ -2694,42 +2687,43 @@ private struct RunningShellBubble: View {
     let directory: String?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            ProgressView()
-                .controlSize(.mini)
-                .padding(.top, 1)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.mini)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("$ " + command)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-
-                Text("Выполняю в терминале проекта…")
-                    .font(.caption2)
+                Text(command)
+                    .font(AppFont.mono(11.5, .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
 
-                if let directory, !directory.isEmpty {
-                    Text(directory)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                Spacer(minLength: 6)
+
+                Text("выполняется")
+                    .font(AppFont.micro(10))
+                    .foregroundStyle(AppTheme.amberStart)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(AppTheme.amberStart.opacity(0.12)))
+                    .overlay(
+                        Capsule().strokeBorder(AppTheme.amberStart.opacity(0.26), lineWidth: 0.8)
+                    )
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
 
-            Spacer(minLength: 0)
+            if let directory, !directory.isEmpty {
+                Text(directory)
+                    .font(AppFont.mono(9))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-        )
+        .background(JuiceCardBackground(cornerRadius: 18))
         .frame(maxWidth: 560, alignment: .leading)
     }
 }
@@ -3575,6 +3569,15 @@ private struct MessageBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
+                    if !message.isUser, !text.isEmpty,
+                       let model = message.model?.id, !model.isEmpty {
+                        Text("opencode / " + model)
+                            .font(AppFont.micro(10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .padding(.leading, 2)
+                    }
+
                     if !text.isEmpty {
                         if message.isUser {
                             SelectableText(
@@ -3590,7 +3593,7 @@ private struct MessageBubble: View {
                             )
                         } else {
                             RevealedMarkdown(text: text, typing: typing)
-                                .tint(.blue)
+                                .tint(AppTheme.accent)
                         }
                     }
 
@@ -3611,26 +3614,26 @@ private struct MessageBubble: View {
 
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, message.isUser ? 14 : 2)
+            .padding(.vertical, message.isUser ? 10 : 2)
             .background {
                 bubbleBackground
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(bubbleStroke, lineWidth: 0.8)
+                JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
+                    .stroke(bubbleStroke, lineWidth: 0.8)
             )
-            .shadow(color: bubbleShadow, radius: 7, x: 0, y: 3)
+            .shadow(color: bubbleShadow, radius: message.isUser ? 10 : 0, x: 0, y: 3)
 
             if !message.isUser {
-                Spacer(minLength: 50)
+                Spacer(minLength: 30)
             }
         }
     }
 
     @ViewBuilder
     private var bubbleBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
 
         // Message bubbles live in the scrolling content, and Apple's own
         // guidance is to keep Liquid Glass out of that layer: every glass
@@ -3639,9 +3642,16 @@ private struct MessageBubble: View {
         // bubbles, so the whole list kept paying for it. The frosted material
         // with the same gradient looks nearly identical and scrolls smoothly.
         // Glass stays on the chrome: the top bar, composer and buttons.
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay(shape.fill(bubbleTint))
+        //
+        // The Juice direction gives the user one warm amber bubble and leaves
+        // the assistant on the bare backdrop, like a printed answer.
+        if message.isUser || message.isError {
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(bubbleTint))
+        } else {
+            Color.clear
+        }
     }
 
     private var bubbleTint: LinearGradient {
@@ -3659,8 +3669,8 @@ private struct MessageBubble: View {
         if message.isUser {
             return LinearGradient(
                 colors: [
-                    AppTheme.bubbleUser.opacity(0.88),
-                    AppTheme.bubbleUser.opacity(0.62)
+                    AppTheme.bubbleUser.opacity(colorScheme == .dark ? 0.34 : 0.94),
+                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.20 : 0.80)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -3680,18 +3690,55 @@ private struct MessageBubble: View {
 
     private var bubbleStroke: Color {
         if message.isError {
-            return Color.orange.opacity(0.36)
+            return AppTheme.coral.opacity(0.40)
         }
         if message.isUser {
-            return Color.white.opacity(colorScheme == .dark ? 0.24 : 0.34)
+            return AppTheme.amberStart.opacity(colorScheme == .dark ? 0.42 : 0.55)
         }
-        return Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07)
+        return .clear
     }
 
     private var bubbleShadow: Color {
         if message.isUser {
-            return AppTheme.bubbleUser.opacity(colorScheme == .dark ? 0.22 : 0.14)
+            return AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.26 : 0.20)
         }
-        return Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06)
+        return .clear
+    }
+}
+
+/// A bubble with one tighter corner: the tail sits at the bottom-right for the
+/// user and every corner stays equal for anything else.
+struct JuiceBubbleShape: Shape {
+    var corner: CGFloat = 20
+    var tail: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let radius = min(corner, min(rect.width, rect.height) / 2)
+        let tip = min(tail, min(rect.width, rect.height) / 2)
+        var path = Path()
+
+        path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - radius, y: rect.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + radius),
+            control: CGPoint(x: rect.maxX, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - tip))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - tip, y: rect.maxY),
+            control: CGPoint(x: rect.maxX, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: rect.maxY - radius),
+            control: CGPoint(x: rect.minX, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + radius, y: rect.minY),
+            control: CGPoint(x: rect.minX, y: rect.minY)
+        )
+        path.closeSubpath()
+        return path
     }
 }

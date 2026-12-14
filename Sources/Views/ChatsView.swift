@@ -47,7 +47,7 @@ struct ChatsView: View {
                 header
                 chatsList
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(AppBackdrop())
             .navigationTitle("Opened chat")
             .task {
                 await bootstrap()
@@ -205,40 +205,88 @@ struct ChatsView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 6) {
-            projectSelector
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                projectSelector
 
-            if let catalogError = store.catalogError {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.warning)
-                        .padding(.top, 1)
+                if let catalogError = store.catalogError {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.warning)
+                            .padding(.top, 1)
 
-                    Text(catalogError)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
+                        Text(catalogError)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 4)
 
-                    Button("Повторить") {
-                        Task {
-                            await store.loadCatalog(directory: selectedProject?.canonical)
+                        Button("Повторить") {
+                            Task {
+                                await store.loadCatalog(directory: selectedProject?.canonical)
+                            }
                         }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.accent)
                     }
-                    .font(.caption2.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.accent)
+                    .padding(.horizontal, 4)
                 }
-                .padding(.horizontal, 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+
+            if !sessions.isEmpty {
+                sessionChips
+                    .padding(.bottom, 10)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    /// The Juice direction keeps recent sessions in a compact strip of glass
+    /// chips above the feed, so a switch is one tap instead of a trip back to
+    /// a list.
+    private var sessionChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(sessions.prefix(8))) { session in
+                    Button {
+                        path.append(.session(session))
+                    } label: {
+                        HStack(spacing: 7) {
+                            Text(session.displayTitle)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Text(shortSessionID(session.id))
+                                .font(AppFont.mono(9.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(Capsule(style: .continuous).fill(AppTheme.cardBackground))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func shortSessionID(_ id: String) -> String {
+        let suffix = id.suffix(4)
+        return suffix.isEmpty ? "" : "ses_\(suffix)"
     }
 
     private var chatsList: some View {
@@ -257,6 +305,7 @@ struct ChatsView: View {
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
+                        .listRowBackground(AppTheme.cardBackground)
                         .contextMenu {
                             Button(role: .destructive) {
                                 delete(session)
@@ -272,7 +321,10 @@ struct ChatsView: View {
                     }
                 }
             } header: {
-                Text("Чаты")
+                Text("ЧАТЫ")
+                    .font(AppFont.micro(10))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
             } footer: {
                 if visibleProjects.isEmpty {
                     Text("Все проекты закрыты. Откройте проект в меню сверху.")
@@ -282,6 +334,8 @@ struct ChatsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .listRowSeparatorTint(AppTheme.glassStroke)
         .refreshable {
             await refresh()
         }
@@ -346,8 +400,9 @@ struct ChatsView: View {
                 .frame(width: 38, height: 38)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Проект")
-                        .font(.caption2)
+                    Text("ПРОЕКТ")
+                        .font(AppFont.micro(9))
+                        .tracking(0.4)
                         .foregroundStyle(.secondary)
                     Text(selectedProject?.displayName ?? "Нет проекта")
                         .font(.body.weight(.semibold))
@@ -375,10 +430,7 @@ struct ChatsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
+            .background(JuiceCardBackground(cornerRadius: 18))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -544,8 +596,10 @@ private struct SessionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle()
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(AppTheme.accent.opacity(0.14))
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 0.8)
                 Image(systemName: "bubble.left.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
@@ -563,6 +617,10 @@ private struct SessionRow: View {
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
+
+                    Text("ses_\(session.id.suffix(4))")
+                        .font(AppFont.mono(9))
+                        .foregroundStyle(.quaternary)
 
                     if let gitRepo {
                         HStack(spacing: 3) {
