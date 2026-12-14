@@ -257,7 +257,7 @@ struct JuiceDesignCard: View {
 
         do {
             let url = try await juice.share(id: id)
-            UIApplication.shared.open(url)
+            await UIApplication.shared.open(url)
         } catch {
             errorText = error.localizedDescription
         }

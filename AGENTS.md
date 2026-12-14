@@ -40,7 +40,9 @@
   macOS-раннеры упираются в биллинг аккаунта: «recent account payments have
   failed or your spending limit needs to be increased». Ключевой путь
   `\.key` по элементу словаря (`filter` → tuple) не компилируется — заменён
-  на `.map { $0.key }`.
+  на `.map { $0.key }`. В Xcode 26 `UIApplication.shared.open(_:)` — `async`:
+  в `JuiceDesignCard.shareLink()` нужен `await` (без него сборка падает на
+  `expression is 'async' but is not marked with 'await'`).
 - **Динамические интеграции (идея).** Отдельный экран не нужен для каждого
   REST-сервиса, если добавить манифест (имя, иконка, base URL, тип auth,
   шаблон запроса, JSON-пути ответа) и один `GenericHTTPClient`. Агент сможет
