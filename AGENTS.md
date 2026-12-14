@@ -34,6 +34,13 @@
   восьмая ячейка (нижняя правая после «Графита») и открывает
   `CustomColorSheet`; подпись плитки — «Акцент».
 - `project.yml`: 0.9.46, build 57. User-Agent — `OpenedChat/0.9.46`.
+- **CI.** Codemagic закреплён на `xcode: 26.2` (в декабре 2026 `latest` =
+  Xcode 27.2), добавлен шаг `xcodebuild -version`. GitHub Actions переведён на
+  `macos-15` с явным выбором `Xcode_26*.app` (образ содержит iOS 26 SDK), но
+  macOS-раннеры упираются в биллинг аккаунта: «recent account payments have
+  failed or your spending limit needs to be increased». Ключевой путь
+  `\.key` по элементу словаря (`filter` → tuple) не компилируется — заменён
+  на `.map { $0.key }`.
 - **Динамические интеграции (идея).** Отдельный экран не нужен для каждого
   REST-сервиса, если добавить манифест (имя, иконка, base URL, тип auth,
   шаблон запроса, JSON-пути ответа) и один `GenericHTTPClient`. Агент сможет
