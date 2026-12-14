@@ -26,7 +26,39 @@ struct AccentColorView: View {
             } header: {
                 Text("Готовая палитра")
             } footer: {
-                Text("Цвет применяется к акцентам, кнопкам отправки, иконкам и выделению без перезапуска.")
+                Text("Первый цвет — акценты, выделение и иконки. Второй задаёт вторую точку градиента.")
+            }
+
+            Section {
+                ColorPicker(
+                    "Второй цвет",
+                    selection: Binding(
+                        get: { theme.secondary },
+                        set: { theme.setSecondary($0) }
+                    ),
+                    supportsOpacity: false
+                )
+
+                if theme.isCustomSecondary, let hex = theme.secondaryHex {
+                    HStack {
+                        Text("Текущий оттенок")
+                        Spacer()
+                        Text(hex)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button {
+                    theme.resetSecondary()
+                } label: {
+                    Label("Вернуть цвет из палитры", systemImage: "arrow.counterclockwise")
+                }
+                .disabled(!theme.isCustomSecondary)
+            } header: {
+                Text("Второй цвет")
+            } footer: {
+                Text("Отвечает за градиент сообщений клиента, кнопки отправки и голосового диалога, бренд-знака и тёплого свечения фона.")
             }
 
             Section {
@@ -70,9 +102,14 @@ struct AccentColorView: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(AppTheme.accent)
-                    .frame(width: 9, height: 9)
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(AppTheme.accent)
+                        .frame(width: 9, height: 9)
+                    Circle()
+                        .fill(AppTheme.accentSecondary)
+                        .frame(width: 9, height: 9)
+                }
                 Text("Предпросмотр")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -91,7 +128,7 @@ struct AccentColorView: View {
                     .padding(.vertical, 9)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(AppTheme.accent)
+                            .fill(AppTheme.userBubbleGradient)
                     )
             }
 
@@ -110,10 +147,10 @@ struct AccentColorView: View {
 
                 Image(systemName: "arrow.up")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Color(red: 0.08, green: 0.04, blue: 0.01))
                     .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.white))
-                    .shadow(color: Color.black.opacity(0.16), radius: 6, y: 3)
+                    .background(Circle().fill(AppTheme.actionGradient))
+                    .shadow(color: AppTheme.accent.opacity(0.36), radius: 6, y: 3)
             }
             .padding(7)
             .background(

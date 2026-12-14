@@ -231,7 +231,7 @@ struct TerminalTabView: View {
             HStack(alignment: .top, spacing: 7) {
                 Text("$")
                     .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(entry.isNote ? AppTheme.accentBright : terminalPrompt)
+                    .foregroundStyle(entry.isNote ? AppTheme.accentSecondary : terminalPrompt)
 
                 Text(entry.command)
                     .font(.system(size: 12.5, design: .monospaced))

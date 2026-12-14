@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// The page backdrop from the Juice design direction: deep ink (or warm paper
-/// in light mode), two soft amber glows bleeding in from the corners and a
+/// in light mode), two soft accent glows bleeding in from the corners and a
 /// barely visible 24pt technical grid. Static, so it costs nothing to scroll.
 struct AppBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var theme = ThemeStore.shared
 
     var body: some View {
         ZStack {
@@ -19,8 +20,8 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.22 : 0.16),
-                                    AppTheme.amberEnd.opacity(0.03),
+                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                                    AppTheme.accent.opacity(0.03),
                                     .clear
                                 ],
                                 center: .center,
@@ -36,7 +37,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.amberStart.opacity(colorScheme == .dark ? 0.13 : 0.10),
+                                    AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.13 : 0.10),
                                     .clear
                                 ],
                                 center: .center,
@@ -52,7 +53,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.amberEnd.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.12 : 0.08),
                                     .clear
                                 ],
                                 center: .center,

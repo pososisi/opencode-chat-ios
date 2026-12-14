@@ -26,7 +26,7 @@ struct SettingsView: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(
                                         LinearGradient(
-                                            colors: [theme.accentBright, theme.accent],
+                                            colors: [theme.secondary, theme.accent],
                                             startPoint: .topLeading,
                                             endPoint: .bottomTrailing
                                         )
@@ -47,10 +47,15 @@ struct SettingsView: View {
 
                             Spacer()
 
-                            Circle()
-                                .fill(theme.accent)
-                                .frame(width: 12, height: 12)
-                                .shadow(color: theme.accent.opacity(0.35), radius: 3)
+                            HStack(spacing: 3) {
+                                Circle()
+                                    .fill(theme.accent)
+                                    .frame(width: 9, height: 9)
+                                Circle()
+                                    .fill(theme.secondary)
+                                    .frame(width: 9, height: 9)
+                            }
+                            .shadow(color: theme.accent.opacity(0.30), radius: 3)
                         }
                     }
                 }

@@ -13,7 +13,6 @@ struct ChatsView: View {
     @ObservedObject private var codemagic = CodemagicStore.shared
     @ObservedObject private var router = AppRouter.shared
 
-    @State private var path: [ProjectRoute] = []
     @State private var showGitHubSettings = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
@@ -42,7 +41,7 @@ struct ChatsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $router.chatsPath) {
             VStack(spacing: 0) {
                 header
                 chatsList
@@ -60,7 +59,7 @@ struct ChatsView: View {
             }
             .onReceive(router.$pendingChat.compactMap { $0 }) { pending in
                 selectedProjectID = pending.project.id
-                path = [.sessionWithFile(store.draftSession(project: pending.project), pending.attachment)]
+                router.chatsPath = [.sessionWithFile(store.draftSession(project: pending.project), pending.attachment)]
                 router.pendingChat = nil
             }
             .toolbar {
@@ -81,14 +80,14 @@ struct ChatsView: View {
             .navigationDestination(for: ProjectRoute.self) { route in
                 switch route {
                 case .project(let project):
-                    ProjectDetailView(project: project, path: $path)
+                    ProjectDetailView(project: project, path: $router.chatsPath)
                 case .session(let session):
                     ChatView(session: session)
                 case .sessionWithFile(let session, let attachment):
                     ChatView(session: session, initialAttachments: [attachment])
                 }
             }
-            .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
+            .toolbar(router.chatsPath.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(isPresented: $showGitHubSettings) {
                 NavigationStack {
                     GitHubSettingsView()
@@ -239,54 +238,7 @@ struct ChatsView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 10)
-
-            if !sessions.isEmpty {
-                sessionChips
-                    .padding(.bottom, 10)
-            }
         }
-    }
-
-    /// The Juice direction keeps recent sessions in a compact strip of glass
-    /// chips above the feed, so a switch is one tap instead of a trip back to
-    /// a list.
-    private var sessionChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(sessions.prefix(8))) { session in
-                    Button {
-                        path.append(.session(session))
-                    } label: {
-                        HStack(spacing: 7) {
-                            Text(session.displayTitle)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            Text(shortSessionID(session.id))
-                                .font(AppFont.mono(9.5))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 11)
-                        .frame(height: 30)
-                        .background(Capsule(style: .continuous).fill(AppTheme.cardBackground))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
-                        )
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func shortSessionID(_ id: String) -> String {
-        let suffix = id.suffix(4)
-        return suffix.isEmpty ? "" : "ses_\(suffix)"
     }
 
     private var chatsList: some View {
@@ -299,7 +251,7 @@ struct ChatsView: View {
                 } else {
                     ForEach(sessions) { session in
                         Button {
-                            path.append(.session(session))
+                            router.chatsPath.append(.session(session))
                         } label: {
                             SessionRow(session: session, gitRepo: gitRepo)
                         }
@@ -388,7 +340,7 @@ struct ChatsView: View {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [AppTheme.accentBright, AppTheme.accent],
+                                colors: [AppTheme.accentSecondary, AppTheme.accent],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -544,7 +496,7 @@ struct ChatsView: View {
 
     private func newChat() {
         guard let selectedProject else { return }
-        path.append(.session(store.draftSession(project: selectedProject)))
+        router.chatsPath.append(.session(store.draftSession(project: selectedProject)))
     }
 
     private func delete(_ session: SessionInfo) {

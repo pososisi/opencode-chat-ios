@@ -220,7 +220,7 @@ struct GitHubClient {
     let token: String
 
     private static let apiBase = URL(string: "https://api.github.com")!
-    private static let userAgent = "OpenedChat/0.9.44"
+    private static let userAgent = "OpenedChat/0.9.45"
 
     var isConfigured: Bool {
         !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
