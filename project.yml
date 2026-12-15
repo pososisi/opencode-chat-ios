@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.48"
-    CURRENT_PROJECT_VERSION: "59"
+    MARKETING_VERSION: "0.9.49"
+    CURRENT_PROJECT_VERSION: "60"
     CODE_SIGN_STYLE: Automatic
 
 targets:
