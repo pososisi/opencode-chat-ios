@@ -9,7 +9,7 @@ import { verifyAttestation, verifyAssertion } from 'node-app-attest'
 const { TEAM_ID, PAIR_SECRET, DEVICE_FILE, WORKSPACE } = process.env
 if (!TEAM_ID || !DEVICE_FILE || !WORKSPACE || !/^[a-f0-9]{64}$/.test(PAIR_SECRET ?? ''))
   throw Error('Configure TEAM_ID, PAIR_SECRET, DEVICE_FILE and WORKSPACE')
-const app = { teamIdentifier: TEAM_ID, bundleIdentifier: 'com.pososisi.opencodechat' }
+const app = { teamIdentifier: TEAM_ID, bundleIdentifier: 'com.openedchat.ios' }
 let device
 try { device = JSON.parse(readFileSync(DEVICE_FILE)) }
 catch (e) { if (e.code !== 'ENOENT') throw e }
