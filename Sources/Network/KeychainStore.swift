@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum KeychainStore {
-    private static let service = "com.pososisi.opencodechat"
+    private static let service = "com.openedchat.ios"
 
     static func save(_ value: String, for key: String) {
         guard let data = value.data(using: .utf8) else { return }
