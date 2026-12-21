@@ -15,7 +15,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if store.connection == nil {
-                LinkServerView()
+                ServicePicker()
             } else {
                 TabView(selection: tabSelection) {
                     ChatsView()

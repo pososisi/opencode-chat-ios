@@ -1,0 +1,111 @@
+import http from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { verifyAttestation, verifyAssertion } from 'node-app-attest'
+
+const { TEAM_ID, PAIR_SECRET, DEVICE_FILE, WORKSPACE } = process.env
+if (!TEAM_ID || !DEVICE_FILE || !WORKSPACE || !/^[a-f0-9]{64}$/.test(PAIR_SECRET ?? ''))
+  throw Error('Configure TEAM_ID, PAIR_SECRET, DEVICE_FILE and WORKSPACE')
+const app = { teamIdentifier: TEAM_ID, bundleIdentifier: 'com.pososisi.opencodechat' }
+let device
+try { device = JSON.parse(readFileSync(DEVICE_FILE)) }
+catch (e) { if (e.code !== 'ENOENT') throw e }
+function save(value) {
+  writeFileSync(DEVICE_FILE + '.tmp', JSON.stringify(value), { mode: 0o600 })
+  renameSync(DEVICE_FILE + '.tmp', DEVICE_FILE)
+  device = value
+}
+
+const cwd = resolve(WORKSPACE)
+const env = { ...process.env }
+delete env.PAIR_SECRET
+delete env.DEVICE_FILE
+const child = spawn('codex', ['app-server'], { cwd, env, stdio: ['pipe','pipe','inherit'] })
+child.on('exit', () => process.exit(1))
+let next = 0
+const pending = new Map()
+const send = msg => child.stdin.write(JSON.stringify(msg) + '\n')
+function rpc(method, params) {
+  return new Promise((ok, fail) => {
+    const id = ++next
+    const timer = setTimeout(() => { pending.delete(id); fail(Error('Codex timeout')) }, 45000)
+    pending.set(id, msg => {
+      clearTimeout(timer)
+      if (msg.error) fail(Error(msg.error.message))
+      else ok(msg.result)
+    })
+    send({ id, method, params })
+  })
+}
+createInterface({input:child.stdout}).on('line', line => {
+  const msg = JSON.parse(line)
+  if (msg.id == null) return
+  if (msg.method) {
+    // Never grant unattended approvals.
+    send({ id:msg.id, error:{ code:-32601, message:'Interactive approval unavailable' } })
+    return
+  }
+  pending.get(msg.id)?.(msg)
+  pending.delete(msg.id)
+})
+await rpc('initialize', {clientInfo:{name:'opened_chat',title:'Opened Chat',version:'1.0'},capabilities:{experimentalApi:true}})
+send({ method:'initialized' })
+
+const allowed = new Set(['model/list','thread/list','thread/read','thread/start','thread/resume',
+  'turn/start','turn/interrupt','account/logout','plugin/list','command/exec','fs/readDirectory','fs/readFile'])
+async function dispatch(method, params) {
+  const { account } = await rpc('account/read', {refreshToken:false})
+  const loggedIn = account?.type === 'chatgpt'
+  if (method === 'status') return { loggedIn, cwd }
+  if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
+  if (method === 'thread/start' || method === 'thread/resume')
+    params = { ...params, cwd, sandbox:'workspace-write', approvalPolicy:'never' }
+  if (method === 'command/exec') params = { command:params.command, cwd, timeoutMs:30000 }
+  return rpc(method, params)
+}
+
+const nonces = new Map()
+http.createServer(async (req,res) => {
+  function reply(status, body) {
+    res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
+    res.end(JSON.stringify(body))
+  }
+  const auth = Buffer.from(req.headers.authorization ?? '')
+  const expected = Buffer.from('Bearer ' + PAIR_SECRET)
+  if (req.method !== 'POST' || req.headers.origin || auth.length !== expected.length ||
+      !timingSafeEqual(auth,expected)) return reply(403,{error:'Доступ запрещён'})
+  try {
+    if (req.url === '/challenge') {
+      for (const [k,v] of nonces) if (v <= Date.now()) nonces.delete(k)
+      if (nonces.size >= 128) return reply(429,{error:'Повторите позже'})
+      const challenge = randomBytes(32).toString('hex')
+      nonces.set(challenge,Date.now()+120000)
+      return reply(200,{ challenge, enrolled:!!device })
+    }
+    let payload = ''
+    req.setEncoding('utf8')
+    for await (const part of req) {
+      payload += part
+      if (payload.length > 262144) return reply(413,{error:'Запрос слишком большой'})
+    }
+    const {challenge,keyId,attestation,method,params} = JSON.parse(payload)
+    if (!(nonces.get(challenge) > Date.now())) throw Error()
+    nonces.delete(challenge)
+    if (req.url === '/pair' && !device) {
+      const result = verifyAttestation({ ...app, keyId, challenge,
+        attestation:Buffer.from(attestation,'base64'), allowDevelopmentEnvironment:false })
+      save({keyId,publicKey:result.publicKey,signCount:0})
+      return reply(200,{})
+    }
+    if (req.url !== '/rpc' || !device || device.keyId !== keyId) throw Error()
+    const {signCount} = verifyAssertion({...app,...device,payload,
+      assertion:Buffer.from(req.headers['x-assertion'],'base64')})
+    save({...device,signCount})
+    try { reply(200, await dispatch(method,params)) }
+    catch(e) { reply(400,{error:e.message}) }
+  } catch { reply(403,{error:'Не удалось проверить устройство'}) }
+}).listen(Number(process.env.GATEWAY_PORT || 8787),'127.0.0.1')

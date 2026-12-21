@@ -1,0 +1,8 @@
+{
+  "name": "opened-chat-gateway",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.mjs", "test": "node --test gateway.test.mjs" },
+  "dependencies": { "node-app-attest": "2.2.0" }
+}

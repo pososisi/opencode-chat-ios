@@ -11,6 +11,7 @@ struct LinkServerView: View {
 
     @EnvironmentObject private var store: AppStore
 
+    @State private var enteringPassword = false
     @State private var mode: Mode = .password
     @State private var link = ""
     @State private var serverURL = ""
@@ -73,12 +74,21 @@ struct LinkServerView: View {
 
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Способ подключения", selection: $mode) {
-                ForEach(Mode.allCases) { item in
-                    Text(item.rawValue).tag(item)
+            if !enteringPassword {
+                Picker("Способ подключения", selection: $mode) {
+                    ForEach(Mode.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
                 }
+                .pickerStyle(.segmented)
+            } else {
+                Button("Изменить адрес") {
+                    enteringPassword = false
+                    password = ""
+                    errorText = nil
+                }.disabled(isConnecting)
+                Text(serverURL).font(.caption)
             }
-            .pickerStyle(.segmented)
 
             if mode == .password {
                 passwordFields
@@ -86,25 +96,39 @@ struct LinkServerView: View {
                 linkFields
             }
 
-            Button(action: connect) {
-                HStack(spacing: 8) {
-                    if isConnecting {
-                        ProgressView()
-                            .tint(.white)
+            if mode == .password && !enteringPassword {
+                Button("Далее") {
+                    serverURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let url = URL(string: serverURL), url.host != nil,
+                          ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                          url.user == nil, url.password == nil else {
+                        errorText = "Введите адрес с http:// или https://"
+                        return
                     }
-                    Text(isConnecting ? "Подключаемся…" : "Подключиться")
-                        .font(.headline)
+                    errorText = nil
+                    enteringPassword = true
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+            } else {
+                Button(action: connect) {
+                    HStack(spacing: 8) {
+                        if isConnecting {
+                            ProgressView()
+                                .tint(.white)
+                        }
+                        Text(isConnecting ? "Подключаемся…" : "Подключиться")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .foregroundStyle(.white)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AppTheme.accent)
+                    )
+                    .opacity(canConnect ? 1 : 0.45)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .foregroundStyle(.white)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(AppTheme.accent)
-                )
-                .opacity(canConnect ? 1 : 0.45)
+                .disabled(!canConnect)
             }
-            .disabled(!canConnect)
 
             if let errorText {
                 Text(errorText)
@@ -126,45 +150,48 @@ struct LinkServerView: View {
 
     private var passwordFields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Адрес сервера")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+            if !enteringPassword {
+                Text("Адрес сервера")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
 
-            TextField("https://4096-….docker.com", text: $serverURL, axis: .vertical)
-                .lineLimit(1...3)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.next)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+                TextField("https://4096-….docker.com", text: $serverURL, axis: .vertical)
+                    .lineLimit(1...3)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.next)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        Color(uiColor: .secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
 
-            Text("Пароль OpenCode")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
+            } else {
+                Text("Пароль OpenCode")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
 
-            SecureField("OPENCODE_PASSWORD", text: $password)
-                .textContentType(.password)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit(connect)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
+                SecureField("OPENCODE_PASSWORD", text: $password)
+                    .textContentType(.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit(connect)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        Color(uiColor: .secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
 
-            Text("Оставьте пароль пустым, если сервер запущен без OPENCODE_PASSWORD.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Text("Оставьте пароль пустым, если сервер запущен без OPENCODE_PASSWORD.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
