@@ -40,6 +40,10 @@ struct ServicePicker: View {
             Image(systemName: "terminal.fill").font(.largeTitle)
                 .padding().foregroundStyle(.white).background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 22))
             Text(codex ? "Где открыть Codex?" : "Opened Chat").font(.title.bold())
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                Text("v\(version) (\(build))").font(.caption).foregroundStyle(.secondary)
+            }
             if codex {
                 Link(destination: URL(string: "https://chatgpt.com/codex")!) {
                     Label("Облако OpenAI", systemImage: "cloud").frame(maxWidth: .infinity)
