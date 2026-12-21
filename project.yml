@@ -1,6 +1,6 @@
 name: OpenedChat
 options:
-  bundleIdPrefix: com.pososisi
+  bundleIdPrefix: com.openedchat
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
@@ -26,7 +26,7 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.pososisi.opencodechat
+        PRODUCT_BUNDLE_IDENTIFIER: com.openedchat.ios
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
