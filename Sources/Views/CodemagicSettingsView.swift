@@ -11,9 +11,6 @@ struct CodemagicSettingsView: View {
     private let docsURL = URL(string: "https://codemagic.io/api/v3/schema")!
     private let appsURL = URL(string: "https://codemagic.io/apps")!
 
-    private var isTokenEnabled: Bool {
-        github.isConfigured
-    }
 
     var body: some View {
         List {
@@ -43,10 +40,10 @@ struct CodemagicSettingsView: View {
             NavigationLink {
                 GitHubSettingsView()
             } label: {
-                Label("Сначала подключите GitHub", systemImage: "arrow.triangle.branch")
+                Label("Подключить GitHub для привязки проектов", systemImage: "arrow.triangle.branch")
             }
         } footer: {
-            Text("Codemagic работает через репозиторий GitHub: без него токен и сборки недоступны.")
+            Text("Для запуска по ID приложения достаточно токена Codemagic. GitHub нужен для привязки проекта к репозиторию из чата.")
         }
     }
 
@@ -71,7 +68,7 @@ struct CodemagicSettingsView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(showToken ? "Скрыть токен" : "Показать токен")
             }
-            .disabled(!isTokenEnabled)
+
 
             Button {
                 Task { @MainActor in
@@ -94,8 +91,7 @@ struct CodemagicSettingsView: View {
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.accent)
             .disabled(
-                !isTokenEnabled
-                    || codemagic.isBusy
+                codemagic.isBusy
                     || tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
 
@@ -108,11 +104,7 @@ struct CodemagicSettingsView: View {
             Text("API token")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                if isTokenEnabled {
-                    Text("Токен создаётся в Codemagic → Account settings → API token. Приложение Codemagic не выбирается вручную: Opened chat находит его по репозиторию GitHub.")
-                } else {
-                    Text("Сначала подключите GitHub — без него Codemagic в настройках неактивен.")
-                }
+                Text("Создайте токен в Codemagic → Account settings → API token. В разделе «Сборка приложений» выберите приложение, ветку и workflow.")
                 Link("Документация Codemagic API v3", destination: docsURL)
             }
             .font(.caption2)

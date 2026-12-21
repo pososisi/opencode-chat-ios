@@ -3,14 +3,15 @@ import UIKit
 
 struct LinkServerView: View {
     private enum Mode: String, CaseIterable, Identifiable {
-        case password = "Адрес и пароль"
-        case link = "Ссылка opencode pair"
+        case password = "Адрес"
+        case link = "Ссылка"
 
         var id: String { rawValue }
     }
 
     @EnvironmentObject private var store: AppStore
 
+    @State private var enteringPassword = false
     @State private var mode: Mode = .password
     @State private var link = ""
     @State private var serverURL = ""
@@ -18,204 +19,70 @@ struct LinkServerView: View {
     @State private var isConnecting = false
     @State private var errorText: String?
 
+    private let command = "OPENCODE_PASSWORD=\"$(openssl rand -hex 24)\"\nexport OPENCODE_PASSWORD\nprintf '%s\\n' \"$OPENCODE_PASSWORD\"\nopencode serve --hostname 127.0.0.1 --port 4096"
+
     var body: some View {
-        ZStack {
-            background
-
-            ScrollView {
-                VStack(spacing: 24) {
-                    header
-                    connectionCard
-                    hint
-                }
-                .padding(.horizontal, 22)
-                .padding(.top, 64)
-                .padding(.bottom, 40)
+        WelcomePage(title: enteringPassword ? "Пароль" : "OpenCode",
+                    detail: enteringPassword ? serverURL : "Подключитесь к серверу OpenCode 2 с API v2. Проверено в проекте на версии 2.5.0.") {
+            if !enteringPassword {
+                Picker("Способ", selection: $mode) {
+                    ForEach(Mode.allCases) { item in Text(item.rawValue).tag(item) }
+                }.pickerStyle(.segmented).onChange(of: mode) { _ in errorText = nil }
             }
-        }
-    }
-
-    private var background: some View {
-        LinearGradient(
-            colors: [
-                AppTheme.accent.opacity(0.22),
-                Color(uiColor: .systemBackground)
-            ],
-            startPoint: .topLeading,
-            endPoint: .center
-        )
-        .ignoresSafeArea()
-    }
-
-    private var header: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(AppTheme.accent)
-                    .frame(width: 76, height: 76)
-                    .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
-
-                Image(systemName: "terminal.fill")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-
-            Text("Подключите OpenCode")
-                .font(.largeTitle.weight(.bold))
-                .multilineTextAlignment(.center)
-
-            Text("Введите адрес сервера и пароль OpenCode — или вставьте одноразовую ссылку из opencode pair.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-    }
-
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Picker("Способ подключения", selection: $mode) {
-                ForEach(Mode.allCases) { item in
-                    Text(item.rawValue).tag(item)
+            VStack(alignment: .leading, spacing: 12) {
+                if enteringPassword {
+                    SecureField("Пароль OpenCode", text: $password)
+                        .textContentType(.password).submitLabel(.go).onSubmit(connect)
+                    Text("Используйте значение OPENCODE_PASSWORD. Если пароль не задан, оставьте поле пустым.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if mode == .password {
+                    Text("Адрес сервера").font(.headline)
+                    TextField("https://code.example.com", text: $serverURL)
+                        .keyboardType(.URL).submitLabel(.next).onSubmit(advance)
+                } else {
+                    Text("Одноразовая ссылка").font(.headline)
+                    SecureField("https://…/auth/connect/…", text: $link).submitLabel(.go).onSubmit(connect)
                 }
             }
-            .pickerStyle(.segmented)
-
-            if mode == .password {
-                passwordFields
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            if let errorText { Text(errorText).font(.subheadline).foregroundStyle(.red) }
+            if mode == .password && !enteringPassword {
+                WelcomeAction(title: "Далее", action: advance).disabled(!canConnect)
             } else {
-                linkFields
+                WelcomeAction(title: isConnecting ? "Подключаемся…" : "Подключиться", action: connect)
+                    .disabled(!canConnect)
             }
-
-            Button(action: connect) {
-                HStack(spacing: 8) {
-                    if isConnecting {
-                        ProgressView()
-                            .tint(.white)
-                    }
-                    Text(isConnecting ? "Подключаемся…" : "Подключиться")
-                        .font(.headline)
+            if enteringPassword {
+                Button("Изменить адрес") {
+                    password = ""; errorText = nil; enteringPassword = false
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .foregroundStyle(.white)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(AppTheme.accent)
-                )
-                .opacity(canConnect ? 1 : 0.45)
-            }
-            .disabled(!canConnect)
-
-            if let errorText {
-                Text(errorText)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
-
-    private var passwordFields: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Адрес сервера")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            TextField("https://4096-….docker.com", text: $serverURL, axis: .vertical)
-                .lineLimit(1...3)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.next)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-
-            Text("Пароль OpenCode")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-
-            SecureField("OPENCODE_PASSWORD", text: $password)
-                .textContentType(.password)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit(connect)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-
-            Text("Оставьте пароль пустым, если сервер запущен без OPENCODE_PASSWORD.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var linkFields: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Ссылка на OpenCode Web")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            TextField("http://…/auth/connect/…", text: $link, axis: .vertical)
-                .lineLimit(2...4)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.go)
-                .onSubmit(connect)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-        }
-    }
-
-    @ViewBuilder
-    private var hint: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if mode == .password {
-                Label {
-                    Text("Запустите сервер:\n`OPENCODE_PASSWORD=пароль opencode serve --hostname 0.0.0.0 --port 4096`")
-                } icon: {
-                    Image(systemName: "terminal")
+            } else if mode == .password {
+                DisclosureGroup("Как запустить сервер?") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Установите OpenCode 2 и проверьте версию командой opencode --version. Выполните в папке проекта на сервере с OpenSSL.")
+                        SetupCommand(display: command, command: command)
+                        Text("Первая строка вывода — ваш пароль. Сохраните его. Для доступа с iPhone направьте HTTPS‑прокси на 127.0.0.1:4096 и введите его внешний адрес выше.")
+                    }.font(.subheadline).padding(.top, 12)
                 }
-
-                Label("Откройте порт 4096 в Docker Agentic Platform или пробросьте его на своём компьютере", systemImage: "network")
-
-                Label("Адрес — ссылка вида https://4096-….docker.com, пароль — значение OPENCODE_PASSWORD", systemImage: "key")
-
-                Label("В локальной сети обычно подходит http://192.168.1.5:4096", systemImage: "wifi")
             } else {
-                Label("Запустите `opencode pair` на машине, где работает OpenCode", systemImage: "desktopcomputer")
-                Label("Ссылка одноразовая и действует 5 минут", systemImage: "clock")
-                Label("Телефон и сервер должны быть в одной сети или доступны через туннель", systemImage: "wifi")
+                SetupCommand(display: "opencode pair", command: "opencode pair")
+                Text("Запустите команду на сервере и вставьте полученную ссылку. Адрес сервера должен быть доступен с iPhone.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
+        }.disabled(isConnecting)
+    }
+
+    private func advance() {
+        guard let url = OpenCodeClient.normalizeBaseURL(serverURL),
+              url.user == nil, url.password == nil,
+              let host = url.host, !host.contains(" ") else {
+            errorText = "Проверьте адрес сервера"
+            return
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
-        .animation(.easeInOut(duration: 0.15), value: mode)
+        serverURL = url.absoluteString
+        errorText = nil
+        enteringPassword = true
     }
 
     private var canConnect: Bool {

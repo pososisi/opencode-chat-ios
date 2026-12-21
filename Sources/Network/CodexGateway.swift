@@ -1,0 +1,243 @@
+import Foundation
+import DeviceCheck
+import CryptoKit
+import Security
+
+typealias CodexJSON = [String: Any]
+
+struct GatewayError: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    private let pin: String?
+    init(pin: String?) { self.pin = pin; super.init() }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let pin else { completionHandler(.performDefaultHandling, nil); return }
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first,
+              SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) }).joined() == pin,
+              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+final class CodexGateway: ObservableObject {
+    @Published private(set) var windows: [CodexWindow] = []
+    @Published private(set) var limitsLoading = false
+    @Published private(set) var limitsError: String?
+    @Published private(set) var limitsUpdated: Date?
+    private(set) var supportsLimits = false
+    private var connectionID = UUID()
+
+    func loadLimits(force: Bool = false) async {
+        guard ready, supportsLimits, !limitsLoading else { return }
+        if !force, let date = limitsUpdated, Date().timeIntervalSince(date) < 60,
+           !windows.contains(where: { $0.expired }) { return }
+        let current = connectionID
+        limitsLoading = true
+        defer { if connectionID == current { limitsLoading = false } }
+        do {
+            let result = try await call("account/rateLimits/read")
+            guard current == connectionID, ready else { return }
+            let data = try JSONSerialization.data(withJSONObject: result)
+            windows = try JSONDecoder().decode(CodexUsage.self, from: data).windows
+            limitsUpdated = Date()
+            limitsError = nil
+        } catch {
+            if current == connectionID && !Task.isCancelled {
+                limitsError = "Не удалось обновить лимиты. Проверьте соединение и версию Codex."
+            }
+        }
+    }
+
+    @Published var ready = false
+    @Published var error: String?
+    @Published var code = ""
+    @Published var busy = false
+    @Published var models: [CodexJSON] = []
+    @Published var model = ""
+    @Published var effort = ""
+    private(set) var email = ""
+    private(set) var plan = ""
+    private(set) var supportsXtool = false
+    private(set) var projectsEnabled = false
+    private(set) var cwd = ""
+    private var base: URL?
+    private var secret = ""
+    private var key = ""
+    private let attest = DCAppAttestService.shared
+    private var session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: nil), delegateQueue: nil)
+    private var signingKey: P256.Signing.PrivateKey?
+    private var signing = false
+
+    private func post(_ path: String, _ data: Data, signature: String? = nil) async throws -> CodexJSON {
+        guard let base else { throw GatewayError("Нет адреса") }
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.httpBody = data
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
+        request.setValue(signature, forHTTPHeaderField: "X-Assertion")
+        let (body, response) = try await session.data(for: request)
+        let result = try JSONSerialization.jsonObject(with: body) as? CodexJSON ?? [:]
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw GatewayError(result["error"] as? String ?? "Ошибка шлюза")
+        }
+        return result
+    }
+
+    func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
+        while signing { try await Task.sleep(nanoseconds: 50_000_000) }
+        signing = true
+        defer { signing = false }
+        let nonce = try await post("challenge", Data())
+        guard let challenge = nonce["challenge"] as? String else { throw GatewayError("Неверный ответ") }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "keyId": key, "challenge": challenge, "method": method, "params": params
+        ] as CodexJSON)
+        let proof: Data
+        if let signingKey {
+            proof = try signingKey.signature(for: data).derRepresentation
+        } else {
+            proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
+        }
+        return try await post("rpc", data, signature: proof.base64EncodedString())
+    }
+
+    func connect(_ input: String, _ token: String) async throws {
+        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "#", omittingEmptySubsequences: false)
+        let personal = parts.count == 2
+        let fields = personal ? String(parts[1]).components(separatedBy: ".") : ["", "system", token]
+        func valid(_ value: String) -> Bool {
+            value.count == 64 && value.allSatisfy { $0.isHexDigit }
+        }
+        guard parts.count <= 2, fields.count == 3, !personal || fields[0] == "oc1",
+              fields[1] == "system" || valid(fields[1]), valid(fields[2]),
+              let url = URL(string: String(parts[0])), url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil, url.query == nil else {
+            throw GatewayError("Скопируйте всю ссылку из терминала вместе с частью после #")
+        }
+        session.invalidateAndCancel()
+        session = URLSession(configuration: .ephemeral,
+            delegate: NoRedirect(pin: fields[1] == "system" ? nil : fields[1]), delegateQueue: nil)
+        base = url
+        secret = fields[2]
+        signingKey = nil
+        let info = try await post("challenge", Data())
+        guard let nonce = info["challenge"] as? String, let enrolled = info["enrolled"] as? Bool,
+              personal == (info["mode"] as? String == "personal") else {
+            throw GatewayError("Проверьте ссылку и режим подключения")
+        }
+        let digest = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
+        let label = personal ? "codex.personal." + digest
+            : "codex.attest." + url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let saved = KeychainStore.read(label)
+        let missing = GatewayError("Сервер уже привязан к другому устройству. Проверьте ссылку или сбросьте привязку на сервере.")
+        if personal {
+            let signer: P256.Signing.PrivateKey
+            if let saved, let raw = Data(base64Encoded: saved) {
+                signer = try P256.Signing.PrivateKey(rawRepresentation: raw)
+            } else {
+                guard !enrolled else { throw missing }
+                signer = P256.Signing.PrivateKey()
+                let encoded = signer.rawRepresentation.base64EncodedString()
+                KeychainStore.save(encoded, for: label)
+                guard KeychainStore.read(label) == encoded else { throw GatewayError("Не удалось сохранить ключ на iPhone") }
+            }
+            signingKey = signer
+            key = signer.publicKey.derRepresentation.base64EncodedString()
+        } else {
+            guard attest.isSupported else { throw GatewayError("App Attest недоступен. Используйте ссылку из установщика.") }
+            if enrolled {
+                guard let saved else { throw missing }
+                key = saved
+            } else {
+                key = try await attest.generateKey()
+                KeychainStore.save(key, for: label)
+            }
+        }
+        if !enrolled {
+            let proof: Data
+            if let signingKey {
+                proof = try signingKey.signature(for: Data(nonce.utf8)).derRepresentation
+            } else {
+                proof = try await attest.attestKey(key, clientDataHash: Data(SHA256.hash(data: Data(nonce.utf8))))
+            }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "keyId": key, "challenge": nonce, "attestation": proof.base64EncodedString()
+            ])
+            _ = try await post("pair", data)
+        }
+        if try await check() == false {
+            let login = try await call("login")
+            guard let value = login["userCode"] as? String else { throw GatewayError("Нет кода входа") }
+            code = value
+        }
+    }
+
+    func check() async throws -> Bool {
+        let status = try await call("status")
+        guard status["loggedIn"] as? Bool == true else { return false }
+        connectionID = UUID()
+        windows = []
+        limitsLoading = false
+        limitsUpdated = nil
+        limitsError = nil
+        supportsLimits = status["quotas"] as? Bool == true
+        email = status["email"] as? String ?? ""
+        plan = status["plan"] as? String ?? ""
+        supportsXtool = status["xtool"] as? Bool == true
+        projectsEnabled = status["projects"] as? Bool == true
+        cwd = status["cwd"] as? String ?? ""
+        let result = try await call("model/list", ["limit": 100])
+        models = (result["data"] as? [CodexJSON] ?? []).filter {
+            ($0["model"] as? String)?.lowercased().hasPrefix("gpt-") == true
+        }
+        guard let first = models.first, let id = first["model"] as? String else {
+            throw GatewayError("Сервер не вернул доступных GPT-моделей")
+        }
+        select(id)
+        code = ""
+        ready = true
+        return true
+    }
+
+    var selected: CodexJSON { models.first { $0["model"] as? String == model } ?? [:] }
+    var levels: [String] {
+        (selected["supportedReasoningEfforts"] as? [CodexJSON] ?? []).compactMap { $0["reasoningEffort"] as? String }
+    }
+    func select(_ id: String) {
+        model = id
+        effort = selected["defaultReasoningEffort"] as? String ?? levels.first ?? ""
+    }
+
+    func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await action() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}

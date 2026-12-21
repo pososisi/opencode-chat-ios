@@ -16,329 +16,200 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Оформление") {
-                    NavigationLink {
-                        AccentColorView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [theme.secondary, theme.accent],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "paintpalette.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
+            general.navigationTitle("Настройки")
+        }
+    }
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Акцентный цвет")
-                                    .font(.body.weight(.medium))
-                                Text(theme.preset.name)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            HStack(spacing: 3) {
-                                Circle()
-                                    .fill(theme.accent)
-                                    .frame(width: 9, height: 9)
-                                Circle()
-                                    .fill(theme.secondary)
-                                    .frame(width: 9, height: 9)
-                            }
-                            .shadow(color: theme.accent.opacity(0.30), radius: 3)
-                        }
-                    }
+    private var general: some View {
+        List {
+            Section {
+                NavigationLink {
+                    integrations.navigationTitle("Интеграции")
+                } label: {
+                    Label("Интеграции", systemImage: "square.grid.2x2")
                 }
-
-                Section("Сервер OpenCode") {
-                    if let connection = store.connection {
-                        LabeledContent("Адрес") {
-                            Text(connection.baseURL)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+            }
+            Section("Оформление") {
+                NavigationLink {
+                    AccentColorView()
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [theme.secondary, theme.accent],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Image(systemName: "paintpalette.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
                         }
+                        .frame(width: 34, height: 34)
 
-                        LabeledContent("Версия") {
-                            Text(store.serverInfo?.version ?? "—")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("Не подключено")
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        Task { await store.ping() }
-                    } label: {
-                        HStack(spacing: 12) {
-                            ConnectionPulse(
-                                quality: store.connectionQuality,
-                                latency: store.latencyMilliseconds,
-                                compact: true
-                            )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(store.connectionQuality.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Text(connectionDetail)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            Image(systemName: "hand.tap")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Акцентный цвет")
+                                .font(.body.weight(.medium))
+                            Text(theme.preset.name)
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 2)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
 
-                    Button(role: .destructive) {
-                        confirmDisconnect = true
-                    } label: {
-                        Label("Отключиться", systemImage: "xmark.circle")
-                    }
-                }
-
-                Section("Речь и голос") {
-                    NavigationLink {
-                        VoiceSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.95, green: 0.36, blue: 0.10),
-                                                Color(red: 0.16, green: 0.52, blue: 0.86)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Речь и голос")
-                                    .font(.body.weight(.medium))
-                                Text(store.voiceSettingsSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Section("Интеграции") {
-                    NavigationLink {
-                        GitHubSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.primary.opacity(0.08))
-                                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Connect GitHub")
-                                    .font(.body.weight(.medium))
-                                Text(github.isConnected ? (github.login ?? github.tokenLabel) : "Personal access token")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        CodemagicSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(AppTheme.accent.opacity(0.14))
-                                Image(systemName: "hammer.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(AppTheme.accent)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Connect Codemagic")
-                                    .font(.body.weight(.medium))
-                                Text(codemagicSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .disabled(!github.isConfigured)
-
-                    NavigationLink {
-                        ExaSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color(red: 0.16, green: 0.56, blue: 0.52).opacity(0.16))
-                                Image(systemName: "globe.americas.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Color(red: 0.16, green: 0.56, blue: 0.52))
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Веб-поиск Exa")
-                                    .font(.body.weight(.medium))
-                                Text(exaSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        CloudflareSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.98, green: 0.64, blue: 0.12),
-                                                Color(red: 0.92, green: 0.30, blue: 0.08)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "photo.stack.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Изображения Cloudflare")
-                                    .font(.body.weight(.medium))
-                                Text(cloudflareSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    NavigationLink {
-                        JuiceSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.36, green: 0.30, blue: 0.92),
-                                                Color(red: 0.86, green: 0.32, blue: 0.62)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "paintpalette.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Дизайн tryjuice.ai")
-                                    .font(.body.weight(.medium))
-                                Text(juiceSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Section("Облачная память") {
-                    megaSection
-                }
-
-                Section("О приложении") {
-                    HStack {
-                        Text("Версия")
                         Spacer()
-                        Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(theme.accent)
+                                .frame(width: 9, height: 9)
+                            Circle()
+                                .fill(theme.secondary)
+                                .frame(width: 9, height: 9)
+                        }
+                        .shadow(color: theme.accent.opacity(0.30), radius: 3)
+                    }
+                }
+            }
+
+            Section("Сервер OpenCode") {
+                if let connection = store.connection {
+                    LabeledContent("Адрес") {
+                        Text(connection.baseURL)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    LabeledContent("Версия") {
+                        Text(store.serverInfo?.version ?? "—")
                             .foregroundStyle(.secondary)
                     }
-
-                    Text("Opened chat — спокойный мобильный клиент к вашему серверу OpenCode: проекты, диалоги, модели, провайдеры и облачная память.")
-                        .font(.footnote)
+                } else {
+                    Text("Не подключено")
                         .foregroundStyle(.secondary)
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .background(AppBackdrop())
-            .navigationTitle("Настройки")
-            .confirmationDialog(
-                "Отключиться от OpenCode?",
-                isPresented: $confirmDisconnect,
-                titleVisibility: .visible
-            ) {
-                Button("Отключиться", role: .destructive) {
-                    store.disconnect()
+
+                Button {
+                    Task { await store.ping() }
+                } label: {
+                    HStack(spacing: 12) {
+                        ConnectionPulse(
+                            quality: store.connectionQuality,
+                            latency: store.latencyMilliseconds,
+                            compact: true
+                        )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.connectionQuality.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text(connectionDetail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "hand.tap")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
-                Button("Отмена", role: .cancel) {}
-            } message: {
-                Text("Ссылку можно будет ввести заново.")
-            }
-            .confirmationDialog(
-                "Загрузить память из MEGA?",
-                isPresented: $confirmRestore,
-                titleVisibility: .visible
-            ) {
-                Button("Импортировать чаты") {
-                    restore()
+                .buttonStyle(.plain)
+
+                Button(role: .destructive) {
+                    confirmDisconnect = true
+                } label: {
+                    Label("Отключиться", systemImage: "xmark.circle")
                 }
-                Button("Отмена", role: .cancel) {}
-            } message: {
-                Text("Будут восстановлены чаты, настройки, привязки GitHub/Codemagic и токены. Уже существующие чаты с теми же ID будут пропущены.")
             }
-            .sheet(isPresented: $showMegaLogin) {
-                MegaLoginView(controller: mega)
+
+            Section("Речь и голос") {
+                NavigationLink {
+                    VoiceSettingsView()
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.95, green: 0.36, blue: 0.10),
+                                            Color(red: 0.16, green: 0.52, blue: 0.86)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Image(systemName: "waveform")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 34, height: 34)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Речь и голос")
+                                .font(.body.weight(.medium))
+                            Text(store.voiceSettingsSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
+
+            Section("Облачная память") {
+                megaSection
+            }
+
+            Section("О приложении") {
+                HStack {
+                    Text("Версия")
+                    Spacer()
+                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("Opened chat — спокойный мобильный клиент к вашему серверу OpenCode: проекты, диалоги, модели, провайдеры и облачная память.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppBackdrop())
+        .confirmationDialog(
+            "Отключиться от OpenCode?",
+            isPresented: $confirmDisconnect,
+            titleVisibility: .visible
+        ) {
+            Button("Отключиться", role: .destructive) {
+                store.disconnect()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Ссылку можно будет ввести заново.")
+        }
+        .confirmationDialog(
+            "Загрузить память из MEGA?",
+            isPresented: $confirmRestore,
+            titleVisibility: .visible
+        ) {
+            Button("Импортировать чаты") {
+                restore()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Будут восстановлены чаты, настройки, привязки GitHub/Codemagic и токены. Уже существующие чаты с теми же ID будут пропущены.")
+        }
+        .sheet(isPresented: $showMegaLogin) {
+            MegaLoginView(controller: mega)
         }
     }
 
     private var codemagicSubtitle: String {
-        if !github.isConfigured {
-            return "Сначала подключите GitHub"
-        }
         if codemagic.isConnected {
             return "Проектов: \(codemagic.connections.count)"
         }
@@ -376,6 +247,179 @@ struct SettingsView: View {
             return "Сервер не отвечает — нажмите для проверки"
         }
         return "Измеряем задержку…"
+    }
+
+    @State private var search = ""
+
+    private func matches(_ text: String) -> Bool {
+        search.isEmpty || text.localizedCaseInsensitiveContains(search)
+    }
+
+    private var integrations: some View {
+        List {
+            if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare изображения Дизайн Juice tryjuice.ai") {
+                Text("Ничего не найдено")
+            }
+            if matches("Сборки GitHub Actions workflow Codemagic CI xtool IPA") {
+                Section("Сборка приложений") {
+                    NavigationLink {
+                        BuildCenter(host: .openCode)
+                    } label: {
+                        BuildSettingsLabel()
+                    }
+                }
+            }
+            if matches("Разработка GitHub git") {
+                Section("Разработка") {
+                    NavigationLink {
+                        GitHubSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Connect GitHub")
+                                    .font(.body.weight(.medium))
+                                Text(github.isConnected ? (github.login ?? github.tokenLabel) : "Personal access token")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if matches("Сборки Codemagic CI") {
+                Section("Сервисы сборки") {
+                    NavigationLink {
+                        CodemagicSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(AppTheme.accent.opacity(0.14))
+                                Image(systemName: "hammer.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Connect Codemagic")
+                                    .font(.body.weight(.medium))
+                                Text(codemagicSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                }
+            }
+            if matches("Поиск Exa веб") {
+                Section("Поиск") {
+                    NavigationLink {
+                        ExaSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(red: 0.16, green: 0.56, blue: 0.52).opacity(0.16))
+                                Image(systemName: "globe.americas.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.16, green: 0.56, blue: 0.52))
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Веб-поиск Exa")
+                                    .font(.body.weight(.medium))
+                                Text(exaSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if matches("Фото Cloudflare изображения") {
+                Section("Фото") {
+                    NavigationLink {
+                        CloudflareSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 0.98, green: 0.64, blue: 0.12),
+                                                Color(red: 0.92, green: 0.30, blue: 0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "photo.stack.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Изображения Cloudflare")
+                                    .font(.body.weight(.medium))
+                                Text(cloudflareSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            if matches("Дизайн Juice tryjuice.ai") {
+                Section("Дизайн") {
+                    NavigationLink {
+                        JuiceSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                Color(red: 0.36, green: 0.30, blue: 0.92),
+                                                Color(red: 0.86, green: 0.32, blue: 0.62)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Image(systemName: "paintpalette.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Дизайн tryjuice.ai")
+                                    .font(.body.weight(.medium))
+                                Text(juiceSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $search, prompt: "Название или категория")
     }
 
     @ViewBuilder

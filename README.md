@@ -10,8 +10,38 @@
 
 ---
 
-**Turn an idea into a working app, one conversation at a time.**
+**Describe the change on your iPhone. Let your server do the work.**
 
-Describe a change in your own words. Your AI agent works on the project on your server. Review the changes on your iPhone.
+Ask your agent to fix a layout, inspect the edits in the project files, then run the tests from the same phone. Your project stays on the machine you connect to.
 
-You choose the agent, the server, and what goes into your code.
+## Choose your workspace
+
+| Mode | What you can do |
+| --- | --- |
+| **OpenCode** | Connect by address and password or a pairing link. Switch projects, providers and models. |
+| **Codex · Your server** | Resume chats, choose a GPT model and reasoning effort, inspect files and use the terminal. |
+| **Codex · Cloud** | Draft on iPhone and continue on the ChatGPT website. Cloud history stays there. No local terminal or file access. |
+
+## Connect your own Codex server
+
+1. Use a dedicated **non-root Linux account**. Allow TCP **8787** only from your device or VPN.
+2. Review the [installer](setup.sh), then run this in the server terminal.
+
+```bash
+bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
+```
+
+3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex → Your server**. Complete ChatGPT sign-in if prompted.
+
+> [!IMPORTANT]
+> Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.
+
+## Inside the app
+
+- **Chats** · Pin recent Codex conversations, dictate a prompt and check remaining usage when reported by the server.
+- **Projects** · Pick a working directory, review files and run tests in the terminal.
+- **Integrations** · Browse installed plugins and choose GitHub Actions, Codemagic or xtool for builds. Each requires its own setup.
+
+---
+
+[Linux prerequisites and TLS](Gateway/README.md) · Linux x64 / ARM64 (glibc) · Bash · curl · OpenSSL · flock · tar · gzip · sha256sum · awk · grep

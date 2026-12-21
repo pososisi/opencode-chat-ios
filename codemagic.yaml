@@ -1,6 +1,13 @@
 workflows:
   ios-unsigned:
     name: iOS unsigned (sideload)
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'feature/codex-opened-chat'
+          include: true
+          source: true
     max_build_duration: 60
     environment:
       xcode: 26.2
@@ -32,6 +39,12 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Check bundled Codex installer
+        script: |
+          APP="build/dd/Build/Products/Release-iphoneos/$APP_NAME.app"
+          test -s "$APP/install.sh" && test -s "$APP/server.mjs" || exit 1
+          bash -n "$APP/install.sh"
 
       - name: Package unsigned IPA
         script: |
