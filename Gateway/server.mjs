@@ -200,7 +200,10 @@ server.on('request', async (req,res) => {
     catch(e) { reply(400,{error:e.message}) }
   } catch { reply(403,{error:'Не удалось проверить устройство'}) }
 })
-server.listen(Number(process.env.GATEWAY_PORT || 8787),tls ? '0.0.0.0' : '127.0.0.1', () => {
+const dockerProxy = personal && /^https:\/\/[a-z0-9-]+\.sbx\.sandboxes-cloud\.docker\.com\/?$/i.test(process.env.OPENED_URL ?? '')
+const bindAddress = tls || dockerProxy ? '0.0.0.0' : '127.0.0.1'
+server.listen(Number(process.env.GATEWAY_PORT || 8787), bindAddress, () => {
+  console.log('Opened Chat listening on ' + bindAddress + ':' + server.address().port)
   if (personal && process.env.OPENED_URL) {
     const pin = tls ? new X509Certificate(readFileSync(tls+'/cert.pem')).fingerprint256.replaceAll(':','').toLowerCase() : 'system'
     console.log('Вставьте в Opened Chat. Не публикуйте эту ссылку.')

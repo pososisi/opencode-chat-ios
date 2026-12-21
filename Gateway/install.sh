@@ -53,7 +53,11 @@ fi
 unset OPENED_TLS
 if [[ "$host" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]]; then
   export OPENED_URL="${host%/}"
-  echo "Направьте HTTPS на 127.0.0.1:$GATEWAY_PORT"
+  if [[ "$OPENED_URL" == https://*.sbx.sandboxes-cloud.docker.com ]]; then
+    echo "Docker Sandboxes: проверьте публикацию порта $GATEWAY_PORT. Сохраните ссылку в тайне."
+  else
+    echo "Направьте HTTPS на 127.0.0.1:$GATEWAY_PORT"
+  fi
 else
   [[ "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || die "Введите IPv4 или домен без порта"
   san="DNS:$host"

@@ -98,9 +98,15 @@ final class CodexGateway: ObservableObject {
         request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
         request.setValue(signature, forHTTPHeaderField: "X-Assertion")
         let (body, response) = try await session.data(for: request)
-        let result = try JSONSerialization.jsonObject(with: body) as? CodexJSON ?? [:]
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw GatewayError(result["error"] as? String ?? "Ошибка шлюза")
+        guard let http = response as? HTTPURLResponse else {
+            throw GatewayError("Сервер не вернул HTTP-ответ.")
+        }
+        let status = http.statusCode
+        guard let result = (try? JSONSerialization.jsonObject(with: body)) as? CodexJSON else {
+            throw GatewayError("Сервер вернул HTTP \(status) без данных Opened Chat. Проверьте адрес, публикацию порта и работу сервера.")
+        }
+        guard status == 200 else {
+            throw GatewayError(result["error"] as? String ?? "Ошибка сервера (HTTP \(status))")
         }
         return result
     }

@@ -30,3 +30,12 @@ timeout 2 bash setup.sh > "$HOME/out" || [[ $? == 124 ]]
 grep -q '^https://127.0.0.1:8787#oc1[.]' "$HOME/out"
 cmp Gateway/server.mjs "$dir/server.mjs"
 echo 'Setup and download integrity checks passed'
+for target in 'https://8787-test.sbx.sandboxes-cloud.docker.com' 'https://proxy.example.org'; do
+  export OPENED_HOST="$target"
+  timeout 3 bash setup.sh > "$HOME/out" || [[ $? == 124 ]]
+  bind=127.0.0.1
+  if [[ "$target" == *docker.com ]]; then bind=0.0.0.0; fi
+  grep -Fxq "Opened Chat listening on $bind:8787" "$HOME/out"
+  grep -Fq "$target#oc1.system." "$HOME/out"
+done
+echo 'Docker and standard proxy checks passed'
