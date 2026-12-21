@@ -72,7 +72,7 @@ struct SetupCommand: View {
     }
 }
 
-private struct CloudBrowser: UIViewControllerRepresentable {
+struct CloudBrowser: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> SFSafariViewController {
         SFSafariViewController(url: URL(string: "https://chatgpt.com/auth/login?next=%2Fcodex%2Fcloud")!)
     }
@@ -90,7 +90,9 @@ struct ServicePicker: View {
 
     var body: some View {
         Group {
-            if gateway.ready {
+            if cloud {
+                CodexDesk(cloud: true) { cloud = false }
+            } else if gateway.ready {
                 CodexTabs {
                     address = ""
                     token = ""
@@ -112,7 +114,6 @@ struct ServicePicker: View {
         }
         .environmentObject(gateway)
         .tint(AppTheme.accent)
-        .sheet(isPresented: $cloud) { CloudBrowser().ignoresSafeArea() }
         .alert("Codex", isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
             Button("OK") { gateway.error = nil }
         } message: { Text(gateway.error ?? "") }
@@ -141,7 +142,7 @@ struct ServicePicker: View {
                     detail: codex ? "Выберите, где будут храниться ваши задачи." : "Выберите помощника для работы с кодом.") {
             VStack(spacing: 14) {
                 if codex {
-                    card("Облако OpenAI", "Войти через ChatGPT и открыть задачи в веб‑окне", "cloud.fill", .blue) { cloud = true }
+                    card("Облако OpenAI", "Черновики на iPhone и задачи в ChatGPT", "cloud.fill", .blue) { cloud = true }
                     card("Свой сервер", "Чаты, файлы и терминал в приложении", "server.rack", AppTheme.accent) { path.append("server") }
                 } else {
                     card("OpenCode", "Ваш сервер, модели и интеграции", "chevron.left.forwardslash.chevron.right", AppTheme.accent) { path.append("OpenCode") }

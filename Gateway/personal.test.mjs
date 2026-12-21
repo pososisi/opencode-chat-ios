@@ -14,8 +14,8 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   mkdirSync(dir+'/node_modules/.bin',{recursive:true})
   writeFileSync(dir+'/node_modules/.bin/codex', `#!/usr/bin/env node
     require('readline').createInterface({input:process.stdin}).on('line', line => {
-      const {id,method}=JSON.parse(line)
-      if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt'}}:{}}))
+      const {id,method,params}=JSON.parse(line)
+      if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt',planType:'plus'}}:params}))
     })`, {mode:0o700})
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
@@ -62,6 +62,20 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
     assert.equal((await post('/rpc',body,signature)).status,403)
   }
   await status()
+  async function call(method,params) {
+    const body = {keyId,challenge:(await post('/challenge')).challenge,method,params}
+    return post('/rpc',body,signed(JSON.stringify(body)))
+  }
+  assert.equal((await call('status',{})).plan,'plus')
+  const {path} = await call('project/create',{name:'Проект 1'})
+  assert.equal(path,home+'/work/Проект 1')
+  assert.equal((await call('thread/start',{cwd:path})).cwd,path)
+  assert.equal((await call('thread/resume',{cwd:path})).cwd,path)
+  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'}})
+  assert.equal(turn.cwd,path)
+  assert.equal(turn.sandboxPolicy.type,'readOnly')
+  assert.equal((await call('project/create',{name:'../outside'})).status,400)
+  assert.equal((await call('thread/start',{cwd:home})).status,400)
   child.kill()
   await once(child,'exit')
   assert.equal((await start()).href,url.href)

@@ -5,6 +5,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 const personal = process.env.OPENED_MODE === 'personal'
 const { verifyAttestation, verifyAssertion } = personal ? {} : await import('node-app-attest')
@@ -65,11 +66,24 @@ const allowed = new Set(['model/list','thread/list','thread/read','thread/start'
 async function dispatch(method, params) {
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (loggedIn && method === 'project/create') {
+    const name = params?.name
+    if (typeof name !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N} ._-]{0,79}$/u.test(name)) throw Error('Проверьте имя папки')
+    const path = resolve(cwd,name)
+    mkdirSync(path,{mode:0o700})
+    return {path}
+  }
   if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
-  if (method === 'thread/start' || method === 'thread/resume')
-    params = { ...params, cwd, sandbox:'workspace-write', approvalPolicy:'never' }
+  if (['thread/start','thread/resume','turn/start'].includes(method)) {
+    const folder = realpathSync(params.cwd || cwd)
+    const root = realpathSync(cwd)
+    if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
+      throw Error('Выберите папку рабочего пространства')
+    params = { ...params, cwd:folder }
+    if (method !== 'turn/start') params = { ...params, sandbox:'workspace-write', approvalPolicy:'never' }
+  }
   if (method === 'command/exec') params = { command:params.command, cwd, timeoutMs:30000 }
   return rpc(method, params)
 }
