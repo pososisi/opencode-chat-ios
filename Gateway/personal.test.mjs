@@ -26,6 +26,11 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
       }
       if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt',planType:'plus'}}:params}))
     })`, {mode:0o700})
+  writeFileSync(dir+'/node_modules/.bin/xtool', `#!/usr/bin/env node
+    console.log(process.argv.slice(2).join(' '))
+    console.log('Wrote to '+process.cwd()+'/Sample.ipa')
+    setTimeout(()=>process.exit(process.argv.at(-1)==='debug'?1:0),250)
+  `,{mode:0o700})
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
@@ -94,6 +99,25 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal(turn.sandboxPolicy.type,'readOnly')
   assert.equal((await call('project/create',{name:'../outside'})).status,400)
   assert.equal((await call('thread/start',{cwd:home})).status,400)
+  async function waitBuild() {
+    let state
+    do {
+      await new Promise(resolve=>setTimeout(resolve,60))
+      state=await call('xtool/status',{})
+    } while(state.state==='running')
+    return state
+  }
+  assert.equal((await call('xtool/status',{})).state,'idle')
+  assert.equal((await call('xtool/start',{cwd:path,configuration:'release'})).state,'running')
+  assert.equal((await call('xtool/start',{cwd:path,configuration:'debug'})).status,400)
+  const built=await waitBuild()
+  assert.equal(built.state,'finished')
+  assert.ok(built.log.includes('dev build --ipa --configuration release'))
+  assert.ok(built.log.includes(path+'/Sample.ipa'))
+  assert.equal((await call('xtool/start',{cwd:home,configuration:'release'})).status,400)
+  assert.equal((await call('xtool/start',{cwd:path,configuration:'other'})).status,400)
+  await call('xtool/start',{cwd:path,configuration:'debug'})
+  assert.equal((await waitBuild()).state,'failed')
   child.kill()
   await once(child,'exit')
   assert.equal((await start()).href,url.href)

@@ -48,5 +48,7 @@ test('single-device pairing, signed RPC, replay rejection and account gate', asy
   const body={...await request(),method:'status'}
   assert.equal((await (await post('rpc',body,headers)).json()).loggedIn,false)
   assert.equal((await post('rpc',body,headers)).status,403)
+  assert.equal((await post('rpc',{...await request(),method:'xtool/start'},headers)).status,400)
+  assert.equal((await post('rpc',{...await request(),method:'xtool/status'},headers)).status,400)
   assert.equal((await post('rpc',{...await request(),method:'command/exec'},headers)).status,400)
 })

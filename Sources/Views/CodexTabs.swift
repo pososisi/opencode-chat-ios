@@ -3,7 +3,6 @@ import SwiftUI
 struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
     let disconnect: () -> Void
-    @State private var plugins = false
 
     var body: some View {
         TabView {
@@ -14,19 +13,16 @@ struct CodexTabs: View {
             NavigationStack { CodexConsole() }
                 .tabItem { Label("Терминал", systemImage: "terminal") }
             NavigationStack {
-                VStack(spacing: 0) {
-                    Picker("Настройки", selection: $plugins) {
-                        Text("Основные").tag(false)
-                        Text("Плагины").tag(true)
-                    }.pickerStyle(.segmented).padding(.horizontal)
-                    if plugins { CodexPlugins() } else { settings }
-                }.background(AppBackdrop()).navigationTitle("Настройки")
+                settings.navigationTitle("Настройки")
             }.tabItem { Label("Настройки", systemImage: "gearshape") }
         }
     }
 
     private var settings: some View {
         Form {
+            NavigationLink {
+                CodexIntegrations(cloud: false, directory: api.cwd)
+            } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
             if !api.email.isEmpty {
                 LabeledContent(api.email, value: api.plan)
             }

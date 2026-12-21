@@ -50,6 +50,7 @@ struct ChatView: View {
     @State private var showProcess = false
     @State private var showGit = false
     @State private var showCodemagicConnect = false
+    @State private var showBuildCenter = false
     @State private var showCodemagicBuild = false
     @State private var showGitHubWorkflow = false
     @State private var lastAutoScroll = Date.distantPast
@@ -569,6 +570,16 @@ struct ChatView: View {
                     CodemagicConnectSheet(project: project, sessionID: activeID)
                         .environmentObject(store)
                 }
+            }
+            .sheet(isPresented: $showBuildCenter) {
+                NavigationStack {
+                    BuildCenter(host: .openCode, initialDirectory: sessionDirectory ?? "")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Закрыть") { showBuildCenter = false }
+                            }
+                        }
+                }.environmentObject(store)
             }
             .sheet(isPresented: $showCodemagicBuild) {
                 if let project {
@@ -1448,6 +1459,12 @@ struct ChatView: View {
             showModelPicker = true
         } label: {
             Label("\(providerName) | \(modelName)", systemImage: "cpu")
+        }
+
+        Button {
+            showBuildCenter = true
+        } label: {
+            Label("Сборка приложений", systemImage: "hammer.fill")
         }
 
         if codemagic.isAvailable, codemagic.isProjectConnected(project) {

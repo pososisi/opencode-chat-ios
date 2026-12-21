@@ -14,22 +14,21 @@ struct SettingsView: View {
     @State private var cloudError: String?
     @State private var cloudStatus: String?
 
-    @State private var catalog = false
-
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Настройки", selection: $catalog) {
-                    Text("Основные").tag(false)
-                    Text("Интеграции").tag(true)
-                }.pickerStyle(.segmented).padding(.horizontal)
-                if catalog { integrations } else { general }
-            }.navigationTitle("Настройки")
+            general.navigationTitle("Настройки")
         }
     }
 
     private var general: some View {
         List {
+            Section {
+                NavigationLink {
+                    integrations.navigationTitle("Интеграции")
+                } label: {
+                    Label("Интеграции", systemImage: "square.grid.2x2")
+                }
+            }
             Section("Оформление") {
                 NavigationLink {
                     AccentColorView()
@@ -211,9 +210,6 @@ struct SettingsView: View {
     }
 
     private var codemagicSubtitle: String {
-        if !github.isConfigured {
-            return "Сначала подключите GitHub"
-        }
         if codemagic.isConnected {
             return "Проектов: \(codemagic.connections.count)"
         }
@@ -261,8 +257,17 @@ struct SettingsView: View {
 
     private var integrations: some View {
         List {
-            if !matches("Разработка GitHub git Сборки Codemagic CI Поиск Exa веб Фото Cloudflare изображения Дизайн Juice tryjuice.ai") {
+            if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare изображения Дизайн Juice tryjuice.ai") {
                 Text("Ничего не найдено")
+            }
+            if matches("Сборки GitHub Actions workflow Codemagic CI xtool IPA") {
+                Section("Сборка приложений") {
+                    NavigationLink {
+                        BuildCenter(host: .openCode)
+                    } label: {
+                        BuildSettingsLabel()
+                    }
+                }
             }
             if matches("Разработка GitHub git") {
                 Section("Разработка") {
@@ -291,7 +296,7 @@ struct SettingsView: View {
                 }
             }
             if matches("Сборки Codemagic CI") {
-                Section("Сборки") {
+                Section("Сервисы сборки") {
                     NavigationLink {
                         CodemagicSettingsView()
                     } label: {
@@ -314,7 +319,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(!github.isConfigured)
+
                 }
             }
             if matches("Поиск Exa веб") {

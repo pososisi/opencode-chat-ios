@@ -108,10 +108,6 @@ final class CodemagicStore: ObservableObject {
     }
 
     func connect(token rawToken: String) async -> Bool {
-        guard GitHubStore.shared.isConfigured else {
-            errorMessage = CodemagicError.githubRequired.errorDescription
-            return false
-        }
 
         let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -484,7 +480,7 @@ final class CodemagicStore: ObservableObject {
         }
     }
 
-    private func githubWorkflows(repo: String, branch: String) async throws -> [CodemagicWorkflow] {
+    func githubWorkflows(repo: String, branch: String) async throws -> [CodemagicWorkflow] {
         let candidates = ["codemagic.yaml", "codemagic.yml", ".codemagic.yaml", ".codemagic.yml"]
         for path in candidates {
             if let text = try await GitHubStore.shared.fileContent(repo: repo, path: path, branch: branch) {

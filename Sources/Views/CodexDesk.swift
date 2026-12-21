@@ -227,17 +227,15 @@ struct CodexDesk: View {
         Button { creating = true } label: {
             Label(cloud ? "Пространство на iPhone" : "Новая папка проекта", systemImage: "folder.badge.plus")
         }.disabled(!cloud && !api.projectsEnabled)
-        if !cloud {
-            NavigationLink { CodexPlugins().navigationTitle("Плагины") } label: {
-                Label("Плагины", systemImage: "puzzlepiece.extension")
-            }
-        } else {
-            Button { showWeb = true } label: {
-                Label("История и плагины в ChatGPT", systemImage: "cloud")
-            }
-        }
+        NavigationLink {
+            BuildCenter(host: cloud ? .cloud : .codex(api), initialDirectory: currentFolder)
+                .navigationBarHidden(false)
+        } label: { Label("Сборка приложений", systemImage: "hammer") }
         NavigationLink {
             List {
+                NavigationLink {
+                    CodexIntegrations(cloud: cloud, directory: currentFolder)
+                } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
                 NavigationLink("Оформление") { AccentColorView() }
                 if cloud {
                     Button("Открыть Codex Cloud") { showWeb = true }
@@ -251,8 +249,8 @@ struct CodexDesk: View {
                     }
                 }
             }.scrollContentBackground(.hidden).background(AppBackdrop())
-                .navigationTitle("Ещё").navigationBarHidden(false)
-        } label: { Label("Ещё", systemImage: "square.grid.2x2") }
+                .navigationTitle("Настройки").navigationBarHidden(false)
+        } label: { Label("Настройки", systemImage: "gearshape") }
     }
 
     @ViewBuilder

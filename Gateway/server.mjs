@@ -83,11 +83,45 @@ function quotaWindows(snapshot) {
   return { windows }
 }
 
+let build
+function buildState() {
+  if (!build) return {state:'idle'}
+  const {id,state,log,folder,configuration} = build
+  return {id,state,log,folder,configuration}
+}
+
+function startXtool(params) {
+  if (build?.state === 'running') throw Error('Сборка уже запущена')
+  const folder = realpathSync(params.cwd || cwd)
+  const root = realpathSync(cwd)
+  if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
+    throw Error('Выберите папку рабочего пространства')
+  const configuration = params.configuration
+  if (!['debug','release'].includes(configuration)) throw Error('Неизвестная конфигурация')
+  const job = {id:randomBytes(12).toString('hex'),folder,configuration,state:'running',log:''}
+  const task = spawn('xtool',['dev','build','--ipa','--configuration',configuration],{
+    cwd:folder,env,stdio:['ignore','pipe','pipe'],timeout:3600000
+  })
+  build = job
+  for (const stream of [task.stdout,task.stderr]) {
+    stream.setEncoding('utf8')
+    stream.on('data',part=>{job.log=(job.log+part).slice(-60000)})
+  }
+  task.on('error',error=>{
+    job.log += error.code==='ENOENT' ? 'xtool не найден в PATH сервера' : error.message
+    job.state='failed'
+  })
+  task.on('close',code=>{job.state=code===0?'finished':'failed'})
+  return buildState()
+}
+
 async function dispatch(method, params) {
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (loggedIn && method === 'xtool/start') return startXtool(params)
+  if (loggedIn && method === 'xtool/status') return buildState()
   if (loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))
   if (loggedIn && method === 'project/create') {
