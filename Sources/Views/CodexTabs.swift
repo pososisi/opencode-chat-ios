@@ -30,6 +30,9 @@ struct CodexTabs: View {
             if !api.email.isEmpty {
                 LabeledContent(api.email, value: api.plan)
             }
+            NavigationLink { CodexLimitsView() } label: {
+                Label("Лимиты Codex", systemImage: "gauge")
+            }
             CodexModelControls()
             NavigationLink("Оформление") { AccentColorView() }
             Button("Отключиться") { disconnect() }

@@ -41,6 +41,34 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 @MainActor
 final class CodexGateway: ObservableObject {
+    @Published private(set) var windows: [CodexWindow] = []
+    @Published private(set) var limitsLoading = false
+    @Published private(set) var limitsError: String?
+    @Published private(set) var limitsUpdated: Date?
+    private(set) var supportsLimits = false
+    private var connectionID = UUID()
+
+    func loadLimits(force: Bool = false) async {
+        guard ready, supportsLimits, !limitsLoading else { return }
+        if !force, let date = limitsUpdated, Date().timeIntervalSince(date) < 60,
+           !windows.contains(where: { $0.expired }) { return }
+        let current = connectionID
+        limitsLoading = true
+        defer { if connectionID == current { limitsLoading = false } }
+        do {
+            let result = try await call("account/rateLimits/read")
+            guard current == connectionID, ready else { return }
+            let data = try JSONSerialization.data(withJSONObject: result)
+            windows = try JSONDecoder().decode(CodexUsage.self, from: data).windows
+            limitsUpdated = Date()
+            limitsError = nil
+        } catch {
+            if current == connectionID && !Task.isCancelled {
+                limitsError = "Не удалось обновить лимиты. Проверьте соединение и версию Codex."
+            }
+        }
+    }
+
     @Published var ready = false
     @Published var error: String?
     @Published var code = ""
@@ -169,6 +197,12 @@ final class CodexGateway: ObservableObject {
     func check() async throws -> Bool {
         let status = try await call("status")
         guard status["loggedIn"] as? Bool == true else { return false }
+        connectionID = UUID()
+        windows = []
+        limitsLoading = false
+        limitsUpdated = nil
+        limitsError = nil
+        supportsLimits = status["quotas"] as? Bool == true
         email = status["email"] as? String ?? ""
         plan = status["plan"] as? String ?? ""
         projectsEnabled = status["projects"] as? Bool == true

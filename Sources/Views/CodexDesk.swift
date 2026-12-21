@@ -107,6 +107,7 @@ struct CodexDesk: View {
         }) { transfer }
         .photosPicker(isPresented: $choosePhoto, selection: $photo, matching: .images)
         .onChange(of: phase) { next in
+            if next == .active && !cloud { Task { await api.loadLimits() } }
             if next == .background { voice.stop(); saveDraft() }
         }
         .fileImporter(isPresented: $showFile, allowedContentTypes: [.text, .json, .sourceCode]) { importText($0) }
@@ -124,6 +125,7 @@ struct CodexDesk: View {
                 initial = false
             }
             await refresh()
+            if !cloud { await api.loadLimits() }
         }
         .task(id: selection) {
             guard !cloud, !id.isEmpty, !resumed else { return }
@@ -159,6 +161,7 @@ struct CodexDesk: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            CodexQuotaButton(cloud: cloud)
             if cloud {
                 Button { showWeb = true } label: {
                     Label("Задачи", systemImage: "cloud").font(.subheadline.weight(.medium))
@@ -637,6 +640,8 @@ struct CodexDesk: View {
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
         messages = history
+        let wasRunning = !active.isEmpty
         active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""
+        if wasRunning && active.isEmpty { Task { await api.loadLimits(force: true) } }
     }
 }

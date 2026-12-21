@@ -63,11 +63,33 @@ send({ method:'initialized' })
 
 const allowed = new Set(['model/list','thread/list','thread/read','thread/start','thread/resume',
   'turn/start','turn/interrupt','account/logout','plugin/list','command/exec','fs/readDirectory','fs/readFile'])
+function quotaWindows(snapshot) {
+  const buckets = new Map(Object.entries(snapshot.rateLimitsByLimitId ?? {}))
+  const main = snapshot.rateLimits
+  if (main && !buckets.has(main.limitId || 'codex')) buckets.set(main.limitId || 'codex',main)
+  const windows = []
+  for (const [id,bucket] of buckets) {
+    for (const slot of ['primary','secondary']) {
+      const window = bucket?.[slot]
+      if (!Number.isFinite(window?.usedPercent) || window.usedPercent < 0) continue
+      windows.push({
+        id:id+':'+slot, bucket:id, name:bucket.limitName || (id === 'codex' ? 'Codex' : id),
+        remaining:Math.max(0,100-window.usedPercent),
+        minutes:Number.isInteger(window.windowDurationMins) ? window.windowDurationMins : null,
+        reset:Number.isFinite(window.resetsAt) ? window.resetsAt : null
+      })
+    }
+  }
+  return { windows }
+}
+
 async function dispatch(method, params) {
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (loggedIn && method === 'account/rateLimits/read')
+    return quotaWindows(await rpc('account/rateLimits/read'))
   if (loggedIn && method === 'project/create') {
     const name = params?.name
     if (typeof name !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N} ._-]{0,79}$/u.test(name)) throw Error('Проверьте имя папки')

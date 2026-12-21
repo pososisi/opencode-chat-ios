@@ -13,8 +13,17 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const dir = home + '/.opened-chat/personal'
   mkdirSync(dir+'/node_modules/.bin',{recursive:true})
   writeFileSync(dir+'/node_modules/.bin/codex', `#!/usr/bin/env node
+    let reads = 0
     require('readline').createInterface({input:process.stdin}).on('line', line => {
       const {id,method,params}=JSON.parse(line)
+      if (method === 'account/rateLimits/read') {
+        const codex = {limitId:'codex',primary:{usedPercent:25,windowDurationMins:300,resetsAt:1920000000},secondary:{usedPercent:100,windowDurationMins:10080}}
+        const other = {limitName:'Review',primary:{usedPercent:0},secondary:null}
+        const result = [{rateLimits:codex,rateLimitsByLimitId:{codex,review:other}},
+          {rateLimits:codex},{rateLimits:{primary:null,secondary:null}}][reads++]
+        console.log(JSON.stringify({id,result}))
+        return
+      }
       if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt',planType:'plus'}}:params}))
     })`, {mode:0o700})
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
@@ -67,6 +76,15 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
     return post('/rpc',body,signed(JSON.stringify(body)))
   }
   assert.equal((await call('status',{})).plan,'plus')
+  assert.equal((await call('status',{})).quotas,true)
+  const {windows} = await call('account/rateLimits/read',{})
+  assert.deepEqual(windows.map(w=>w.remaining),[75,0,100])
+  assert.equal(windows[0].reset,1920000000)
+  assert.equal(windows[1].minutes,10080)
+  assert.equal(windows[2].name,'Review')
+  assert.equal(windows[2].reset,null)
+  assert.equal((await call('account/rateLimits/read',{})).windows.length,2)
+  assert.deepEqual((await call('account/rateLimits/read',{})).windows,[])
   const {path} = await call('project/create',{name:'Проект 1'})
   assert.equal(path,home+'/work/Проект 1')
   assert.equal((await call('thread/start',{cwd:path})).cwd,path)
