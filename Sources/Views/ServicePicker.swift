@@ -152,6 +152,8 @@ struct ServicePicker: View {
         }
     }
 
+    private static let quickStart = #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
+
     private var installer: String {
         guard let script = Bundle.main.url(forResource: "install", withExtension: "sh"),
               let server = Bundle.main.url(forResource: "server", withExtension: "mjs"),
@@ -170,8 +172,10 @@ struct ServicePicker: View {
                 if !legacy {
                     DisclosureGroup("Как получить ссылку?") {
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("1. На Linux нужны Bash, Node.js 22+, npm и OpenSSL 1.1.1+. Работайте без root.")
-                            Text("2. Вставьте установщик в терминал. Он установит Codex и запустит сервер. Полный скрипт копируется вместе с командой.")
+                            Text("1. Разрешите TCP 8787 только для своего устройства. Используйте отдельную учётную запись Linux без root.")
+                            Text("2. Выполните команду в терминале. Нужны Bash, curl, OpenSSL, flock, tar, gzip и sha256sum. На x64 и ARM64 с glibc установщик добавит Node.js при необходимости и установит Codex.")
+                            SetupCommand(display: Self.quickStart, command: Self.quickStart)
+                            Text("Если GitHub недоступен, скопируйте встроенный установщик.")
                             SetupCommand(display: installer.isEmpty ? "Установщик не найден" : "bash  ·  Установка Codex", command: installer)
                             if !installer.isEmpty {
                                 Button("Просмотреть скрипт") { showScript = true }

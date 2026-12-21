@@ -3,13 +3,45 @@ set -euo pipefail
 umask 077
 die() { echo "$*" >&2; exit 1; }
 [[ $(id -u) != 0 ]] || die "Запустите от отдельного пользователя без прав root."
-for cmd in node npm openssl; do
-  command -v "$cmd" >/dev/null || die "Установите Node.js 22+, npm и OpenSSL 1.1.1+."
+[[ $(uname -s) == Linux ]] || die "Нужен Linux."
+for cmd in openssl flock; do
+  command -v "$cmd" >/dev/null || die "Установите openssl и util-linux."
 done
-node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 22 ? 1 : 0)' || die "Нужен Node.js 22+"
 dir="$HOME/.opened-chat/personal"
 mkdir -p "$dir" "$HOME/work"
 chmod 700 "$dir"
+exec 9>"$dir/start.lock"
+flock -n 9 || die "Сервер уже запущен для этого пользователя."
+export PATH="$dir/runtime/bin:$PATH"
+if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node.split(".")[0]<22 ? 1 : 0)' 2>/dev/null; then
+  for cmd in curl tar gzip sha256sum; do
+    command -v "$cmd" >/dev/null || die "Для установки Node.js нужен $cmd"
+  done
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "Установите Node.js 22+ и npm для своей архитектуры." ;;
+  esac
+  echo "Устанавливаю Node.js 22 в домашний каталог…"
+  tmp=$(mktemp -d "$dir/node.XXXXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  (
+    cd "$tmp"
+    dist=https://nodejs.org/dist/latest-v22.x
+    curl -fsS "$dist/SHASUMS256.txt" -o sums
+    grep -E "^[0-9a-f]{64}  node-v22[.][0-9]+[.][0-9]+-linux-$arch[.]tar[.]gz$" sums > check
+    [[ $(wc -l < check) == 1 ]]
+    file=$(awk '{print $2}' check)
+    curl -fsS "$dist/$file" -o "$file"
+    sha256sum -c check
+    mkdir runtime
+    tar -xzf "$file" -C runtime --strip-components=1
+    runtime/bin/node --version
+  )
+  mv -T "$tmp/runtime" "$dir/runtime"
+  rm -rf -- "$tmp"
+  trap - EXIT
+fi
 export WORKSPACE="${WORKSPACE:-$HOME/work}" DEVICE_FILE="$dir/device.json" OPENED_MODE=personal
 export GATEWAY_PORT="${GATEWAY_PORT:-8787}"
 [[ "$GATEWAY_PORT" =~ ^[1-9][0-9]{0,4}$ && "$GATEWAY_PORT" -le 65535 ]] || die "Неверный порт"
@@ -46,4 +78,5 @@ fi
 export PATH="$dir/node_modules/.bin:$PATH"
 if [[ ! -s secret ]]; then openssl rand -hex 32 > secret; fi
 export PAIR_SECRET="$(cat secret)"
+echo "Opened Chat → Codex → Свой сервер. Вставьте ссылку ниже и нажмите Продолжить. Оставьте терминал открытым."
 exec node server.mjs
