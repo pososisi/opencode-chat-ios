@@ -40,6 +40,12 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Check bundled Codex installer
+        script: |
+          APP="build/dd/Build/Products/Release-iphoneos/$APP_NAME.app"
+          test -s "$APP/install.sh" && test -s "$APP/server.mjs" || exit 1
+          bash -n "$APP/install.sh"
+
       - name: Package unsigned IPA
         script: |
           mkdir -p build/ipa/Payload

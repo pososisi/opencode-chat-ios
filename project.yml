@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.50"
-    CURRENT_PROJECT_VERSION: "61"
+    MARKETING_VERSION: "0.9.51"
+    CURRENT_PROJECT_VERSION: "62"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -18,6 +18,10 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Gateway/install.sh
+        buildPhase: resources
+      - path: Gateway/server.mjs
+        buildPhase: resources
       - path: Resources
         buildPhase: resources
     settings:

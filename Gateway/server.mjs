@@ -1,13 +1,16 @@
+import https from 'node:https'
+import { createPublicKey, verify, X509Certificate } from 'node:crypto'
 import http from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { verifyAttestation, verifyAssertion } from 'node-app-attest'
+const personal = process.env.OPENED_MODE === 'personal'
+const { verifyAttestation, verifyAssertion } = personal ? {} : await import('node-app-attest')
 
 const { TEAM_ID, PAIR_SECRET, DEVICE_FILE, WORKSPACE } = process.env
-if (!TEAM_ID || !DEVICE_FILE || !WORKSPACE || !/^[a-f0-9]{64}$/.test(PAIR_SECRET ?? ''))
+if ((!personal && !TEAM_ID) || !DEVICE_FILE || !WORKSPACE || !/^[a-f0-9]{64}$/.test(PAIR_SECRET ?? ''))
   throw Error('Configure TEAM_ID, PAIR_SECRET, DEVICE_FILE and WORKSPACE')
 const app = { teamIdentifier: TEAM_ID, bundleIdentifier: 'com.pososisi.opencodechat' }
 let device
@@ -19,10 +22,13 @@ function save(value) {
   device = value
 }
 
+const mode = personal ? 'personal' : 'attest'
+if (device && (device.mode ?? 'attest') !== mode) throw Error('Wrong device profile')
 const cwd = resolve(WORKSPACE)
 const env = { ...process.env }
 delete env.PAIR_SECRET
 delete env.DEVICE_FILE
+delete env.OPENED_TLS
 const child = spawn('codex', ['app-server'], { cwd, env, stdio: ['pipe','pipe','inherit'] })
 child.on('exit', () => process.exit(1))
 let next = 0
@@ -69,7 +75,11 @@ async function dispatch(method, params) {
 }
 
 const nonces = new Map()
-http.createServer(async (req,res) => {
+const tls = process.env.OPENED_TLS
+const server = tls ? https.createServer({
+  key:readFileSync(tls+'/key.pem'), cert:readFileSync(tls+'/cert.pem'), minVersion:'TLSv1.2'
+}) : http.createServer()
+server.on('request', async (req,res) => {
   function reply(status, body) {
     res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
     res.end(JSON.stringify(body))
@@ -84,7 +94,7 @@ http.createServer(async (req,res) => {
       if (nonces.size >= 128) return reply(429,{error:'Повторите позже'})
       const challenge = randomBytes(32).toString('hex')
       nonces.set(challenge,Date.now()+120000)
-      return reply(200,{ challenge, enrolled:!!device })
+      return reply(200,{ challenge, mode, enrolled:!!device })
     }
     let payload = ''
     req.setEncoding('utf8')
@@ -96,16 +106,34 @@ http.createServer(async (req,res) => {
     if (!(nonces.get(challenge) > Date.now())) throw Error()
     nonces.delete(challenge)
     if (req.url === '/pair' && !device) {
+      if (personal) {
+        const publicKey = createPublicKey({key:Buffer.from(keyId,'base64'),format:'der',type:'spki'})
+        if (publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1' ||
+            !verify('sha256',Buffer.from(challenge),publicKey,Buffer.from(attestation,'base64'))) throw Error()
+        save({mode,keyId,publicKey:publicKey.export({type:'spki',format:'pem'})})
+        return reply(200,{})
+      }
       const result = verifyAttestation({ ...app, keyId, challenge,
         attestation:Buffer.from(attestation,'base64'), allowDevelopmentEnvironment:false })
       save({keyId,publicKey:result.publicKey,signCount:0})
       return reply(200,{})
     }
     if (req.url !== '/rpc' || !device || device.keyId !== keyId) throw Error()
-    const {signCount} = verifyAssertion({...app,...device,payload,
-      assertion:Buffer.from(req.headers['x-assertion'],'base64')})
-    save({...device,signCount})
+    const assertion = Buffer.from(req.headers['x-assertion'],'base64')
+    if (personal) {
+      if (!verify('sha256',Buffer.from(payload),device.publicKey,assertion)) throw Error()
+    } else {
+      const {signCount} = verifyAssertion({...app,...device,payload,assertion})
+      save({...device,signCount})
+    }
     try { reply(200, await dispatch(method,params)) }
     catch(e) { reply(400,{error:e.message}) }
   } catch { reply(403,{error:'Не удалось проверить устройство'}) }
-}).listen(Number(process.env.GATEWAY_PORT || 8787),'127.0.0.1')
+})
+server.listen(Number(process.env.GATEWAY_PORT || 8787),tls ? '0.0.0.0' : '127.0.0.1', () => {
+  if (personal && process.env.OPENED_URL) {
+    const pin = tls ? new X509Certificate(readFileSync(tls+'/cert.pem')).fingerprint256.replaceAll(':','').toLowerCase() : 'system'
+    console.log('Вставьте в Opened Chat. Не публикуйте эту ссылку.')
+    console.log(process.env.OPENED_URL+'#oc1.'+pin+'.'+PAIR_SECRET)
+  }
+})

@@ -1,0 +1,70 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { tmpdir } from 'node:os'
+import { request } from 'node:https'
+import { generateKeyPairSync, sign, X509Certificate } from 'node:crypto'
+import { once } from 'node:events'
+
+test('personal installer, TLS, device binding, restart and signed calls', {timeout:15000}, async t => {
+  const home = mkdtempSync(tmpdir() + '/opened-tls-')
+  const dir = home + '/.opened-chat/personal'
+  mkdirSync(dir+'/node_modules/.bin',{recursive:true})
+  writeFileSync(dir+'/node_modules/.bin/codex', `#!/usr/bin/env node
+    require('readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method}=JSON.parse(line)
+      if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt'}}:{}}))
+    })`, {mode:0o700})
+  const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
+  const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
+  const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
+    server+'\nOPENED_JS\n'+script.slice(script.indexOf('cd "$dir"'))
+  let child
+  t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
+  async function start() {
+    child = spawn('bash',[],{env:{PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
+    child.stdin.end("exec bash <<'OPENED_INSTALL'\n"+body+"\nOPENED_INSTALL\n")
+    for await (const line of createInterface({input:child.stdout})) {
+      if (line.startsWith('https://')) return new URL(line)
+    }
+    throw Error('No URL')
+  }
+  const url = await start()
+  const ca = readFileSync(dir+'/cert.pem')
+  const [version,pin,secret] = url.hash.slice(1).split('.')
+  assert.equal(version,'oc1')
+  assert.equal(pin,new X509Certificate(ca).fingerprint256.replaceAll(':','').toLowerCase())
+  function post(path,body={},signature='') {
+    return new Promise((resolve,reject)=>{
+      const req = request(new URL(path,url),{method:'POST',ca,agent:false,
+        headers:{Authorization:'Bearer '+secret,'X-Assertion':signature}}, res=>{
+        let out=''
+        res.on('data',chunk=>{out+=chunk})
+        res.on('end',()=>resolve({status:res.statusCode,...JSON.parse(out)}))
+      })
+      req.on('error',reject)
+      req.end(JSON.stringify(body))
+    })
+  }
+  const {publicKey,privateKey} = generateKeyPairSync('ec',{namedCurve:'prime256v1'})
+  const keyId = publicKey.export({type:'spki',format:'der'}).toString('base64')
+  const signed = input => sign('sha256',Buffer.from(input),privateKey).toString('base64')
+  const {challenge} = await post('/challenge')
+  assert.equal((await post('/pair',{challenge,keyId,attestation:signed(challenge)})).status,200)
+  async function status(){
+    const body = {keyId,challenge:(await post('/challenge')).challenge,method:'status',params:{}}
+    const signature = signed(JSON.stringify(body))
+    assert.equal((await post('/rpc',body,signature)).loggedIn,true)
+    assert.equal((await post('/rpc',body,signature)).status,403)
+    body.challenge=(await post('/challenge')).challenge
+    assert.equal((await post('/rpc',body,signature)).status,403)
+  }
+  await status()
+  child.kill()
+  await once(child,'exit')
+  assert.equal((await start()).href,url.href)
+  assert.equal((await post('/challenge')).enrolled,true)
+  await status()
+})

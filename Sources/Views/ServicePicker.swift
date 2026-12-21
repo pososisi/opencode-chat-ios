@@ -1,16 +1,98 @@
 import SwiftUI
+import SafariServices
+
+struct WelcomePage<Content: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(spacing: 9) {
+                    Image(systemName: "terminal.fill").foregroundStyle(AppTheme.accent)
+                    Text("OPENED CHAT").tracking(2).font(.caption.bold())
+                    Spacer()
+                    if let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        Text("v" + v).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }.padding(.bottom, 24)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title).font(.system(.largeTitle, design: .rounded).bold())
+                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                content()
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding(.horizontal, 24).padding(.vertical, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                Color(uiColor: .systemGroupedBackground)
+                RadialGradient(colors: [AppTheme.accent.opacity(0.13), .clear],
+                               center: .topTrailing, startRadius: 0, endRadius: 340)
+            }.ignoresSafeArea()
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct WelcomeAction: View {
+    let title: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                Image(systemName: "arrow.right")
+            }.padding(17).background(Color(uiColor: .label), in: RoundedRectangle(cornerRadius: 18))
+                .foregroundStyle(Color(uiColor: .systemBackground))
+        }.buttonStyle(.plain)
+    }
+}
+
+struct SetupCommand: View {
+    let display: String
+    let command: String
+    @State private var copied = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(display).font(.footnote.monospaced()).textSelection(.enabled)
+            Button {
+                UIPasteboard.general.string = command
+                copied = true
+            } label: {
+                Label(copied ? "Скопировано" : "Скопировать команду", systemImage: copied ? "checkmark" : "doc.on.doc")
+            }.disabled(command.isEmpty)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private struct CloudBrowser: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: URL(string: "https://chatgpt.com/auth/login?next=%2Fcodex%2Fcloud")!)
+    }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
 
 struct ServicePicker: View {
     @StateObject private var gateway = CodexGateway()
     @State private var address = ""
     @State private var token = ""
+    @State private var legacy = false
+    @State private var cloud = false
+    @State private var showScript = false
     @State private var path: [String] = []
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Group {
             if gateway.ready {
                 CodexTabs {
+                    address = ""
                     token = ""
                     path.removeAll()
                     gateway.ready = false
@@ -30,71 +112,108 @@ struct ServicePicker: View {
         }
         .environmentObject(gateway)
         .tint(AppTheme.accent)
+        .sheet(isPresented: $cloud) { CloudBrowser().ignoresSafeArea() }
         .alert("Codex", isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
             Button("OK") { gateway.error = nil }
         } message: { Text(gateway.error ?? "") }
     }
 
-    private func choices(_ codex: Bool) -> some View {
-        VStack(spacing: 20) {
-            Image(systemName: "terminal.fill").font(.largeTitle)
-                .padding().foregroundStyle(.white).background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 22))
-            Text(codex ? "Где открыть Codex?" : "Opened Chat").font(.title.bold())
-            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
-                Text("v\(version) (\(build))").font(.caption).foregroundStyle(.secondary)
+    private func card(_ name: String, _ text: String, _ icon: String, _ tint: Color,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2.weight(.medium)).foregroundStyle(tint)
+                    .frame(width: 52, height: 52).background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(name).font(.title3.bold())
+                    Text(text).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
             }
-            if codex {
-                Link(destination: URL(string: "https://chatgpt.com/codex")!) {
-                    Label("Облако OpenAI", systemImage: "cloud").frame(maxWidth: .infinity)
-                }
-                NavigationLink(value: "server") {
-                    Label("Свой сервер", systemImage: "server.rack").frame(maxWidth: .infinity)
-                }
-                Text("Облачные задачи и вход через ChatGPT откроются в браузере.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ForEach(["OpenCode", "Codex"], id: \.self) { name in
-                    NavigationLink(value: name) { Text(name).frame(maxWidth: .infinity) }
+            .padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.primary.opacity(0.07)))
+        }.buttonStyle(.plain)
+    }
+
+    private func choices(_ codex: Bool) -> some View {
+        WelcomePage(title: codex ? "Codex" : "С чего начнём?",
+                    detail: codex ? "Выберите, где будут храниться ваши задачи." : "Выберите помощника для работы с кодом.") {
+            VStack(spacing: 14) {
+                if codex {
+                    card("Облако OpenAI", "Войти через ChatGPT и открыть задачи в веб‑окне", "cloud.fill", .blue) { cloud = true }
+                    card("Свой сервер", "Чаты, файлы и терминал в приложении", "server.rack", AppTheme.accent) { path.append("server") }
+                } else {
+                    card("OpenCode", "Ваш сервер, модели и интеграции", "chevron.left.forwardslash.chevron.right", AppTheme.accent) { path.append("OpenCode") }
+                    card("Codex", "Облако OpenAI или свой сервер", "hexagon.fill", .teal) { path.append("Codex") }
                 }
             }
         }
-        .buttonStyle(.borderedProminent).controlSize(.large).padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LinearGradient(colors: [AppTheme.accent.opacity(0.22), .clear], startPoint: .topLeading, endPoint: .center))
+    }
+
+    private var installer: String {
+        guard let script = Bundle.main.url(forResource: "install", withExtension: "sh"),
+              let server = Bundle.main.url(forResource: "server", withExtension: "mjs"),
+              let bash = try? String(contentsOf: script, encoding: .utf8),
+              let js = try? String(contentsOf: server, encoding: .utf8),
+              let start = bash.range(of: "source_file="), let end = bash.range(of: "cd \"$dir\"") else { return "" }
+        let body = String(bash[..<start.lowerBound]) + "cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"
+            + js + "\nOPENED_JS\n" + String(bash[end.lowerBound...])
+        return "bash <<'OPENED_INSTALL'\n" + body + "\nOPENED_INSTALL\n"
     }
 
     private var server: some View {
-        Form {
+        WelcomePage(title: gateway.code.isEmpty ? "Свой сервер" : "Вход в ChatGPT",
+                    detail: gateway.code.isEmpty ? "Подключите iPhone по ссылке из терминала." : "Введите этот код на сайте OpenAI и вернитесь сюда.") {
             if gateway.code.isEmpty {
-                Section("Шлюз Opened Chat") {
-                    TextField("https://codex.example.com", text: $address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Ключ шлюза", text: $token)
-                    Button("Продолжить") {
-                        gateway.run {
-                            try await gateway.connect(address, token)
-                            if !gateway.code.isEmpty { openURL(URL(string: "https://auth.openai.com/codex/device")!) }
-                        }
+                if !legacy {
+                    DisclosureGroup("Как получить ссылку?") {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("1. На Linux нужны Bash, Node.js 22+, npm и OpenSSL 1.1.1+. Работайте без root.")
+                            Text("2. Вставьте установщик в терминал. Он установит Codex и запустит сервер. Полный скрипт копируется вместе с командой.")
+                            SetupCommand(display: installer.isEmpty ? "Установщик не найден" : "bash  ·  Установка Codex", command: installer)
+                            if !installer.isEmpty {
+                                Button("Просмотреть скрипт") { showScript = true }
+                                    .sheet(isPresented: $showScript) {
+                                        ScrollView { Text(installer).font(.caption.monospaced()).textSelection(.enabled).padding() }
+                                    }
+                            }
+                            Text("Если проект уже загружен, из его корня достаточно одной команды.")
+                            SetupCommand(display: "bash Gateway/install.sh", command: "bash Gateway/install.sh")
+                            Text("3. Введите IP или домен. Разрешите TCP 8787 для своего устройства. Если уже есть HTTPS‑прокси, укажите его полный адрес и направьте на порт 8787.")
+                            Text("4. Оставьте терминал открытым. Скопируйте ссылку целиком, включая #. Она даёт доступ к файлам и командам. Не отправляйте её другим.")
+                        }.font(.subheadline).padding(.top, 12)
                     }
                 }
-                Text("Подключайтесь только к своему серверу. На нём сохранится вход в ChatGPT, а приложение получит доступ к файлам и командам.")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(legacy ? "Адрес сервера" : "Личная ссылка").font(.headline)
+                    SecureField(legacy ? "https://server.example.com" : "https://…#oc1.…", text: $address)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    if legacy {
+                        SecureField("Ключ сервера", text: $token).textFieldStyle(.roundedBorder)
+                    }
+                    if let host = URL(string: address)?.host { Text(host).font(.caption).foregroundStyle(.secondary) }
+                }
+                WelcomeAction(title: gateway.busy ? "Подключаемся…" : "Продолжить") {
+                    gateway.run { try await gateway.connect(address, legacy ? token : "") }
+                }.disabled(address.isEmpty || gateway.busy)
+                Button(legacy ? "Использовать личную ссылку" : "У меня сервер с App Attest") {
+                    address = ""; token = ""; legacy.toggle()
+                }.font(.footnote)
             } else {
-                Section("Вход через ChatGPT") {
-                    Text(gateway.code).font(.title.monospaced()).textSelection(.enabled)
-                    Link("Ввести код в ChatGPT", destination: URL(string: "https://auth.openai.com/codex/device")!)
-                    Button("Проверить вход") {
-                        gateway.run {
-                            guard try await gateway.check() else { throw GatewayError("Вход ещё не завершён") }
-                        }
+                Text(gateway.code).font(.largeTitle.monospaced()).textSelection(.enabled)
+                Link("Ввести код в ChatGPT", destination: URL(string: "https://auth.openai.com/codex/device")!)
+                WelcomeAction(title: "Проверить вход") {
+                    gateway.run {
+                        guard try await gateway.check() else { throw GatewayError("Вход ещё не завершён") }
                     }
-                    Button("Начать заново") { gateway.code = "" }
                 }
+                Button("Начать заново") { gateway.code = "" }
             }
             if gateway.busy { ProgressView() }
         }
         .disabled(gateway.busy)
-        .navigationTitle("Свой сервер")
         .navigationBarBackButtonHidden(gateway.busy)
     }
 }

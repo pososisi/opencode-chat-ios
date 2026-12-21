@@ -1,6 +1,7 @@
 import Foundation
 import DeviceCheck
 import CryptoKit
+import Security
 
 typealias CodexJSON = [String: Any]
 
@@ -10,6 +11,26 @@ struct GatewayError: LocalizedError {
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    private let pin: String?
+    init(pin: String?) { self.pin = pin; super.init() }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let pin else { completionHandler(.performDefaultHandling, nil); return }
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first,
+              SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) }).joined() == pin,
+              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -32,7 +53,8 @@ final class CodexGateway: ObservableObject {
     private var secret = ""
     private var key = ""
     private let attest = DCAppAttestService.shared
-    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    private var session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: nil), delegateQueue: nil)
+    private var signingKey: P256.Signing.PrivateKey?
     private var signing = false
 
     private func post(_ path: String, _ data: Data, signature: String? = nil) async throws -> CodexJSON {
@@ -60,34 +82,79 @@ final class CodexGateway: ObservableObject {
         let data = try JSONSerialization.data(withJSONObject: [
             "keyId": key, "challenge": challenge, "method": method, "params": params
         ] as CodexJSON)
-        let proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
+        let proof: Data
+        if let signingKey {
+            proof = try signingKey.signature(for: data).derRepresentation
+        } else {
+            proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
+        }
         return try await post("rpc", data, signature: proof.base64EncodedString())
     }
 
-    func connect(_ address: String, _ token: String) async throws {
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil, token.count == 64 else {
-            throw GatewayError("Введите HTTPS-адрес и 64-значный ключ шлюза")
+    func connect(_ input: String, _ token: String) async throws {
+        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "#", omittingEmptySubsequences: false)
+        let personal = parts.count == 2
+        let fields = personal ? String(parts[1]).components(separatedBy: ".") : ["", "system", token]
+        func valid(_ value: String) -> Bool {
+            value.count == 64 && value.allSatisfy { $0.isHexDigit }
         }
-        guard attest.isSupported else { throw GatewayError("Устройство не поддерживает App Attest") }
+        guard parts.count <= 2, fields.count == 3, !personal || fields[0] == "oc1",
+              fields[1] == "system" || valid(fields[1]), valid(fields[2]),
+              let url = URL(string: String(parts[0])), url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil, url.query == nil else {
+            throw GatewayError("Скопируйте всю ссылку из терминала вместе с частью после #")
+        }
+        session.invalidateAndCancel()
+        session = URLSession(configuration: .ephemeral,
+            delegate: NoRedirect(pin: fields[1] == "system" ? nil : fields[1]), delegateQueue: nil)
         base = url
-        secret = token
-        let label = "codex.attest." + url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        secret = fields[2]
+        signingKey = nil
         let info = try await post("challenge", Data())
-        if info["enrolled"] as? Bool == false, let nonce = info["challenge"] as? String {
-            key = try await attest.generateKey()
-            let proof = try await attest.attestKey(key, clientDataHash: Data(SHA256.hash(data: Data(nonce.utf8))))
+        guard let nonce = info["challenge"] as? String, let enrolled = info["enrolled"] as? Bool,
+              personal == (info["mode"] as? String == "personal") else {
+            throw GatewayError("Проверьте ссылку и режим подключения")
+        }
+        let digest = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
+        let label = personal ? "codex.personal." + digest
+            : "codex.attest." + url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let saved = KeychainStore.read(label)
+        let missing = GatewayError("Сервер уже привязан к другому устройству. Проверьте ссылку или сбросьте привязку на сервере.")
+        if personal {
+            let signer: P256.Signing.PrivateKey
+            if let saved, let raw = Data(base64Encoded: saved) {
+                signer = try P256.Signing.PrivateKey(rawRepresentation: raw)
+            } else {
+                guard !enrolled else { throw missing }
+                signer = P256.Signing.PrivateKey()
+                let encoded = signer.rawRepresentation.base64EncodedString()
+                KeychainStore.save(encoded, for: label)
+                guard KeychainStore.read(label) == encoded else { throw GatewayError("Не удалось сохранить ключ на iPhone") }
+            }
+            signingKey = signer
+            key = signer.publicKey.derRepresentation.base64EncodedString()
+        } else {
+            guard attest.isSupported else { throw GatewayError("App Attest недоступен. Используйте ссылку из установщика.") }
+            if enrolled {
+                guard let saved else { throw missing }
+                key = saved
+            } else {
+                key = try await attest.generateKey()
+                KeychainStore.save(key, for: label)
+            }
+        }
+        if !enrolled {
+            let proof: Data
+            if let signingKey {
+                proof = try signingKey.signature(for: Data(nonce.utf8)).derRepresentation
+            } else {
+                proof = try await attest.attestKey(key, clientDataHash: Data(SHA256.hash(data: Data(nonce.utf8))))
+            }
             let data = try JSONSerialization.data(withJSONObject: [
                 "keyId": key, "challenge": nonce, "attestation": proof.base64EncodedString()
             ])
-            KeychainStore.save(key, for: label)
             _ = try await post("pair", data)
-        } else {
-            guard let saved = KeychainStore.read(label) else {
-                throw GatewayError("Шлюз уже привязан к другому устройству")
-            }
-            key = saved
         }
         if try await check() == false {
             let login = try await call("login")
