@@ -273,6 +273,18 @@ enum AppTheme {
     static var accent: Color { ThemeStore.shared.accent }
     static var accentBright: Color { ThemeStore.shared.accentBright }
     static var accentSecondary: Color { ThemeStore.shared.secondary }
+    // Choose the higher contrast label for the user's action color.
+    static var actionInk: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .primary }
+        func linear(_ component: CGFloat) -> Double {
+            let value = Double(component)
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        return luminance > 0.179 ? .black : .white
+    }
+
     static var bubbleUser: Color { ThemeStore.shared.accent }
     static var userBubbleGradient: LinearGradient {
         LinearGradient(

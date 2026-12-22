@@ -79,6 +79,7 @@ final class CodexGateway: ObservableObject {
     private(set) var email = ""
     private(set) var plan = ""
     private(set) var supportsXtool = false
+    private(set) var supportsToolSetup = false
     private(set) var projectsEnabled = false
     private(set) var cwd = ""
     private var base: URL?
@@ -224,6 +225,7 @@ final class CodexGateway: ObservableObject {
         email = status["email"] as? String ?? ""
         plan = status["plan"] as? String ?? ""
         supportsXtool = status["xtool"] as? Bool == true
+        supportsToolSetup = status["toolSetup"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         cwd = status["cwd"] as? String ?? ""
         let result = try await call("model/list", ["limit": 100])

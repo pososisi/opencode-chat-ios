@@ -9,8 +9,8 @@ for file in install.sh server.mjs; do
   curl -fsS "$base/$file" -o "$tmp/$file"
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
-88fe572cb894af37e6fc55fdc57f8bcf663c6899e6feb4090c2b469d0f20ad39  install.sh
-bf59a111c0894eb2186932ba0bf4bcb1374b582e5a065b0e1a354c4e2dc5e782  server.mjs
+70ecc1888ffb684512c9cf5a6ff13def565374895340e4077d6e1acee355d18b  install.sh
+466de63114ef81f11af74cf3f19bb4ec765cfd0f3af90098947ad6cc33813c95  server.mjs
 HASHES
 )
 bash "$tmp/install.sh" </dev/null

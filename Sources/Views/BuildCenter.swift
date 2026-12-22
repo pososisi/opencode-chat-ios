@@ -39,19 +39,16 @@ struct BuildCenter: View {
 
     var body: some View {
         List {
-            Section("Где собрать приложение") {
-                ForEach(options, id: \.self) { item in
-                    Button { saved = item.rawValue } label: {
-                        HStack {
-                            Label(item.rawValue, systemImage: item.icon)
-                            Spacer()
-                            if selected == item { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(busy)
+            Section {
+                Picker("Сервис сборки", selection: Binding(get: { selected }, set: { saved = $0.rawValue })) {
+                    ForEach(options, id: \.self) { item in
+                        Label(item.rawValue, systemImage: item.icon).tag(item)
+                    }
                 }
-            }
-            if !github.isConfigured {
-                NavigationLink("Подключить GitHub для Actions") { GitHubSettingsView() }
+                .pickerStyle(.menu).disabled(busy)
+                if !github.isConfigured {
+                    NavigationLink("Подключить GitHub Actions") { GitHubSettingsView() }
+                }
             }
             switch selected {
             case .actions: ActionsLauncher(busy: $busy)

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct WelcomePage<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 30
     let title: String
     let detail: String
     var symbol = "terminal.fill"
@@ -13,24 +15,29 @@ struct WelcomePage<Content: View>: View {
                 VStack(spacing: 26) {
                     VStack(spacing: 14) {
                         Image(systemName: symbol)
-                            .font(.system(size: 30, weight: .semibold))
+                            .font(.system(size: min(iconSize, 40), weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 76, height: 76)
-                            .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                             .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
                             .accessibilityHidden(true)
-                        Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                        Text(title).font(.system(.largeTitle, design: .rounded).bold()).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Text(detail).font(.body).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }.multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: 16) { content() }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(landing ? 8 : 18)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .background {
+                            let card = RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            if solid { card.fill(Color(uiColor: .secondarySystemGroupedBackground)) }
+                            else { card.fill(.regularMaterial) }
+                        }
                         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
                             .stroke(Color.primary.opacity(0.08), lineWidth: 1).allowsHitTesting(false))
                     if landing, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                        Text("v" + version).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+                        Text("v" + version + " (" + build + ")").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: 500)
@@ -50,7 +57,8 @@ struct WelcomeAction: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text(title).font(.headline).foregroundStyle(.white)
+            Text(title).font(.headline).foregroundStyle(AppTheme.actionInk)
+                .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         }.buttonStyle(.plain).opacity(enabled ? 1 : 0.45)
@@ -60,7 +68,7 @@ struct WelcomeAction: View {
 extension View {
     func connectionField() -> some View {
         self.textInputAutocapitalization(.never).autocorrectionDisabled()
-            .padding(15).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .padding(15).background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 }
 
@@ -76,9 +84,9 @@ struct SetupCommand: View {
                 copied = true
             } label: {
                 Label(copied ? "Скопировано" : "Скопировать команду", systemImage: copied ? "checkmark" : "doc.on.doc")
-            }.disabled(command.isEmpty)
+            }.frame(minHeight: 44).disabled(command.isEmpty)
         }.frame(maxWidth: .infinity, alignment: .leading).padding()
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
@@ -100,11 +108,11 @@ struct ServicePicker: View {
                 }
             } else {
                 NavigationStack(path: $path) {
-                    WelcomePage(title: "Opened Chat", detail: "Выберите сервис для подключения", landing: true) {
+                    WelcomePage(title: "Opened Chat", detail: "Выберите, с чем работать", landing: true) {
                         VStack(spacing: 0) {
-                            row(.openCode, "OpenCode", "Модели и интеграции", "chevron.left.forwardslash.chevron.right")
+                            row(.openCode, "OpenCode", "Свой сервер и выбор моделей", "chevron.left.forwardslash.chevron.right")
                             Divider().padding(.leading, 74)
-                            row(.codex, "Codex", "GPT на вашем сервере", "terminal")
+                            row(.codex, "Codex", "GPT, проекты и сборка IPA", "terminal")
                         }
                     }
                     .navigationDestination(for: Destination.self) { destination in
@@ -139,15 +147,15 @@ struct ServicePicker: View {
                     .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(name).font(.title3.bold())
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
-            }.padding(14).contentShape(Rectangle())
+            }.padding(14).contentShape(Rectangle()).accessibilityElement(children: .combine)
         }.buttonStyle(.plain)
     }
 
-    private static let quickStart = #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
+    private static let quickStart = #"OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
 
     private var installer: String {
         guard let script = Bundle.main.url(forResource: "install", withExtension: "sh"),
@@ -157,16 +165,17 @@ struct ServicePicker: View {
               let start = bash.range(of: "source_file="), let end = bash.range(of: "cd \"$dir\"") else { return "" }
         let body = String(bash[..<start.lowerBound]) + "cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"
             + js + "\nOPENED_JS\n" + String(bash[end.lowerBound...])
-        return "bash <<'OPENED_INSTALL'\n" + body + "\nOPENED_INSTALL\n"
+        return "OPENED_IOS=0 bash <<'OPENED_INSTALL'\n" + body + "\nOPENED_INSTALL\n"
     }
 
     private var server: some View {
         WelcomePage(title: gateway.code.isEmpty ? "Codex" : "Вход в ChatGPT",
-                    detail: gateway.code.isEmpty ? "Подключите свой сервер" : "Введите код в ChatGPT и вернитесь сюда.",
+                    detail: gateway.code.isEmpty ? "Вставьте ссылку из терминала" : "Введите код в ChatGPT и вернитесь сюда.",
                     symbol: gateway.code.isEmpty ? "terminal.fill" : "key.fill") {
             if gateway.code.isEmpty {
                 Text(legacy ? "Адрес сервера" : "Личная ссылка").font(.headline)
                 SecureField(legacy ? "https://server.example.com" : "https://…#oc1.…", text: $address)
+                    .accessibilityLabel(legacy ? "Адрес сервера" : "Личная ссылка")
                     .keyboardType(.URL).connectionField()
                 if legacy {
                     SecureField("Ключ сервера", text: $token).connectionField()
@@ -180,9 +189,9 @@ struct ServicePicker: View {
                 if !legacy {
                     DisclosureGroup("Как получить ссылку?") {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("1. Разрешите доступ к порту 8787 со своего устройства. Запустите команду на Linux без root.")
+                            Text("1. Разрешите порт 8787 для iPhone. Выполните на Linux без root.")
                             SetupCommand(display: Self.quickStart, command: Self.quickStart)
-                            Text("2. Введите IP или HTTPS-адрес. Скопируйте ссылку целиком. Терминал оставьте открытым.")
+                            Text("2. Введите IP или HTTPS-адрес. Скопируйте ссылку и оставьте терминал открытым.")
                             Label("Не делитесь ссылкой. Она даёт доступ к файлам и командам.", systemImage: "lock.fill")
                                 .font(.footnote).foregroundStyle(.secondary)
                             if !installer.isEmpty {

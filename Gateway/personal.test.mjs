@@ -98,6 +98,34 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   }
   assert.equal((await call('status',{})).plan,'plus')
   assert.equal((await call('status',{})).quotas,true)
+  assert.equal((await call('status',{})).toolSetup,true)
+  const scriptPath = dir+'/setup-ios.sh'
+  const original = readFileSync(scriptPath,'utf8')
+  writeFileSync(scriptPath,`echo @swiftDownload
+printf '### 42.7%%\\r' >&2
+sleep 0.65
+echo @verify
+echo @missing
+`)
+  const setup = () => call('xtool/setupStatus',{})
+  assert.equal((await call('xtool/setup',{})).state,'running')
+  await new Promise(resolve=>setTimeout(resolve,150))
+  const progress = await setup()
+  assert.equal(progress.stage,'swiftDownload')
+  assert.equal(progress.percent,42)
+  assert.equal((await call('xtool/setup',{})).percent,42)
+  assert.equal((await call('xtool/start',{cwd:home+'/work',configuration:'release'})).status,400)
+  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
+  assert.equal((await setup()).state,'missing')
+  writeFileSync(scriptPath,'echo @import\nexit 1\n')
+  await call('xtool/setup',{})
+  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
+  assert.equal((await setup()).state,'failed')
+  writeFileSync(scriptPath,original)
+  writeFileSync(dir+'/node_modules/.bin/swift','#!/bin/bash\necho "Swift version 6.4.4"\n',{mode:0o700})
+  await call('xtool/setup',{})
+  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
+  assert.equal((await setup()).state,'ready')
   const {windows} = await call('account/rateLimits/read',{})
   assert.deepEqual(windows.map(w=>w.remaining),[75,0,100])
   assert.equal(windows[0].reset,1920000000)

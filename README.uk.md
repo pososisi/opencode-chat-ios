@@ -27,12 +27,12 @@
 2. Переглянь [інсталятор](setup.sh) і виконай команду в терміналі сервера.
 
 ```bash
-bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
+OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
 ```
 
 3. Введи IP або домен. Залиш термінал відкритим. Скопіюй особисте посилання повністю, включно з `#oc1.…`, у **Codex**. За потреби підтвердь вхід у ChatGPT.
 
-**Збірка для iPhone.** На підтримуваних версіях Linux інсталятор додасть Swift і xtool. Для імпорту iOS SDK заздалегідь збережи [архів Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) на сервері як `~/Xcode.xip`. Якщо потрібен лише чат, додай `OPENED_IOS=0` перед командою.
+**Збірка для iPhone.** У Codex відкрий **Налаштування → Інтеграції → Збірка застосунків → xtool** і натисни **Установити Swift і xtool**. Екран можна закрити. Для iOS SDK збережи [архів Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) на сервері як `~/Xcode.xip` і натисни **Імпортувати SDK**.
 
 > [!IMPORTANT]
 > Нікому не надсилай посилання. Підключений телефон зможе виконувати команди від імені користувача сервера. Для кожної людини виділи окремий обліковий запис Linux і порт. Порт задається через `GATEWAY_PORT` перед запуском.

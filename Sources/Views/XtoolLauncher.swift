@@ -27,7 +27,127 @@ struct XtoolLauncher: View {
         return true
     }
 
+    @State private var setupState = "checking"
+    @State private var setupStage = "check"
+    @State private var percent: Int?
+    @State private var setupError: String?
+    @State private var refreshSetup = UUID()
+    @State private var requesting = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var installer: CodexGateway? {
+        if case .codex(let api) = host, api.supportsToolSetup { return api }
+        return nil
+    }
+
+    private var stageTitle: String {
+        switch setupStage {
+        case "swift": return "Подготовка Swift"
+        case "swiftDownload": return "Загрузка Swift"
+        case "verify": return "Проверка подписи Swift"
+        case "extract": return "Распаковка Swift"
+        case "xtoolDownload": return "Загрузка xtool"
+        case "xtoolInstall": return "Установка xtool"
+        case "sdk": return "Проверка iOS SDK"
+        case "import": return "Импорт iOS SDK из Xcode"
+        default: return "Проверка инструментов"
+        }
+    }
+
+    private var installing: Bool {
+        requesting || setupState == "checking" || setupState == "running"
+    }
+
+    private func setupPanel(_ api: CodexGateway) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Инструменты iOS", systemImage: "hammer.fill")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                if let setupError {
+                    Label(setupError, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                    Button("Проверить состояние") {
+                        self.setupError = nil
+                        refreshSetup = UUID()
+                    }.frame(minHeight: 44)
+                } else if installing {
+                    if let percent {
+                        ProgressView(value: Double(percent), total: 100) {
+                            Text(stageTitle)
+                        } currentValueLabel: {
+                            Text("\(percent)%").monospacedDigit()
+                        }.progressViewStyle(.linear).tint(AppTheme.accent)
+                    } else {
+                        HStack(spacing: 12) {
+                            ProgressView().accessibilityHidden(true)
+                            Text(stageTitle + "…")
+                        }
+                    }
+                    Text("Можно закрыть этот экран. Установка продолжится на сервере.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if setupState == "ready" {
+                    Label("Swift, xtool и iOS SDK готовы", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                } else {
+                    if setupState == "missing" {
+                        Label("Swift и xtool готовы", systemImage: "checkmark.circle.fill")
+                        Text("Для iOS SDK сохраните архив Xcode 27.1 на сервере как ~/Xcode.xip.")
+                            .font(.subheadline).textSelection(.enabled)
+                        Link("Скачать Xcode у Apple", destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!)
+                            .frame(minHeight: 44)
+                    } else if setupState == "failed" {
+                        Label("Сбой на этапе «\(stageTitle)»", systemImage: "exclamationmark.triangle")
+                        Text(setupMessage ?? "Проверьте интернет, свободное место и зависимости на сервере.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Text("Для Swift и xtool нужно 5 ГиБ на сервере. Если в домашней папке есть Xcode.xip, установим и iOS SDK.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    WelcomeAction(title: setupState == "missing" ? "Импортировать SDK" :
+                        (setupState == "failed" ? "Повторить установку" : "Установить Swift и xtool")) {
+                        requesting = true
+                        Task { @MainActor in
+                            defer { requesting = false; refreshSetup = UUID() }
+                            do { applySetup(try await api.call("xtool/setup")) }
+                            catch { setupError = error.localizedDescription }
+                        }
+                    }.disabled(busy || running)
+                }
+            }
+            .padding(.vertical, 6)
+            .buttonStyle(.borderless)
+            .task(id: refreshSetup) {
+                guard !requesting else { return }
+                do {
+                    repeat {
+                        let update = try await api.call("xtool/setupStatus")
+                        try Task.checkCancellation()
+                        applySetup(update)
+                        if !installing { return }
+                        try await Task.sleep(nanoseconds: 900_000_000)
+                    } while !Task.isCancelled
+                } catch {
+                    if !Task.isCancelled { setupError = error.localizedDescription }
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active && !requesting { refreshSetup = UUID() }
+            }
+        } header: { Text("На сервере") }
+    }
+
+    @State private var setupMessage: String?
+
+    private func applySetup(_ result: CodexJSON) {
+        setupError = nil
+        setupState = result["state"] as? String ?? "failed"
+        setupStage = result["stage"] as? String ?? "check"
+        percent = result["percent"] as? Int
+        setupMessage = result["message"] as? String
+    }
+
     var body: some View {
+        if let installer { setupPanel(installer) }
         Section {
             if available {
                 if !folders.isEmpty {
@@ -46,7 +166,7 @@ struct XtoolLauncher: View {
                 Text("xtool dev build --ipa --configuration \(configuration)")
                     .font(.caption.monospaced()).textSelection(.enabled)
                 Button("Собрать IPA") { start() }
-                    .disabled(!initialized || busy || running || !directory.hasPrefix("/"))
+                    .disabled(!initialized || busy || running || (installer != nil && (installing || setupState == "missing" || setupState == "idle")) || !directory.hasPrefix("/"))
             } else {
                 Text("Обновите сервер установщиком из версии 0.9.54 или новее.")
             }
@@ -64,11 +184,17 @@ struct XtoolLauncher: View {
                     }
                 }.disabled(busy || running)
             }
-            Link("Установка xtool и iOS SDK", destination: URL(string: "https://xtool.sh/documentation/xtool/installation-linux/")!)
+            if installer == nil {
+                if case .codex = host {
+                    Text("Для установки с iPhone обновите личный сервер командой из меню подключения.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Link("Ручная установка xtool и iOS SDK", destination: URL(string: "https://xtool.sh/documentation/xtool/installation-linux/")!)
+            }
         } header: {
-            Text("xtool · на сервере")
+            Text("Проект · xtool")
         } footer: {
-            Text("Нужны Swift, настроенный xtool в PATH и iOS SDK. Собирается текущее содержимое папки, включая несохранённые в Git изменения. Выбирайте только доверенный проект. Поддержка Xcode-проектов зависит от версии xtool.")
+            Text("В сборку попадут все изменения в папке. Выбирайте только доверенные проекты.")
         }
         .task { await initialize() }
         .task(id: poll) { await monitor() }

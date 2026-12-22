@@ -27,12 +27,12 @@ Ask your agent to fix a layout, inspect the edits in the project files, then run
 2. Review the [installer](setup.sh), then run this in the server terminal.
 
 ```bash
-bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
+OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
 ```
 
 3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
-**Build for iPhone.** On supported Linux servers, setup installs Swift and xtool. To import the iOS SDK, put your [Xcode 27.1 archive](https://developer.apple.com/download/all/?q=Xcode) at `~/Xcode.xip` on the server before setup. Use `OPENED_IOS=0` to skip build tools.
+**Build for iPhone.** In Codex, open **Settings → Integrations → App builds → xtool** and tap **Install Swift and xtool**. You can leave the screen while the server works. To import the iOS SDK, save [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) as `~/Xcode.xip` on the server, then tap **Import SDK**.
 
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.

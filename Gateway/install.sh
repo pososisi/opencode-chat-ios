@@ -80,82 +80,103 @@ if [[ ! -x node_modules/.bin/codex ]]; then
   npm install --no-audit --no-fund --prefix "$dir" @openai/codex
 fi
 export PATH="$dir/node_modules/.bin:$PATH"
-# Optional iOS build tools. Keep downloads and GPG state private to this user.
-if [[ ${OPENED_IOS:-1} != 0 ]]; then
-  ios="$dir/ios"
-  export PATH="$ios/bin:$ios/swift/usr/bin:$PATH"
-  set +e
-  (
-    set -euo pipefail
-    mkdir -p "$ios/bin"
-    tmp=$(mktemp -d "$ios/setup.XXXXXXXX")
-    trap 'rm -rf -- "$tmp"' EXIT
-    cd "$tmp"
-    download() { curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 --max-time 1800 "$1" -o "$2"; }
-    case "$(uname -m)" in
-      x86_64) cpu=x86_64; suffix=''; digest=1db531d39dcc96e18d7365b990f4803b896b20bbb5c2b4c9aac4da860460f26d ;;
-      aarch64|arm64) cpu=aarch64; suffix=-aarch64; digest=81075219339d1dc766dee6f1317bfd2713db6c2ea1642bf6e26943491a0f7616 ;;
-      *) die "Для автоматической установки нужен x86_64 или ARM64." ;;
-    esac
-    if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; then
-      . /etc/os-release
-      case "$ID-$VERSION_ID" in
-        ubuntu-22.04|ubuntu-24.04) platform="ubuntu$VERSION_ID" ;;
-        debian-12|debian-13) platform=debian12 ;;
-        *) die "Установите Swift 6.4+ вручную для $ID." ;;
-      esac
-      command -v gpg >/dev/null || die "Установите gnupg для проверки Swift."
-      [[ $(df -Pk . | awk 'END{print $4}') -ge 5242880 ]] || die "Освободите 5 ГиБ для Swift."
-      echo "Устанавливаю Swift 6.4.4 в домашний каталог…"
-      release=swift-6.4.4-RELEASE
-      url="https://download.swift.org/swift-6.4.4-release/${platform//./}$suffix/$release/$release-$platform$suffix.tar.gz"
-      mkdir -m 700 gpg
-      download https://www.swift.org/keys/release-key-swift-6.x.asc key
-      if gzip -t key 2>/dev/null; then gzip -dc key >key.asc; mv key.asc key; fi
-      gpg --homedir "$tmp/gpg" --batch --dearmor -o gpg/release.gpg key
-      download "$url.sig" sig
-      download "$url" swift.tar.gz
-      gpg --homedir "$tmp/gpg" --batch --no-default-keyring --keyring "$tmp/gpg/release.gpg" --status-fd 1 --verify sig swift.tar.gz |
-        grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' >/dev/null
-      mkdir swift
-      tar -xzf swift.tar.gz --strip-components=1 -C swift
-      swift/usr/bin/swift --version
-      if [[ -d "$ios/swift" ]]; then mv "$ios/swift" old-swift; fi
-      mv swift "$ios/swift"
-    fi
-    if ! xtool --version >/dev/null 2>&1; then
-      echo "Устанавливаю xtool 1.26.0…"
-      download "https://github.com/xtool-org/xtool/releases/download/1.26.0/xtool-$cpu.AppImage" xtool.AppImage
-      echo "$digest  xtool.AppImage" | sha256sum -c -
-      chmod 700 xtool.AppImage
-      ./xtool.AppImage --appimage-extract >/dev/null
-      squashfs-root/AppRun --version
-      if [[ -d "$ios/xtool" ]]; then mv "$ios/xtool" old-xtool; fi
-      mv squashfs-root "$ios/xtool"
-      ln -sfn ../xtool/AppRun "$ios/bin/xtool"
-    fi
-    hash -r
-    swift --version
-    xtool --version
-    archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
-    if [[ -z ${OPENED_XCODE:-} && ! -f "$archive" ]]; then archive="$HOME/Downloads/Xcode.xip"; fi
+# Use the same fixed installer from the terminal and the paired phone.
+ios="$dir/ios"
+export PATH="$ios/bin:$ios/swift/usr/bin:$PATH"
+export OPENED_SETUP="$dir/setup-ios.sh"
+cat > "$OPENED_SETUP" <<'OPENED_IOS_SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+die() { echo "$*" >&2; exit 1; }
+ios="$HOME/.opened-chat/personal/ios"
+export PATH="$ios/bin:$ios/swift/usr/bin:$PATH"
+exec 8>"$HOME/.opened-chat/personal/ios.lock"
+flock -n 8 || die "Установка уже выполняется."
+echo @check
+if [[ ${1:-} == check ]]; then
+  swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null || exit 2
+  xtool --version >/dev/null 2>&1 || exit 2
+  status=$(xtool sdk status)
+  [[ -n "$status" && "$status" != *"Not installed"* ]] || exit 3
+  exit 0
+fi
+mkdir -p "$ios/bin"
+tmp=$(mktemp -d "$ios/setup.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+download() { curl -fSL --progress-bar --proto '=https' --retry 2 --connect-timeout 15 --max-time 1800 "$1" -o "$2"; }
+case "$(uname -m)" in
+  x86_64) cpu=x86_64; suffix=''; digest=1db531d39dcc96e18d7365b990f4803b896b20bbb5c2b4c9aac4da860460f26d ;;
+  aarch64|arm64) cpu=aarch64; suffix=-aarch64; digest=81075219339d1dc766dee6f1317bfd2713db6c2ea1642bf6e26943491a0f7616 ;;
+  *) die "Для автоматической установки нужен x86_64 или ARM64." ;;
+esac
+if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; then
+  . /etc/os-release
+  case "$ID-$VERSION_ID" in
+    ubuntu-22.04|ubuntu-24.04) platform="ubuntu$VERSION_ID" ;;
+    debian-12|debian-13) platform=debian12 ;;
+    *) die "Установите Swift 6.4+ вручную для $ID." ;;
+  esac
+  command -v gpg >/dev/null || die "Установите gnupg для проверки Swift."
+  [[ $(df -Pk . | awk 'END{print $4}') -ge 5242880 ]] || die "Освободите 5 ГиБ для Swift."
+  echo @swift
+  echo "Устанавливаю Swift 6.4.4 в домашний каталог…"
+  release=swift-6.4.4-RELEASE
+  url="https://download.swift.org/swift-6.4.4-release/${platform//./}$suffix/$release/$release-$platform$suffix.tar.gz"
+  mkdir -m 700 gpg
+  download https://www.swift.org/keys/release-key-swift-6.x.asc key
+  if gzip -t key 2>/dev/null; then gzip -dc key >key.asc; mv key.asc key; fi
+  gpg --homedir "$tmp/gpg" --batch --dearmor -o gpg/release.gpg key
+  download "$url.sig" sig
+  echo @swiftDownload
+  download "$url" swift.tar.gz
+  echo @verify
+  gpg --homedir "$tmp/gpg" --batch --no-default-keyring --keyring "$tmp/gpg/release.gpg" --status-fd 1 --verify sig swift.tar.gz |
+    grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' >/dev/null
+  echo @extract
+  mkdir swift
+  tar -xzf swift.tar.gz --strip-components=1 -C swift
+  swift/usr/bin/swift --version
+  if [[ -d "$ios/swift" ]]; then mv "$ios/swift" old-swift; fi
+  mv swift "$ios/swift"
+fi
+if ! xtool --version >/dev/null 2>&1; then
+  echo "Устанавливаю xtool 1.26.0…"
+  echo @xtoolDownload
+  download "https://github.com/xtool-org/xtool/releases/download/1.26.0/xtool-$cpu.AppImage" xtool.AppImage
+  echo @xtoolInstall
+  echo "$digest  xtool.AppImage" | sha256sum -c -
+  chmod 700 xtool.AppImage
+  ./xtool.AppImage --appimage-extract >/dev/null
+  squashfs-root/AppRun --version
+  if [[ -d "$ios/xtool" ]]; then mv "$ios/xtool" old-xtool; fi
+  mv squashfs-root "$ios/xtool"
+  ln -sfn ../xtool/AppRun "$ios/bin/xtool"
+fi
+hash -r
+swift --version
+xtool --version
+archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
+if [[ -z ${OPENED_XCODE:-} && ! -f "$archive" ]]; then archive="$HOME/Downloads/Xcode.xip"; fi
+echo @sdk
+status=$(xtool sdk status)
+echo "iOS SDK: $status"
+if [[ -z "$status" || "$status" == *"Not installed"* ]]; then
+  if [[ -f "$archive" ]]; then
+    echo @import
+    xtool sdk install "$archive" --slim
     status=$(xtool sdk status)
-    echo "iOS SDK: $status"
-    if [[ -z "$status" || "$status" == *"Not installed"* ]]; then
-      if [[ -f "$archive" ]]; then
-        xtool sdk install "$archive" --slim
-        xtool sdk status
-      else
-        echo "Для сборки IPA скачайте Xcode 27.1 с https://developer.apple.com/download/all/?q=Xcode"
-        echo "Сохраните архив на сервере как ~/Xcode.xip и повторите запуск."
-      fi
-    fi
-  )
-  result=$?
-  set -e
-  if (( result != 0 )); then
-    echo "Настройка сборки iOS не завершена. Codex продолжит работу. Проверьте ошибку выше и повторите запуск." >&2
+    [[ -n "$status" && "$status" != *"Not installed"* ]] || exit 1
+  else
+    echo @missing
+    echo "Для сборки IPA скачайте Xcode 27.1 с https://developer.apple.com/download/all/?q=Xcode"
+    echo "Сохраните архив на сервере как ~/Xcode.xip и повторите запуск."
   fi
+fi
+OPENED_IOS_SCRIPT
+if [[ ${OPENED_IOS:-1} == 1 ]]; then
+  bash "$OPENED_SETUP" || echo "Настройка сборки iOS не завершена. Codex продолжит работу. Проверьте ошибку выше и повторите запуск." >&2
 fi
 if [[ ! -s secret ]]; then openssl rand -hex 32 > secret; fi
 export PAIR_SECRET="$(cat secret)"

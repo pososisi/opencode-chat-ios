@@ -16,6 +16,7 @@ private struct DeskLibrary: Codable {
 }
 
 struct CodexDesk: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let disconnect: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var ipaJob = ""
@@ -140,15 +141,15 @@ struct CodexDesk: View {
     private func menu(_ open: Bool) {
         focus = false
         voice.stop()
-        withAnimation(.easeOut(duration: 0.22)) { showingMenu = open }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { showingMenu = open }
         if open { Task { await refresh() } }
     }
 
     private var header: some View {
         HStack(spacing: 12) {
             Button { menu(true) } label: {
-                Image(systemName: "sidebar.left").frame(width: 42, height: 42)
-                    .background(ChromeCircleBackground(diameter: 42))
+                Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle())
+                    .background(ChromeCircleBackground(diameter: 44))
             }.accessibilityLabel("Меню")
             VStack(alignment: .leading, spacing: 2) {
                 Text("Codex").font(.title2.bold())
@@ -158,8 +159,8 @@ struct CodexDesk: View {
             Spacer()
             CodexQuotaButton()
             Button { open(nil, at: currentFolder) } label: {
-                Image(systemName: "square.and.pencil").frame(width: 42, height: 42)
-                    .background(ChromeCircleBackground(diameter: 42))
+                Image(systemName: "square.and.pencil").frame(width: 44, height: 44).contentShape(Rectangle())
+                    .background(ChromeCircleBackground(diameter: 44))
             }.disabled(api.busy).accessibilityLabel("Новый чат")
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 9)
     }
@@ -170,12 +171,12 @@ struct CodexDesk: View {
                 HStack {
                     Text("Codex").font(.title.bold())
                     Spacer()
-                    Button { menu(false) } label: { Image(systemName: "sidebar.left").frame(width: 40, height: 40) }
+                    Button { menu(false) } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Закрыть меню")
                 }
                 HStack {
                     Image(systemName: "magnifyingglass")
                     TextField("Поиск", text: $search)
-                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") } }
+                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }.accessibilityLabel("Очистить поиск") }
                 }.padding(12).background(GlassRoundedBackground(cornerRadius: 15))
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -192,7 +193,7 @@ struct CodexDesk: View {
                         Text(api.plan.capitalized).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 40, height: 40) }
+                    Button { disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 44, height: 44).contentShape(Rectangle()) }
                         .accessibilityLabel("К выбору сервиса").disabled(api.busy)
                 }
             }
@@ -256,7 +257,7 @@ struct CodexDesk: View {
                 Toggle("Закреплённые", isOn: $pinnedOnly)
                 Toggle("Текущий проект", isOn: $onlyFolder)
                 Toggle("Сначала старые", isOn: $ascending)
-            } label: { Image(systemName: "slider.horizontal.3") }
+            } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Фильтры чатов")
         }.padding(.top, 10)
         if filtered.isEmpty { Text("Нет записей").foregroundStyle(.secondary) }
         ForEach(filtered) { entry in
@@ -272,7 +273,7 @@ struct CodexDesk: View {
                         persist()
                     }
                     Button("Скопировать") { UIPasteboard.general.string = entry.title }
-                } label: { Image(systemName: "ellipsis").frame(width: 34, height: 30) }
+                } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Действия с чатом")
             }
         }
     }
@@ -361,22 +362,22 @@ struct CodexDesk: View {
                 HStack {
                     Label(filename, systemImage: image == nil ? "doc.text" : "photo").lineLimit(1)
                     Spacer()
-                    Button { clearAttachment() } label: { Image(systemName: "xmark.circle.fill") }
+                    Button { clearAttachment() } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }.accessibilityLabel("Удалить вложение")
                 }.font(.footnote)
             }
             TextField("Поручите что угодно", text: $draft, axis: .vertical)
                 .lineLimit(2...6).focused($focus).disabled(voice.recording)
-            HStack(spacing: 16) {
+            HStack(spacing: 8) {
                 Menu {
                     Button { showFile = true } label: { Label("Текстовый файл", systemImage: "doc") }
                     Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo") }
-                } label: { Image(systemName: "plus").frame(width: 35, height: 40) }
+                } label: { Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Добавить вложение")
                 Menu {
                     Button("Только чтение") { readOnly = true }
                     Button("Изменения в проекте") { readOnly = false }
                 } label: {
                     Image(systemName: readOnly ? "hand.raised.fill" : "pencil.and.outline")
-                        .frame(width: 32, height: 40)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel(readOnly ? "Только чтение" : "Изменения в проекте")
                 Spacer()
                 Button {
@@ -388,8 +389,8 @@ struct CodexDesk: View {
                     }
                 } label: {
                     Image(systemName: voice.recording ? "waveform.circle.fill" : "mic")
-                        .foregroundStyle(voice.recording ? Color.red : Color.primary).frame(width: 34, height: 42)
-                }.accessibilityLabel("Диктовка")
+                        .foregroundStyle(voice.recording ? Color.red : Color.primary).frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(voice.recording ? "Остановить диктовку" : "Диктовка")
                 Button {
                     voice.stop()
                     if active.isEmpty { send() }

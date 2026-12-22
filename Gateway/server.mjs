@@ -30,6 +30,7 @@ if (device && (device.mode ?? 'attest') !== mode) throw Error('Wrong device prof
 const cwd = resolve(WORKSPACE)
 const env = { ...process.env }
 env.PATH = [env.PATH, ...['.local/bin','.local/share/swiftly/bin','.swiftly/bin','bin'].map(p=>resolve(homedir(),p)), '/usr/local/bin'].filter(Boolean).join(':')
+delete env.OPENED_SETUP
 delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
@@ -106,6 +107,7 @@ function buildState() {
 }
 
 function beginBuild(folder, configuration) {
+  if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   if (!['debug','release'].includes(configuration)) throw Error('Неизвестная конфигурация')
   build = {id:randomBytes(12).toString('hex'),folder,configuration,state:'running',log:''}
@@ -138,6 +140,7 @@ async function handleBuild({id,params}) {
 }
 
 function startXtool(params) {
+  if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   const folder = realpathSync(params.cwd || cwd)
   const root = realpathSync(cwd)
@@ -191,11 +194,53 @@ function featherTicket({id,path}) {
   } catch (error) { closeSync(fd); throw error }
 }
 
+// Setup accepts no paths, commands or download URLs from clients.
+const setupScript = personal && process.env.OPENED_SETUP
+let setup = {state:'idle'}
+function setupTools(check = false) {
+  if (setup.state === 'running' || setup.state === 'checking') return setup
+  if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
+  const job = setup = {state:check?'checking':'running', stage:'check'}
+  const task = spawn('bash', [setupScript, check?'check':'install'], {
+    env, cwd:homedir(), stdio:['ignore','pipe','pipe']
+  })
+  let missing = false
+  const lines = createInterface({input:task.stdout})
+  lines.on('line', line => {
+    if (!/^@[a-zA-Z]+$/.test(line)) return
+    job.stage = line.slice(1)
+    delete job.percent
+    if (line === '@missing') missing = true
+  })
+  // curl -# only prints percentages when it knows the transfer length.
+  const meter = createInterface({input:task.stderr, crlfDelay:Infinity})
+  meter.on('line', line => {
+    const match = line.match(/(\d{1,3}(?:[.]\d+)?)%\s*$/)
+    if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
+      job.percent = Math.min(100, Math.floor(Number(match[1])))
+    if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
+    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки/.test(line))
+      job.message = line.slice(0,120)
+  })
+  task.on('error', () => { job.state='failed' })
+  task.on('close', code => {
+    delete job.percent
+    job.state = code === 0 ? (missing?'missing':'ready') :
+      check && code === 2 ? 'idle' : check && code === 3 ? 'missing' : 'failed'
+  })
+  return job
+}
+
 async function dispatch(method, params) {
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (loggedIn && setupScript && method === 'xtool/setup') return setupTools()
+  if (loggedIn && setupScript && method === 'xtool/setupStatus') {
+    if (setup.state === 'idle' && !setup.stage && build?.state !== 'running') return setupTools(true)
+    return setup
+  }
   if (loggedIn && method === 'xtool/feather') return featherTicket(params)
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
