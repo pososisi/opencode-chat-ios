@@ -7,6 +7,7 @@ import http from 'node:http'
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { StringDecoder } from 'node:string_decoder'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { mkdirSync, realpathSync, statSync, chmodSync, unlinkSync } from 'node:fs'
 import { lookup } from 'node:dns/promises'
@@ -58,7 +59,7 @@ async function startWorker(args,workerEnv,primary=false) {
     return new Promise((ok,fail)=>{
       const id=++next
       const timer=setTimeout(()=>{pending.delete(id);fail(Error('Codex timeout'))},timeout)
-      pending.set(id,msg=>{clearTimeout(timer);if(msg.error)fail(Error(primary?msg.error.message:'Ошибка совместимости Responses API или модели'));else ok(msg.result)})
+      pending.set(id,msg=>{clearTimeout(timer);if(msg.error){const error=Error(primary?msg.error.message:'Ошибка совместимости Responses API или модели');error.rpcCode=msg.error.code;fail(error)}else ok(msg.result)})
       worker.send({id,method,params})
     })
   }}
@@ -192,8 +193,10 @@ const maxOutput=120000
 function workspacePath(path,{directory=false,newFile=false}={}){
   if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0'))throw Error('Укажите абсолютный путь в проекте')
   const root=realpathSync(cwd)
-  const resolved=newFile ? resolve(realpathSync(dirname(path)),basename(path)):realpathSync(path)
-  if(resolved!==root&&!resolved.startsWith(root+'/'))throw Error('Выберите путь внутри рабочей папки')
+  let resolved
+  try { resolved=newFile ? resolve(realpathSync(dirname(path)),basename(path)):realpathSync(path) }
+  catch(e) { throw Error(e.code==='ENOENT'?'Папка или файл не найдены':e.code==='EACCES'?'Нет доступа к папке или файлу':'Не удалось открыть путь') }
+  if(resolved!==root&&!resolved.startsWith(root.endsWith('/')?root:root+'/'))throw Error('Выберите путь внутри рабочей папки')
   if(directory&&!statSync(resolved).isDirectory())throw Error('Это не папка')
   return resolved
 }
@@ -216,7 +219,7 @@ function workspaceFile(method,params){
     const path=workspacePath(params?.path), fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
       const actual=realpathSync('/proc/self/fd/'+fd),root=realpathSync(cwd)
-      if(actual!==root&&!actual.startsWith(root+'/'))throw Error('Файл находится вне рабочей папки')
+      if(actual!==root&&!actual.startsWith(root.endsWith('/')?root:root+'/'))throw Error('Файл находится вне рабочей папки')
       const st=fstatSync(fd)
       if(!st.isFile())throw Error('Нужен обычный файл')
       if(st.size>128*1024*1024)throw Error('Файл превышает 128 МБ')
@@ -260,10 +263,16 @@ function addOutput(job,text){
 }
 function appendTerminalOutput(params){
   const job=terminals.get(params?.processId)
-  if(job&&typeof params.deltaBase64==='string')addOutput(job,Buffer.from(params.deltaBase64,'base64').toString('utf8'))
+  if(job&&typeof params.deltaBase64==='string'){
+    const stream=params.stream==='stderr'?'stderr':'stdout'
+    addOutput(job,job.decoders[stream].write(Buffer.from(params.deltaBase64,'base64')))
+  }
 }
 function terminalPublic(job){return{id:job.id,cwd:job.cwd,state:job.state,output:job.output,exitCode:job.exitCode??null,direct:job.direct}}
-function terminalFinish(job,code){job.exitCode=Number.isInteger(code)?code:-1;job.state='finished'}
+function terminalFinish(job,code){
+  for(const d of Object.values(job.decoders))addOutput(job,d.end())
+  job.exitCode=Number.isInteger(code)?code:-1;job.state='finished'
+}
 function startTerminal(params){
   const folder=workspacePath(params?.cwd||cwd,{directory:true}), command=params?.command
   if(typeof command!=='string'||!command.trim()||command.length>8000||command.includes('\0'))throw Error('Введите команду')
@@ -272,7 +281,7 @@ function startTerminal(params){
   if(terminals.size>=20)for(const [id,j] of terminals){if(j.state!=='running'){terminals.delete(id);break}}
   const id=randomBytes(12).toString('hex'),direct=params?.direct===true
   if(direct&&process.getuid?.()===0)throw Error('Для прямой оболочки требуется отдельный пользователь без root')
-  const job={id,cwd:folder,state:'running',output:'',started:Date.now(),direct}
+  const job={id,cwd:folder,state:'running',output:'',started:Date.now(),direct,decoders:{stdout:new StringDecoder('utf8'),stderr:new StringDecoder('utf8')}}
   terminals.set(id,job)
   if(direct){
     // Only for a manually confirmed phone terminal command, never to recover
@@ -675,13 +684,155 @@ async function handleIntegration({id,params},worker){
   }catch(e){reply(false,String(e.message||'Integration failed').slice(0,300))}
 }
 
+const pluginCatalog = { started:0, generation:0, local:{state:'idle',entries:[]}, remote:{state:'idle',entries:[]} }
+const pluginRecords = new Map()
+const pluginJobs = new Map()
+let pluginAccountEpoch=0
+function pluginError(error){
+  if(error.rpcCode===-32601||/unknown method|method not found|not supported|unrecognized method/i.test(error.message)) return 'unsupported'
+  if(/timeout|timed out|deadline/i.test(error.message))return 'timeout'
+  if(/401|403|unauthoriz|authentication|sign in|login/i.test(error.message))return 'auth'
+  return 'failed'
+}
+function safePluginString(value,limit=512){return typeof value==='string'?value.slice(0,limit):''}
+function pluginSourceType(source){
+  if(!source||typeof source!=='object')return ''
+  const type=safePluginString(source.type,30)
+  if(type==='git'){
+    try{return 'git · '+new URL(source.url).hostname}catch{}
+  }
+  if(type==='npm')return 'npm · '+safePluginString(source.package)
+  return type
+}
+function normalizePluginMarketplaces(result,scope){
+  if(!Array.isArray(result?.marketplaces))throw Error('Invalid plugin catalog response')
+  const list=[]
+  for(const market of result.marketplaces){
+    if(typeof market.name!=='string'||!Array.isArray(market.plugins))continue
+    for(const plugin of market.plugins){
+      if(typeof plugin.name!=='string'||typeof plugin.id!=='string')continue
+      const key=createHash('sha256').update(JSON.stringify([market.name,market.path??null,plugin.id])).digest('hex')
+      const info=plugin.interface??{}
+      const path=typeof market.path==='string'&&isAbsolute(market.path)?market.path:null
+      const record={key,scope,marketplaceName:market.name,marketplacePath:path,plugin}
+      pluginRecords.set(key,record)
+      list.push({
+        key,id:safePluginString(plugin.id),name:safePluginString(plugin.name),marketplace:safePluginString(market.interface?.displayName||market.name),
+        displayName:safePluginString(info.displayName),description:safePluginString(info.shortDescription||info.longDescription,500),
+        fullDescription:safePluginString(info.longDescription||info.shortDescription,8000),
+        developer:safePluginString(info.developerName),category:safePluginString(info.category),
+        capabilities:Array.isArray(info.capabilities)?info.capabilities.filter(x=>typeof x==='string').slice(0,25).map(x=>x.slice(0,100)):[],
+        keywords:Array.isArray(plugin.keywords)?plugin.keywords.filter(x=>typeof x==='string').slice(0,25).map(x=>x.slice(0,100)):[],
+        brandColor:safePluginString(info.brandColor,16),source:pluginSourceType(plugin.source),version:safePluginString(plugin.localVersion||plugin.version),
+        installed:plugin.installed===true,enabled:plugin.enabled===true,
+        available:plugin.availability!=='DISABLED_BY_ADMIN'&&plugin.installPolicy!=='NOT_AVAILABLE',
+        canInstall:plugin.installed===false&&plugin.mustShowInstallationInterstitial!==true&&plugin.availability==='AVAILABLE'&&['AVAILABLE','INSTALLED_BY_DEFAULT'].includes(plugin.installPolicy),
+        canUninstall:plugin.installed===true&&plugin.installPolicy!=='INSTALLED_BY_DEFAULT',
+        requiresInterstitial:plugin.mustShowInstallationInterstitial===true,
+        authPolicy:safePluginString(plugin.authPolicy),disabledReason:safePluginString(plugin.disabledReason)
+      })
+    }
+  }
+  return list
+}
+function startPluginCatalog(force=false){
+  if(pluginCatalog.local.state==='loading'||pluginCatalog.remote.state==='loading')return
+  pluginCatalog.started=Date.now()
+  const generation=++pluginCatalog.generation
+  for(const [scope,kinds,timeout] of [['local',['local'],12000],['remote',['vertical'],75000]]){
+    const oldEntries=pluginCatalog[scope].entries
+    const staleEntries=oldEntries.map(entry=>({...entry,canInstall:false,canUninstall:false}))
+    pluginCatalog[scope]={state:'loading',entries:staleEntries}
+    const request={marketplaceKinds:kinds,forceRefetch:force&&scope==='remote'}
+    void (async()=>{
+      try{
+        let result
+        try{result=await rpc('plugin/list',request,timeout)}
+        catch(error){
+          if(scope!=='local'||pluginError(error)==='timeout')throw error
+          result=await rpc('plugin/installed',{},12000)
+        }
+        if(generation!==pluginCatalog.generation)return
+        if(!Array.isArray(result?.marketplaces))throw Error('Invalid plugin catalog response')
+        for(const [key,record] of pluginRecords)if(record.scope===scope)pluginRecords.delete(key)
+        const entries=normalizePluginMarketplaces(result,scope)
+        pluginCatalog[scope]={state:'ready',entries,warning:Array.isArray(result.marketplaceLoadErrors)&&result.marketplaceLoadErrors.length>0}
+      }catch(error){
+        if(generation===pluginCatalog.generation)pluginCatalog[scope]={state:pluginError(error),entries:staleEntries,warning:staleEntries.length>0}
+      }
+    })()
+  }
+}
+function publicPluginCatalog(){
+  const {local,remote,generation}=pluginCatalog
+  return {generation,local,remote}
+}
+function pluginCommand(method,params){
+  if(method==='plugin/catalog'){
+    if(!pluginCatalog.started||params?.refresh===true||Date.now()-pluginCatalog.started>300000)startPluginCatalog(params?.refresh===true)
+    return publicPluginCatalog()
+  }
+  if(method==='plugin/actionStatus'){
+    const job=pluginJobs.get(params?.job)
+    if(!job)throw Error('Unknown plugin operation')
+    return job
+  }
+  if(method!=='plugin/action')throw Error('Unknown plugin operation')
+  const record=pluginRecords.get(params?.key)
+  if(!record||pluginCatalog[record.scope].state!=='ready'||params?.confirmed!==true)throw Error('Choose a plugin from the current catalog and confirm')
+  if([...pluginJobs.values()].some(j=>j.state==='loading'))throw Error('Plugin operation already in progress')
+  const {plugin,marketplaceName,marketplacePath}=record
+  const action=params?.action
+  let rpcMethod,rpcParams
+  if(action==='install'){
+    if(plugin.mustShowInstallationInterstitial===true||plugin.installed!==false||plugin.availability!=='AVAILABLE'||!['AVAILABLE','INSTALLED_BY_DEFAULT'].includes(plugin.installPolicy))throw Error('Plugin installation unavailable')
+    rpcMethod='plugin/install'
+    rpcParams={pluginName:plugin.name,...(marketplacePath?{marketplacePath}:{remoteMarketplaceName:marketplaceName}),installAttemptId:randomBytes(16).toString('hex')}
+  }else if(action==='uninstall'){
+    if(plugin.installed!==true||plugin.installPolicy==='INSTALLED_BY_DEFAULT')throw Error('Plugin removal unavailable')
+    rpcMethod='plugin/uninstall';rpcParams={pluginId:plugin.id}
+  }else throw Error('Unsupported plugin action')
+  const id=randomBytes(16).toString('hex'),job={id,state:'loading',action},epoch=pluginAccountEpoch
+  pluginJobs.set(id,job)
+  if(pluginJobs.size>30)pluginJobs.delete(pluginJobs.keys().next().value)
+  void (async()=>{
+    try{
+      const result=await rpc(rpcMethod,rpcParams,90000)
+      if(epoch!==pluginAccountEpoch)return
+      job.state='ready'
+      job.appsNeedingAuth=Array.isArray(result?.appsNeedingAuth)?result.appsNeedingAuth.map(a=>safePluginString(a.name,100)).filter(Boolean).slice(0,20):[]
+      pluginCatalog.started=0
+      startPluginCatalog(true)
+    }catch(error){job.state=pluginError(error)}
+  })()
+  return job
+}
+
+let workspaceAccount, workspaceAccountAt=0, accountGeneration=0, loggingOut=false
+async function accountFor(method) {
+  const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus')
+  if(local&&loggingOut)throw Error('Требуется вход через ChatGPT')
+  if(local&&workspaceAccount?.type==='chatgpt'&&Date.now()-workspaceAccountAt<15000)return workspaceAccount
+  if(method==='account/logout'){loggingOut=true;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
+  const generation=accountGeneration
+  try{
+    const {account}=await rpc('account/read',{refreshToken:false},local?8000:45000)
+    if(generation===accountGeneration&&!loggingOut){workspaceAccount=account;workspaceAccountAt=Date.now()}
+    return account
+  }catch(e){
+    if(method==='account/logout')loggingOut=false
+    if(local)throw Error('Не удалось проверить вход Codex. Повторите позже.')
+    throw e
+  }
+}
+
 async function dispatch(method, params) {
   // The signed idle poll needs no Codex round trip and never issues a ticket.
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
-  const { account } = await rpc('account/read', {refreshToken:false})
+  const account = await accountFor(method)
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true, workspaceTools:true }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true, workspaceTools:true, workspaceProtocol:2, terminalProtocol:2, pluginCatalog:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
     save({...device,autoXtool:false})
@@ -710,6 +861,8 @@ async function dispatch(method, params) {
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
   if (loggedIn && method === 'account/read') return {loggedIn:true}
+  if(loggedIn && method==='plugin/list')return rpc('plugin/list',{marketplaceKinds:['local'],forceRefetch:false},12000)
+  if(loggedIn && ['plugin/catalog','plugin/action','plugin/actionStatus'].includes(method))return pluginCommand(method,params)
   if(loggedIn && typeof method==='string' && (method.startsWith('workspace/')||['fs/readDirectory','fs/readFile'].includes(method)))return workspaceFile(method,params)
   if(loggedIn && typeof method==='string' && method.startsWith('terminal/'))return terminalCommand(method,params)
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
@@ -723,8 +876,8 @@ async function dispatch(method, params) {
     mkdirSync(path,{mode:0o700})
     return {path}
   }
-  if (method === 'account/logout') { revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
-  if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
+  if (method === 'account/logout') { pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
+  if (!loggedIn || !allowed.has(method)) { if(method==='account/logout')loggingOut=false; throw Error('Требуется вход через ChatGPT') }
   const useCustom=providerID==='custom' && ['thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt','model/list'].includes(method)
   if(useCustom && method==='model/list') return {data:[{model:provider.model,displayName:provider.model,supportedReasoningEfforts:[]}],nextCursor:null}
   const route=useCustom ? await startCustom() : primaryWorker
@@ -765,7 +918,9 @@ async function dispatch(method, params) {
     if (path!==root&&!path.startsWith(root+'/')) throw Error('Выберите путь внутри рабочей папки')
     params={path}
   }
-  const response = await route.rpc(method, params)
+  let response
+  try { response = await route.rpc(method, params) }
+  finally { if(method==='account/logout'){loggingOut=false;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++} }
   if (method === 'thread/read' && build?.threadId && build.threadId === params.threadId &&
       build.state === 'finished' && artifactPath().endsWith('.ipa')) {
     return {...response,openedIPA:{id:build.id,path:artifactPath()}}

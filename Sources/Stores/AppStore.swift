@@ -641,14 +641,29 @@ final class AppStore: ObservableObject {
         errorMessage = nil
 
         let directoryValue = directory ?? project?.canonical
-        let modelRef = model ?? cachedModelRef(directory: directoryValue)
 
         do {
-            let session = try await client.createSession(
+            let modelRef: ModelRef?
+            if let catalog = try? await client.fetchModels(directory: directoryValue) {
+                let serverDefault = try? await client.fetchDefaultModel(directory: directoryValue)
+                modelRef = preferredModelRef(requested: model, available: visibleModels(catalog), serverDefault: serverDefault)
+            } else {
+                // Preserve an explicit visible selection during a temporary catalogue
+                // outage; never knowingly send a disabled/hidden model.
+                modelRef = model.flatMap { isLocallyVisible($0) ? $0 : nil }
+                    ?? cachedModelRef(directory: directoryValue)
+            }
+            guard let modelRef else {
+                errorMessage = L10n.text("Включите хотя бы одну доступную модель.")
+                return nil
+            }
+            let result = try await client.createSession(
                 directory: directoryValue,
                 title: "Новый чат",
                 model: modelRef
             )
+            let session = result.withModel(result.model ?? modelRef)
+            rememberModel(session.model)
 
             if let projectID = session.projectID ?? project?.id {
                 var sessions = sessionsByProject[projectID] ?? []
@@ -721,15 +736,13 @@ final class AppStore: ObservableObject {
             return .failed("Этот чат уже отправляет сообщение. Дождитесь ответа или нажмите «Остановить».")
         }
 
-        if let message = await ensureModel(for: session) {
-            return .failed(message)
-        }
+        let (actualModel, modelError) = await ensureModel(for: session)
+        if let modelError { return .failed(modelError) }
 
         errorMessage = nil
         let baseline = Set((messagesBySession[sessionID] ?? []).map(\.id))
         let startedAt = Date()
-        let resolvedSession = self.session(id: sessionID) ?? session
-        let providerID = resolvedSession.model?.providerID
+        let providerID = actualModel?.providerID
         let integrationID = integrationID(forProviderID: providerID)
 
         busySessions.insert(sessionID)
@@ -763,11 +776,14 @@ final class AppStore: ObservableObject {
             return .failed(error.localizedDescription)
         }
 
+        rememberModel(actualModel)
+
         defer {
             busySessions.remove(sessionID)
             if var progress = progressBySession[sessionID], progress.state == .running {
                 progress.finish(state: .finished)
                 progressBySession[sessionID] = progress
+                archiveProcessHistory(sessionID: sessionID)
             }
         }
 
@@ -803,6 +819,7 @@ final class AppStore: ObservableObject {
             if var progress = progressBySession[sessionID] {
                 progress.finish(state: .failed, errorText: error.localizedDescription)
                 progressBySession[sessionID] = progress
+                archiveProcessHistory(sessionID: sessionID)
             }
         }
 
@@ -906,6 +923,7 @@ final class AppStore: ObservableObject {
             if var progress = progressBySession[sessionID], progress.state == .running {
                 progress.finish(state: .interrupted)
                 progressBySession[sessionID] = progress
+                archiveProcessHistory(sessionID: sessionID)
             }
         } catch {
             reportError(error)
@@ -1022,7 +1040,8 @@ final class AppStore: ObservableObject {
     }
 
     func switchModel(sessionID: String, to model: ModelInfo) async -> Bool {
-        await switchModel(sessionID: sessionID, to: modelRef(model))
+        let existing = normalizedModel(session(id: sessionID)?.model, available: [model])
+        return await switchModel(sessionID: sessionID, to: existing ?? modelRef(model))
     }
 
     func switchModel(sessionID: String, to ref: ModelRef) async -> Bool {
@@ -1031,6 +1050,7 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.switchModel(sessionID: sessionID, model: ref)
+            rememberModel(ref)
             if let projectID = projectID(containing: sessionID) {
                 await loadSessions(projectID: projectID)
             }
@@ -2560,7 +2580,7 @@ final class AppStore: ObservableObject {
             localAPIs = remaining
             persistLocalAPIs(remaining)
             setLocalActiveAPI(nil, for: provider.apiIntegrationID)
-            setProviderDefault(nil, providerID: provider.id)
+            clearLastUsedModel(for: provider.id)
             setProviderEnabled(provider.id, enabled: false)
             clearAPITimeout(integrationID: provider.apiIntegrationID)
             await finishCredentialChange()
@@ -3568,6 +3588,23 @@ final class AppStore: ObservableObject {
     private func setMessages(_ messages: [OpenCodeMessage], for sessionID: String) {
         if messagesBySession[sessionID] != messages {
             messagesBySession[sessionID] = messages
+            archiveProcessHistory(sessionID: sessionID)
+        }
+    }
+
+    private func archiveProcessHistory(sessionID: String) {
+        guard let endpoint = connection?.baseURL,
+              let messages = messagesBySession[sessionID], !messages.isEmpty else { return }
+        var fresh = ProcessHistory.openCode(sessionID: sessionID, messages: messages)
+        if let live = progressBySession[sessionID], !live.isRunning,
+           let id = live.assistantMessageID, let index = fresh.lastIndex(where: { $0.assistantMessageID == id }),
+           live.state == .interrupted || live.state == .failed {
+            fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
+        }
+        let old = ProcessHistory.load(backend: "opencode", server: endpoint, sessionID: sessionID)
+        let merged = ProcessHistory.merge(old: old, fresh: fresh)
+        if merged != old {
+            ProcessHistory.save(merged, backend: "opencode", server: endpoint, sessionID: sessionID)
         }
     }
 
@@ -3743,84 +3780,91 @@ final class AppStore: ObservableObject {
         objectWillChange.send()
     }
 
-    private func ensureModel(for session: SessionInfo) async -> String? {
-        guard let client else { return "Нет подключения к серверу OpenCode." }
+    private func isLocallyVisible(_ ref: ModelRef) -> Bool {
+        isProviderEnabled(ref.providerID) &&
+        !disabledModelKeys.contains(modelKey(providerID: ref.providerID, modelID: ref.id))
+    }
+
+    private func visibleModels(_ catalog: [ModelInfo]) -> [ModelInfo] {
+        catalog.filter { ($0.enabled ?? true) && isModelEnabled($0) }
+    }
+
+    private func normalizedModel(_ ref: ModelRef?, available: [ModelInfo]) -> ModelRef? {
+        guard let ref, let model = available.first(where: { $0.id == ref.id && $0.providerID == ref.providerID }) else { return nil }
+        let variant = ref.variant.flatMap { value in model.variants?.contains(where: { $0.id == value }) == true ? value : nil }
+        return ModelRef(id: model.id, providerID: model.providerID, variant: variant)
+    }
+
+    private var lastUsedModelKey: String {
+        let scope = connection?.baseURL ?? ""
+        return "opened.opencode.model.lastUsed." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private var lastUsedModel: ModelRef? {
+        guard let data = UserDefaults.standard.data(forKey: lastUsedModelKey) else { return nil }
+        return try? JSONDecoder().decode(ModelRef.self, from: data)
+    }
+
+    func rememberModel(_ ref: ModelRef?) {
+        guard let ref, connection != nil, isLocallyVisible(ref),
+              let data = try? JSONEncoder().encode(ref) else { return }
+        UserDefaults.standard.set(data, forKey: lastUsedModelKey)
+    }
+
+    private func clearLastUsedModel(for providerID: String) {
+        if lastUsedModel?.providerID == providerID {
+            UserDefaults.standard.removeObject(forKey: lastUsedModelKey)
+        }
+    }
+
+    /// Keep the existing chat's exact selection if still available, otherwise
+    /// prefer the last-used visible model, the server's default, then the first
+    /// enabled option. A model removed from the catalog is never silently sent.
+    private func preferredModelRef(requested: ModelRef?, available: [ModelInfo], serverDefault: ModelInfo?) -> ModelRef? {
+        if let selected = normalizedModel(requested, available: available) { return selected }
+        if let selected = normalizedModel(lastUsedModel, available: available) { return selected }
+        let fallback = serverDefault.flatMap { item in available.first { $0.id == item.id && $0.providerID == item.providerID } } ?? available.first
+        return fallback.map { ModelRef(id: $0.id, providerID: $0.providerID) }
+    }
+
+    private func ensureModel(for session: SessionInfo) async -> (ModelRef?, String?) {
+        guard let client else { return (nil, "Нет подключения к серверу OpenCode.") }
         let directory = session.location?.directory ?? project(for: session)?.canonical
         let catalog: [ModelInfo]
         do {
             catalog = try await client.fetchModels(directory: directory)
         } catch {
-            // Preserve an existing non-hidden selection during a transient catalogue outage.
-            if let ref = session.model, isProviderEnabled(ref.providerID),
-               !disabledModelKeys.contains(modelKey(providerID: ref.providerID, modelID: ref.id)) {
-                return nil
-            }
-            return error.localizedDescription
+            if let ref = session.model, isLocallyVisible(ref) { return (ref, nil) }
+            return (nil, error.localizedDescription)
         }
-
-        let visible = catalog.filter { ($0.enabled ?? true) && isModelEnabled($0) }
-        if let ref = session.model, let current = visible.first(where: { $0.id == ref.id && $0.providerID == ref.providerID }),
-           ref.variant == nil || current.variants?.contains(where: { $0.id == ref.variant }) == true {
-            return nil
+        let visible = visibleModels(catalog)
+        if let ref = session.model, normalizedModel(ref, available: visible) == ref { return (ref, nil) }
+        let serverDefault = try? await client.fetchDefaultModel(directory: directory)
+        guard let ref = preferredModelRef(requested: session.model, available: visible, serverDefault: serverDefault) else {
+            return (nil, L10n.text("Включите хотя бы одну доступную модель."))
         }
-
-        let preferred = try? await client.fetchDefaultModel(directory: directory)
-        let previous = session.model.flatMap { ref in visible.first { $0.providerID == ref.providerID && $0.id == ref.id } }
-        let serverDefault = preferred.flatMap { item in visible.first { $0.id == item.id && $0.providerID == item.providerID } }
-        let fallback = previous ?? serverDefault ?? visible.first
-        guard let fallback else { return "Включите доступную модель во вкладке «Модели»." }
-        let ref = defaultRef(for: fallback, available: visible)
         do {
             try await client.switchModel(sessionID: session.id, model: ref)
             if let projectID = projectID(containing: session.id) {
                 await loadSessions(projectID: projectID)
             }
-            return nil
-        } catch { return error.localizedDescription }
+            return (ref, nil)
+        } catch { return (nil, error.localizedDescription) }
     }
 
     private func cachedModelRef(directory: String?) -> ModelRef? {
-        let visible = models.filter { ($0.enabled ?? true) && isModelEnabled($0) }
-        let fallback = defaultModel.flatMap { item in visible.first { $0.id == item.id && $0.providerID == item.providerID } } ?? visible.first
-        return fallback.map { defaultRef(for: $0, available: visible) }
-    }
-
-    private func providerDefaultKey(_ providerID: String) -> String {
-        let scope = (connection?.baseURL ?? "") + "|" + providerID
-        return "opened.opencode.model.default." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    func providerDefault(_ providerID: String) -> ModelRef? {
-        guard let data = UserDefaults.standard.data(forKey: providerDefaultKey(providerID)) else { return nil }
-        return try? JSONDecoder().decode(ModelRef.self, from: data)
-    }
-
-    func setProviderDefault(_ ref: ModelRef?, providerID: String) {
-        guard ref == nil || ref?.providerID == providerID else { return }
-        let key = providerDefaultKey(providerID)
-        if let ref, let data = try? JSONEncoder().encode(ref) {
-            UserDefaults.standard.set(data, forKey: key)
-        } else {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        objectWillChange.send()
-    }
-
-    private func defaultRef(for fallback: ModelInfo, available: [ModelInfo]) -> ModelRef {
-        guard let saved = providerDefault(fallback.providerID),
-              let selected = available.first(where: { $0.providerID == saved.providerID && $0.id == saved.id })
-        else { return modelRef(fallback) }
-        return modelRef(selected)
+        preferredModelRef(requested: nil, available: visibleModels(models), serverDefault: defaultModel)
     }
 
     func modelRef(_ model: ModelInfo) -> ModelRef {
-        let saved = providerDefault(model.providerID)
-        let variant = saved?.id == model.id ? saved?.variant : nil
-        let valid = model.variants?.contains(where: { $0.id == variant }) == true ? variant : nil
-        return ModelRef(id: model.id, providerID: model.providerID, variant: valid)
+        let requested = lastUsedModel.flatMap { $0.id == model.id && $0.providerID == model.providerID ? $0 : nil }
+        return normalizedModel(requested, available: [model]) ?? ModelRef(id: model.id, providerID: model.providerID)
     }
 
     private func removeSessionLocally(sessionID: String) {
+        if let endpoint = connection?.baseURL {
+            ProcessHistory.remove(backend: "opencode", server: endpoint, sessionID: sessionID)
+        }
         sessionsByProject = sessionsByProject.mapValues { sessions in
             sessions.filter { $0.id != sessionID }
         }

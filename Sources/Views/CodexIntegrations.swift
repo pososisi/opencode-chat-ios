@@ -151,7 +151,16 @@ private struct IntegrationCatalogView: View {
                 search.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(search)
             }) { category in
                 NavigationLink {
-                    IntegrationCategoryView(category: category, api: api, directory: directory)
+                    switch category {
+                    case .voice: VoiceSettingsView()
+                    case .design:
+                        if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
+                        else { JuiceSettingsView() }
+                    case .plugins:
+                        if let api { CodexPlugins().environmentObject(api) }
+                        else { OpenCodeMCPList() }
+                    default: IntegrationCategoryView(category: category, api: api, directory: directory)
+                    }
                 } label: {
                     IntegrationCatalogRow(title: category.title, detail: category.detail, symbol: category.symbol, tags: [])
                 }
@@ -172,10 +181,7 @@ private struct IntegrationCategoryView: View {
     var body: some View {
         List {
             switch category {
-            case .voice:
-                NavigationLink { VoiceSettingsView() } label: {
-                    IntegrationCatalogRow(title: category.title, detail: tr("Диктовка, озвучка и голосовые разговоры", "Dictation, speech synthesis and voice conversations", "Диктування, озвучення і голосові розмови"), symbol: "waveform", tags: ["OpenAI", "Groq", "Speechmatics", "Deepgram", "API"])
-                }
+            case .voice, .design, .plugins: EmptyView()
             case .search:
                 NavigationLink {
                     if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
@@ -206,13 +212,6 @@ private struct IntegrationCategoryView: View {
                         IntegrationCatalogRow(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
                     }
                 }
-            case .design:
-                NavigationLink {
-                    if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
-                    else { JuiceSettingsView() }
-                } label: {
-                    IntegrationCatalogRow(title: "Juice", detail: tr("Создание дизайна интерфейсов и HTML.", "Generate UI designs and HTML.", "Створення дизайну інтерфейсів та HTML."), symbol: "paintbrush", tags: ["Juice", "api.tryjuice.ai", "API"])
-                }
             case .development:
                 NavigationLink {
                     if let api { BuildCenter(host: .codex(api), initialDirectory: directory) }
@@ -225,17 +224,6 @@ private struct IntegrationCategoryView: View {
                     IntegrationCatalogRow(title: "Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", tags: ["Codemagic", "api.codemagic.io", "API"])
                 }
                 IntegrationCatalogRow(title: "xtool", detail: tr("Попросите агента в чате установить инструмент или собрать проект.", "Ask the agent in chat to install the tool or build the project.", "Попросіть агента в чаті встановити інструмент або зібрати проєкт."), symbol: "terminal", tags: ["Swift", tr("Сервер", "Server", "Сервер"), tr("Из чата", "From chat", "З чату")])
-            case .plugins:
-                if let api {
-                    NavigationLink {
-                        CodexPlugins().environmentObject(api)
-                            .navigationTitle(tr("GPT-плагины", "GPT plugins", "GPT-плагіни"))
-                    } label: {
-                        IntegrationCatalogRow(title: tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), detail: tr("Каталог и состояние установленных плагинов на сервере.", "Server catalog and installed plugin status.", "Каталог і стан встановлених плагінів на сервері."), symbol: "puzzlepiece.extension", tags: ["GPT", "Server", tr("Только просмотр", "Read only", "Лише перегляд")])
-                    }
-                } else {
-                    OpenCodeMCPRows()
-                }
             }
         }
         .settingsSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
@@ -262,12 +250,16 @@ private struct ResearchSettings: View {
             }
             Section {
                 Label(connected ? tr("Подключено", "Connected", "Підключено") : tr("Не подключено", "Not connected", "Не підключено"), systemImage: connected ? "checkmark.circle.fill" : "key")
-                SecureField("API key", text: $key)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button(tr("Сохранить ключ", "Save key", "Зберегти ключ")) {
+                HStack(spacing: 12) {
+                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
+                    SecureField("API key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Button {
                     let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
                     key = ""
                     update(secret)
+                } label: {
+                    Label(tr("Сохранить ключ", "Save key", "Зберегти ключ"), systemImage: "checkmark.seal").foregroundStyle(AppTheme.accent)
                 }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     Button(tr("Отключить", "Disconnect", "Відключити"), role: .destructive) { update(nil) }
@@ -288,7 +280,7 @@ private struct ResearchSettings: View {
             do {
                 if let api { connected = try await api.call("integration/status")[provider.id] as? Bool == true }
                 else { connected = await store.openCodeResearchConnected(provider.id, image: image) }
-            } catch { failure = error.localizedDescription }
+            } catch { failure = L10n.error(error) }
         }
     }
 
@@ -305,30 +297,69 @@ private struct ResearchSettings: View {
                 } else {
                     connected = try await store.configureOpenCodeResearch(provider: provider.id, key: secret, image: image)
                 }
-            } catch { failure = error.localizedDescription }
+            } catch { failure = L10n.error(error) }
         }
     }
 }
 
-private struct OpenCodeMCPRows: View {
+private struct OpenCodeMCPList: View {
     @EnvironmentObject private var store: AppStore
     @State private var entries: [MCPServerInfo] = []
     @State private var status = ""
 
     var body: some View {
-        Group {
+        List {
             if entries.isEmpty { Text(verbatim: status).foregroundStyle(.secondary) }
             ForEach(entries) { entry in
-                IntegrationCatalogRow(title: entry.title ?? entry.name,
-                    detail: entry.isConnected ? tr("Инструмент подключён", "Tool connected", "Інструмент підключено") : tr("Инструмент не подключён", "Tool disconnected", "Інструмент не підключено"),
-                    symbol: "puzzlepiece.extension", tags: ["MCP", "OpenCode", entry.integrationID ?? entry.name])
+                NavigationLink {
+                    OpenCodeMCPDetail(entry: entry)
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        PluginBadge(name: entry.title ?? entry.name, category: "MCP")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: entry.title ?? entry.name).font(.body.weight(.semibold))
+                            Text(verbatim: entry.isConnected ? tr("Инструмент подключён", "Tool connected", "Інструмент підключено") : tr("Инструмент не подключён", "Tool disconnected", "Інструмент не підключено")).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: ["MCP", "OpenCode", entry.integrationID ?? entry.name].joined(separator: " · ")).font(.caption2).foregroundStyle(AppTheme.accent)
+                        }
+                    }
+                }
             }
-        }.task {
-            status = tr("Загрузка…", "Loading…", "Завантаження…")
-            do {
-                entries = try await store.openCodeMCPEntries()
-                status = tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.")
-            } catch { status = error.localizedDescription }
-        }
+        }.settingsSurface().navigationTitle(tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти"))
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await reload() }
+            .refreshable { await reload() }
+    }
+
+    private func reload() async {
+        status = tr("Загрузка…", "Loading…", "Завантаження…")
+        do {
+            entries = try await store.openCodeMCPEntries()
+            status = tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.")
+        } catch { status = L10n.error(error) }
+    }
+}
+
+private struct OpenCodeMCPDetail: View {
+    let entry: MCPServerInfo
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    PluginBadge(name: entry.title ?? entry.name, category: "MCP", size: 64)
+                    VStack(alignment: .leading) {
+                        Text(verbatim: entry.title ?? entry.name).font(.title2.weight(.semibold))
+                        Label(entry.isConnected ? tr("Подключён", "Connected", "Підключено") : tr("Не подключён", "Disconnected", "Не підключено"), systemImage: entry.isConnected ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(AppTheme.accent)
+                    }
+                }
+                Text(verbatim: tr("Инструмент MCP в конфигурации вашего сервера OpenCode. Сервер не передал описание или автора.", "An MCP tool configured on your OpenCode server. The server did not provide a description or developer.", "Інструмент MCP в конфігурації вашого сервера OpenCode. Сервер не передав опис або автора."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Section {
+                Label(entry.name, systemImage: "tag").foregroundStyle(AppTheme.accent)
+                Label("MCP · OpenCode", systemImage: "server.rack").foregroundStyle(AppTheme.accent)
+                if let id = entry.integrationID { Label(id, systemImage: "link").foregroundStyle(AppTheme.accent) }
+                if let error = entry.status?.error { Text(verbatim: L10n.diagnostic(error)).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }.settingsSurface().navigationTitle(entry.title ?? entry.name).navigationBarTitleDisplayMode(.inline)
     }
 }

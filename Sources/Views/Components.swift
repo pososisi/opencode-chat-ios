@@ -305,7 +305,8 @@ struct ProcessPill: View {
             HStack(spacing: 7) {
                 Image(systemName: progress.state == .failed ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
                     .font(.system(size: 11, weight: .semibold))
-                Text(progress.state == .failed ? "Процесс · ошибка" : "Процесс · \(AppFormat.elapsed(progress.elapsed()))")
+                Text(verbatim: progress.state == .failed ? L10n.text("Процесс · ошибка")
+                    : L10n.text("Процесс") + (progress.timingKnown ? " · " + AppFormat.elapsed(progress.elapsed()) : ""))
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                 Image(systemName: "chevron.right")

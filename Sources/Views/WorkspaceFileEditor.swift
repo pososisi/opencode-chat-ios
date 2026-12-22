@@ -27,6 +27,12 @@ struct WorkspaceEntry: Identifiable, Hashable {
 struct WorkspaceSnapshot {
     let data: Data
     let modifiedAt: Double?
+    let writable: Bool
+    init(data: Data, modifiedAt: Double?, writable: Bool = true) {
+        self.data = data
+        self.modifiedAt = modifiedAt
+        self.writable = writable
+    }
 }
 
 struct WorkspaceBrowser: View {
@@ -37,6 +43,7 @@ struct WorkspaceBrowser: View {
     let write: (String, WorkspaceSnapshot, Data) async throws -> WorkspaceSnapshot
     let create: (String, Bool) async throws -> Void
     var ask: ((WorkspaceEntry, Data) -> Void)? = nil
+    var creationAvailable = true
 
     @State private var history: [String] = [""]
     @State private var entries: [WorkspaceEntry] = []
@@ -78,6 +85,12 @@ struct WorkspaceBrowser: View {
                     }.lineLimit(1)
                     Spacer()
                     if loading || busy { ProgressView().controlSize(.mini) }
+                }
+            }
+            if !creationAvailable {
+                Section {
+                    Label("Старая версия сервера: чтение и скачивание доступны. Обновите сервер для редактирования.", systemImage: "info.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if let problem {
@@ -146,8 +159,10 @@ struct WorkspaceBrowser: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button { newName = ""; createKind = true; showingCreate = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
-                    Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
+                    if creationAvailable {
+                        Button { newName = ""; createKind = true; showingCreate = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
+                        Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
+                    }
                     Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
                 } label: { Image(systemName: "plus.circle") }
                     .disabled(busy || root.isEmpty)
@@ -187,7 +202,7 @@ struct WorkspaceBrowser: View {
             loading = false
         } catch {
             guard !Task.isCancelled, requested == current else { return }
-            problem = error.localizedDescription
+            problem = L10n.error(error)
             entries = []
             loadedPath = requested
             loading = false
@@ -206,7 +221,7 @@ struct WorkspaceBrowser: View {
             let path = current.isEmpty ? name : (current as NSString).appendingPathComponent(name)
             try await create(path, directory)
             await load()
-        } catch { problem = error.localizedDescription }
+        } catch { problem = L10n.error(error) }
     }
 
     @MainActor private func share(_ entry: WorkspaceEntry) async {
@@ -215,7 +230,7 @@ struct WorkspaceBrowser: View {
         do {
             let snapshot = try await read(entry.path)
             export = try workspaceExport(name: entry.name, data: snapshot.data)
-        } catch { problem = error.localizedDescription }
+        } catch { problem = L10n.error(error) }
     }
 
     @MainActor private func attach(_ entry: WorkspaceEntry) async {
@@ -226,12 +241,12 @@ struct WorkspaceBrowser: View {
             let snapshot = try await read(entry.path)
             guard snapshot.data.count <= 20 * 1024 * 1024 else { throw WorkspaceError.attachmentLimit }
             ask(entry, snapshot.data)
-        } catch { problem = error.localizedDescription }
+        } catch { problem = L10n.error(error) }
     }
 }
 
 enum WorkspaceError: LocalizedError {
-    case invalidPath, conflict, tooLarge, attachmentLimit, unavailable
+    case invalidPath, conflict, tooLarge, attachmentLimit, unavailable, upgradeRequired
     var errorDescription: String? {
         switch self {
         case .invalidPath: return L10n.text("Выберите путь внутри рабочей папки")
@@ -239,6 +254,7 @@ enum WorkspaceError: LocalizedError {
         case .tooLarge: return L10n.text("Файл превышает лимит редактирования 180 КБ")
         case .attachmentLimit: return L10n.text("Файл больше 20 МБ — его нельзя прикрепить к сообщению.")
         case .unavailable: return L10n.text("Сервер не вернул файл")
+        case .upgradeRequired: return L10n.text("Обновите сервер Opened Chat для редактирования файлов.")
         }
     }
 }
@@ -269,6 +285,7 @@ struct WorkspaceFileEditor: View {
     @State private var confirming = false
     @State private var export: FileSharePayload?
     @State private var editable = false
+    @State private var textReadable = false
     @State private var showingSearch = false
 
     private var dirty: Bool { editable && original != text }
@@ -292,9 +309,10 @@ struct WorkspaceFileEditor: View {
                 }
                 if loading {
                     ProgressView("Читаем файлы…").frame(maxHeight: .infinity)
-                } else if editable {
+                } else if textReadable {
+                    if !editable { Text("Только чтение").font(.caption).foregroundStyle(.secondary).padding(6) }
                     if showingSearch { searchBar }
-                    CodeDocumentTextView(text: $text, selection: $selection)
+                    CodeDocumentTextView(text: $text, selection: $selection, editable: editable)
                         .background(Color(uiColor: .systemBackground))
                     HStack {
                         Text(L10n.format("Стр. %lld/%lld · Столб. %lld", Int64(lineNumber), Int64(lines), Int64(column)))
@@ -328,9 +346,11 @@ struct WorkspaceFileEditor: View {
                     Button("Закрыть") { if dirty { confirming = true } else { dismiss() } }.disabled(saving)
                 }
                 ToolbarItemGroup(placement: .confirmationAction) {
-                    if editable {
+                    if textReadable {
                         Button { showingSearch.toggle() } label: { Image(systemName: "magnifyingglass") }
                             .accessibilityLabel("Найти")
+                    }
+                    if editable {
                         Button("Сохранить") { Task { await save() } }
                             .disabled(!dirty || loading || saving)
                     }
@@ -395,10 +415,11 @@ struct WorkspaceFileEditor: View {
                !decoded.contains("\0"), Data(decoded.utf8) == value.data {
                 text = decoded
                 original = decoded
-                editable = true
-            } else { editable = false }
+                textReadable = true
+                editable = value.writable
+            } else { editable = false; textReadable = false }
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch { problem = L10n.error(error) }
     }
 
     @MainActor private func save() async {
@@ -412,13 +433,13 @@ struct WorkspaceFileEditor: View {
             self.snapshot = try await write(snapshot, data)
             original = new
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch { problem = L10n.error(error) }
     }
 
     private func share() {
         guard let snapshot else { return }
         do { export = try workspaceExport(name: entry.name, data: snapshot.data) }
-        catch { problem = error.localizedDescription }
+        catch { problem = L10n.error(error) }
     }
 }
 
@@ -427,11 +448,13 @@ struct WorkspaceFileEditor: View {
 private struct CodeDocumentTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var selection: NSRange
+    let editable: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.delegate = context.coordinator
+        view.isEditable = editable
         view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
@@ -445,6 +468,7 @@ private struct CodeDocumentTextView: UIViewRepresentable {
     }
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.owner = self
+        uiView.isEditable = editable
         if uiView.text != text { uiView.text = text }
         if uiView.selectedRange != selection, NSMaxRange(selection) <= (text as NSString).length {
             uiView.selectedRange = selection

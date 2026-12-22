@@ -52,7 +52,31 @@ enum L10n {
         return bundle.localizedString(forKey: key, value: key, table: nil)
     }
 
+    static func error(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorTimedOut: return text("Время ожидания ответа истекло.")
+            case NSURLErrorNotConnectedToInternet: return text("Нет подключения к интернету.")
+            case NSURLErrorNetworkConnectionLost: return text("Сетевое соединение потеряно.")
+            case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost:
+                return text("Не удалось подключиться к серверу.")
+            case NSURLErrorCancelled: return text("Запрос отменён.")
+            default: break
+            }
+        }
+        return diagnostic(error.localizedDescription)
+    }
+
     static func diagnostic(_ message: String) -> String {
+        // Foundation's errors may follow the device language rather than the
+        // language selected in Opened Chat. Normalize exact known phrases.
+        let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch normalized {
+        case "Превышен лимит времени на запрос.", "The request timed out.", "Перевищено час очікування запиту.":
+            return text("Время ожидания ответа истекло.")
+        default: break
+        }
         let whole = text(message)
         if whole != message { return whole }
         return message.components(separatedBy: "\n").map { text($0) }.joined(separator: "\n")

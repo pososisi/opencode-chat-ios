@@ -132,11 +132,11 @@ struct ServicePicker: View {
                 }
             } else {
                 NavigationStack(path: $path) {
-                    WelcomePage(title: "Opened Chat", detail: "Выберите, с чем работать", landing: true) {
+                    WelcomePage(title: "Opened Chat", detail: L10n.text("Чаты, проекты, модели, файлы, терминал и сборка приложений"), landing: true) {
                         VStack(spacing: 0) {
-                            row(.openCode, "OpenCode", "Свой сервер и выбор моделей", "chevron.left.forwardslash.chevron.right")
+                            row(.openCode, "OpenCode", L10n.text("OpenCode на вашем сервере"), "chevron.left.forwardslash.chevron.right")
                             Divider().padding(.leading, 74)
-                            row(.codex, "Codex", "GPT, проекты и сборка IPA", "terminal")
+                            row(.codex, "Codex", L10n.text("Codex на вашем сервере"), "terminal")
                         }
                     }
                     .navigationDestination(for: Destination.self) { destination in
@@ -153,7 +153,7 @@ struct ServicePicker: View {
         .tint(AppTheme.accent)
         .alert("Codex", isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
             Button("OK") { gateway.error = nil }
-        } message: { Text(gateway.error ?? "") }
+        } message: { Text(verbatim: L10n.diagnostic(gateway.error ?? "")) }
     }
 
     private func reset() {

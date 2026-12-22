@@ -2,14 +2,10 @@ import SwiftUI
 import UIKit
 
 struct ProcessSummaryView: View {
-    let sessionID: String
+    let progress: SessionProgress?
+    var onStop: (() -> Void)? = nil
 
-    @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-
-    private var progress: SessionProgress? {
-        store.progress(for: sessionID)
-    }
 
     var body: some View {
         NavigationStack {
@@ -19,7 +15,7 @@ struct ProcessSummaryView: View {
                 } else {
                     ContentUnavailableViewCompat(
                         title: "Нет данных",
-                        subtitle: "Сводка появится, когда OpenCode начнёт отвечать."
+                        subtitle: "Сводка появится, когда модель начнёт отвечать."
                     )
                 }
             }
@@ -34,12 +30,8 @@ struct ProcessSummaryView: View {
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    if progress?.isRunning == true {
-                        Button("Остановить", role: .destructive) {
-                            Task { @MainActor in
-                                await store.interrupt(sessionID: sessionID)
-                            }
-                        }
+                    if progress?.isRunning == true, let onStop {
+                        Button("Остановить", role: .destructive, action: onStop)
                     }
                 }
             }
@@ -76,10 +68,10 @@ struct ProcessSummaryView: View {
                 .frame(width: 48, height: 48)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(progress.phase)
+                    Text(verbatim: L10n.text(progress.phase))
                         .font(.title3.weight(.semibold))
                         .lineLimit(1)
-                    Text(progress.detail ?? statusDetail(progress))
+                    Text(verbatim: L10n.text(progress.detail ?? statusDetail(progress)))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -95,6 +87,7 @@ struct ProcessSummaryView: View {
                     .background(Capsule().fill(statusColor(progress).opacity(0.12)))
             }
 
+            if progress.timingKnown {
             TimelineView(.periodic(from: Date(), by: 1)) { context in
                 HStack(spacing: 8) {
                     Image(systemName: "timer")
@@ -108,6 +101,7 @@ struct ProcessSummaryView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
+            }
             }
         }
         .padding(16)
@@ -153,7 +147,7 @@ struct ProcessSummaryView: View {
                 Text(value)
                     .font(.system(.title3, design: .rounded).weight(.bold))
                     .monospacedDigit()
-                Text(title)
+                Text(verbatim: L10n.text(title))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -233,7 +227,7 @@ struct ProcessSummaryView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(step.title)
+                    Text(verbatim: L10n.text(step.title))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
                     Spacer(minLength: 4)
@@ -248,7 +242,7 @@ struct ProcessSummaryView: View {
                 }
 
                 if let subtitle = step.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+                    Text(verbatim: L10n.text(subtitle))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
@@ -285,7 +279,7 @@ struct ProcessSummaryView: View {
             }
             return "\(startText) · \(AppFormat.elapsed(TimeInterval(seconds)))"
         }
-        return "\(startText) · сейчас"
+        return startText
     }
 
     private func stepColor(_ step: SessionProgress.Step) -> Color {
@@ -334,11 +328,11 @@ struct ProcessSummaryView: View {
     private func statusDetail(_ progress: SessionProgress) -> String {
         switch progress.state {
         case .running:
-            return "OpenCode работает над ответом"
+            return "Модель обрабатывает запрос"
         case .finished:
             return "Ответ получен"
         case .failed:
-            return progress.errorText ?? "Не удалось получить ответ"
+            return "Не удалось получить ответ"
         case .interrupted:
             return "Генерация остановлена"
         }
@@ -376,8 +370,8 @@ struct ProcessStepDetailView: View {
     }
 
     private var durationText: String? {
-        guard let startedAt = step.startedAt else { return nil }
-        let end = step.finishedAt ?? Date()
+        guard let startedAt = step.startedAt,
+              let end = step.finishedAt ?? (step.isRunning ? Date() : nil) else { return nil }
         return AppFormat.elapsed(max(0, end.timeIntervalSince(startedAt)))
     }
 
@@ -395,7 +389,7 @@ struct ProcessStepDetailView: View {
                     .frame(width: 44, height: 44)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(step.title)
+                        Text(verbatim: L10n.text(step.title))
                             .font(.headline)
                             .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
                         Text(LocalizedStringKey(kindTitle))
@@ -507,5 +501,57 @@ private struct ContentUnavailableViewCompat: View {
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+
+struct ProcessHistoryMenu: View {
+    let history: [SessionProgress]
+    let onSelect: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if history.isEmpty {
+                    Text(verbatim: L10n.text("Нет данных")).foregroundStyle(.secondary)
+                }
+                ForEach(Array(history.reversed())) { progress in
+                    Button {
+                        onSelect(progress.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Image(systemName: progress.state == .failed ? "exclamationmark.triangle" : "clock.arrow.circlepath")
+                                Text(verbatim: L10n.text(progress.phase))
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                if progress.timingKnown {
+                                    Text(AppFormat.elapsed(progress.elapsed()))
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                            HStack(spacing: 12) {
+                                Label(String(progress.toolCount), systemImage: "wrench.and.screwdriver")
+                                Label(String(progress.reasoningCount), systemImage: "brain.head.profile")
+                                if progress.startedAt != .distantPast {
+                                    Spacer()
+                                    Text(verbatim: L10n.dateTime(progress.startedAt))
+                                }
+                            }
+                            .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(.primary)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .navigationTitle(Text(verbatim: L10n.text("История процессов")))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+        }
     }
 }

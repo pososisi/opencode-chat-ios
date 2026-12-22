@@ -15,17 +15,23 @@ struct CodexAgentIntegrationSettings: View {
             Section {
                 Label(connected ? "Ключ сохранён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
                     .foregroundStyle(connected ? AppTheme.accent : .secondary)
-                SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
-                if name == "cloudflare" {
-                    TextField("Account ID", text: $account).textInputAutocapitalization(.never).autocorrectionDisabled()
+                HStack(spacing: 12) {
+                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
+                    SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-                Button("Подключить") {
+                if name == "cloudflare" {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle").foregroundStyle(AppTheme.accent).frame(width: 24)
+                        TextField("Account ID", text: $account).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                }
+                Button {
                     let secret = key, accountID = account
                     key = ""
                     perform {
                         try await api.call("integration/save", ["name": name, "key": secret, "account": accountID])
                     }
-                }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } label: { Label("Подключить", systemImage: "link").foregroundStyle(AppTheme.accent) }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     Button("Отключить", role: .destructive) {
                         perform { try await api.call("integration/delete", ["name": name]) }
@@ -48,7 +54,7 @@ struct CodexAgentIntegrationSettings: View {
 
     private func refresh() async {
         do { connected = try await api.call("integration/status")[name] as? Bool == true }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = L10n.error(error) }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> CodexJSON) {
@@ -57,7 +63,7 @@ struct CodexAgentIntegrationSettings: View {
         Task {
             defer { saving = false }
             do { connected = try await action()[name] as? Bool == true }
-            catch { self.error = error.localizedDescription }
+            catch { self.error = L10n.error(error) }
         }
     }
 }
@@ -73,12 +79,15 @@ struct OpenCodeImageToolsView: View {
         Form {
             Section {
                 Label(connected ? "Инструмент подключён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
-                SecureField("OpenAI API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Подключить инструмент") {
+                HStack(spacing: 12) {
+                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
+                    SecureField("OpenAI API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Button {
                     let secret = key
                     key = ""
                     configure(secret)
-                }.disabled(saving || key.isEmpty)
+                } label: { Label("Подключить инструмент", systemImage: "link").foregroundStyle(AppTheme.accent) }.disabled(saving || key.isEmpty)
                 if connected {
                     Button("Отключить", role: .destructive) { configure(nil) }.disabled(saving)
                 }
@@ -99,7 +108,7 @@ struct OpenCodeImageToolsView: View {
         Task {
             defer { saving = false }
             do { connected = try await store.configureOpenCodeImageTool(key: key) }
-            catch { self.error = error.localizedDescription }
+            catch { self.error = L10n.error(error) }
         }
     }
 }

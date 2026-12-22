@@ -16,6 +16,7 @@ struct ChatsView: View {
     @State private var showGitHubSettings = false
     @State private var showModels = false
     @State private var projectsExpanded = false
+    @State private var refreshing = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
@@ -44,20 +45,15 @@ struct ChatsView: View {
 
     var body: some View {
         NavigationStack(path: $router.chatsPath) {
-            VStack(spacing: 0) {
-                header
-                chatsList
-            }
+            chatsList
             .background(AppBackdrop())
             .navigationTitle("Opened chat")
             .task {
                 await bootstrap()
             }
-            .onChange(of: selectedProjectID) { _ in
-                Task { await loadSelected() }
-            }
+            .task(id: selectedProject?.id) { await loadSelected() }
             .onChange(of: store.projects) { _ in
-                ensureSelection()
+                if !refreshing { ensureSelection() }
             }
             .onReceive(router.$pendingChat.compactMap { $0 }) { pending in
                 selectedProjectID = pending.project.id
@@ -138,7 +134,7 @@ struct ChatsView: View {
                 Task { await refresh() }
             } label: {
                 Label("Обновить", systemImage: "arrow.clockwise")
-            }
+            }.disabled(refreshing)
 
             Divider()
 
@@ -220,7 +216,7 @@ struct ChatsView: View {
                             .foregroundStyle(AppTheme.warning)
                             .padding(.top, 1)
 
-                        Text(catalogError)
+                        Text(verbatim: L10n.diagnostic(catalogError))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(3)
@@ -240,14 +236,18 @@ struct ChatsView: View {
                     .padding(.horizontal, 4)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.vertical, 2)
         }
     }
 
     private var chatsList: some View {
         List {
+            Section {
+                header
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             Section {
                 if store.isLoading && sessions.isEmpty {
                     loadingRow
@@ -367,7 +367,7 @@ struct ChatsView: View {
                         }
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
     }
@@ -454,10 +454,12 @@ struct ChatsView: View {
             await github.refreshRepos()
         }
         ensureSelection()
-        await loadSelected()
     }
 
     private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         await store.refreshAll()
         if github.isConfigured {
             await github.refreshRepos()
@@ -475,6 +477,7 @@ struct ChatsView: View {
     private func loadSelected() async {
         guard let selectedProject else { return }
         await store.loadSessions(projectID: selectedProject.id)
+        guard !Task.isCancelled, selectedProject.id == self.selectedProject?.id else { return }
         await store.loadCatalog(directory: selectedProject.canonical)
     }
 

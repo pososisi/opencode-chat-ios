@@ -18,8 +18,7 @@ struct RootView: View {
             } else {
                 TabView(selection: tabSelection) {
                     ChatsView()
-                        .modifier(TabContentNudge(index: 0, selection: router.selectedTab, previous: router.previousTab))
-                        .id(theme.revision)
+                        .modifier(TabContentFade(index: 0, selection: router.selectedTab))
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right")
                                 .symbolVariant(.fill)
@@ -27,8 +26,7 @@ struct RootView: View {
                         .tag(0)
 
                     FilesTabView()
-                        .modifier(TabContentNudge(index: 2, selection: router.selectedTab, previous: router.previousTab))
-                        .id(theme.revision)
+                        .modifier(TabContentFade(index: 2, selection: router.selectedTab))
                         .tabItem {
                             Label("Файлы", systemImage: "folder")
                                 .symbolVariant(.fill)
@@ -36,8 +34,7 @@ struct RootView: View {
                         .tag(2)
 
                     TerminalTabView()
-                        .modifier(TabContentNudge(index: 3, selection: router.selectedTab, previous: router.previousTab))
-                        .id(theme.revision)
+                        .modifier(TabContentFade(index: 3, selection: router.selectedTab))
                         .tabItem {
                             Label("Терминал", systemImage: "terminal")
                                 .symbolVariant(.fill)
@@ -45,7 +42,7 @@ struct RootView: View {
                         .tag(3)
 
                     SettingsView()
-                        .modifier(TabContentNudge(index: 4, selection: router.selectedTab, previous: router.previousTab))
+                        .modifier(TabContentFade(index: 4, selection: router.selectedTab))
                         .tabItem {
                             Label("Настройки", systemImage: "gearshape")
                                 .symbolVariant(.fill)
@@ -68,11 +65,11 @@ struct RootView: View {
                         store.clearError()
                     }
                 } message: {
-                    Text(store.errorMessage ?? "")
+                    Text(verbatim: L10n.diagnostic(store.errorMessage ?? ""))
                 }
             }
         }
-        .background(AppBackdrop())
+        .background { AppBackdrop().ignoresSafeArea() }
         .task {
             CodemagicStore.shared.startMonitoring()
             GitHubStore.shared.startMonitoring()
@@ -130,39 +127,17 @@ struct RootView: View {
     }
 }
 
-/// Motion affects content only. A permanent backdrop masks the exposed edge;
-/// there is never an opacity reset or asynchronously scheduled hidden frame.
-struct TabContentNudge: ViewModifier {
+/// Leave the native tab bar and navigation geometry entirely in place.
+/// Only opacity changes, without a delayed offset or clipping safe areas.
+struct TabContentFade: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let index: Int
     let selection: Int
 
-    let previous: Int
-    @State private var displacement: CGFloat = 0
-
     func body(content: Content) -> some View {
         content
-            .offset(x: displacement)
-            .background(AppBackdrop())
-            .clipped()
-            .task(id: selection) {
-                guard selection == index else {
-                    displacement = 0
-                    return
-                }
-                guard !reduceMotion, previous != selection else {
-                    displacement = 0
-                    return
-                }
-                // Start the incoming page on the appropriate side, without
-                // ever moving the permanent backdrop or hiding the page.
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    displacement = selection > previous ? 56 : -56
-                }
-                do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
-                withAnimation(.easeOut(duration: 0.29)) { displacement = 0 }
-            }
+            .opacity(reduceMotion || selection == index ? 1 : 0.9)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selection)
+            .background { AppBackdrop().ignoresSafeArea() }
     }
 }

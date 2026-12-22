@@ -22,7 +22,10 @@ struct OpenedChatApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            ZStack {
+                AppBackdrop()
+                RootView()
+            }
                 .environmentObject(store)
                 .tint(theme.accent)
                 .preferredColorScheme(preferredScheme)

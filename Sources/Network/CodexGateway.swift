@@ -46,6 +46,7 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var limitsError: String?
     @Published private(set) var limitsUpdated: Date?
     private(set) var supportsLimits = false
+    private(set) var supportsPluginCatalog = false
     private var connectionID = UUID()
 
     func loadLimits(force: Bool = false) async {
@@ -78,7 +79,7 @@ final class CodexGateway: ObservableObject {
     @Published var effort = ""
     @Published var fast = false
     @Published private(set) var hiddenModelIDs: Set<String> = []
-    @Published private(set) var providerDefaults = CodexModelChoice()
+    private var lastUsedChoice = CodexModelChoice()
     private var currentThreadID = ""
     private var loadedModelScope = ""
 
@@ -119,12 +120,10 @@ final class CodexGateway: ObservableObject {
             return CodexModelCapability(id: id, levels: levels, defaultEffort: item["defaultReasoningEffort"] as? String ?? "", supportsFast: fast)
         }
     }
-    var defaultLevels: [String] { capabilities.first { $0.id == providerDefaults.model }?.levels ?? [] }
-    var defaultSupportsFast: Bool { capabilities.first { $0.id == providerDefaults.model }?.supportsFast ?? false }
     private var choice: CodexModelChoice { CodexModelChoice(model: model, effort: effort, fast: fast) }
 
     private func normalize(_ candidate: CodexModelChoice) -> CodexModelChoice {
-        candidate.validated(capabilities, fallback: providerDefaults.model)
+        candidate.resolved(capabilities, lastUsed: lastUsedChoice)
     }
     private func applyChoice(_ candidate: CodexModelChoice) {
         let value = normalize(candidate)
@@ -132,38 +131,46 @@ final class CodexGateway: ObservableObject {
         effort = value.effort
         fast = value.fast
     }
-    private func persistThread() {
-        guard !currentThreadID.isEmpty, !model.isEmpty, loadedModelScope == modelScope else { return }
-        saveChoice(choice, suffix: ".thread." + currentThreadID)
+    private func persistSelection(_ candidate: CodexModelChoice, threadID: String? = nil) {
+        guard !candidate.model.isEmpty, loadedModelScope == modelScope,
+              visibleIDs.contains(candidate.model) else { return }
+        let thread = threadID ?? currentThreadID
+        if !thread.isEmpty { saveChoice(candidate, suffix: ".thread." + thread) }
+        lastUsedChoice = candidate
+        saveChoice(candidate, suffix: ".lastUsed")
+    }
+    private var threadChoice: CodexModelChoice {
+        currentThreadID.isEmpty ? lastUsedChoice : (savedChoice(".thread." + currentThreadID) ?? lastUsedChoice)
     }
     func activateThread(_ id: String) {
         currentThreadID = id
         guard loadedModelScope == modelScope else { return }
-        applyChoice(id.isEmpty ? providerDefaults : (savedChoice(".thread." + id) ?? providerDefaults))
+        // Navigating to an old conversation must not change the new-chat preference.
+        applyChoice(threadChoice)
     }
     func bindThread(_ id: String) {
         currentThreadID = id
-        persistThread()
+        guard !model.isEmpty, loadedModelScope == modelScope else { return }
+        // Store this thread's initial choice separately; the next turn is what
+        // confirms the actual last-used configuration.
+        saveChoice(choice, suffix: ".thread." + id)
     }
     func setEffort(_ value: String) {
-        effort = levels.contains(value) ? value : normalize(choice).effort
-        persistThread()
+        guard levels.contains(value) else { return }
+        effort = value
+        persistSelection(choice)
     }
     func setFast(_ value: Bool) {
         fast = value && supportsFast
-        persistThread()
-    }
-    func setDefaults(_ value: CodexModelChoice) {
-        providerDefaults = normalize(value)
-        saveChoice(providerDefaults, suffix: ".defaults")
+        persistSelection(choice)
     }
     func setModelVisible(_ id: String, _ visible: Bool) {
         guard models.contains(where: { $0["model"] as? String == id }) else { return }
         if visible { hiddenModelIDs.remove(id) } else { hiddenModelIDs.insert(id) }
         UserDefaults.standard.set(Array(hiddenModelIDs).sorted(), forKey: preferenceKey + ".hidden")
-        setDefaults(providerDefaults)
-        applyChoice(choice)
-        persistThread()
+        // Normalize for the active UI but do not overwrite a saved thread just
+        // because a model was temporarily hidden. Re-enabling restores it.
+        applyChoice(threadChoice)
     }
 
     @Published private(set) var providerID = "chatgpt"
@@ -184,6 +191,8 @@ final class CodexGateway: ObservableObject {
     @Published var xtoolEnabled = false
     @Published var buildWatch = UUID()
     private(set) var projectsEnabled = false
+    @Published private(set) var workspaceToolsSupported = false
+    @Published private(set) var terminalToolsSupported = false
     private(set) var cwd = ""
     private var base: URL?
     private var secret = ""
@@ -203,10 +212,11 @@ final class CodexGateway: ObservableObject {
     private var signingKey: P256.Signing.PrivateKey?
     private var signing = false
 
-    private func post(_ path: String, _ data: Data, signature: String? = nil) async throws -> CodexJSON {
+    private func post(_ path: String, _ data: Data, signature: String? = nil, timeout: TimeInterval = 60) async throws -> CodexJSON {
         guard let base else { throw GatewayError("Нет адреса") }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
+        request.timeoutInterval = timeout
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
@@ -228,10 +238,22 @@ final class CodexGateway: ObservableObject {
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
         var params = params
         if method == "turn/start", params["serviceTierForTurn"] == nil, supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
-        while signing { try await Task.sleep(nanoseconds: 50_000_000) }
-        signing = true
-        defer { signing = false }
-        let nonce = try await post("challenge", Data())
+        // Personal ECDSA assertions use independent one-time challenges, not
+        // a device counter. Permit concurrent file/terminal/status requests
+        // while a long model request is in flight. App Attest has a monotonic
+        // sign counter, so only that mode must serialize full requests.
+        let serial = signingKey == nil
+        if serial {
+            let deadline = Date().addingTimeInterval(15)
+            while signing {
+                guard Date() < deadline else { throw GatewayError(L10n.text("Сервер занят другим запросом. Повторите позже.")) }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            signing = true
+        }
+        defer { if serial { signing = false } }
+        let local = method.hasPrefix("workspace/") || method.hasPrefix("fs/") || method.hasPrefix("terminal/") || method == "plugin/catalog" || method == "plugin/actionStatus"
+        let nonce = try await post("challenge", Data(), timeout: 12)
         guard let challenge = nonce["challenge"] as? String else { throw GatewayError("Неверный ответ") }
         let data = try JSONSerialization.data(withJSONObject: [
             "keyId": key, "challenge": challenge, "method": method, "params": params
@@ -242,7 +264,15 @@ final class CodexGateway: ObservableObject {
         } else {
             proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
         }
-        let result = try await post("rpc", data, signature: proof.base64EncodedString())
+        let submittedScope = loadedModelScope
+        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60)
+        if method == "turn/start", submittedScope == loadedModelScope,
+           let requestedModel = params["model"] as? String, let thread = params["threadId"] as? String {
+            let submitted = CodexModelChoice(model: requestedModel,
+                                             effort: params["effort"] as? String ?? "",
+                                             fast: params["serviceTierForTurn"] as? String == "fast")
+            persistSelection(normalize(submitted), threadID: thread)
+        }
         if method == "xtool/enable" || method == "xtool/disable" || method == "xtool/setupStatus" {
             if let enabled = result["enabled"] as? Bool, xtoolEnabled != enabled { xtoolEnabled = enabled }
         }
@@ -250,6 +280,34 @@ final class CodexGateway: ObservableObject {
             buildWatch = UUID()
         }
         return result
+    }
+
+    /// Native Codex app-server schemas and the earliest Opened Chat gateways
+    /// share these fs aliases. Never assume a new workspace/ route exists.
+    func workspaceDirectory(path: String) async throws -> [CodexJSON] {
+        let response: CodexJSON
+        do {
+            response = try await call("fs/readDirectory", ["path": path])
+        } catch {
+            guard workspaceToolsSupported, workspaceMethodMissing(error) else { throw error }
+            response = try await call("workspace/list", ["path": path])
+        }
+        guard let entries = response["entries"] as? [CodexJSON] else { throw WorkspaceError.unavailable }
+        return entries
+    }
+
+    func workspaceRead(path: String) async throws -> CodexJSON {
+        do { return try await call("fs/readFile", ["path": path]) }
+        catch {
+            guard workspaceToolsSupported, workspaceMethodMissing(error) else { throw error }
+            return try await call("workspace/read", ["path": path])
+        }
+    }
+
+    private func workspaceMethodMissing(_ error: Error) -> Bool {
+        guard error is GatewayError else { return false }
+        let message = error.localizedDescription.lowercased()
+        return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
     func connect(_ input: String, _ token: String) async throws {
@@ -336,6 +394,7 @@ final class CodexGateway: ObservableObject {
         limitsUpdated = nil
         limitsError = nil
         supportsLimits = status["quotas"] as? Bool == true
+        supportsPluginCatalog = status["pluginCatalog"] as? Bool == true
         email = status["email"] as? String ?? ""
         plan = status["plan"] as? String ?? ""
         supportsXtool = status["xtool"] as? Bool == true
@@ -343,6 +402,8 @@ final class CodexGateway: ObservableObject {
         xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
+        workspaceToolsSupported = status["workspaceTools"] as? Bool == true
+        terminalToolsSupported = workspaceToolsSupported || status["terminalProtocol"] as? Int == 2
         cwd = status["cwd"] as? String ?? ""
         providersSupported = status["modelProviders"] as? Bool == true
         if providersSupported { applyProvider(try await call("provider/status")) }
@@ -390,21 +451,13 @@ final class CodexGateway: ObservableObject {
             currentThreadID = ""
             loadedModelScope = scope
             hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
-            providerDefaults = savedChoice(".defaults") ?? CodexModelChoice()
+            lastUsedChoice = savedChoice(".lastUsed") ?? savedChoice(".defaults") ?? CodexModelChoice()
         }
         guard !models.isEmpty else {
             model = ""; effort = ""; fast = false
             throw GatewayError("Сервер не вернул доступных моделей")
         }
-        setDefaults(providerDefaults)
-        if changed {
-            applyChoice(providerDefaults)
-        } else if !currentThreadID.isEmpty {
-            applyChoice(savedChoice(".thread." + currentThreadID) ?? providerDefaults)
-            persistThread()
-        } else {
-            applyChoice(choice)
-        }
+        applyChoice(threadChoice)
     }
     var supportsFast: Bool {
         guard providerID == "chatgpt" else { return false }
@@ -419,8 +472,8 @@ final class CodexGateway: ObservableObject {
     func select(_ id: String) {
         guard visibleIDs.contains(id) else { applyChoice(choice); return }
         if id == model { return }
-        applyChoice(id == providerDefaults.model ? providerDefaults : CodexModelChoice(model: id))
-        persistThread()
+        applyChoice(id == lastUsedChoice.model ? lastUsedChoice : CodexModelChoice(model: id))
+        persistSelection(choice)
     }
 
     func run(_ action: @escaping @MainActor () async throws -> Void) {

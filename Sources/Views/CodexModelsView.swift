@@ -48,7 +48,6 @@ struct CodexModelsView: View {
                 providerRow("ChatGPT", L10n.text("Модели подписки OpenAI"), active: api.providerID == "chatgpt", provider: true)
             }.disabled(api.busy || !api.providersSupported)
             customProviderRows
-            if !api.visibleIDs.isEmpty { defaultOptions }
             Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
                 .font(.footnote).foregroundStyle(.secondary)
         }.listRowBackground(AppTheme.cardBackground)
@@ -71,44 +70,6 @@ struct CodexModelsView: View {
             Button { openEditor(nil) } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
         } else {
             Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
-        }
-    }
-
-    private var defaultModel: Binding<String> {
-        Binding(get: { api.providerDefaults.model }, set: { api.setDefaults(CodexModelChoice(model: $0)) })
-    }
-
-    private var defaultEffort: Binding<String> {
-        Binding(get: { api.providerDefaults.effort }, set: {
-            var value = api.providerDefaults
-            value.effort = $0
-            api.setDefaults(value)
-        })
-    }
-
-    private var defaultFast: Binding<Bool> {
-        Binding(get: { api.providerDefaults.fast }, set: {
-            var value = api.providerDefaults
-            value.fast = $0
-            api.setDefaults(value)
-        })
-    }
-
-    private var defaultOptions: some View {
-        DisclosureGroup("Параметры по умолчанию · новые чаты") {
-            Picker("Модель", selection: defaultModel) {
-                ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
-            }
-            if !api.defaultLevels.isEmpty {
-                Picker("Уровень рассуждения", selection: defaultEffort) {
-                    ForEach(api.defaultLevels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
-                }
-            }
-            if api.defaultSupportsFast {
-                Toggle(isOn: defaultFast) { Label("Быстрый режим", systemImage: "bolt.fill") }
-            }
-            Text("Эти параметры применяются к новым чатам. Параметры отдельного чата меняются в меню внутри чата.")
-                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -226,8 +187,13 @@ struct CodexModelsView: View {
 
 struct CodexModelMenu: View {
     @EnvironmentObject private var api: CodexGateway
+    var onHistory: (() -> Void)? = nil
     var body: some View {
         Menu {
+            if let onHistory {
+                Button(action: onHistory) { Label("История процессов", systemImage: "clock.arrow.circlepath") }
+                Divider()
+            }
             Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
                 ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
             }

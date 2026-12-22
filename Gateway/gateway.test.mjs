@@ -52,6 +52,8 @@ test('single-device pairing, signed RPC, replay rejection and account gate', asy
   assert.equal((await post('rpc',{...await request(),method:'xtool/status'},headers)).status,400)
   assert.equal((await post('rpc',{...await request(),method:'command/exec'},headers)).status,400)
   assert.equal((await post('rpc',{...await request(),method:'provider/status'},headers)).status,400)
+  assert.equal((await post('rpc',{...await request(),method:'plugin/catalog'},headers)).status,400)
+  assert.equal((await post('rpc',{...await request(),method:'plugin/action'},headers)).status,400)
 })
 
 test('custom Responses provider isolates account, keys and endpoint validation', async t => {
@@ -69,9 +71,34 @@ test('custom Responses provider isolates account, keys and endpoint validation',
       return {signCount:signCount+1}
     }`)
   writeFileSync(dir+'/codex', `#!/usr/bin/env node
+    let loggedIn = true
+    let pending
+    const fs=require('node:fs')
+    const reply=(id,result)=>console.log(JSON.stringify({id,result}))
     require('readline').createInterface({input:process.stdin}).on('line', l => {
-      const {id,method}=JSON.parse(l)
-      if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt'}}:{}}))
+      const {id,method,params}=JSON.parse(l)
+      if(method==='account/read'){
+        fs.appendFileSync(process.env.HOME+'/account-read-count','1')
+        return reply(id,{account:loggedIn?{type:'chatgpt'}:null})
+      }
+      if(method==='account/logout'){loggedIn=false;return reply(id,{})}
+      if(method==='command/exec'&&params.streamStdin){
+        if (!Array.isArray(params.command)||params.sandboxPolicy?.type!=='workspaceWrite'||params.sandboxPolicy?.networkAccess!==false||
+            !params.streamStdoutStderr||!params.processId)process.exit(9)
+        pending={id, processId:params.processId}
+        console.log(JSON.stringify({method:'command/exec/outputDelta',params:{processId:pending.processId,stream:'stdout',deltaBase64:Buffer.from('waiting').toString('base64'),capReached:false}}))
+        return
+      }
+      if(method==='command/exec/write'){
+        if(pending?.processId!==params.processId||Buffer.from(params.deltaBase64,'base64').toString()!=='hello\\n')process.exit(9)
+        console.log(JSON.stringify({method:'command/exec/outputDelta',params:{processId:pending.processId,stream:'stdout',deltaBase64:Buffer.from(' hello').toString('base64'),capReached:false}}))
+        reply(pending.id,{exitCode:0,stdout:'',stderr:''});pending=undefined;return reply(id,{})
+      }
+      if(method==='command/exec/terminate'){
+        if(pending?.processId!==params.processId)process.exit(9)
+        reply(pending.id,{exitCode:143,stdout:'',stderr:''});pending=undefined;return reply(id,{})
+      }
+      if(id)reply(id,{})
     })`, {mode:0o700})
   const secret = 'a'.repeat(64)
   const child = spawn(process.execPath,[dir+'/test.mjs'],{env:{
@@ -123,6 +150,14 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   await call('provider/select',{id:'chatgpt'})
   assert.equal((await call('provider/delete')).status,200)
   const project=dir+'/workspace'
+  const advertised=await(await call('status')).json()
+  assert.equal(advertised.workspaceProtocol,2)
+  assert.equal(advertised.terminalProtocol,2)
+  const count=readFileSync(dir+'/account-read-count').length
+  assert.equal((await call('fs/readDirectory',{path:project})).status,200)
+  assert.equal((await call('fs/readDirectory',{path:project})).status,200)
+  assert.equal(readFileSync(dir+'/account-read-count').length,count)
+
   const write=await call('workspace/write',{path:project+'/hello.txt',dataBase64:Buffer.from('hello').toString('base64'),create:true})
   assert.equal(write.status,200)
   const listed=await (await call('workspace/list',{path:project})).json()
@@ -146,6 +181,12 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.ok(nestedList.entries.every(e=>e.isFile&&!e.isDirectory))
   const nestedRead=await(await call('workspace/read',{path:binary})).json()
   assert.deepEqual(Buffer.from(nestedRead.dataBase64,'base64'),binaryData)
+  const aliases=await(await call('fs/readDirectory',{path:nested})).json()
+  assert.deepEqual(aliases.entries,nestedList.entries)
+  const aliasRead=await(await call('fs/readFile',{path:binary})).json()
+  assert.deepEqual(aliasRead,nestedRead)
+  assert.equal((await call('fs/readFile',{path:nested+'/escape'})).status,400)
+
   assert.equal((await call('workspace/read',{path:nested+'/escape'})).status,400)
   assert.equal((await call('workspace/write',{path:binary,dataBase64:'',modifiedAt:nestedRead.modifiedAt-100})).status,400)
   assert.equal((await call('workspace/write',{path:binary,dataBase64:'',create:true})).status,400)
@@ -158,6 +199,19 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   for(let i=0;i<50&&result.state==='running';i++){await sleep(20);result=await(await call('terminal/status',{id:started.id})).json()}
   assert.equal(result.exitCode,0)
   assert.ok(result.output.includes(project)&&result.output.includes('hello'))
+
+  const streamed=await(await call('terminal/start',{command:'read value; printf %s "$value"',cwd:project})).json()
+  assert.equal(streamed.direct,false)
+  let streamState=streamed
+  for(let i=0;i<30&&!streamState.output.includes('waiting');i++){await sleep(20);streamState=await(await call('terminal/status',{id:streamed.id})).json()}
+  assert.equal(streamState.output,'waiting')
+  assert.equal((await call('terminal/write',{id:streamed.id,input:'hello\n'})).status,200)
+  for(let i=0;i<30&&streamState.state==='running';i++){await sleep(20);streamState=await(await call('terminal/status',{id:streamed.id})).json()}
+  assert.equal(streamState.output,'waiting hello')
+  assert.equal(streamState.exitCode,0)
+  const stopped=await(await call('terminal/start',{command:'read x',cwd:project})).json()
+  assert.equal((await call('terminal/stop',{id:stopped.id})).status,200)
+
 
   assert.throws(()=>readFileSync(stored))
   // Integration credentials are owner-only configuration; no paid calls.
@@ -180,4 +234,7 @@ test('custom Responses provider isolates account, keys and endpoint validation',
     assert.equal((await call('integration/delete',{name:provider})).status,200)
     assert.equal((await (await call('integration/status')).json())[provider],false)
   }
+  assert.equal((await call('account/logout')).status,200)
+  assert.equal((await call('fs/readDirectory',{path:project})).status,400)
+  assert.equal((await call('terminal/start',{command:'pwd',cwd:project})).status,400)
 })

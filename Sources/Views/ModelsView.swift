@@ -90,7 +90,6 @@ struct ModelsView: View {
                                 apiProvider = group.provider
                             }
 
-                            providerDefaults(group)
                             ForEach(group.models, id: \.uniqueKey) { model in
                                 ModelToggleRow(
                                     model: model,
@@ -239,35 +238,6 @@ struct ModelsView: View {
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func providerDefaults(_ group: ProviderGroup) -> some View {
-        let choices = store.models.filter { $0.providerID == group.provider.id && ($0.enabled ?? true) && store.isModelEnabled($0) }
-        let saved = store.providerDefault(group.provider.id)
-        let selected = choices.first { $0.id == saved?.id }
-        if !choices.isEmpty {
-            DisclosureGroup("По умолчанию · новые чаты") {
-                Picker("Модель", selection: Binding(get: { selected?.id ?? "" }, set: { id in
-                    let ref = choices.first { $0.id == id }.map { ModelRef(id: $0.id, providerID: $0.providerID) }
-                    store.setProviderDefault(ref, providerID: group.provider.id)
-                })) {
-                    Text("Авто").tag("")
-                    ForEach(choices, id: \.uniqueKey) { Text($0.name).tag($0.id) }
-                }
-                if let selected, let variants = selected.variants, !variants.isEmpty {
-                    Picker("Режим", selection: Binding(get: { saved?.variant ?? "" }, set: { value in
-                        store.setProviderDefault(ModelRef(id: selected.id, providerID: selected.providerID,
-                                                          variant: value.isEmpty ? nil : value), providerID: group.provider.id)
-                    })) {
-                        Text("Авто").tag("")
-                        ForEach(variants) { variant in Text(variant.title).tag(variant.id) }
-                    }
-                }
-                Text("Параметры применяются к новым чатам; отдельный чат настраивается в меню.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
     }
 
     private var emptyState: some View {

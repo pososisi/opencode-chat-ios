@@ -45,6 +45,7 @@ struct CodexDesk: View {
     @State private var projectsExpanded = false
     @State private var draftFolder = ""
     @State private var listLoading = false
+    @State private var listRefreshID = UUID()
     @State private var search = ""
     @State private var pinnedOnly = false
     @State private var ascending = false
@@ -65,6 +66,10 @@ struct CodexDesk: View {
     @State private var active = ""
     @State private var resumed = false
     @State private var messages: [DeskMessage] = []
+    @State private var processHistory: [SessionProgress] = []
+    @State private var showProcessHistory = false
+    @State private var showProcess = false
+    @State private var selectedProcessID: String?
     @State private var chatScroll = ChatScrollState()
     @State private var loading = false
     @State private var selection = UUID()
@@ -101,14 +106,10 @@ struct CodexDesk: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                projectSelector
-                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
-                chatsList
-            }
+            chatsList
             .background(AppBackdrop())
             .navigationTitle("Opened chat")
-            .searchable(text: $search, prompt: "Поиск чатов")
+
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button { open(nil, at: currentFolder) } label: {
@@ -130,6 +131,11 @@ struct CodexDesk: View {
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
+                .sheet(isPresented: $showProcess) {
+                    processSheet
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                }
             }
             .alert("Новый проект", isPresented: $creating) {
                 TextField("Название", text: $name)
@@ -145,6 +151,9 @@ struct CodexDesk: View {
             }
         }
         .onChange(of: api.providerID) { _ in
+            listRefreshID = UUID()
+            listLoading = false
+            recent = []
             resetThread(at: currentFolder)
             showingThread = false
             Task { await refresh() }
@@ -267,7 +276,7 @@ struct CodexDesk: View {
                             ProjectPickerRow(name: projectName(path), path: path, selected: path == currentFolder)
                         }.buttonStyle(.plain)
                     }
-                }.transition(.opacity.combined(with: .move(edge: .top)))
+                }.transition(.opacity)
             }
         }
     }
@@ -278,6 +287,12 @@ struct CodexDesk: View {
 
     private var chatsList: some View {
         List {
+            Section {
+                projectSelector.padding(.vertical, 2)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             Section {
                 if listLoading && filtered.isEmpty {
                     HStack { ProgressView(); Text("Загружаем чаты…").foregroundStyle(.secondary) }
@@ -312,7 +327,28 @@ struct CodexDesk: View {
             }
         }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск чатов")
             .refreshable { await refresh() }
+    }
+
+    @ViewBuilder
+    private var processSheet: some View {
+        if showProcessHistory {
+            ProcessHistoryMenu(history: processHistory) { key in
+                selectedProcessID = key
+                showProcessHistory = false
+            }
+        } else {
+            ProcessSummaryView(progress: processHistory.first(where: { $0.id == selectedProcessID }),
+                               onStop: processStopAction)
+        }
+    }
+
+    private var processStopAction: (() -> Void)? {
+        guard selectedProcessID == active, !active.isEmpty else { return nil }
+        return {
+            api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
+        }
     }
 
     private var header: some View {
@@ -324,7 +360,10 @@ struct CodexDesk: View {
             onBack: { showingThread = false }
         ) {
             CodexQuotaButton()
-            CodexModelMenu()
+            CodexModelMenu(onHistory: {
+                showProcessHistory = true
+                showProcess = true
+            })
         }
     }
 
@@ -348,15 +387,29 @@ struct CodexDesk: View {
                             transcriptRow(item)
                         }
                         if !active.isEmpty {
-                            HStack(spacing: 7) {
-                                ThinkingGlyph(size: 15)
-                                Text(verbatim: L10n.text("Думаю…"))
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(AppTheme.working)
+                            Button {
+                                selectedProcessID = active
+                                showProcessHistory = false
+                                showProcess = true
+                            } label: {
+                                HStack(spacing: 7) {
+                                    ThinkingGlyph(size: 15)
+                                    Text(verbatim: L10n.text("Думаю…"))
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(AppTheme.working)
+                                    Image(systemName: "chevron.right").font(.caption2)
+                                }
+                                .padding(.horizontal, 11).padding(.vertical, 7)
+                                .background(Capsule().fill(AppTheme.cardBackground.opacity(0.9)))
+                                .overlay(Capsule().strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1))
+                            }.buttonStyle(.plain)
+                        } else if let summary = processHistory.last, !summary.isRunning,
+                                  !messages.contains(where: { $0.id == summary.assistantMessageID }) {
+                            ProcessPill(progress: summary) {
+                                selectedProcessID = summary.id
+                                showProcessHistory = false
+                                showProcess = true
                             }
-                            .padding(.horizontal, 11).padding(.vertical, 7)
-                            .background(Capsule().fill(AppTheme.cardBackground.opacity(0.9)))
-                            .overlay(Capsule().strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1))
                         }
 
                         if api.featherAvailable && !ipaJob.isEmpty && !ipaPath.isEmpty {
@@ -416,6 +469,13 @@ struct CodexDesk: View {
         case .assistant:
             let content = XtoolChatRequest.stripping(from: item.text)
             VStack(alignment: .leading, spacing: 7) {
+                if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
+                    ProcessPill(progress: summary) {
+                        selectedProcessID = summary.id
+                        showProcessHistory = false
+                        showProcess = true
+                    }
+                }
                 if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     MessageBubble(isUser: false, modelLabel: item.model.map { "codex / " + $0 }, text: content)
                     if item.complete {
@@ -592,6 +652,10 @@ struct CodexDesk: View {
         folder = path
         draftFolder = path
         id = entry?.id ?? ""
+        processHistory = ProcessHistory.load(backend: "codex", server: api.serverAddress, sessionID: id)
+        showProcess = false
+        showProcessHistory = false
+        selectedProcessID = nil
         threadTitle = entry?.title ?? ""
         api.activateThread(id)
         selection = UUID()
@@ -622,11 +686,15 @@ struct CodexDesk: View {
     }
 
     private func refresh() async {
+        guard !listLoading else { return }
+        let provider = api.providerID
+        let request = UUID()
+        listRefreshID = request
         listLoading = true
-        defer { listLoading = false }
+        defer { if listRefreshID == request { listLoading = false } }
         do {
             let result = try await api.call("thread/list", ["limit": 100])
-            recent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in
+            let newRecent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in
                 guard let key = item["id"] as? String else { return nil }
                 let title = item["name"] as? String ?? item["preview"] as? String ?? ""
                 let path = item["cwd"] as? String ?? home
@@ -636,19 +704,22 @@ struct CodexDesk: View {
                 }
                 return DeskEntry(id: key, title: title.isEmpty ? L10n.text("Без названия") : title, folder: path, updated: updated)
             }
-            if api.projectsEnabled {
-                let result = try await api.call("fs/readDirectory", ["path":home])
-                folders = (result["entries"] as? [CodexJSON] ?? []).compactMap { node -> String? in
+            guard !Task.isCancelled, provider == api.providerID, listRefreshID == request else { return }
+            var nextFolders = folders
+            if api.projectsEnabled, let entries = try? await api.workspaceDirectory(path: home) {
+                nextFolders = entries.compactMap { node -> String? in
                     guard node["isDirectory"] as? Bool == true, let name = node["fileName"] as? String,
                           !name.hasPrefix(".") else { return nil }
                     return (home as NSString).appendingPathComponent(name)
                 }.sorted()
             }
-            if folder.isEmpty { folder = home }
-            let known = Set(folders + recent.map(\.folder).filter { $0 == home || $0.hasPrefix(home + "/") })
+            guard !Task.isCancelled, provider == api.providerID, listRefreshID == request else { return }
+            let known = Set(nextFolders + newRecent.map(\.folder).filter { $0 == home || $0.hasPrefix(home + "/") })
+            recent = newRecent
             folders = known.filter { $0 != home }.sorted()
+            if folder.isEmpty { folder = home }
             if folder != home && !folders.contains(folder) { folder = home }
-        } catch { if !Task.isCancelled { api.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled, listRefreshID == request { api.error = L10n.error(error) } }
     }
 
     private func reload() async {
@@ -705,6 +776,8 @@ struct CodexDesk: View {
             guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
             else { throw GatewayError("Нет идентификатора ответа") }
             active = key
+            let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
+            processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
             chatScroll.follow()
             messages.append(DeskMessage(id: key + ":optimistic", kind: .user,
                 text: text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))))
@@ -766,6 +839,12 @@ struct CodexDesk: View {
             }
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
+        let fresh = ProcessHistory.codex(sessionID: expected, turns: turns)
+        let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
+        if merged != processHistory {
+            processHistory = merged
+            ProcessHistory.save(merged, backend: "codex", server: api.serverAddress, sessionID: expected)
+        }
         let ipa = result["openedIPA"] as? CodexJSON
         ipaJob = ipa?["id"] as? String ?? ""
         ipaPath = ipa?["path"] as? String ?? ""

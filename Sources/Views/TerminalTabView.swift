@@ -6,6 +6,23 @@ import Foundation
 /// output file, so the screen polls the page cursor while the command runs.
 struct TerminalTabView: View {
     @EnvironmentObject private var store: AppStore
+    let codex: CodexGateway?
+    let projectDirectory: String
+    let embedsNavigation: Bool
+
+    init(codex: CodexGateway? = nil, projectDirectory: String = "", embedsNavigation: Bool = true) {
+        self.codex = codex
+        self.projectDirectory = projectDirectory
+        self.embedsNavigation = embedsNavigation
+    }
+
+    @State private var codexDirectory = ""
+    @State private var lastProjectDirectory: String?
+    @State private var direct = false
+    @State private var confirmDirect = false
+    @State private var askDirectory = false
+    @State private var directoryInput = ""
+    @State private var sendingInput = false
 
     @AppStorage("openedchat.terminal.directory") private var storedDirectory = ""
 
@@ -21,12 +38,14 @@ struct TerminalTabView: View {
     @FocusState private var inputFocused: Bool
 
     private var directory: String {
+        if let codex { return codexDirectory.isEmpty ? (projectDirectory.isEmpty ? codex.cwd : projectDirectory) : codexDirectory }
         let value = storedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if !value.isEmpty { return value }
         return store.terminalDirectories().first ?? "/"
     }
 
     private var directoryTitle: String {
+        if codex != nil { return (directory as NSString).lastPathComponent }
         if directory == "/" { return "Корень сервера" }
         if let project = store.projects.first(where: { $0.canonical == directory }) {
             return project.displayName
@@ -43,9 +62,27 @@ struct TerminalTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        if embedsNavigation {
+            NavigationStack { terminalBody }
+        } else {
+            terminalBody
+        }
+    }
+
+    private var terminalBody: some View {
             VStack(spacing: 0) {
                 directoryBar
+                if codex != nil {
+                    if direct {
+                        Label("Прямая оболочка · полный доступ пользователя сервера", systemImage: "exclamationmark.shield")
+                            .font(.caption2).foregroundStyle(AppTheme.warning)
+                            .padding(.horizontal)
+                    } else if codex?.terminalToolsSupported == false {
+                        Label("Старая версия сервера: только короткие команды без интерактивного ввода.", systemImage: "info.circle")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    }
+                }
                 log
                 inputBar
             }
@@ -76,34 +113,74 @@ struct TerminalTabView: View {
                         } label: {
                             Image(systemName: "trash")
                         }
+                        .disabled(isRunning)
                         .accessibilityLabel("Очистить терминал")
                     }
                 }
             }
-            .onDisappear {
-                inputFocused = false
+            .onDisappear { inputFocused = false }
+            .task(id: projectDirectory) {
+                if codex != nil && !isRunning && lastProjectDirectory != projectDirectory {
+                    codexDirectory = projectDirectory
+                    lastProjectDirectory = projectDirectory
+                }
             }
-        }
+            .onChange(of: isRunning) { running in
+                if !running && codex != nil && lastProjectDirectory != projectDirectory {
+                    codexDirectory = projectDirectory
+                    lastProjectDirectory = projectDirectory
+                }
+            }
+            .confirmationDialog("Включить прямую оболочку?", isPresented: $confirmDirect, titleVisibility: .visible) {
+                Button("Включить") { direct = true }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере.")
+            }
+            .alert("Рабочая папка", isPresented: $askDirectory) {
+                TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never)
+                Button("Открыть") { changeDirectory(to: directoryInput, command: "cd " + directoryInput) }
+                Button("Отмена", role: .cancel) {}
+            }
     }
 
     private var directoryBar: some View {
         HStack(spacing: 10) {
             Menu {
-                Button {
-                    select("/")
-                } label: {
-                    menuLabel("Корень сервера", systemImage: "externaldrive")
-                }
-
-                if !store.projects.isEmpty {
-                    Divider()
-                }
-
-                ForEach(store.projects) { project in
+                if let codex {
                     Button {
-                        select(project.canonical)
+                        changeDirectory(to: projectDirectory.isEmpty ? codex.cwd : projectDirectory, command: "cd")
                     } label: {
-                        menuLabel(project.displayName, systemImage: project.canonical == directory ? "checkmark" : "folder")
+                        menuLabel(L10n.text("Проект"), systemImage: "folder")
+                    }
+                    if !codex.cwd.isEmpty, codex.cwd != projectDirectory {
+                        Button {
+                            changeDirectory(to: codex.cwd, command: "cd " + codex.cwd)
+                        } label: {
+                            menuLabel(L10n.text("Рабочая папка"), systemImage: "externaldrive")
+                        }
+                    }
+                    Button { directoryInput = directory; askDirectory = true } label: {
+                        menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
+                    }
+                    if codex.terminalToolsSupported {
+                        Divider()
+                        Button { direct = false } label: {
+                            menuLabel(L10n.text("Изолированный проект"), systemImage: direct ? "shield" : "checkmark")
+                        }
+                        Button { confirmDirect = true } label: {
+                            menuLabel(L10n.text("Прямая оболочка сервера"), systemImage: direct ? "checkmark" : "terminal")
+                        }
+                    }
+                } else {
+                    Button { select("/") } label: {
+                        menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
+                    }
+                    if !store.projects.isEmpty { Divider() }
+                    ForEach(store.projects) { project in
+                        Button { select(project.canonical) } label: {
+                            menuLabel(project.displayName, systemImage: project.canonical == directory ? "checkmark" : "folder")
+                        }
                     }
                 }
             } label: {
@@ -129,6 +206,7 @@ struct TerminalTabView: View {
                 }
             }
             .buttonStyle(.plain)
+            .disabled(isRunning || isChangingDirectory)
 
             Spacer(minLength: 8)
 
@@ -261,7 +339,7 @@ struct TerminalTabView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(footerColor(entry))
                 } else {
-                    Text("Выполняется…")
+                    Text(entry.footerOverride ?? L10n.text("Выполняется…"))
                         .font(.caption2)
                         .foregroundStyle(terminalOutput.opacity(0.65))
                 }
@@ -303,15 +381,27 @@ struct TerminalTabView: View {
                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                 .foregroundStyle(AppTheme.accent)
 
-            TextField("Команда", text: $input, axis: .vertical)
+            TextField(isRunning && codex?.terminalToolsSupported == true ? L10n.text("Ввод в процесс") : L10n.text("Команда"), text: $input, axis: .vertical)
                 .font(.system(size: 14, design: .monospaced))
                 .lineLimit(1...4)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.go)
                 .focused($inputFocused)
-                .onSubmit(submit)
+                .onSubmit {
+                    if isRunning && codex?.terminalToolsSupported == true { sendInput() }
+                    else { submit() }
+                }
+                .disabled(isRunning && codex?.terminalToolsSupported != true)
 
+            if isRunning && codex?.terminalToolsSupported == true {
+                Button(action: sendInput) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.title2).foregroundStyle(AppTheme.accent)
+                }
+                .disabled(input.isEmpty || sendingInput || activeShellID == nil)
+                .accessibilityLabel("Ввод в процесс")
+            }
             Button(action: primaryAction) {
                 Image(systemName: isRunning ? "stop.fill" : "arrow.up")
                     .font(.system(size: 13, weight: .bold))
@@ -323,7 +413,7 @@ struct TerminalTabView: View {
                     )
             }
             .buttonStyle(.plain)
-            .disabled(!canRun)
+            .disabled(!canRun || isChangingDirectory || (isRunning && codex != nil && codex?.terminalToolsSupported != true))
             .accessibilityLabel(isRunning ? "Остановить" : "Выполнить")
         }
         .padding(.horizontal, 14)
@@ -373,7 +463,7 @@ struct TerminalTabView: View {
 
     private func submit() {
         let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !command.isEmpty, !isRunning else { return }
+        guard !command.isEmpty, !isRunning, !isChangingDirectory else { return }
 
         input = ""
         remember(command)
@@ -391,7 +481,11 @@ struct TerminalTabView: View {
 
         let target = directory
         runTask = Task { @MainActor in
-            await execute(command: command, directory: target, entryID: entry.id)
+            if let codex {
+                await executeCodex(codex, command: command, directory: target, entryID: entry.id)
+            } else {
+                await execute(command: command, directory: target, entryID: entry.id)
+            }
         }
     }
 
@@ -404,17 +498,35 @@ struct TerminalTabView: View {
     }
 
     private func handleDirectoryChange(_ command: String) -> Bool {
-        guard command == "cd" || command.hasPrefix("cd ") else { return false }
+        guard command == "cd" || (command.hasPrefix("cd ") && !command.contains(";") &&
+               !command.contains("&&") && !command.contains("|") && !command.contains("\n")) else { return false }
 
         let argument = String(command.dropFirst(2)).trimmingCharacters(in: .whitespaces)
         let target = resolveDirectory(argument)
-        isChangingDirectory = true
+        changeDirectory(to: target, command: command)
+        return true
+    }
 
+    private func changeDirectory(to raw: String, command: String) {
+        guard !isRunning, !isChangingDirectory else { return }
+        let target = raw.hasPrefix("/") ? raw : resolveDirectory(raw)
+        isChangingDirectory = true
         Task { @MainActor in
             defer { isChangingDirectory = false }
             do {
-                _ = try await store.listServerFiles(directory: target, path: "")
-                storedDirectory = target
+                if let codex {
+                    if codex.terminalToolsSupported {
+                        let result = try await codex.call("workspace/directory", ["path": target])
+                        guard let verified = result["path"] as? String else { throw WorkspaceError.invalidPath }
+                        codexDirectory = verified
+                    } else {
+                        _ = try await codex.workspaceDirectory(path: target)
+                        codexDirectory = target
+                    }
+                } else {
+                    _ = try await store.listServerFiles(directory: target, path: "")
+                    storedDirectory = target
+                }
                 entries.append(
                     TerminalEntry(
                         command: command,
@@ -431,7 +543,7 @@ struct TerminalTabView: View {
                     TerminalEntry(
                         command: command,
                         directory: directory,
-                        output: error.localizedDescription,
+                        output: L10n.error(error),
                         status: .failed,
                         isNote: true,
                         startedAt: Date(),
@@ -440,11 +552,11 @@ struct TerminalTabView: View {
                 )
             }
         }
-        return true
     }
 
     private func resolveDirectory(_ argument: String) -> String {
-        let raw = argument.isEmpty ? "/" : argument
+        let home = codex == nil ? "/" : (projectDirectory.isEmpty ? (codex?.cwd ?? "/") : projectDirectory)
+        let raw = argument.isEmpty ? home : argument
         let base = raw.hasPrefix("/") ? "" : directory
         var parts: [String] = []
 
@@ -521,7 +633,7 @@ struct TerminalTabView: View {
             }
         } catch {
             let wasStopped = stopRequested
-            let message = wasStopped ? "Прервано" : error.localizedDescription
+            let message = wasStopped ? L10n.text("Прервано") : L10n.error(error)
             update(entryID) {
                 $0.status = .failed
                 $0.footerOverride = message
@@ -550,6 +662,84 @@ struct TerminalTabView: View {
         stopRequested = false
     }
 
+    private func executeCodex(_ api: CodexGateway, command: String, directory: String, entryID: UUID) async {
+        defer {
+            activeShellID = nil
+            activeEntryID = nil
+            runTask = nil
+            stopRequested = false
+        }
+        do {
+            guard api.terminalToolsSupported else {
+                // Legacy gateways expose only this synchronous, sandboxed RPC.
+                // Do not rerun a failed command through a more powerful shell.
+                let result = try await api.call("command/exec", ["command": ["/bin/sh", "-c", command], "cwd": directory])
+                finishCodexEntry(entryID, result: result, legacy: true)
+                return
+            }
+            let result = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": direct])
+            guard let id = result["id"] as? String else { throw GatewayError(L10n.text("Сервер не запустил терминал")) }
+            activeShellID = id
+            if stopRequested { _ = try? await api.call("terminal/stop", ["id": id]) }
+            var state = result
+            var retries = 0
+            while !Task.isCancelled {
+                let output = state["output"] as? String ?? ""
+                update(entryID) { $0.output = output }
+                if state["state"] as? String != "running" {
+                    finishCodexEntry(entryID, result: state, legacy: false)
+                    return
+                }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                do {
+                    state = try await api.call("terminal/status", ["id": id])
+                    retries = 0
+                } catch {
+                    try Task.checkCancellation()
+                    retries += 1
+                    if retries >= 5 { throw error }
+                    // Keep the current job ID and retry polling, never repeat
+                    // the original command after a network interruption.
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        } catch {
+            update(entryID) {
+                $0.status = .failed
+                $0.footerOverride = L10n.error(error)
+                $0.finishedAt = Date()
+            }
+        }
+    }
+
+    private func finishCodexEntry(_ entryID: UUID, result: CodexJSON, legacy: Bool) {
+        let output = legacy ? (result["stdout"] as? String ?? "") + (result["stderr"] as? String ?? "") : (result["output"] as? String ?? "")
+        let code = result["exitCode"] as? Int ?? -1
+        update(entryID) {
+            $0.output = output
+            $0.status = code == 0 ? .done : .failed
+            $0.footerOverride = code == 0 ? L10n.text("Готово") : L10n.format("Код %lld", Int64(code))
+            $0.finishedAt = Date()
+        }
+    }
+
+    private func sendInput() {
+        guard let codex, codex.terminalToolsSupported, let id = activeShellID, !sendingInput, !input.isEmpty else { return }
+        let value = input
+        sendingInput = true
+        Task { @MainActor in
+            defer { sendingInput = false }
+            do {
+                _ = try await codex.call("terminal/write", ["id": id, "input": value + "\n"])
+                if input == value { input = "" }
+            } catch {
+                if let activeEntryID {
+                    update(activeEntryID) { $0.footerOverride = L10n.error(error) }
+                }
+            }
+        }
+    }
+
     private func append(_ chunk: String, to text: String) -> String {
         let combined = text + chunk
         let limit = 400_000
@@ -558,8 +748,15 @@ struct TerminalTabView: View {
     }
 
     private func stop() {
-        guard let id = activeShellID else { return }
         stopRequested = true
+        guard let id = activeShellID else { return }
+        if let codex {
+            Task {
+                do { _ = try await codex.call("terminal/stop", ["id": id]) }
+                catch { if let activeEntryID { update(activeEntryID) { $0.footerOverride = L10n.error(error) } } }
+            }
+            return
+        }
         let dir = activeDirectory.isEmpty ? directory : activeDirectory
         Task {
             try? await store.stopShell(id: id, directory: dir)
@@ -611,11 +808,11 @@ private struct TerminalEntry: Identifiable {
         if let footerOverride, !footerOverride.isEmpty { return footerOverride }
         switch status {
         case .running:
-            return "Выполняется…"
+            return L10n.text("Выполняется…")
         case .done:
-            return "Готово"
+            return L10n.text("Готово")
         case .failed:
-            return "Ошибка"
+            return L10n.text("Ошибка")
         }
     }
 
@@ -623,8 +820,8 @@ private struct TerminalEntry: Identifiable {
         guard let finishedAt else { return nil }
         let interval = max(finishedAt.timeIntervalSince(startedAt), 0)
         if interval < 1 {
-            return String(format: "%.0f мс", interval * 1000)
+            return L10n.format("%.0f мс", interval * 1000)
         }
-        return String(format: "%.1f с", interval)
+        return L10n.format("%.1f с", interval)
     }
 }

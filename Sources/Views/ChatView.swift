@@ -50,6 +50,10 @@ struct ChatView: View {
     @State private var sessionModels: [ModelInfo] = []
     @State private var switchingVariant = false
     @State private var showProcess = false
+    @State private var showProcessHistory = false
+    @State private var selectedProcessID: String?
+    @State private var processHistory: [SessionProgress] = []
+    @State private var archiveScope = ""
     @State private var showGit = false
     @State private var showCodemagicConnect = false
     @State private var showBuildCenter = false
@@ -443,6 +447,7 @@ struct ChatView: View {
     private func applyModelSelection(_ selection: ModelRef) {
         if isDraft {
             draftSession = draftSession.withModel(selection)
+            store.rememberModel(selection)
             return
         }
         switchingVariant = true
@@ -497,6 +502,9 @@ struct ChatView: View {
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
             }
+            .task(id: activeID) { reloadProcessHistory() }
+            .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
+            .onChange(of: progress?.state) { _ in reloadProcessHistory() }
             .task(id: sessionDirectory) {
                 let loaded = await store.fetchCommands(directory: sessionDirectory)
                 if !loaded.isEmpty {
@@ -622,8 +630,7 @@ struct ChatView: View {
                 .environmentObject(store)
             }
             .sheet(isPresented: $showProcess) {
-                ProcessSummaryView(sessionID: activeID)
-                    .environmentObject(store)
+                processSheet
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
@@ -906,8 +913,11 @@ struct ChatView: View {
             .filter { $0.messageID == message.id }
 
         return VStack(alignment: .leading, spacing: 7) {
-            if shouldShowProcessPill(for: message), let progress {
-                ProcessPill(progress: progress) {
+            if let summary = processHistory.last(where: { $0.assistantMessageID == message.id }),
+               !summary.isRunning {
+                ProcessPill(progress: summary) {
+                    selectedProcessID = summary.id
+                    showProcessHistory = false
                     showProcess = true
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1060,11 +1070,16 @@ struct ChatView: View {
     private var bottomStatusRow: some View {
         if isBusy {
             WorkingBubble(progress: progress) {
+                selectedProcessID = nil
+                showProcessHistory = false
                 showProcess = true
             }
             .id("working")
-        } else if let progress, shouldShowDetachedProcessPill(progress) {
-            ProcessPill(progress: progress) {
+        } else if let summary = processHistory.last, !summary.isRunning,
+                  !messages.contains(where: { $0.id == summary.assistantMessageID }) {
+            ProcessPill(progress: summary) {
+                selectedProcessID = summary.id
+                showProcessHistory = false
                 showProcess = true
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1484,6 +1499,14 @@ struct ChatView: View {
     @ViewBuilder
     private var chatMenu: some View {
         Button {
+            reloadProcessHistory()
+            showProcessHistory = true
+            showProcess = true
+        } label: {
+            Label("История процессов", systemImage: "clock.arrow.circlepath")
+        }
+
+        Button {
             showModelPicker = true
         } label: {
             Label("\(providerName) | \(modelName)", systemImage: "cpu")
@@ -1884,17 +1907,50 @@ struct ChatView: View {
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
-    private func shouldShowProcessPill(for message: OpenCodeMessage) -> Bool {
-        guard !isBusy, message.isAssistant, let progress else { return false }
-        return progress.assistantMessageID == message.id
-            && progress.state != .running
-            && !progress.steps.isEmpty
+    @ViewBuilder
+    private var processSheet: some View {
+        if showProcessHistory {
+            ProcessHistoryMenu(history: processHistory) { key in
+                selectedProcessID = key
+                showProcessHistory = false
+            }
+        } else {
+            ProcessSummaryView(progress: selectedProgress, onStop: processStopAction)
+        }
     }
 
-    private func shouldShowDetachedProcessPill(_ progress: SessionProgress) -> Bool {
-        guard progress.state != .running, progress.steps.count > 1 else { return false }
-        guard let id = progress.assistantMessageID else { return true }
-        return !messages.contains { $0.id == id }
+    private var selectedProgress: SessionProgress? {
+        guard let key = selectedProcessID else { return progress }
+        return processHistory.first(where: { $0.id == key })
+    }
+
+    private var processStopAction: (() -> Void)? {
+        guard selectedProcessID == nil else { return nil }
+        return { Task { @MainActor in await store.interrupt(sessionID: activeID) } }
+    }
+
+    private func reloadProcessHistory() {
+        guard !isDraft, let endpoint = store.connection?.baseURL else { return }
+        let scope = endpoint + "|" + activeID
+        if archiveScope != scope {
+            archiveScope = scope
+            processHistory = ProcessHistory.load(backend: "opencode", server: endpoint, sessionID: activeID)
+        }
+        guard let raw = store.messagesBySession[activeID], !raw.isEmpty else { return }
+        var fresh = ProcessHistory.openCode(sessionID: activeID, messages: raw)
+        if let live = progress, !live.isRunning,
+           let messageID = live.assistantMessageID,
+           let index = fresh.lastIndex(where: { $0.assistantMessageID == messageID }) {
+            // A local interrupt/failure may be better known to the client than
+            // a stale server message. Merge it without storing request details.
+            if live.state == .interrupted || live.state == .failed {
+                fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
+            }
+        }
+        let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
+        guard merged != processHistory else { return }
+        processHistory = merged
+        ProcessHistory.save(merged, backend: "opencode", server: endpoint, sessionID: activeID)
     }
 
     private enum SubmissionKind {
@@ -2195,7 +2251,12 @@ struct ChatView: View {
     }
 
     private func draftPick(_ model: ModelInfo) {
-        draftSession = draftSession.withModel(store.modelRef(model))
+        let current = draftSession.model
+        let selection = current.flatMap {
+            $0.id == model.id && $0.providerID == model.providerID ? $0 : nil
+        } ?? store.modelRef(model)
+        draftSession = draftSession.withModel(selection)
+        store.rememberModel(selection)
     }
 
     private func stop() {
@@ -2850,7 +2911,7 @@ private struct WorkingBubble: View {
             HStack(spacing: 7) {
                 ThinkingGlyph(size: 15)
 
-                Text(phase)
+                Text(verbatim: L10n.text(phase))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(
                         LinearGradient(

@@ -1,15 +1,15 @@
 import Foundation
 
-struct SessionProgress: Identifiable, Equatable {
-    enum State: String, Equatable {
+struct SessionProgress: Identifiable, Equatable, Codable {
+    enum State: String, Equatable, Codable {
         case running
         case finished
         case failed
         case interrupted
     }
 
-    struct Step: Identifiable, Hashable {
-        enum Kind: String, Hashable {
+    struct Step: Identifiable, Hashable, Codable {
+        enum Kind: String, Hashable, Codable {
             case request
             case reasoning
             case tool
@@ -30,6 +30,8 @@ struct SessionProgress: Identifiable, Equatable {
     }
 
     let sessionID: String
+    var turnID: String? = nil
+    var timingKnown = true
     let startedAt: Date
     var updatedAt: Date
     var finishedAt: Date?
@@ -44,7 +46,7 @@ struct SessionProgress: Identifiable, Equatable {
     var answerCharacters: Int
     var errorText: String?
 
-    var id: String { sessionID }
+    var id: String { turnID ?? sessionID }
     var isRunning: Bool { state == .running }
 
     init(sessionID: String, baselineIDs: Set<String>, startedAt: Date) {
@@ -127,16 +129,13 @@ struct SessionProgress: Identifiable, Equatable {
                     let created = date(from: part.time?.created) ?? message.createdAt
                     let completed = date(from: part.time?.completed)
                     let running = completed == nil && !message.isFinished
-                    let reasoning = part.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     steps.append(
                         Step(
                             id: "\(message.id)-reasoning-\(index)",
                             kind: .reasoning,
                             title: running ? "Размышляю…" : "Размышление",
                             subtitle: running ? "Анализ задачи и контекста" : durationText(created, completed),
-                            detail: reasoning.isEmpty
-                                ? (running ? "Модель анализирует задачу и контекст." : durationText(created, completed))
-                                : reasoning,
+                            detail: nil,
                             icon: "brain.head.profile",
                             startedAt: created,
                             finishedAt: completed,
@@ -165,7 +164,7 @@ struct SessionProgress: Identifiable, Equatable {
                             kind: .tool,
                             title: presentation.title,
                             subtitle: presentation.detail,
-                            detail: toolDetailFull(part.state?.input) ?? presentation.detail,
+                            detail: nil,
                             icon: presentation.icon,
                             startedAt: created,
                             finishedAt: completed,
@@ -185,7 +184,7 @@ struct SessionProgress: Identifiable, Equatable {
                             kind: .answer,
                             title: finished ? "Ответ готов" : "Пишу ответ…",
                             subtitle: "\(text.count) симв.",
-                            detail: text,
+                            detail: nil,
                             icon: "text.bubble",
                             startedAt: message.createdAt,
                             finishedAt: message.completedAt,
@@ -234,9 +233,9 @@ struct SessionProgress: Identifiable, Equatable {
             return
         }
 
-        if let errorText = assistant.errorText {
+        if assistant.errorText != nil {
             phase = assistant.isTerminalError ? "Произошла ошибка" : "Повторяю запрос…"
-            detail = errorText
+            detail = "Модель вернула ошибку."
             return
         }
 
@@ -305,7 +304,7 @@ struct SessionProgress: Identifiable, Equatable {
             detail = "Ответ получен"
         case .failed:
             phase = "Ошибка"
-            detail = errorText
+            detail = "Не удалось получить ответ"
         case .interrupted:
             phase = "Остановлено"
             detail = "Вы прервали ответ"
@@ -345,7 +344,7 @@ struct SessionProgress: Identifiable, Equatable {
 
     private func toolPresentation(name: String, state: ToolState?) -> (title: String, phase: String, detail: String?, icon: String) {
         let lower = name.lowercased()
-        let detail = toolDetail(state?.input)
+        let detail: String? = nil
         let running = state?.status == "running" || state?.status == "streaming"
 
         switch lower {
@@ -413,49 +412,6 @@ struct SessionProgress: Identifiable, Equatable {
                 "wrench.and.screwdriver"
             )
         }
-    }
-
-    private func toolDetail(_ input: JSONValue?) -> String? {
-        guard let input = input?.objectValue else { return nil }
-        let keys = ["command", "filePath", "file_path", "path", "pattern", "query", "url", "description", "prompt", "task"]
-        for key in keys {
-            if let value = input[key]?.stringValue, !value.isEmpty {
-                return clipped(value)
-            }
-        }
-        return nil
-    }
-
-    private func toolDetailFull(_ input: JSONValue?) -> String? {
-        guard let object = input?.objectValue else { return input?.stringValue }
-        let keys = [
-            "command", "filePath", "file_path", "path", "pattern", "query", "url",
-            "description", "prompt", "task", "content", "oldString", "newString", "diff"
-        ]
-        var chunks: [String] = []
-        var used: Set<String> = []
-        for key in keys {
-            guard let value = object[key] else { continue }
-            let text = value.stringValue ?? value.displayText
-            guard !text.isEmpty else { continue }
-            chunks.append("\(key):\n\(text)")
-            used.insert(key)
-        }
-        for key in object.keys.sorted() where !used.contains(key) {
-            guard let value = object[key] else { continue }
-            let text = value.stringValue ?? value.displayText
-            guard !text.isEmpty else { continue }
-            chunks.append("\(key):\n\(text)")
-        }
-        return chunks.isEmpty ? nil : chunks.joined(separator: "\n\n")
-    }
-
-    private func clipped(_ value: String) -> String {
-        let singleLine = value.replacingOccurrences(of: "\n", with: " ")
-        if singleLine.count <= 140 {
-            return singleLine
-        }
-        return String(singleLine.prefix(137)) + "…"
     }
 
     private typealias ToolState = OpenCodeMessage.ToolState

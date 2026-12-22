@@ -4,33 +4,29 @@ struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
     @State private var projectFolder = ""
     @State private var selectedTab = 0
-    @State private var previousTab = 0
     let disconnect: () -> Void
 
     var body: some View {
-        TabView(selection: Binding(get: { selectedTab }, set: { next in
-            previousTab = selectedTab
-            selectedTab = next
-        })) {
+        TabView(selection: $selectedTab) {
             CodexDesk(folder: $projectFolder)
-                .modifier(TabContentNudge(index: 0, selection: selectedTab, previous: previousTab))
+                .modifier(TabContentFade(index: 0, selection: selectedTab))
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
                 .tag(0)
             NavigationStack { CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentNudge(index: 2, selection: selectedTab, previous: previousTab))
+                .modifier(TabContentFade(index: 2, selection: selectedTab))
                 .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
                 .tag(2)
             NavigationStack { CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentNudge(index: 3, selection: selectedTab, previous: previousTab))
+                .modifier(TabContentFade(index: 3, selection: selectedTab))
                 .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
                 .tag(3)
             NavigationStack {
                 CodexSettings(directory: projectFolder.isEmpty ? api.cwd : projectFolder, disconnect: disconnect)
-            }.modifier(TabContentNudge(index: 4, selection: selectedTab, previous: previousTab))
+            }.modifier(TabContentFade(index: 4, selection: selectedTab))
                 .tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
                 .tag(4)
         }
-        .background(AppBackdrop())
+        .background { AppBackdrop().ignoresSafeArea() }
         .tint(AppTheme.accent)
         .foregroundStyle(AppTheme.primaryInk)
         .onAppear { RootView.applyTabBarAppearance() }

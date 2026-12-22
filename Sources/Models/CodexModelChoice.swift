@@ -7,12 +7,22 @@ struct CodexModelCapability {
     let supportsFast: Bool
 }
 
-/// A defaults profile and each thread share the same validated choice format,
+/// The last-used profile and each thread share the same validated choice format,
 /// but are persisted separately in the gateway's server/provider namespace.
 struct CodexModelChoice: Codable, Equatable {
     var model = ""
     var effort = ""
     var fast = false
+
+    func resolved(_ catalog: [CodexModelCapability], lastUsed: Self) -> Self {
+        if catalog.contains(where: { $0.id == model }) {
+            return validated(catalog, fallback: model)
+        }
+        if catalog.contains(where: { $0.id == lastUsed.model }) {
+            return lastUsed.validated(catalog, fallback: lastUsed.model)
+        }
+        return validated(catalog, fallback: "")
+    }
 
     func validated(_ catalog: [CodexModelCapability], fallback: String) -> Self {
         guard let entry = catalog.first(where: { $0.id == model })
