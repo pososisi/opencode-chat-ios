@@ -6,6 +6,9 @@ struct VoiceSettingsView: View {
     var body: some View {
         List {
             Section {
+                NavigationLink { OpenAIVoiceSettings() } label: {
+                    serviceRow(provider: .openAI, subtitle: store.openAIVoiceKeyPresent ? "Ключ подключён" : "Локальная речь iOS · без ключа")
+                }
                 NavigationLink {
                     GroqSettingsView()
                 } label: {
@@ -63,7 +66,7 @@ struct VoiceSettingsView: View {
                 Text("Как это работает")
             }
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Речь и голос")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -120,6 +123,7 @@ struct VoiceSettingsView: View {
 
     private func providerColor(_ provider: SpeechProvider) -> Color {
         switch provider {
+        case .openAI: return AppTheme.accent
         case .groq:
             return Color(red: 0.95, green: 0.36, blue: 0.10)
         case .speechmatics:

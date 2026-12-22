@@ -21,7 +21,10 @@ struct CodexDesk: View {
     @State private var ipaPath = ""
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var theme = ThemeStore.shared
-    @StateObject private var voice = CodexDictation()
+    @StateObject private var voice = CodexVoiceController()
+    @EnvironmentObject private var store: AppStore
+    @State private var showVoiceMode = false
+    @State private var speakNextReply = false
     @State private var library = DeskLibrary()
     @State private var folders: [String] = []
     @State private var recent: [DeskEntry] = []
@@ -107,8 +110,8 @@ struct CodexDesk: View {
                     composer
                 }
                 .background(AppBackdrop())
-                .navigationTitle("Codex")
-                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarBackButtonHidden(true)
+                .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
             }
             .alert("Новый проект", isPresented: $creating) {
@@ -139,10 +142,19 @@ struct CodexDesk: View {
                     }
             }
         }
+        .sheet(isPresented: $showVoiceMode, onDismiss: { voice.stop(); speakNextReply = false }) {
+            CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
+                model: api.model, provider: store.voiceProviderTitle,
+                record: { voice.toggle(store: store) { text in
+                    draft = text
+                    speakNextReply = true
+                    send()
+                } }, close: { showVoiceMode = false })
+        }
         .photosPicker(isPresented: $choosePhoto, selection: $photo, matching: .images)
         .onChange(of: phase) { next in
             if next == .active { Task { await api.loadLimits() } }
-            if next == .background { voice.stop() }
+            if next == .background { voice.stop(); speakNextReply = false }
         }
         .fileImporter(isPresented: $showFile, allowedContentTypes: [.text, .json, .sourceCode]) { importText($0) }
         .onChange(of: photo) { item in
@@ -275,24 +287,47 @@ struct CodexDesk: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(recent.first(where: { $0.id == id })?.title ?? (id.isEmpty ? "Новый чат" : folderTitle))
-                    .font(.headline).lineLimit(1)
-                HStack(spacing: 4) {
-                    if api.fast && api.supportsFast {
-                        Image(systemName: "bolt.fill").foregroundStyle(AppTheme.accent)
-                    }
-                    Text([api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "))
+        VStack(spacing: 7) {
+            HStack(spacing: 8) {
+                Button {
+                    showingThread = false
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .frame(width: 44, height: 44)
+                        .background(ChromeCircleBackground(diameter: 44))
+                        .contentShape(Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Назад")
+
+                VStack(spacing: 2) {
+                    Text(recent.first(where: { $0.id == id })?.title ?? (id.isEmpty ? "Новый чат" : folderTitle))
+                        .font(.system(size: 16, weight: .semibold)).tracking(-0.2)
+                        .foregroundStyle(AppTheme.primaryInk)
                         .lineLimit(1).truncationMode(.tail)
-                }.font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(GlassPillBackground())
-            CodexQuotaButton()
-            CodexModelMenu()
-        }.padding(.horizontal, 16).padding(.vertical, 8)
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 4) {
+                        Circle().fill(api.ready ? AppTheme.mint : Color.secondary).frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                        if api.fast && api.supportsFast {
+                            Image(systemName: "bolt.fill")
+                                .font(AppFont.micro(9.5)).foregroundStyle(AppTheme.accent)
+                                .accessibilityLabel("Быстрый режим")
+                        }
+                        Text([api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(AppFont.micro(9.5)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(GlassPillBackground())
+                .overlay(Capsule().strokeBorder(AppTheme.glassStroke, lineWidth: 0.7))
+                CodexQuotaButton()
+                CodexModelMenu()
+            }.padding(.horizontal, 16)
+            Rectangle().fill(AppTheme.glassStroke).frame(height: 0.7)
+        }.padding(.top, 6).padding(.bottom, 2)
     }
 
     private var transcript: some View {
@@ -320,12 +355,25 @@ struct CodexDesk: View {
                                 .padding(.horizontal, 16).padding(.vertical, 12)
                                 .background(AppTheme.userBubbleGradient, in: JuiceBubbleShape())
                                 .padding(.leading, 34).frame(maxWidth: .infinity, alignment: .trailing)
+                        } else if item.hasPrefix("§ ") {
+                            Label(String(item.dropFirst(2)), systemImage: "sparkles")
+                                .font(.caption).foregroundStyle(.secondary).padding(12)
+                                .background(JuiceCardBackground(cornerRadius: 14))
                         } else if item.hasPrefix("$ ") {
                             Text(item).font(.footnote.monospaced()).padding(12)
                                 .background(JuiceCardBackground(cornerRadius: 14))
                         } else {
-                            MarkdownText(text: item.hasPrefix("Codex\n") ? String(item.dropFirst(6)) : item)
-                                .padding(.vertical, 6)
+                            VStack(alignment: .leading, spacing: 6) {
+                                MarkdownText(text: item.hasPrefix("Codex\n") ? String(item.dropFirst(6)) : item)
+                                if item.hasPrefix("Codex\n") {
+                                    Button { voice.speak(String(item.dropFirst(6)), store: store) } label: {
+                                        Label("Озвучить", systemImage: "speaker.wave.2")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(AppTheme.accent)
+                                }
+                            }.padding(.vertical, 6)
                         }
                     }
                     if !active.isEmpty {
@@ -359,18 +407,6 @@ struct CodexDesk: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Menu {
-                    Button("Среда по умолчанию") { folder = home; draftFolder = home }
-                    ForEach(projects, id: \.self) { path in
-                        Button((path as NSString).lastPathComponent) { folder = path; draftFolder = path }
-                    }
-                } label: {
-                    Label(folderTitle, systemImage: "server.rack")
-                        .lineLimit(1).font(.footnote.weight(.medium))
-                }.disabled(!id.isEmpty)
-                Spacer()
-            }
             if !filename.isEmpty {
                 HStack {
                     Label(filename, systemImage: image == nil ? "doc.text" : "photo").lineLimit(1)
@@ -384,26 +420,33 @@ struct CodexDesk: View {
                 Menu {
                     Button { showFile = true } label: { Label("Текстовый файл", systemImage: "doc") }
                     Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo") }
-                } label: { Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Добавить вложение")
+                } label: { Image(systemName: "plus").foregroundStyle(AppTheme.primaryInk)
+                        .frame(width: 44, height: 44).background(ChromeCircleBackground(diameter: 44))
+                        .contentShape(Circle()) }.accessibilityLabel("Добавить вложение")
                 Menu {
                     Button("Только чтение") { readOnly = true }
                     Button("Изменения в проекте") { readOnly = false }
                 } label: {
                     Image(systemName: readOnly ? "hand.raised.fill" : "pencil.and.outline")
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .frame(width: 44, height: 44).background(ChromeCircleBackground(diameter: 44))
+                        .contentShape(Circle())
                 }.accessibilityLabel(readOnly ? "Только чтение" : "Изменения в проекте")
                 Spacer()
                 Button {
-                    if voice.recording { voice.stop() }
-                    else {
-                        focus = false
-                        let prefix = draft.isEmpty ? "" : draft + " "
-                        voice.start { draft = prefix + $0 }
+                    focus = false
+                    voice.toggle(store: store) { text in
+                        draft += (draft.isEmpty ? "" : " ") + text
                     }
                 } label: {
                     Image(systemName: voice.recording ? "waveform.circle.fill" : "mic")
                         .foregroundStyle(voice.recording ? Color.red : Color.primary).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel(voice.recording ? "Остановить диктовку" : "Диктовка")
+                }.accessibilityLabel(voice.recording ? "Завершить запись" : "Записать голосовое сообщение")
+                .background(ChromeCircleBackground(diameter: 44))
+                .disabled((voice.busy && !voice.recording) || api.busy || !active.isEmpty)
+                Button { voice.stop(); showVoiceMode = true } label: {
+                    Image(systemName: "waveform.circle").foregroundStyle(AppTheme.accent).frame(width: 44, height: 44)
+                }.background(ChromeCircleBackground(diameter: 44)).accessibilityLabel("Голосовой режим")
                 Button {
                     voice.stop()
                     if active.isEmpty { send() }
@@ -424,7 +467,7 @@ struct CodexDesk: View {
         [draft.trimmingCharacters(in: .whitespacesAndNewlines), fileText].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     private var canSend: Bool {
-        !api.busy && !loading && (!active.isEmpty || (!retry && (!prepared.isEmpty || image != nil)))
+        !api.busy && !loading && (!active.isEmpty || (!api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil)))
     }
 
     private func clearAttachment() {
@@ -472,10 +515,12 @@ struct CodexDesk: View {
 
     private func resetThread(at path: String, entry: DeskEntry? = nil) {
         voice.stop()
+        speakNextReply = false
         unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
         folder = path
         draftFolder = path
         id = entry?.id ?? ""
+        api.activateThread(id)
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
         clearAttachment()
@@ -551,6 +596,11 @@ struct CodexDesk: View {
         let policy = readOnly ? "readOnly" : "workspaceWrite"
         let model = api.model
         let effort = api.effort
+        let fast = api.supportsFast ? (api.fast ? "fast" : "default") : nil
+        guard !model.isEmpty, api.visibleIDs.contains(model) else {
+            api.error = "Включите хотя бы одну доступную модель."
+            return
+        }
         focus = false
         api.run {
             if !resumed {
@@ -561,6 +611,7 @@ struct CodexDesk: View {
                 else { throw GatewayError("Не удалось открыть чат") }
                 resumed = true
                 id = key
+                api.bindThread(key)
             }
             var input: [CodexJSON] = []
             if !text.isEmpty { input.append(["type":"text","text":text,"text_elements":[String]()]) }
@@ -568,6 +619,7 @@ struct CodexDesk: View {
             var params: CodexJSON = ["threadId":id,"model":model,"input":input,
                                       "cwd":directory,"sandboxPolicy":["type":policy]]
             if !effort.isEmpty { params["effort"] = effort }
+            if let fast { params["serviceTierForTurn"] = fast }
             guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
                 throw GatewayError("Сократите сообщение или уменьшите вложение")
             }
@@ -598,6 +650,23 @@ struct CodexDesk: View {
                     history.append("Вы\n" + content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 Фото" : nil) }.joined(separator: "\n"))
                 case "agentMessage": history.append("Codex\n" + (item["text"] as? String ?? ""))
                 case "commandExecution": history.append("$ " + (item["command"] as? String ?? ""))
+                case "dynamicToolCall":
+                    let tool = item["tool"] as? String ?? ""
+                    let label: String
+                    switch tool {
+                    case "opened_generate_image": label = L10n.text("Генерация изображения")
+                    case "opened_web_search": label = L10n.text("Поиск в интернете")
+                    case "opened_design": label = L10n.text("Генерация дизайна")
+                    case "xtool_build": label = L10n.text("Сборка приложений")
+                    default: continue
+                    }
+                    let status: String
+                    switch item["status"] as? String {
+                    case "completed": status = L10n.text("Готово")
+                    case "failed": status = L10n.text("Ошибка")
+                    default: status = L10n.text("В процессе")
+                    }
+                    history.append("§ " + label + " · " + status)
                 default: break
                 }
             }
@@ -612,6 +681,16 @@ struct CodexDesk: View {
         messages = history
         let wasRunning = !active.isEmpty
         active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""
-        if wasRunning && active.isEmpty { Task { await api.loadLimits(force: true) } }
+        if wasRunning && active.isEmpty {
+            Task { await api.loadLimits(force: true) }
+            if speakNextReply {
+                speakNextReply = false
+                if let last = turns.last,
+                   last["status"] as? String == "completed",
+                   let response = (last["items"] as? [CodexJSON])?.last(where: { $0["type"] as? String == "agentMessage" })?["text"] as? String {
+                    voice.speak(response, store: store)
+                }
+            }
+        }
     }
 }

@@ -17,12 +17,12 @@ struct CodexWindow: Decodable, Identifiable {
     var value: String { "\(Int(remaining.rounded(.down)))%" }
     var period: String {
         guard let minutes, minutes > 0 else {
-            return id.hasSuffix(":primary") ? "Основной" : "Дополнительный"
+            return L10n.text(id.hasSuffix(":primary") ? "Основной" : "Дополнительный")
         }
-        if minutes == 10080 { return "Неделя" }
-        if minutes % 1440 == 0 { return "\(minutes / 1440) дн." }
-        if minutes % 60 == 0 { return "\(minutes / 60) ч" }
-        return "\(minutes) мин"
+        if minutes == 10080 { return L10n.text("Неделя") }
+        if minutes % 1440 == 0 { return L10n.format("%d дн.", minutes / 1440) }
+        if minutes % 60 == 0 { return L10n.format("%d ч", minutes / 60) }
+        return L10n.format("%d мин", minutes)
     }
     var tint: Color { remaining <= 10 ? .red : AppTheme.accent }
 }
@@ -43,8 +43,9 @@ struct CodexQuotaButton: View {
                         Text(quota.value).monospacedDigit().foregroundStyle(quota.tint)
                     } else if api.limitsLoading { ProgressView().controlSize(.small) }
                 }
-                .font(.subheadline.bold()).padding(.horizontal, 10).frame(height: 38)
+                .font(.subheadline.bold()).padding(.horizontal, 10).frame(height: 44)
                 .background(GlassPillBackground())
+                .overlay(Capsule().strokeBorder(AppTheme.glassStroke, lineWidth: 0.7))
             }
         }.accessibilityHint("Остаток основного лимита. Открыть все периоды")
         .sheet(isPresented: $show) {
@@ -88,7 +89,7 @@ struct CodexLimitsView: View {
                         ForEach(api.windows) { window in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text(window.name + " · " + window.period).font(.headline)
+                                    Text(L10n.text(window.name) + " · " + window.period).font(.headline)
                                     Spacer()
                                     Text(window.expired ? "—" : window.value)
                                         .font(.title3.bold().monospacedDigit())
@@ -98,7 +99,7 @@ struct CodexLimitsView: View {
                                 } else {
                                     ProgressView(value: window.remaining, total: 100).tint(window.tint)
                                     if let reset = window.resetsAt {
-                                        Text("Сброс \(reset.formatted(date: .abbreviated, time: .shortened))")
+                                        Text("Сброс \(L10n.dateTime(reset))")
                                             .font(.footnote).foregroundStyle(.secondary)
                                     }
                                 }
@@ -107,7 +108,7 @@ struct CodexLimitsView: View {
                     }
                 }
                 if let date = api.limitsUpdated {
-                    Text("Данные на \(date.formatted(date: .abbreviated, time: .shortened))")
+                    Text("Данные на \(L10n.dateTime(date))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("Периоды учитываются отдельно. Стоимость запроса зависит от модели и объёма работы.")

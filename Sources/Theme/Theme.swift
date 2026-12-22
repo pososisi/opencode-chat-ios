@@ -66,6 +66,20 @@ final class ThemeStore: ObservableObject {
             bright: Color(red: 0.96, green: 0.38, blue: 0.58)
         ),
         AccentPreset(
+            id: "lavender-rose",
+            name: "Лаванда и пыльная роза",
+            base: Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.76, green: 0.68, blue: 0.91, alpha: 1)
+                    : UIColor(red: 0.50, green: 0.41, blue: 0.67, alpha: 1)
+            }),
+            bright: Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.81, green: 0.55, blue: 0.62, alpha: 1)
+                    : UIColor(red: 0.68, green: 0.40, blue: 0.48, alpha: 1)
+            })
+        ),
+        AccentPreset(
             id: "graphite",
             name: "Графит",
             base: Color(red: 0.32, green: 0.36, blue: 0.44),
@@ -314,8 +328,8 @@ enum AppTheme {
     // gradient carrying every action. Everything else is glass and hairline.
     static let ink = Color(red: 0.039, green: 0.039, blue: 0.043)
     static let inkDeep = Color(red: 0.020, green: 0.020, blue: 0.024)
-    static let paper = Color(red: 0.965, green: 0.961, blue: 0.949)
-    static let paperDeep = Color(red: 0.937, green: 0.929, blue: 0.910)
+    static let paper = Color(red: 0.902, green: 0.889, blue: 0.865)
+    static let paperDeep = Color(red: 0.865, green: 0.851, blue: 0.825)
     static let amberStart = Color(red: 1.00, green: 0.635, blue: 0.227)
     static let amberEnd = Color(red: 1.00, green: 0.478, blue: 0.094)
     static let mint = Color(red: 0.349, green: 0.878, blue: 0.659)
@@ -330,9 +344,22 @@ enum AppTheme {
         adaptive(light: paperDeep, dark: ink)
     }
 
-    static var bubbleAssistant: Color { adaptive(light: .white, dark: Color.white.opacity(0.055)) }
-    static var cardBackground: Color { adaptive(light: .white, dark: Color.white.opacity(0.055)) }
-    static var glassTint: Color { adaptive(light: Color.white.opacity(0.72), dark: Color.white.opacity(0.06)) }
+    static let paperCard = Color(red: 0.945, green: 0.933, blue: 0.910)
+    static var primaryInk: Color {
+        Color(uiColor: UIColor { traits in
+            if traits.accessibilityContrast == .high || traits.userInterfaceStyle == .dark { return .label }
+            return UIColor(red: 0.20, green: 0.20, blue: 0.22, alpha: 1)
+        })
+    }
+    static var inactiveTab: Color {
+        Color(uiColor: UIColor { traits in
+            if traits.accessibilityContrast == .high || traits.userInterfaceStyle == .dark { return .secondaryLabel }
+            return UIColor(red: 0.34, green: 0.34, blue: 0.36, alpha: 1)
+        })
+    }
+    static var bubbleAssistant: Color { adaptive(light: paperCard, dark: Color.white.opacity(0.055)) }
+    static var cardBackground: Color { adaptive(light: paperCard, dark: Color.white.opacity(0.055)) }
+    static var glassTint: Color { adaptive(light: paperCard.opacity(0.65), dark: Color.white.opacity(0.06)) }
     static var glassStroke: Color { adaptive(light: Color.black.opacity(0.07), dark: Color.white.opacity(0.11)) }
     static var glassHighlight: Color { Color.white.opacity(0.18) }
     static var controlFill: Color { adaptive(light: Color.black.opacity(0.05), dark: Color.white.opacity(0.085)) }

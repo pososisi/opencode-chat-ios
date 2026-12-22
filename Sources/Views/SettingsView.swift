@@ -27,21 +27,16 @@ struct SettingsView: View {
                                      symbol: "chevron.left.forwardslash.chevron.right")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds) {
-                    Task { await store.ping() }
-                }
+                NavigationLink { serverSettings } label: {
+                    SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds)
+                }.listRowBackground(AppTheme.cardBackground)
             }
             Section("Основные") {
-                NavigationLink { serverSettings } label: {
-                    SettingsRow(title: "Подключение", subtitle: connectionDetail, symbol: "server.rack")
-                }
                 NavigationLink { AccentColorView() } label: {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
-                NavigationLink { VoiceSettingsView() } label: {
-                    SettingsRow(title: "Речь и голос", subtitle: store.voiceSettingsSubtitle, symbol: "waveform")
-                }
-            }
+                LanguageSettingsRow()
+            }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 NavigationLink {
                     integrations.navigationTitle("Интеграции")
@@ -54,7 +49,7 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(title: "Облачная память", subtitle: "Зашифрованные резервные копии", symbol: "icloud")
                 }
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section {
                 SettingsAbout()
             }
@@ -94,12 +89,17 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Button {
+                    Task { await store.ping() }
+                } label: {
+                    Label("Проверить подключение", systemImage: "waveform.path")
+                }
                 Button(role: .destructive) {
                     confirmDisconnect = true
                 } label: {
                     Label("Отключиться", systemImage: "xmark.circle")
                 }
-            }
+            }.listRowBackground(AppTheme.cardBackground)
 
         }
         .settingsSurface()
@@ -159,48 +159,58 @@ struct SettingsView: View {
 
     private var integrations: some View {
         List {
-            if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare изображения Дизайн Juice tryjuice.ai") {
+            if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare OpenAI изображения генерация картинок Дизайн Juice tryjuice.ai Речь голос микрофон диктовка") {
                 Label("Ничего не найдено", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+            }
+            if matches("Речь голос микрофон диктовка") {
+                Section("Речь и голос") {
+                NavigationLink { VoiceSettingsView() } label: {
+                    SettingsRow(title: "Речь и голос", subtitle: store.voiceSettingsSubtitle, symbol: "waveform")
+                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
             if matches("Сборки GitHub Actions workflow Codemagic CI xtool IPA") {
                 Section("Сборка приложений") {
                     NavigationLink { BuildCenter(host: .openCode) } label: { BuildSettingsLabel() }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
             if matches("Разработка GitHub git") {
                 Section("Разработка") {
                     NavigationLink { GitHubSettingsView() } label: {
                         SettingsRow(title: "GitHub", subtitle: github.isConnected ? (github.login ?? github.tokenLabel) : "Подключить", symbol: "chevron.left.forwardslash.chevron.right")
                     }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
             if matches("Сборки Codemagic CI") {
                 Section("Сервисы сборки") {
                     NavigationLink { CodemagicSettingsView() } label: {
                         SettingsRow(title: "Codemagic", subtitle: codemagicSubtitle, symbol: "hammer.fill")
                     }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
             if matches("Поиск Exa веб") {
                 Section("Поиск") {
                     NavigationLink { ExaSettingsView() } label: {
                         SettingsRow(title: "Веб-поиск Exa", subtitle: exaSubtitle, symbol: "globe")
                     }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
-            if matches("Фото Cloudflare изображения") {
+            if matches("Фото Cloudflare OpenAI изображения генерация картинок") {
                 Section("Фото") {
                     NavigationLink { CloudflareSettingsView() } label: {
                         SettingsRow(title: "Изображения Cloudflare", subtitle: cloudflareSubtitle, symbol: "photo.stack")
                     }
-                }
+                    NavigationLink { OpenCodeImageToolsView() } label: {
+                        SettingsRow(title: "Изображения OpenAI", subtitle: "Генерация изображений", symbol: "photo.badge.plus")
+                    }
+                }.listRowBackground(AppTheme.cardBackground)
             }
             if matches("Дизайн Juice tryjuice.ai") {
                 Section("Дизайн") {
                     NavigationLink { JuiceSettingsView() } label: {
                         SettingsRow(title: "Дизайн tryjuice.ai", subtitle: juiceSubtitle, symbol: "paintbrush")
                     }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
             }
         }
         .settingsSurface()
@@ -361,9 +371,9 @@ struct SettingsRow: View {
                 .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                Text(verbatim: L10n.text(title)).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
                 if !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    Text(verbatim: L10n.text(subtitle)).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -387,8 +397,8 @@ struct SettingsIdentityCard: View {
                 .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 18))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
-                Text(name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                Text(name).font(.title2.weight(.semibold)).foregroundStyle(AppTheme.primaryInk).accessibilityAddTraits(.isHeader)
+                Text(verbatim: L10n.text(subtitle)).font(.subheadline).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 0)
@@ -412,6 +422,7 @@ extension View {
         self.listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(AppBackdrop())
+            .foregroundStyle(AppTheme.primaryInk)
     }
 }
 
@@ -420,22 +431,17 @@ extension View {
 struct SettingsConnectionStatus: View {
     let quality: ConnectionQuality
     let latency: Int?
-    let refresh: () -> Void
 
     var body: some View {
-        Button(action: refresh) {
-            HStack(spacing: 12) {
-                ConnectionPulse(quality: quality, latency: latency, compact: true)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(quality.title).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    Text(latency.map { "\($0) мс" } ?? "Нажмите для проверки")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.clockwise").font(.caption).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityHint("Обновить качество подключения")
+        HStack(spacing: 12) {
+            ConnectionPulse(quality: quality, latency: latency, compact: true)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Подключение").font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
+                Text(verbatim: L10n.text(quality.title) + (latency.map { " · " + L10n.format("%d мс", $0) } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+        }.frame(minHeight: 44).accessibilityElement(children: .combine)
     }
 }

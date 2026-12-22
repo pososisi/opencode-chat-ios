@@ -22,7 +22,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.22 : 0.12),
                                     AppTheme.accent.opacity(0.03),
                                     .clear
                                 ],
@@ -39,7 +39,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.13 : 0.10),
+                                    AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.13 : 0.08),
                                     .clear
                                 ],
                                 center: .center,
@@ -55,7 +55,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.12 : 0.06),
                                     .clear
                                 ],
                                 center: .center,
@@ -158,7 +158,7 @@ struct JuiceCardBackground: View {
                 shape.fill(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.035 : 0.30),
+                            Color.white.opacity(colorScheme == .dark ? 0.035 : 0.12),
                             Color.white.opacity(0.0)
                         ],
                         startPoint: .top,

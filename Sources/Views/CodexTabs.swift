@@ -5,6 +5,7 @@ struct CodexTabs: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @State private var projectFolder = ""
+    @State private var selectedTab = 0
     @State private var attemptedJob = ""
     @State private var deferredURL: URL?
     @State private var validUntil = Date.distantPast
@@ -15,21 +16,33 @@ struct CodexTabs: View {
     }
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             CodexDesk(folder: $projectFolder)
+                .modifier(TabContentNudge(index: 0, selection: selectedTab))
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
+                .tag(0)
             NavigationStack { CodexModelsView() }
+                .modifier(TabContentNudge(index: 1, selection: selectedTab))
                 .tabItem { Label("Модели", systemImage: "cpu").symbolVariant(.fill) }
+                .tag(1)
             NavigationStack { CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder) }
+                .modifier(TabContentNudge(index: 2, selection: selectedTab))
                 .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
+                .tag(2)
             NavigationStack { CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder) }
+                .modifier(TabContentNudge(index: 3, selection: selectedTab))
                 .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
+                .tag(3)
             NavigationStack {
                 CodexSettings(directory: projectFolder.isEmpty ? api.cwd : projectFolder, disconnect: disconnect)
-            }.tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
+            }.modifier(TabContentNudge(index: 4, selection: selectedTab))
+                .tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
+                .tag(4)
         }
         .background(AppBackdrop())
         .tint(AppTheme.accent)
+        .foregroundStyle(AppTheme.primaryInk)
+        .onAppear { RootView.applyTabBarAppearance() }
         .task(id: watchID) {
             guard watchID != nil else { return }
             await checkForBuilds()
@@ -101,20 +114,16 @@ struct CodexSettings: View {
                                      symbol: "terminal")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                SettingsConnectionStatus(quality: quality, latency: latency) {
-                    Task { await measureConnection() }
-                }.disabled(checking)
+                NavigationLink { connectionSettings } label: {
+                    SettingsConnectionStatus(quality: quality, latency: latency)
+                }.listRowBackground(AppTheme.cardBackground)
             }
             Section("Основные") {
-                NavigationLink {
-                    connectionSettings
-                } label: {
-                    SettingsRow(title: "Подключение", subtitle: "Аккаунт ChatGPT и рабочая папка", symbol: "server.rack")
-                }
                 NavigationLink { AccentColorView() } label: {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
-            }
+                LanguageSettingsRow()
+            }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 NavigationLink {
                     CodexModelsView()
@@ -127,7 +136,7 @@ struct CodexSettings: View {
                 NavigationLink { CodexIntegrations(directory: directory) } label: {
                     SettingsRow(title: "Интеграции", subtitle: "GPT-плагины, сборка приложений", symbol: "square.grid.2x2")
                 }
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section { SettingsAbout() }
         }
         .settingsSurface()
@@ -165,12 +174,15 @@ struct CodexSettings: View {
     private var connectionSettings: some View {
         List {
             Section("Аккаунт") {
+                LabeledContent("Адрес") {
+                    Text(api.serverAddress).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
                 if !api.email.isEmpty { LabeledContent(api.email, value: api.plan) }
                 LabeledContent("Рабочая папка", value: directory)
                 if !api.projectsEnabled {
                     Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
                 }
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section {
                 Button("Отключиться", role: .destructive) { confirmDisconnect = true }
                 Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }

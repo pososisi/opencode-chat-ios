@@ -1,0 +1,5 @@
+"NSLocalNetworkUsageDescription" = "The app connects to your OpenCode server on the local network.";
+"NSPhotoLibraryUsageDescription" = "Photos are attached to chat messages.";
+"NSCameraUsageDescription" = "Camera photos are attached to chat messages.";
+"NSSpeechRecognitionUsageDescription" = "Dictation converts speech into Codex request text on device.";
+"NSMicrophoneUsageDescription" = "The microphone enables voice conversations with the agent.";

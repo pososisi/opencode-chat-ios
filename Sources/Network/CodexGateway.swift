@@ -77,6 +77,95 @@ final class CodexGateway: ObservableObject {
     @Published var model = ""
     @Published var effort = ""
     @Published var fast = false
+    @Published private(set) var hiddenModelIDs: Set<String> = []
+    @Published private(set) var providerDefaults = CodexModelChoice()
+    private var currentThreadID = ""
+    private var loadedModelScope = ""
+
+    private var modelScope: String {
+        let profile = providerID == "custom"
+            ? [customProvider?["baseURL"] as? String ?? "", customProvider?["model"] as? String ?? ""].joined(separator: "|")
+            : email
+        let value = [serverAddress, secret, providerID, profile].joined(separator: "\u{1F}")
+        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private var preferenceKey: String { "opened.codex.models." + modelScope }
+    private func savedChoice(_ suffix: String) -> CodexModelChoice? {
+        guard let data = UserDefaults.standard.data(forKey: preferenceKey + suffix) else { return nil }
+        return try? JSONDecoder().decode(CodexModelChoice.self, from: data)
+    }
+    private func saveChoice(_ value: CodexModelChoice, suffix: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: preferenceKey + suffix)
+        }
+    }
+
+    var visibleModels: [CodexJSON] {
+        models.filter { item in
+            (item["model"] as? String).map { !hiddenModelIDs.contains($0) } ?? false
+        }
+    }
+    var visibleIDs: [String] {
+        var seen = Set<String>()
+        return visibleModels.compactMap { $0["model"] as? String }.filter { seen.insert($0).inserted }
+    }
+    private var capabilities: [CodexModelCapability] {
+        visibleModels.compactMap { item in
+            guard let id = item["model"] as? String else { return nil }
+            let levels = (item["supportedReasoningEfforts"] as? [CodexJSON] ?? []).compactMap { $0["reasoningEffort"] as? String }
+            let fast = providerID == "chatgpt" && ((item["additionalSpeedTiers"] as? [String] ?? []).contains("fast")
+                || (item["serviceTiers"] as? [CodexJSON] ?? []).contains { ($0["id"] as? String) == "fast" })
+            return CodexModelCapability(id: id, levels: levels, defaultEffort: item["defaultReasoningEffort"] as? String ?? "", supportsFast: fast)
+        }
+    }
+    var defaultLevels: [String] { capabilities.first { $0.id == providerDefaults.model }?.levels ?? [] }
+    var defaultSupportsFast: Bool { capabilities.first { $0.id == providerDefaults.model }?.supportsFast ?? false }
+    private var choice: CodexModelChoice { CodexModelChoice(model: model, effort: effort, fast: fast) }
+
+    private func normalize(_ candidate: CodexModelChoice) -> CodexModelChoice {
+        candidate.validated(capabilities, fallback: providerDefaults.model)
+    }
+    private func applyChoice(_ candidate: CodexModelChoice) {
+        let value = normalize(candidate)
+        model = value.model
+        effort = value.effort
+        fast = value.fast
+    }
+    private func persistThread() {
+        guard !currentThreadID.isEmpty, !model.isEmpty, loadedModelScope == modelScope else { return }
+        saveChoice(choice, suffix: ".thread." + currentThreadID)
+    }
+    func activateThread(_ id: String) {
+        currentThreadID = id
+        guard loadedModelScope == modelScope else { return }
+        applyChoice(id.isEmpty ? providerDefaults : (savedChoice(".thread." + id) ?? providerDefaults))
+    }
+    func bindThread(_ id: String) {
+        currentThreadID = id
+        persistThread()
+    }
+    func setEffort(_ value: String) {
+        effort = levels.contains(value) ? value : normalize(choice).effort
+        persistThread()
+    }
+    func setFast(_ value: Bool) {
+        fast = value && supportsFast
+        persistThread()
+    }
+    func setDefaults(_ value: CodexModelChoice) {
+        providerDefaults = normalize(value)
+        saveChoice(providerDefaults, suffix: ".defaults")
+    }
+    func setModelVisible(_ id: String, _ visible: Bool) {
+        guard models.contains(where: { $0["model"] as? String == id }) else { return }
+        if visible { hiddenModelIDs.remove(id) } else { hiddenModelIDs.insert(id) }
+        UserDefaults.standard.set(Array(hiddenModelIDs).sorted(), forKey: preferenceKey + ".hidden")
+        setDefaults(providerDefaults)
+        applyChoice(choice)
+        persistThread()
+    }
+
     @Published private(set) var providerID = "chatgpt"
     @Published private(set) var customProvider: CodexJSON?
     @Published private(set) var providersSupported = false
@@ -138,7 +227,7 @@ final class CodexGateway: ObservableObject {
 
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
         var params = params
-        if method == "turn/start", supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
+        if method == "turn/start", params["serviceTierForTurn"] == nil, supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
         while signing { try await Task.sleep(nanoseconds: 50_000_000) }
         signing = true
         defer { signing = false }
@@ -181,6 +270,8 @@ final class CodexGateway: ObservableObject {
         session = URLSession(configuration: .ephemeral,
             delegate: NoRedirect(pin: fields[1] == "system" ? nil : fields[1]), delegateQueue: nil)
         base = url
+        loadedModelScope = ""
+        currentThreadID = ""
         featherAvailable = fields[1] == "system"
         secret = fields[2]
         signingKey = nil
@@ -293,11 +384,27 @@ final class CodexGateway: ObservableObject {
             guard let name = item["model"] as? String else { return false }
             return providerID == "custom" || name.lowercased().hasPrefix("gpt-")
         }
-        guard let first = models.first, let id = first["model"] as? String else {
+        let scope = modelScope
+        let changed = loadedModelScope != scope
+        if changed {
+            currentThreadID = ""
+            loadedModelScope = scope
+            hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+            providerDefaults = savedChoice(".defaults") ?? CodexModelChoice()
+        }
+        guard !models.isEmpty else {
             model = ""; effort = ""; fast = false
             throw GatewayError("Сервер не вернул доступных моделей")
         }
-        select(models.contains { $0["model"] as? String == model } ? model : id)
+        setDefaults(providerDefaults)
+        if changed {
+            applyChoice(providerDefaults)
+        } else if !currentThreadID.isEmpty {
+            applyChoice(savedChoice(".thread." + currentThreadID) ?? providerDefaults)
+            persistThread()
+        } else {
+            applyChoice(choice)
+        }
     }
     var supportsFast: Bool {
         guard providerID == "chatgpt" else { return false }
@@ -310,10 +417,10 @@ final class CodexGateway: ObservableObject {
         (selected["supportedReasoningEfforts"] as? [CodexJSON] ?? []).compactMap { $0["reasoningEffort"] as? String }
     }
     func select(_ id: String) {
-        model = id
-        let preferred = selected["defaultReasoningEffort"] as? String ?? ""
-        effort = levels.contains(preferred) ? preferred : levels.first ?? ""
-        if !supportsFast { fast = false }
+        guard visibleIDs.contains(id) else { applyChoice(choice); return }
+        if id == model { return }
+        applyChoice(id == providerDefaults.model ? providerDefaults : CodexModelChoice(model: id))
+        persistThread()
     }
 
     func run(_ action: @escaping @MainActor () async throws -> Void) {

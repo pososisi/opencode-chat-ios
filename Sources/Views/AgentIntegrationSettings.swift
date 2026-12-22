@@ -1,0 +1,155 @@
+import SwiftUI
+
+struct CodexAgentIntegrationSettings: View {
+    @EnvironmentObject private var api: CodexGateway
+    let name: String
+    let title: String
+    @State private var key = ""
+    @State private var account = ""
+    @State private var connected = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Label(connected ? "Ключ сохранён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
+                    .foregroundStyle(connected ? AppTheme.accent : .secondary)
+                SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if name == "cloudflare" {
+                    TextField("Account ID", text: $account).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Button("Подключить") {
+                    let secret = key, accountID = account
+                    key = ""
+                    perform {
+                        try await api.call("integration/save", ["name": name, "key": secret, "account": accountID])
+                    }
+                }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if connected {
+                    Button("Отключить", role: .destructive) {
+                        perform { try await api.call("integration/delete", ["name": name]) }
+                    }.disabled(saving)
+                }
+            }
+            Section {
+                Text("Ключ хранится на вашем сервере отдельно от ChatGPT. При включении агент может делать платные запросы по вашим задачам. Начните новый чат после изменения интеграций; интеграция требует обновлённого сервера.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if name == "openai" || name == "cloudflare" {
+                    Text("Агент сохраняет результат как файл проекта. Скрытый предпросмотр не скрывает статус и расходы.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .settingsSurface().navigationTitle(title)
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        do { connected = try await api.call("integration/status")[name] as? Bool == true }
+        catch { error = error.localizedDescription }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> CodexJSON) {
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do { connected = try await action()[name] as? Bool == true }
+            catch { error = error.localizedDescription }
+        }
+    }
+}
+
+struct OpenCodeImageToolsView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var key = ""
+    @State private var connected = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Label(connected ? "Инструмент подключён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
+                SecureField("OpenAI API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Подключить инструмент") {
+                    let secret = key
+                    key = ""
+                    configure(secret)
+                }.disabled(saving || key.isEmpty)
+                if connected {
+                    Button("Отключить", role: .destructive) { configure(nil) }.disabled(saving)
+                }
+            }
+            Section {
+                Text("Отдельный ключ OpenAI сохраняется в конфигурации вашего OpenCode-сервера. Агент отправляет платные запросы на создание файлов в текущем проекте; hide скрывает только предпросмотр. Требуется установленный Node.js.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .settingsSurface().navigationTitle("OpenAI · изображения")
+        .task { connected = await store.openCodeImageToolConnected() }
+    }
+
+    private func configure(_ key: String?) {
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do { connected = try await store.configureOpenCodeImageTool(key: key) }
+            catch { error = error.localizedDescription }
+        }
+    }
+}
+
+enum OpenCodeImageToolScript {
+    static let source = #"""
+    import { createInterface } from 'node:readline';
+    import { realpathSync, statSync, openSync, closeSync, writeFileSync, constants } from 'node:fs';
+    import { resolve } from 'node:path';
+    const root = realpathSync(process.cwd());
+    const tool = {name:'generate_image',description:'Generate one paid OpenAI project image for the user-requested task. Save PNG at a new relative path. hide=true suppresses inline preview; status and cost still apply.',inputSchema:{type:'object',properties:{prompt:{type:'string'},path:{type:'string'},hide:{type:'boolean'}},required:['prompt','path','hide'],additionalProperties:false}};
+    function target(path) {
+      if(typeof path!=='string'||path.length>512||!path.endsWith('.png')||path.startsWith('/')||path.includes('\\')||path.split('/').some(p=>!p||p==='.'||p==='..'))throw Error('Use a new relative .png path');
+      const parent=realpathSync(resolve(root,path,'..'));
+      if(parent!==root&&!parent.startsWith(root+'/'))throw Error('Path escapes current project');
+      return resolve(parent,path.split('/').at(-1));
+    }
+    let requests=0;
+    async function generate(a){
+      if(typeof a.prompt!=='string'||!a.prompt.trim()||a.prompt.length>12000||typeof a.hide!=='boolean')throw Error('Invalid prompt or hide value');
+      const dst=target(a.path);
+      try{statSync(dst);throw Error('Output already exists')}catch(e){if(e.code!=='ENOENT')throw e}
+      if(++requests>20)throw Error('Integration call limit reached; reconnect the integration');
+      const r=await fetch('https://api.openai.com/v1/images/generations',{method:'POST',headers:{Authorization:'Bearer '+process.env.OPENED_IMAGE_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-image-2.6-sunburst',prompt:a.prompt,n:1,output_format:'png',quality:'medium',size:'1024x1024'}),redirect:'error',signal:AbortSignal.timeout(150000)});
+      if(!r.ok)throw Error('OpenAI HTTP '+r.status);
+      const b=Buffer.from((await r.json()).data?.[0]?.b64_json||'','base64');
+      if(b[0]!==0x89||b[1]!==0x50||b.length>25*1024*1024)throw Error('Invalid PNG');
+      if(dst!==target(a.path))throw Error('Output directory changed');
+      const fd=openSync(dst,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o644);
+      try{writeFileSync(fd,b)}finally{closeSync(fd)}
+      return 'Saved project asset: '+a.path+(a.hide?' (preview hidden)':'');
+    }
+    async function dispatch(m){
+      switch(m.method){
+        case 'initialize':return {protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'Opened Chat Images',version:'1.0'}};
+        case 'ping':return {};
+        case 'tools/list':return {tools:[tool]};
+        case 'tools/call':
+          if(m.params?.name!==tool.name)throw Error('Unknown tool');
+          try {return {content:[{type:'text',text:await generate(m.params.arguments||{})}]}}
+          catch(e){return {isError:true,content:[{type:'text',text:String(e.message).slice(0,200)}]}}
+        default:throw Error('Unsupported method');
+      }
+    }
+    createInterface({input:process.stdin}).on('line',async line=>{
+      let m;try{m=JSON.parse(line)}catch{return}
+      if(m.id==null)return;
+      let response;try{response={jsonrpc:'2.0',id:m.id,result:await dispatch(m)}}
+      catch(e){response={jsonrpc:'2.0',id:m.id,error:{code:-32601,message:String(e.message)} }}
+      process.stdout.write(JSON.stringify(response)+'\n');
+    });
+    """#
+}

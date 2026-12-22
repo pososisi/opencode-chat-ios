@@ -64,7 +64,11 @@ final class AppStore: ObservableObject {
     @Published var groqTTSVoice = "hannah" {
         didSet { UserDefaults.standard.set(groqTTSVoice, forKey: Self.groqTTSVoiceKey) }
     }
-    @Published var speechProvider: SpeechProvider = .groq {
+    @Published var openAIVoiceKeyPresent = OpenAIVoiceClient.hasKey
+    @Published var openAIVoice = UserDefaults.standard.string(forKey: "opened.voice.openai.voice") ?? "marin" {
+        didSet { UserDefaults.standard.set(openAIVoice, forKey: "opened.voice.openai.voice") }
+    }
+    @Published var speechProvider: SpeechProvider = .openAI {
         didSet { UserDefaults.standard.set(speechProvider.rawValue, forKey: Self.speechProviderKey) }
     }
     @Published private(set) var speechmaticsKeyPresent = false
@@ -323,6 +327,53 @@ final class AppStore: ObservableObject {
         return OpenCodeClient(baseURL: url, password: connection.password)
     }
 
+    func openCodeImageToolConnected() async -> Bool {
+        guard let client else { return false }
+        return (try? await client.fetchMCPServers().contains(where: { $0.name == "opened_images" && $0.isConnected })) ?? false
+    }
+
+    func configureOpenCodeImageTool(key: String?) async throws -> Bool {
+        guard let client else { throw OpenCodeError.unreachable }
+        if let key, key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw GatewayError("Введите API-ключ")
+        }
+        let documents = try await client.fetchConfigDocuments()
+        guard let path = documents.last(where: { $0.type == "document" })?.path else {
+            throw GatewayError("Не найден существующий конфиг OpenCode")
+        }
+        let text = try await client.readTextFile(path: path)
+        guard let rootObject = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw OpenCodeError.decoding
+        }
+        var root = rootObject
+        var mcp = root["mcp"] as? [String: Any] ?? [:]
+        // OpenCode V2 uses mcp.servers. Do not overwrite other MCP entries.
+        var servers = mcp["servers"] as? [String: Any] ?? [:]
+        if let key {
+            let scriptPath = (path as NSString).deletingLastPathComponent + "/opened-image-tool.mjs"
+            try await client.writeTextFile(path: scriptPath, text: OpenCodeImageToolScript.source)
+            servers["opened_images"] = [
+                "type": "local", "command": ["node", scriptPath], "cwd": ".",
+                "environment": ["OPENED_IMAGE_KEY": key], "timeout": 180000,
+                "codemode": false, "pool": false, "protocol": "legacy"
+            ]
+        } else {
+            servers.removeValue(forKey: "opened_images")
+        }
+        mcp["servers"] = servers
+        root["mcp"] = mcp
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        guard let updated = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
+        try await client.writeTextFile(path: path, text: updated)
+        try await client.reloadLocations()
+        if key == nil { return false }
+        for _ in 0..<8 {
+            if await openCodeImageToolConnected() { return true }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw GatewayError("Конфигурация сохранена, но MCP-инструмент не подключился. Проверьте Node.js и версию OpenCode.")
+    }
+
     private func persistConnection() {
         if let connection {
             UserDefaults.standard.set(connection.baseURL, forKey: serverURLKey)
@@ -522,12 +573,8 @@ final class AppStore: ObservableObject {
     }
 
     func draftSession(project: Project?) -> SessionInfo {
-        let model = defaultModel ?? models.first { isModelEnabled($0) }
-        return SessionInfo.draft(
-            projectID: project?.id,
-            directory: project?.canonical,
-            model: model
-        )
+        let ref = cachedModelRef(directory: project?.canonical)
+        return SessionInfo.draft(projectID: project?.id, directory: project?.canonical, model: nil).withModel(ref)
     }
 
     func createSession(
@@ -1267,6 +1314,7 @@ final class AppStore: ObservableObject {
 
     private var voiceInstructionDescription: String {
         switch speechProvider {
+        case .openAI: return "OpenAI voice with iOS speech fallback."
         case .groq:
             return "Groq Orpheus for English, the iOS system voice for Russian."
         case .speechmatics:
@@ -1706,6 +1754,7 @@ final class AppStore: ObservableObject {
 
     var voiceProviderConfigured: Bool {
         switch speechProvider {
+        case .openAI: return true
         case .groq:
             return groqKeyPresent
         case .speechmatics:
@@ -1720,7 +1769,7 @@ final class AppStore: ObservableObject {
     }
 
     var voiceSettingsSubtitle: String {
-        let status = voiceProviderConfigured ? "подключено" : "нужен ключ"
+        let status = speechProvider == .openAI && !openAIVoiceKeyPresent ? "локальная речь iOS" : (voiceProviderConfigured ? "подключено" : "нужен ключ")
         return "\(speechProvider.serviceTitle) · \(status)"
     }
 
@@ -1763,6 +1812,7 @@ final class AppStore: ObservableObject {
 
     var voiceSpeechModelTitle: String {
         switch speechProvider {
+        case .openAI: return openAIVoiceKeyPresent ? "gpt-transcribe" : "iOS"
         case .groq:
             return GroqModelInfo.displayName(for: groqTranscriptionModel)
         case .speechmatics:
@@ -1781,6 +1831,7 @@ final class AppStore: ObservableObject {
 
     var voiceTTSSubtitle: String {
         switch speechProvider {
+        case .openAI: return openAIVoiceKeyPresent ? "OpenAI · \(openAIVoice)" : "Системный голос iOS"
         case .groq:
             if groqKeyPresent, groqTTSMode == .groq {
                 return "Groq Orpheus · \(groqTTSVoice)"
@@ -1801,6 +1852,7 @@ final class AppStore: ObservableObject {
 
     func voiceSpeech(text: String) async throws -> Data {
         switch speechProvider {
+        case .openAI: return try await OpenAIVoiceClient.speak(text: text, voice: openAIVoice)
         case .groq:
             return try await groqSpeech(text: text)
         case .speechmatics:
@@ -1812,6 +1864,7 @@ final class AppStore: ObservableObject {
 
     var voiceTTSEnabled: Bool {
         switch speechProvider {
+        case .openAI: return openAIVoiceKeyPresent
         case .groq:
             return groqKeyPresent && groqTTSMode == .groq
         case .speechmatics:
@@ -1822,7 +1875,7 @@ final class AppStore: ObservableObject {
     }
 
     var voiceTTSRequiresEnglish: Bool {
-        speechProvider != .deepgram
+        speechProvider != .deepgram && speechProvider != .openAI
     }
 
     func voiceUsesRemoteTTS(for text: String) -> Bool {
@@ -1835,6 +1888,8 @@ final class AppStore: ObservableObject {
 
     func voiceTranscribe(fileURL: URL) async throws -> String {
         switch speechProvider {
+        case .openAI: if openAIVoiceKeyPresent { return try await OpenAIVoiceClient.transcribe(fileURL: fileURL) }
+            return try await LocalFileSpeech.recognize(fileURL)
         case .groq:
             return try await groqTranscribe(fileURL: fileURL)
         case .speechmatics:
@@ -3531,47 +3586,80 @@ final class AppStore: ObservableObject {
     }
 
     private func ensureModel(for session: SessionInfo) async -> String? {
-        guard let client else {
-            return "Нет подключения к серверу OpenCode."
-        }
-        if session.model != nil { return nil }
-
-        let directory = session.location?.directory
-        var ref: ModelRef?
-
-        if let model = try? await client.fetchDefaultModel(directory: directory) {
-            ref = modelRef(model)
-        } else if let fallback = defaultModel ?? models.first(where: { isModelEnabled($0) }) {
-            ref = modelRef(fallback)
-        }
-
-        guard let ref else {
-            return "Для чата не выбрана модель. Нажмите на иконку модели и выберите её."
+        guard let client else { return "Нет подключения к серверу OpenCode." }
+        let directory = session.location?.directory ?? project(for: session)?.canonical
+        let catalog: [ModelInfo]
+        do {
+            catalog = try await client.fetchModels(directory: directory)
+        } catch {
+            // Preserve an existing non-hidden selection during a transient catalogue outage.
+            if let ref = session.model, isProviderEnabled(ref.providerID),
+               !disabledModelKeys.contains(modelKey(providerID: ref.providerID, modelID: ref.id)) {
+                return nil
+            }
+            return error.localizedDescription
         }
 
+        let visible = catalog.filter { ($0.enabled ?? true) && isModelEnabled($0) }
+        if let ref = session.model, let current = visible.first(where: { $0.id == ref.id && $0.providerID == ref.providerID }),
+           ref.variant == nil || current.variants?.contains(where: { $0.id == ref.variant }) == true {
+            return nil
+        }
+
+        let preferred = try? await client.fetchDefaultModel(directory: directory)
+        let previous = session.model.flatMap { ref in visible.first { $0.providerID == ref.providerID && $0.id == ref.id } }
+        let serverDefault = preferred.flatMap { item in visible.first { $0.id == item.id && $0.providerID == item.providerID } }
+        let fallback = previous ?? serverDefault ?? visible.first
+        guard let fallback else { return "Включите доступную модель во вкладке «Модели»." }
+        let ref = defaultRef(for: fallback, available: visible)
         do {
             try await client.switchModel(sessionID: session.id, model: ref)
             if let projectID = projectID(containing: session.id) {
                 await loadSessions(projectID: projectID)
             }
             return nil
-        } catch {
-            return error.localizedDescription
-        }
+        } catch { return error.localizedDescription }
     }
 
     private func cachedModelRef(directory: String?) -> ModelRef? {
-        if let defaultModel {
-            return modelRef(defaultModel)
-        }
-        if let model = models.first(where: { isModelEnabled($0) }) {
-            return modelRef(model)
-        }
-        return nil
+        let visible = models.filter { ($0.enabled ?? true) && isModelEnabled($0) }
+        let fallback = defaultModel.flatMap { item in visible.first { $0.id == item.id && $0.providerID == item.providerID } } ?? visible.first
+        return fallback.map { defaultRef(for: $0, available: visible) }
     }
 
-    private func modelRef(_ model: ModelInfo) -> ModelRef {
-        ModelRef(id: model.id, providerID: model.providerID)
+    private func providerDefaultKey(_ providerID: String) -> String {
+        let scope = (connection?.baseURL ?? "") + "|" + providerID
+        return "opened.opencode.model.default." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func providerDefault(_ providerID: String) -> ModelRef? {
+        guard let data = UserDefaults.standard.data(forKey: providerDefaultKey(providerID)) else { return nil }
+        return try? JSONDecoder().decode(ModelRef.self, from: data)
+    }
+
+    func setProviderDefault(_ ref: ModelRef?, providerID: String) {
+        guard ref == nil || ref?.providerID == providerID else { return }
+        let key = providerDefaultKey(providerID)
+        if let ref, let data = try? JSONEncoder().encode(ref) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        objectWillChange.send()
+    }
+
+    private func defaultRef(for fallback: ModelInfo, available: [ModelInfo]) -> ModelRef {
+        guard let saved = providerDefault(fallback.providerID),
+              let selected = available.first(where: { $0.providerID == saved.providerID && $0.id == saved.id })
+        else { return modelRef(fallback) }
+        return modelRef(selected)
+    }
+
+    func modelRef(_ model: ModelInfo) -> ModelRef {
+        let saved = providerDefault(model.providerID)
+        let variant = saved?.id == model.id ? saved?.variant : nil
+        let valid = model.variants?.contains(where: { $0.id == variant }) == true ? variant : nil
+        return ModelRef(id: model.id, providerID: model.providerID, variant: valid)
     }
 
     private func removeSessionLocally(sessionID: String) {

@@ -17,6 +17,7 @@ struct BuildSettingsLabel: View {
 struct CodexIntegrations: View {
     let directory: String
     @EnvironmentObject private var api: CodexGateway
+    @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var magic = CodemagicStore.shared
     @State private var search = ""
@@ -53,6 +54,32 @@ struct CodexIntegrations: View {
                 NavigationLink("Каталог плагинов") { CodexPlugins().navigationTitle("Плагины") }
             }
             Section("Интеграции") {
+                if matches("Речь и голос OpenAI Groq Speechmatics Deepgram") {
+                    NavigationLink { VoiceSettingsView() } label: {
+                        SettingsRow(title: "Речь и голос", subtitle: store.voiceSettingsSubtitle, symbol: "waveform")
+                    }
+                }
+                if matches("Exa поиск web search") {
+                    NavigationLink { CodexAgentIntegrationSettings(name: "exa", title: "Exa") } label: {
+                        SettingsRow(title: "Exa", subtitle: "Веб-поиск агента", symbol: "globe")
+                    }
+                }
+                if matches("OpenAI изображения image фото") {
+                    NavigationLink { CodexAgentIntegrationSettings(name: "openai", title: "OpenAI · изображения") } label: {
+                        SettingsRow(title: "OpenAI", subtitle: "Изображения для проекта", symbol: "photo")
+                    }
+                }
+                if matches("Cloudflare фото image") {
+                    NavigationLink { CodexAgentIntegrationSettings(name: "cloudflare", title: "Cloudflare") } label: {
+                        SettingsRow(title: "Cloudflare", subtitle: "Изображения для проекта", symbol: "cloud")
+                    }
+                }
+                if matches("Juice дизайн design") {
+                    NavigationLink { CodexAgentIntegrationSettings(name: "juice", title: "Juice") } label: {
+                        SettingsRow(title: "Juice", subtitle: "Дизайн интерфейсов", symbol: "paintbrush")
+                    }
+                }
+
                 if matches("Сборки приложений GitHub Actions workflow Codemagic xtool CI IPA") {
                     NavigationLink {
                         BuildCenter(host: .codex(api), initialDirectory: directory)

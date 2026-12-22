@@ -50,6 +50,10 @@ In Codex, open **Models** to add one custom public HTTPS Responses API endpoint,
 - **Integrations** · Browse installed plugins and choose GitHub Actions, Codemagic or xtool for builds. Each requires its own setup.
 - **Appearance** · Choose system, light or dark mode and customize both accent colors across OpenCode and Codex.
 
+**Workspace and voice.** Both modes share light/dark appearance, language (English, Ukrainian, Russian), model visibility and per-chat model settings. Codex includes project file editing, downloads and a project terminal; direct owner-shell mode requires explicit confirmation. Voice recording and spoken replies are turn-based, with OpenAI, existing speech integrations or local iOS fallback.
+
+**Agent integrations.** On an updated Codex gateway, connect Exa, OpenAI images, Cloudflare or Juice in Settings → Integrations. Start a new chat to register tools. Image tools save new assets in the current project; `hide` suppresses preview, not status or cost. For OpenCode, connect its OpenAI image tool separately. Keys are separate from ChatGPT and provider usage may incur charges.
+
 ---
 
 [Linux prerequisites and TLS](Gateway/README.md) · Linux x64 / ARM64 (glibc) · Bash · curl · OpenSSL · flock · tar · gzip · sha256sum · awk · grep

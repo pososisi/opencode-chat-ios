@@ -233,7 +233,7 @@ struct AccentColorView: View {
                     }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
+                    Text(verbatim: L10n.text(title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(subtitle)
@@ -336,7 +336,7 @@ struct AccentColorView: View {
                     .shadow(color: tint.opacity(selected ? 0.28 : 0), radius: 4, y: 2)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
+                    Text(verbatim: L10n.text(title))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

@@ -274,8 +274,8 @@ struct ProcessSummaryView: View {
 
     private func timeText(_ start: Date, finishedAt: Date?) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.dateFormat = "HH:mm:ss"
+        formatter.locale = L10n.locale
+        formatter.setLocalizedDateFormatFromTemplate("jms")
         let startText = formatter.string(from: start)
 
         if let finishedAt {

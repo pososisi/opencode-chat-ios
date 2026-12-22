@@ -4,12 +4,13 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+  developmentLanguage: ru
 
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.61"
-    CURRENT_PROJECT_VERSION: "72"
+    MARKETING_VERSION: "0.9.62"
+    CURRENT_PROJECT_VERSION: "73"
     CODE_SIGN_STYLE: Automatic
 
 targets:

@@ -2297,9 +2297,7 @@ struct ChatView: View {
     }
 
     private func draftPick(_ model: ModelInfo) {
-        draftSession = draftSession.withModel(
-            ModelRef(id: model.id, providerID: model.providerID)
-        )
+        draftSession = draftSession.withModel(store.modelRef(model))
     }
 
     private func stop() {

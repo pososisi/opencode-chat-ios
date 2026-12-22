@@ -5,6 +5,7 @@ import UserNotifications
 struct OpenedChatApp: App {
     @StateObject private var store = AppStore()
     @ObservedObject private var theme = ThemeStore.shared
+    @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
     @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
 
     private var preferredScheme: ColorScheme? {
@@ -25,6 +26,7 @@ struct OpenedChatApp: App {
                 .environmentObject(store)
                 .tint(theme.accent)
                 .preferredColorScheme(preferredScheme)
+                .environment(\.locale, (AppLanguage(rawValue: appLanguage) ?? .system).locale)
         }
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 
 enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
+    case openAI
     case groq
     case speechmatics
     case deepgram
@@ -9,6 +10,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
 
     var title: String {
         switch self {
+        case .openAI: return "OpenAI"
         case .groq: return "Groq"
         case .speechmatics: return "Speechmatics"
         case .deepgram: return "Deepgram"
@@ -17,6 +19,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
 
     var serviceTitle: String {
         switch self {
+        case .openAI: return "OpenAI Transcribe"
         case .groq: return "Groq Whisper"
         case .speechmatics: return "Speechmatics"
         case .deepgram: return "Deepgram Nova-3"
@@ -25,6 +28,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
 
     var icon: String {
         switch self {
+        case .openAI: return "waveform.circle"
         case .groq: return "bolt.fill"
         case .speechmatics: return "waveform"
         case .deepgram: return "dot.radiowaves.left.and.right"

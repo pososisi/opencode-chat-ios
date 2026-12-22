@@ -104,6 +104,12 @@ struct VoiceView: View {
     var body: some View {
         ZStack {
             AppTheme.chatBackground.ignoresSafeArea()
+            RadialGradient(colors: [AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.23 : 0.18), .clear],
+                           center: .top, startRadius: 20, endRadius: 340)
+                .ignoresSafeArea().accessibilityHidden(true)
+            RadialGradient(colors: [AppTheme.accent.opacity(colorScheme == .dark ? 0.18 : 0.12), .clear],
+                           center: .bottomTrailing, startRadius: 10, endRadius: 280)
+                .ignoresSafeArea().accessibilityHidden(true)
 
             VStack(spacing: 0) {
                 topBar
@@ -197,7 +203,7 @@ struct VoiceView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(Color.primary.opacity(0.66))
                     .frame(width: 38, height: 38)
-                    .background(ChromeCircleBackground(diameter: 38))
+                    .background(GlassPillBackground())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -834,6 +840,7 @@ struct VoiceView: View {
     }
 
     private enum SpeechEngine {
+        case openAI
         case groq
         case speechmatics
         case deepgram
@@ -845,6 +852,7 @@ struct VoiceView: View {
             return nil
         }
         switch store.speechProvider {
+        case .openAI: return .openAI
         case .groq: return .groq
         case .speechmatics: return .speechmatics
         case .deepgram: return .deepgram
@@ -911,6 +919,7 @@ struct VoiceView: View {
 
     private func synthesizeSpeech(_ text: String, engine: SpeechEngine) async throws -> Data {
         switch engine {
+        case .openAI: return try await store.voiceSpeech(text: text)
         case .groq:
             return try await store.groqSpeech(text: text)
         case .speechmatics:

@@ -2,13 +2,13 @@ import SwiftUI
 
 func codexReasoningTitle(_ value: String) -> String {
     switch value.lowercased() {
-    case "none": return "Без рассуждения"
-    case "minimal": return "Минимальный"
-    case "low": return "Лёгкий"
-    case "medium": return "Средний"
-    case "high": return "Сложный"
-    case "xhigh": return "Очень сложный"
-    case "pro": return "Профессиональный"
+    case "none": return L10n.text("Без рассуждения")
+    case "minimal": return L10n.text("Минимальный")
+    case "low": return L10n.text("Лёгкий")
+    case "medium": return L10n.text("Средний")
+    case "high": return L10n.text("Сложный")
+    case "xhigh": return L10n.text("Очень сложный")
+    case "pro": return L10n.text("Профессиональный")
     default: return value
     }
 }
@@ -28,13 +28,13 @@ struct CodexModelsView: View {
                 Button {
                     api.run { try await api.chooseProvider("chatgpt") }
                 } label: {
-                    providerRow("ChatGPT", "Модели подписки OpenAI", active: api.providerID == "chatgpt")
+                    providerRow("ChatGPT", "Модели подписки OpenAI", active: api.providerID == "chatgpt", provider: true)
                 }.disabled(api.busy || !api.providersSupported)
                 if let provider = api.customProvider {
                     Button {
                         api.run { try await api.chooseProvider("custom") }
                     } label: {
-                        providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom")
+                        providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom", provider: true)
                     }.disabled(api.busy)
                     Button("Заменить API-провайдер") { edit = true }.disabled(api.busy)
                     Button("Удалить API-ключ", role: .destructive) { confirmDelete = true }.disabled(api.busy)
@@ -43,26 +43,45 @@ struct CodexModelsView: View {
                 } else {
                     Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
                 }
-                Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Section("Доступные модели") {
-                ForEach(api.models.compactMap { item in item["model"] as? String }, id: \.self) { id in
-                    Button { api.select(id) } label: { providerRow(id, "", active: api.model == id) }.disabled(api.busy)
-                }
-                Button("Обновить модели") { api.run { try await api.loadModels() } }.disabled(api.busy)
-            }
-            Section("Параметры") {
-                if !api.levels.isEmpty {
-                    Picker("Уровень рассуждения", selection: $api.effort) {
-                        ForEach(api.levels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
+                if !api.visibleIDs.isEmpty {
+                    DisclosureGroup("Параметры по умолчанию · новые чаты") {
+                        Picker("Модель", selection: Binding(get: { api.providerDefaults.model }, set: {
+                            api.setDefaults(CodexModelChoice(model: $0))
+                        })) {
+                            ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
+                        }
+                        if !api.defaultLevels.isEmpty {
+                            Picker("Уровень рассуждения", selection: Binding(get: { api.providerDefaults.effort }, set: {
+                                var value = api.providerDefaults; value.effort = $0; api.setDefaults(value)
+                            })) {
+                                ForEach(api.defaultLevels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
+                            }
+                        }
+                        if api.defaultSupportsFast {
+                            Toggle(isOn: Binding(get: { api.providerDefaults.fast }, set: {
+                                var value = api.providerDefaults; value.fast = $0; api.setDefaults(value)
+                            })) { Label("Быстрый режим", systemImage: "bolt.fill") }
+                        }
+                        Text("Эти параметры применяются к новым чатам. Параметры отдельного чата меняются в меню внутри чата.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if api.supportsFast { Toggle(isOn: $api.fast) { Label("Быстрый режим", systemImage: "bolt.fill") } }
-                if api.levels.isEmpty && !api.supportsFast {
-                    Text("Провайдер не сообщает дополнительные возможности модели.").foregroundStyle(.secondary)
+                Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }.listRowBackground(AppTheme.cardBackground)
+            Section("Доступные модели") {
+                ForEach(Array(Set(api.models.compactMap { $0["model"] as? String })).sorted(), id: \.self) { id in
+                    let visible = !api.hiddenModelIDs.contains(id)
+                    Button { api.setModelVisible(id, !visible) } label: {
+                        providerRow(id, "", active: visible)
+                    }.disabled(api.busy)
+                    .accessibilityValue(visible ? "Показана" : "Скрыта")
                 }
-            }.disabled(api.busy)
+                Button("Обновить модели") { api.run { try await api.loadModels() } }.disabled(api.busy)
+                Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if api.visibleIDs.isEmpty { Text("Включите модель для отправки запросов.").foregroundStyle(.secondary) }
+            }.listRowBackground(AppTheme.cardBackground)
         }
         .settingsSurface().navigationTitle("Модели")
         .sheet(isPresented: $edit, onDismiss: { key = "" }) {
@@ -95,14 +114,19 @@ struct CodexModelsView: View {
         }
     }
 
-    private func providerRow(_ title: String, _ subtitle: String, active: Bool) -> some View {
+    private func providerRow(_ title: String, _ subtitle: String, active: Bool, provider: Bool = false) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                 if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
-            if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+            if provider {
+                if active { Text("Подключён").font(.caption).foregroundStyle(AppTheme.accent) }
+            } else {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(active ? AppTheme.accent : Color.secondary)
+            }
         }.foregroundStyle(.primary)
     }
 }
@@ -112,16 +136,19 @@ struct CodexModelMenu: View {
     var body: some View {
         Menu {
             Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
-                ForEach(api.models.compactMap { $0["model"] as? String }, id: \.self) { Text($0).tag($0) }
+                ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
             }
             if !api.levels.isEmpty {
-                Picker("Рассуждение", selection: $api.effort) {
+                Picker("Рассуждение", selection: Binding(get: { api.effort }, set: { api.setEffort($0) })) {
                     ForEach(api.levels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
                 }
             }
-            if api.supportsFast { Toggle(isOn: $api.fast) { Label("Быстрый режим", systemImage: "bolt.fill") } }
+            if api.supportsFast { Toggle(isOn: Binding(get: { api.fast }, set: { api.setFast($0) })) { Label("Быстрый режим", systemImage: "bolt.fill") } }
         } label: {
-            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold)).foregroundStyle(AppTheme.primaryInk)
+                .frame(width: 44, height: 44)
+                .background(ChromeCircleBackground(diameter: 44)).contentShape(Circle())
         }.accessibilityLabel("Модель и режим").disabled(api.busy)
     }
 }

@@ -326,11 +326,11 @@ struct SessionProgress: Identifiable, Equatable {
 
     private func formatDuration(_ seconds: Int) -> String {
         if seconds < 60 {
-            return "\(seconds) с"
+            return L10n.format("%d с", seconds)
         }
         let minutes = seconds / 60
         let rest = seconds % 60
-        return rest == 0 ? "\(minutes) мин" : "\(minutes) мин \(rest) с"
+        return rest == 0 ? L10n.format("%d мин", minutes) : "\(minutes) мин \(rest) с"
     }
 
     private func date(from milliseconds: Double?) -> Date? {
@@ -465,12 +465,12 @@ enum AppFormat {
     static func elapsed(_ interval: TimeInterval) -> String {
         let seconds = max(0, Int(interval))
         if seconds < 60 {
-            return "\(seconds) с"
+            return L10n.format("%d с", seconds)
         }
         let minutes = seconds / 60
         let rest = seconds % 60
         if minutes < 60 {
-            return rest == 0 ? "\(minutes) мин" : "\(minutes):\(String(format: "%02d", rest))"
+            return rest == 0 ? L10n.format("%d мин", minutes) : "\(minutes):\(String(format: "%02d", rest))"
         }
         let hours = minutes / 60
         let remainingMinutes = minutes % 60
@@ -482,14 +482,14 @@ enum AppFormat {
         if seconds >= 3600 {
             let hours = seconds / 3600
             let minutes = (seconds % 3600) / 60
-            return minutes == 0 ? "\(hours) ч" : "\(hours) ч \(minutes) мин"
+            return minutes == 0 ? L10n.format("%d ч", hours) : L10n.format("%d ч %d мин", hours, minutes)
         }
         if seconds >= 60 {
             let minutes = seconds / 60
             let rest = seconds % 60
             return String(format: "%d:%02d", minutes, rest)
         }
-        return "\(seconds) с"
+        return L10n.format("%d с", seconds)
     }
 
     static func bytes(_ value: Int) -> String {
@@ -498,8 +498,8 @@ enum AppFormat {
 
     static func shortDate(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.dateFormat = "d MMM, HH:mm"
+        formatter.locale = L10n.locale
+        formatter.setLocalizedDateFormatFromTemplate("dMMMjm")
         return formatter.string(from: date)
     }
 }

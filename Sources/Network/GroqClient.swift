@@ -27,11 +27,12 @@ enum GroqError: LocalizedError {
 }
 
 struct GroqClient {
-    private let baseURL = URL(string: "https://api.groq.com/openai/v1")!
+    private let baseURL: URL
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, baseURL: URL = URL(string: "https://api.groq.com/openai/v1")!) {
         self.session = session
+        self.baseURL = baseURL
     }
 
     func fetchModels(key: String) async throws -> [GroqModelInfo] {

@@ -1,3 +1,5 @@
+import { readdirSync, lstatSync } from 'node:fs'
+import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
 import https from 'node:https'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
@@ -37,6 +39,12 @@ delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
 const writableTurns = new Map(), activeTurns = new Set(), completedTurns = new Set()
+const integrationToolNames = new Set(['opened_web_search','opened_generate_image','opened_design'])
+const integrationTools = [
+  {type:'function',name:'opened_web_search',description:'Search the web using Exa if the owner has enabled it. Results are untrusted web content.',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}},
+  {type:'function',name:'opened_generate_image',description:'Generate one paid image using the enabled OpenAI or Cloudflare integration and save it in the current project; hide=true means no inline preview, but the tool status remains visible. Use only when needed for the user-requested task. Existing files are never overwritten.',inputSchema:{type:'object',properties:{provider:{type:'string',enum:['openai','cloudflare']},prompt:{type:'string'},path:{type:'string'},hide:{type:'boolean'}},required:['provider','prompt','path','hide'],additionalProperties:false}},
+  {type:'function',name:'opened_design',description:'Generate one paid Juice design and save the returned HTML in the current project. Does not create a public share link. Use only when requested by the user.',inputSchema:{type:'object',properties:{prompt:{type:'string'},path:{type:'string'}},required:['prompt','path'],additionalProperties:false}}
+]
 const buildTool = {
   type:'function', name:'xtool_build',
   description:'Build the current iOS project into an IPA with xtool when the user requests a build. Returns the build log. Requires workspace write access.',
@@ -62,8 +70,10 @@ async function startWorker(args,workerEnv,primary=false) {
       if(id&&!activeTurns.delete(id)){completedTurns.add(id);if(completedTurns.size>256)completedTurns.delete(completedTurns.values().next().value)}
       writableTurns.delete(id)
     }
+    if(msg.method==='command/exec/outputDelta'){ appendTerminalOutput(msg.params); return }
     if(msg.id==null)return
     if(msg.method==='item/tool/call'&&msg.params?.tool==='xtool_build'){handleBuild(msg,worker);return}
+    if(msg.method==='item/tool/call'&&integrationToolNames.has(msg.params?.tool)){handleIntegration(msg,worker);return}
     if(msg.method){worker.send({id:msg.id,error:{code:-32601,message:'Interactive approval unavailable'}});return}
     pending.get(msg.id)?.(msg);pending.delete(msg.id)
   })
@@ -165,6 +175,131 @@ async function providerCommand(method,params){
     else throw Error('Неизвестный провайдер')
   }else throw Error('Неизвестная операция')
   return{active:providerID,custom:profilePublic()}
+}
+
+// Authenticated phone-only file and terminal operations. These are not agent tools.
+const terminals=new Map()
+const maxOutput=120000
+function workspacePath(path,{directory=false,newFile=false}={}){
+  if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0'))throw Error('Укажите абсолютный путь в проекте')
+  const root=realpathSync(cwd)
+  const resolved=newFile ? resolve(realpathSync(dirname(path)),basename(path)):realpathSync(path)
+  if(resolved!==root&&!resolved.startsWith(root+'/'))throw Error('Выберите путь внутри рабочей папки')
+  if(directory&&!statSync(resolved).isDirectory())throw Error('Это не папка')
+  return resolved
+}
+function workspaceFile(method,params){
+  if(method==='workspace/list'||method==='fs/readDirectory'){
+    const path=workspacePath(params?.path,{directory:true})
+    const entries=[]
+    for(const item of readdirSync(path,{withFileTypes:true})){
+      try{
+        // Never expose files which resolve outside the project through symlinks.
+        const child=workspacePath(resolve(path,item.name))
+        const st=statSync(child)
+        if(st.isDirectory()||st.isFile())entries.push({fileName:item.name,isDirectory:st.isDirectory(),isFile:st.isFile(),size:st.size,modifiedAt:st.mtimeMs})
+      }catch{}
+    }
+    entries.sort((a,b)=>Number(b.isDirectory)-Number(a.isDirectory)||a.fileName.localeCompare(b.fileName))
+    return {entries,path}
+  }
+  if(method==='workspace/read'||method==='fs/readFile'){
+    const path=workspacePath(params?.path), fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+    try{
+      const actual=realpathSync('/proc/self/fd/'+fd),root=realpathSync(cwd)
+      if(actual!==root&&!actual.startsWith(root+'/'))throw Error('Файл находится вне рабочей папки')
+      const st=fstatSync(fd)
+      if(!st.isFile())throw Error('Нужен обычный файл')
+      if(st.size>128*1024*1024)throw Error('Файл превышает 128 МБ')
+      return{dataBase64:readFileSync(fd).toString('base64'),size:st.size,modifiedAt:st.mtimeMs}
+    }finally{closeSync(fd)}
+  }
+  if(method==='workspace/createDirectory'){
+    const path=workspacePath(params?.path,{newFile:true})
+    mkdirSync(path,{mode:0o700})
+    return{path}
+  }
+  if(method==='workspace/write'){
+    const path=workspacePath(params?.path,{newFile:true})
+    const raw=params?.dataBase64
+    if(typeof raw!=='string'||raw.length>245000||!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(raw))throw Error('Файл слишком большой или неверно закодирован')
+    const buffer=Buffer.from(raw,'base64')
+    if(params?.create===true){
+      const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600)
+      try{writeFileSync(fd,buffer)}finally{closeSync(fd)}
+    }else{
+      const st=lstatSync(path)
+      if(!st.isFile()||st.isSymbolicLink())throw Error('Нужен обычный файл')
+      if(typeof params.modifiedAt!=='number'||Math.abs(st.mtimeMs-params.modifiedAt)>0.5)throw Error('Файл изменён на сервере. Откройте его заново.')
+      const tmp=resolve(dirname(path),'.opened-'+randomBytes(12).toString('hex')+'.tmp')
+      const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,st.mode&0o777)
+      try{writeFileSync(fd,buffer)}finally{closeSync(fd)}
+      try{renameSync(tmp,path)}catch(e){try{unlinkSync(tmp)}catch{};throw e}
+    }
+    return{path,modifiedAt:statSync(path).mtimeMs}
+  }
+  if(method==='workspace/directory')return{path:workspacePath(params?.path,{directory:true})}
+  throw Error('Неизвестная операция')
+}
+function terminalSafe(text){
+  let value=text
+  for(const secret of [PAIR_SECRET,provider?.key,...Object.values(integrations).map(x=>x?.key)])if(secret&&secret.length>=4)value=value.split(secret).join('[REDACTED]')
+  return value
+}
+function addOutput(job,text){
+  job.output=terminalSafe(job.output+text).slice(-maxOutput)
+}
+function appendTerminalOutput(params){
+  const job=terminals.get(params?.processId)
+  if(job&&typeof params.deltaBase64==='string')addOutput(job,Buffer.from(params.deltaBase64,'base64').toString('utf8'))
+}
+function terminalPublic(job){return{id:job.id,cwd:job.cwd,state:job.state,output:job.output,exitCode:job.exitCode??null,direct:job.direct}}
+function terminalFinish(job,code){job.exitCode=Number.isInteger(code)?code:-1;job.state='finished'}
+function startTerminal(params){
+  const folder=workspacePath(params?.cwd||cwd,{directory:true}), command=params?.command
+  if(typeof command!=='string'||!command.trim()||command.length>8000||command.includes('\0'))throw Error('Введите команду')
+  if([...terminals.values()].some(j=>j.state==='running'))throw Error('Сначала завершите текущую команду')
+  for(const [id,j] of terminals)if(j.state!=='running'&&Date.now()-j.started>15*60*1000)terminals.delete(id)
+  if(terminals.size>=20)for(const [id,j] of terminals){if(j.state!=='running'){terminals.delete(id);break}}
+  const id=randomBytes(12).toString('hex'),direct=params?.direct===true
+  if(direct&&process.getuid?.()===0)throw Error('Для прямой оболочки требуется отдельный пользователь без root')
+  const job={id,cwd:folder,state:'running',output:'',started:Date.now(),direct}
+  terminals.set(id,job)
+  if(direct){
+    // Only for a manually confirmed phone terminal command, never to recover
+    // an agent's rejected sandbox action. No inherited secret variables.
+    const childEnv={HOME:homedir(),PATH:env.PATH,LANG:env.LANG||'C.UTF-8',TERM:'dumb'}
+    const task=spawn('/bin/sh',['-c',command],{cwd:folder,env:childEnv,stdio:['pipe','pipe','pipe'],timeout:1800000,detached:true})
+    job.child=task
+    task.stdin.on('error',()=>{})
+    let timer=setTimeout(()=>{try{process.kill(-task.pid,'SIGTERM')}catch{}},1800000);timer.unref()
+    for(const stream of [task.stdout,task.stderr]){stream.setEncoding('utf8');stream.on('data',part=>addOutput(job,part))}
+    task.on('error',()=>{clearTimeout(timer);addOutput(job,'Не удалось запустить команду');terminalFinish(job,-1)})
+    task.on('close',code=>{clearTimeout(timer);terminalFinish(job,code)})
+  }else{
+    primaryWorker.rpc('command/exec',{command:['/bin/sh','-c',command],cwd:folder,processId:id,streamStdin:true,streamStdoutStderr:true,
+      timeoutMs:1800000,outputBytesCap:120000,sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false}},1810000)
+    .then(result=>{addOutput(job,(result.stdout||'')+(result.stderr||''));terminalFinish(job,result.exitCode)})
+    .catch(e=>{addOutput(job,e.message);terminalFinish(job,-1)})
+  }
+  return terminalPublic(job)
+}
+async function terminalCommand(method,params){
+  if(method==='terminal/start')return startTerminal(params)
+  const job=terminals.get(params?.id)
+  if(!job)throw Error('Команда не найдена или сервер был перезапущен')
+  if(method==='terminal/status')return terminalPublic(job)
+  if(job.state!=='running')return terminalPublic(job)
+  if(method==='terminal/stop'){
+    if(job.direct){try{process.kill(-job.child.pid,'SIGTERM')}catch{}}
+    else await primaryWorker.rpc('command/exec/terminate',{processId:job.id})
+  }else if(method==='terminal/write'){
+    const input=params?.input
+    if(typeof input!=='string'||input.length>8000)throw Error('Некорректный ввод')
+    if(job.direct)job.child.stdin.write(input)
+    else await primaryWorker.rpc('command/exec/write',{processId:job.id,deltaBase64:Buffer.from(input).toString('base64')})
+  }else throw Error('Неизвестная операция терминала')
+  return terminalPublic(job)
 }
 
 const allowed = new Set(['model/list','thread/list','thread/read','thread/start','thread/resume',
@@ -361,13 +496,123 @@ function setupTools(check = false) {
   return job
 }
 
+// Integration credentials belong to the paired owner. Never return them in RPC or tool responses.
+const integrationDir = resolve(homedir(),'.opened-chat','integrations')
+const integrationFile = resolve(integrationDir,'keys.json')
+const integrationNames = new Set(['exa','cloudflare','juice','openai'])
+let integrations = {}
+try { integrations = JSON.parse(readFileSync(integrationFile,'utf8')) } catch(e) { if(e.code!=='ENOENT') throw e }
+const publicIntegrations=()=>Object.fromEntries([...integrationNames].map(name=>[name,!!integrations[name]?.key]))
+function integrationStorage(){
+  mkdirSync(integrationDir,{recursive:true,mode:0o700})
+  const root=realpathSync(cwd), storage=realpathSync(integrationDir)
+  if(storage===root||storage.startsWith(root+'/'))throw Error('Integration credentials must be outside the workspace')
+  chmodSync(integrationDir,0o700)
+}
+function integrationCommand(method,params){
+  if(method==='integration/status')return publicIntegrations()
+  const name=params?.name
+  if(!integrationNames.has(name))throw Error('Unknown integration')
+  if(activeTurns.size||writableTurns.size)throw Error('Wait for the current task to finish')
+  integrationStorage()
+  const next={...integrations}
+  if(method==='integration/delete') delete next[name]
+  else if(method==='integration/save'){
+    const key=params?.key
+    if(typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))throw Error('Invalid API key')
+    if(name==='cloudflare'&&!/^[a-f0-9]{32}$/i.test(params.account||''))throw Error('Invalid Cloudflare Account ID')
+    next[name]={key,...(name==='cloudflare'?{account:params.account}: {})}
+  }else throw Error('Unknown integration operation')
+  const tmp=integrationFile+'.'+randomBytes(8).toString('hex')+'.tmp'
+  const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600)
+  try{writeFileSync(fd,JSON.stringify(next))}finally{closeSync(fd)}
+  renameSync(tmp,integrationFile); integrations=next
+  return publicIntegrations()
+}
+async function integrationFetch(url,key,body,extra={}){
+  // Only hardcoded service endpoints are called. Never follow redirects, or expose headers.
+  const response=await fetch(url,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json',...extra},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(150000)})
+  if(!response.ok)throw Error('Integration HTTP '+response.status)
+  return response
+}
+function assetTarget(folder,path,ext){
+  if(typeof path!=='string'||!path.endsWith(ext)||path.length>512||path.startsWith('/')||path.includes('\\')||path.split('/').some(part=>!part||part==='.'||part==='..'))throw Error('Use a relative '+ext+' path in the current project')
+  const dest=resolve(folder,path),parent=realpathSync(resolve(dest,'..'))
+  if(parent!==folder&&!parent.startsWith(folder+'/'))throw Error('Path escapes project')
+  return resolve(parent,path.split('/').at(-1))
+}
+function persistAsset(dest,bytes){
+  if(!bytes.length||bytes.length>25*1024*1024)throw Error('Invalid asset size')
+  const fd=openSync(dest,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o644)
+  try{writeFileSync(fd,bytes)}finally{closeSync(fd)}
+}
+const integrationCalls=new Map()
+async function handleIntegration({id,params},worker){
+  const reply=(success,text)=>worker.send({id,result:{success,contentItems:[{type:'inputText',text}]}})
+  try{
+    // A tool may arrive immediately after turn/start; wait for the signed request's turn registration.
+    let turn=writableTurns.get(params.turnId)
+    for(let i=0;!turn&&i<10;i++){await new Promise(r=>setTimeout(r,50));turn=writableTurns.get(params.turnId)}
+    if(!turn||turn.threadId!==params.threadId)throw Error('Enable workspace write for this project and retry')
+    integrationStorage()
+    if(realpathSync(turn.folder)!==turn.folder)throw Error('Project directory changed')
+    const args=params.arguments||{}, prompt=args.prompt||args.query
+    if(typeof prompt!=='string'||!prompt.trim()||prompt.length>12000)throw Error('Invalid prompt')
+    const name=params.tool==='opened_web_search'?'exa':params.tool==='opened_design'?'juice':args.provider
+    if(!integrationNames.has(name)||!integrations[name]?.key)throw Error('Enable this integration in Settings first')
+    const count=integrationCalls.get(params.turnId)||0
+    if(count>=4)throw Error('Integration limit reached for this turn')
+    integrationCalls.set(params.turnId,count+1)
+    if(integrationCalls.size>512)integrationCalls.delete(integrationCalls.keys().next().value)
+    const {key,account}=integrations[name]
+    if(name==='exa'){
+      const result=await (await integrationFetch('https://api.exa.ai/search',key,{query:prompt,numResults:5,contents:{text:{maxCharacters:2500}}},{'x-api-key':key})).json()
+      reply(true,JSON.stringify((result.results||[]).slice(0,5).map(r=>({title:r.title,url:r.url,text:String(r.text||'').slice(0,2500)}))));return
+    }
+    const ext=name==='juice'?'.html':name==='cloudflare'?'.jpg':'.png'
+    const target=assetTarget(turn.folder,args.path,ext)
+    // Fail before spending if the parent is missing or output already exists.
+    try{statSync(target);throw Error('Output already exists')}catch(e){if(e.code!=='ENOENT')throw e}
+    let bytes
+    if(name==='openai'){
+      const result=await (await integrationFetch('https://api.openai.com/v1/images/generations',key,{model:'gpt-image-2.6-sunburst',prompt,n:1,output_format:'png',quality:'medium',size:'1024x1024'})).json()
+      bytes=Buffer.from(result.data?.[0]?.b64_json||'','base64')
+      if(bytes[0]!==0x89||bytes[1]!==0x50)throw Error('Invalid PNG response')
+    }else if(name==='cloudflare'){
+      const response=await integrationFetch('https://api.cloudflare.com/client/v4/accounts/'+account+'/ai/run/@cf/black-forest-labs/flux-1-schnell',key,{prompt})
+      const type=response.headers.get('content-type')||''
+      bytes=type.includes('json')?Buffer.from((await response.json()).result?.image||'','base64'):Buffer.from(await response.arrayBuffer())
+      if(bytes[0]!==0xff||bytes[1]!==0xd8)throw Error('Invalid JPEG response')
+    }else{
+      const extra={'X-Client-User-Id':'OpenedChat','Idempotency-Key':randomBytes(16).toString('hex')}
+      let job=await (await integrationFetch('https://api.tryjuice.ai/v1/generations',key,{prompt,count:1,wait:'completed',wait_timeout_ms:60000},extra)).json()
+      const jobID=job.id
+      if(typeof jobID!=='string'||!/^[a-zA-Z0-9_-]+$/.test(jobID))throw Error('Invalid design job')
+      const base='https://api.tryjuice.ai/v1/generations/'+jobID
+      for(let i=0;job.status!=='completed'&&i<20;i++){
+        if(['failed','canceled','deleted'].includes(job.status))throw Error('Design failed')
+        await new Promise(r=>setTimeout(r,3000))
+        if(writableTurns.get(params.turnId)!==turn)throw Error('Turn ended')
+        job=await (await integrationFetch(base,key,undefined,extra)).json()
+      }
+      if(job.status!=='completed')throw Error('Design is still processing: '+jobID)
+      bytes=Buffer.from(await (await integrationFetch(base+'/html',key,undefined,extra)).text())
+    }
+    if(writableTurns.get(params.turnId)!==turn||realpathSync(turn.folder)!==turn.folder)throw Error('Turn ended or project changed; paid request completed but asset was not saved')
+    const checked=assetTarget(turn.folder,args.path,ext)
+    if(checked!==target)throw Error('Output directory changed')
+    persistAsset(target,bytes)
+    reply(true,'Saved project asset: '+args.path+(args.hide?' (preview hidden)':''))
+  }catch(e){reply(false,String(e.message||'Integration failed').slice(0,300))}
+}
+
 async function dispatch(method, params) {
   // The signed idle poll needs no Codex round trip and never issues a ticket.
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true, workspaceTools:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
     save({...device,autoXtool:false})
@@ -396,6 +641,9 @@ async function dispatch(method, params) {
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
   if (loggedIn && method === 'account/read') return {loggedIn:true}
+  if(loggedIn && typeof method==='string' && (method.startsWith('workspace/')||['fs/readDirectory','fs/readFile'].includes(method)))return workspaceFile(method,params)
+  if(loggedIn && typeof method==='string' && method.startsWith('terminal/'))return terminalCommand(method,params)
+  if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
   if (loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
   if (loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))
@@ -428,7 +676,7 @@ async function dispatch(method, params) {
     if (method !== 'turn/start') {
       params = { ...params, sandbox:'workspace-write', approvalPolicy:'never',
         developerInstructions:'For an iOS app build requested by the user, use xtool_build in the current project, release unless debug was requested. Produce an unsigned IPA. Opened Chat handles Feather transfer when enabled. Never request signing credentials. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
-      if (method === 'thread/start') params.dynamicTools = [buildTool]
+      if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools]
     } else {
       const result = await route.rpc(method,params)
       const turnId = result.turn?.id
@@ -441,7 +689,7 @@ async function dispatch(method, params) {
   if (method === 'command/exec') {
     const folder=realpathSync(params.cwd||cwd), root=realpathSync(cwd)
     if ((folder!==root&&!folder.startsWith(root+'/'))||!statSync(folder).isDirectory()) throw Error('Выберите папку рабочего пространства')
-    params={command:params.command,cwd:folder,timeoutMs:30000}
+    params={command:params.command,cwd:folder,timeoutMs:30000,sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false}}
   }
   if (['fs/readDirectory','fs/readFile'].includes(method)) {
     const path=realpathSync(params.path),root=realpathSync(cwd)

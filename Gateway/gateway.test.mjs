@@ -112,5 +112,35 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal(models.data[0].model,options.model)
   await call('provider/select',{id:'chatgpt'})
   assert.equal((await call('provider/delete')).status,200)
+  const project=dir+'/workspace'
+  const write=await call('workspace/write',{path:project+'/hello.txt',dataBase64:Buffer.from('hello').toString('base64'),create:true})
+  assert.equal(write.status,200)
+  const listed=await (await call('workspace/list',{path:project})).json()
+  assert.ok(listed.entries.some(e=>e.fileName==='hello.txt'&&e.isFile))
+  const read=await(await call('workspace/read',{path:project+'/hello.txt'})).json()
+  assert.equal(Buffer.from(read.dataBase64,'base64').toString(),'hello')
+  assert.equal((await call('workspace/write',{path:project+'/hello.txt',dataBase64:Buffer.from('edited').toString('base64'),modifiedAt:read.modifiedAt})).status,200)
+  assert.equal((await call('workspace/read',{path:stored})).status,400)
+  assert.equal((await call('workspace/write',{path:dir+'/escaped.txt',dataBase64:'',create:true})).status,400)
+  assert.equal((await call('workspace/createDirectory',{path:project+'/newfolder'})).status,200)
+  assert.equal((await call('terminal/start',{command:'pwd',cwd:dir,direct:true})).status,400)
+  const started=await(await call('terminal/start',{command:'pwd; printf hello',cwd:project,direct:true})).json()
+  assert.equal(started.direct,true)
+  let result=started
+  for(let i=0;i<50&&result.state==='running';i++){await sleep(20);result=await(await call('terminal/status',{id:started.id})).json()}
+  assert.equal(result.exitCode,0)
+  assert.ok(result.output.includes(project)&&result.output.includes('hello'))
+
   assert.throws(()=>readFileSync(stored))
+  // Integration credentials are owner-only configuration; no paid calls.
+  assert.equal((await call('integration/status')).status,200)
+  assert.equal((await call('integration/save',{name:'cloudflare',key:'mock',account:'../escape'})).status,400)
+  const integrationKey='unit_test_only_secret'
+  const configured=await call('integration/save',{name:'openai',key:integrationKey})
+  assert.equal(configured.status,200)
+  const configuredText=await configured.text()
+  assert.equal(JSON.parse(configuredText).openai,true)
+  assert.ok(!configuredText.includes(integrationKey))
+  assert.equal((await call('integration/delete',{name:'openai'})).status,200)
+  assert.equal((await (await call('integration/status')).json()).openai,false)
 })
