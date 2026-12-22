@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export SRC="$PWD"
 export HOME=$(mktemp -d)
-trap 'rm -rf "$HOME"' EXIT
+trap 'OPENED_ACTION=stop bash Gateway/install.sh >/dev/null 2>&1 || true; rm -rf "$HOME"' EXIT
 mkdir "$HOME/bin"
 export PATH="$HOME/bin:$PATH"
 cat > "$HOME/bin/curl" <<'MOCK'
@@ -25,7 +25,7 @@ require("readline").createInterface({input:process.stdin}).on("line",s=>{
 })
 JS
 chmod +x "$dir/node_modules/.bin/codex"
-export OPENED_IOS=0 OPENED_HOST=127.0.0.1
+export OPENED_FOREGROUND=1 OPENED_IOS=0 OPENED_HOST=127.0.0.1
 timeout 2 bash setup.sh > "$HOME/out" || [[ $? == 124 ]]
 grep -q '^https://127.0.0.1:8787#oc1[.]' "$HOME/out"
 cmp Gateway/server.mjs "$dir/server.mjs"
@@ -69,3 +69,20 @@ printf '#!/bin/bash\nexit 1\n' > "$HOME/bin/xtool"
 try_setup
 grep -q 'Codex продолжит работу' "$HOME/out"
 echo 'Optional SDK, repeat setup and tool failure checks passed'
+
+# Default launch is detached; a repeated invocation shows the same pairing
+# link, restart reuses the saved address, and stop releases the lock.
+unset OPENED_FOREGROUND
+export OPENED_IOS=0 OPENED_HOST=https://8787-test.sbx.sandboxes-cloud.docker.com
+bash setup.sh > "$HOME/out"
+grep -Fq "$OPENED_HOST#oc1.system." "$HOME/out"
+# Avoid the fake downloader, use Node to exercise the actual HTTP gateway.
+node -e 'fetch("http://127.0.0.1:8787/health").then(r=>r.json()).then(x=>{if(!x.ok)process.exit(1)})'
+bash setup.sh > "$HOME/out"
+grep -q 'уже запущен' "$HOME/out"
+unset OPENED_HOST
+OPENED_ACTION=restart bash setup.sh > "$HOME/out"
+grep -Fq "https://8787-test.sbx.sandboxes-cloud.docker.com#oc1.system." "$HOME/out"
+OPENED_ACTION=stop bash setup.sh > "$HOME/out"
+grep -q 'остановлен' "$HOME/out"
+echo 'Detached supervisor, address memory and stop checks passed'

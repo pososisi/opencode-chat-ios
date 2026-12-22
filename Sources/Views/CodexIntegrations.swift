@@ -148,7 +148,8 @@ private struct IntegrationCatalogView: View {
     var body: some View {
         List {
             ForEach(IntegrationCategory.allCases.filter {
-                search.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(search)
+                (api == nil || api?.engineID == "codex" || $0 != .plugins)
+                    && (search.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(search))
             }) { category in
                 NavigationLink {
                     switch category {

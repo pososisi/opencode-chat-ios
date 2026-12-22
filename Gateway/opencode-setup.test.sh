@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+testdir=$(mktemp -d)
+manager="$(cd "$(dirname "$0")" && pwd)/opencode-install.sh"
+export OPENED_OPENCODE_STATE="$testdir/state" OPENED_PROJECTS_ROOT="$testdir/work"
+export OPENCODE_PUBLIC_URL=https://example.invalid OPENCODE_PASSWORD=fixture_only_1234567
+export OPENCODE_PORT=$(python3 - <<'PY'
+import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+PY
+)
+trap 'bash "$manager" stop >/dev/null 2>&1 || :; rm -rf "$testdir"' EXIT
+export PATH="$testdir:$PATH"
+cat > "$testdir/opencode" <<'PY'
+#!/usr/bin/env python3
+import os,sys,http.server,base64
+assert os.getcwd()==os.environ["OPENED_PROJECTS_ROOT"]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        token=base64.b64encode(("opencode:"+os.environ["OPENCODE_PASSWORD"]).encode()).decode()
+        if self.headers.get("Authorization") != "Basic "+token:
+            self.send_error(401)
+            return
+        data={"/api/info":b'{"version":"2.5.0"}',"/api/project":b"[]"}.get(self.path)
+        if data is None: self.send_error(404);return
+        self.send_response(200);self.end_headers();self.wfile.write(data)
+http.server.HTTPServer(("127.0.0.1",int(sys.argv[-1])),Handler).serve_forever()
+PY
+chmod +x "$testdir/opencode"
+bash "$manager" start
+bash "$manager" status
+test "$(cat "$OPENED_OPENCODE_STATE/address")" = "$OPENCODE_PUBLIC_URL"
+test "$(stat -c %a "$OPENED_OPENCODE_STATE/password")" = 600
+test "$(stat -c %a "$OPENED_OPENCODE_STATE")" = 700
+test "$(cat "$OPENED_OPENCODE_STATE/password")" = "$OPENCODE_PASSWORD"
+bash "$manager" stop
+! bash "$manager" status
+echo "OpenCode manager test passed."

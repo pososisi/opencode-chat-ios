@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.64"
-    CURRENT_PROJECT_VERSION: "75"
+    MARKETING_VERSION: "0.9.65"
+    CURRENT_PROJECT_VERSION: "76"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -22,6 +22,14 @@ targets:
       - path: Gateway/install.sh
         buildPhase: resources
       - path: Gateway/server.mjs
+        buildPhase: resources
+      - path: Gateway/agent-instructions.mjs
+        buildPhase: resources
+      - path: Gateway/claude-engine.mjs
+        buildPhase: resources
+      - path: Gateway/hermes-engine.mjs
+        buildPhase: resources
+      - path: Gateway/opencode-install.sh
         buildPhase: resources
       - path: Resources
         buildPhase: resources
@@ -51,7 +59,6 @@ targets:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: "Приложение подключается к вашему серверу OpenCode в локальной сети."
         NSPhotoLibraryUsageDescription: "Фото прикрепляются к сообщению в чате."

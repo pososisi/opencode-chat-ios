@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
-  "scripts": { "start": "node server.mjs", "test": "node --test gateway.test.mjs personal.test.mjs research.test.mjs image-providers.test.mjs plugin-catalog.test.mjs" },
+  "scripts": { "start": "node server.mjs", "test": "node --test gateway.test.mjs personal.test.mjs research.test.mjs image-providers.test.mjs plugin-catalog.test.mjs agent-instructions.test.mjs claude-engine.test.mjs hermes-engine.test.mjs engine-gateway.test.mjs" },
   "dependencies": { "node-app-attest": "2.2.0" }
 }

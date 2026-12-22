@@ -4,16 +4,18 @@ import UIKit
 struct CodexFiles: View {
     @EnvironmentObject private var api: CodexGateway
     let path: String
+    @State private var chosenRoot: String?
+    private var root: String { chosenRoot ?? path }
 
     private func absolute(_ relative: String) throws -> String {
-        guard path.hasPrefix("/"), !relative.hasPrefix("/"),
+        guard root.hasPrefix("/"), !relative.hasPrefix("/"),
               !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
               !relative.contains("\0") else { throw WorkspaceError.invalidPath }
-        return relative.isEmpty ? path : (path as NSString).appendingPathComponent(relative)
+        return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
     }
 
     var body: some View {
-        WorkspaceBrowser(root: path, title: (path as NSString).lastPathComponent,
+        WorkspaceBrowser(root: root, title: (root as NSString).lastPathComponent,
                          list: { relative in
                              let entries = try await api.workspaceDirectory(path: absolute(relative))
                              return entries.compactMap { entry in
@@ -48,7 +50,21 @@ struct CodexFiles: View {
                              }
                          },
                          creationAvailable: api.workspaceToolsSupported)
-        .id(path)
+        .id(root)
+        .onChange(of: path) { _ in chosenRoot = nil }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Menu {
+                    Button { chosenRoot = nil } label: {
+                        Label("Проект", systemImage: "folder")
+                    }
+                    Button { chosenRoot = api.cwd } label: {
+                        Label("Рабочая папка", systemImage: "externaldrive")
+                    }
+                } label: { Image(systemName: "folder.badge.gearshape") }
+                .accessibilityLabel("Выбрать папку")
+            }
+        }
     }
 }
 

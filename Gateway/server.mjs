@@ -1,3 +1,4 @@
+import { buildAgentInstructions } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
@@ -52,20 +53,72 @@ const buildTool = {
   description:'Request an owner-confirmed iOS build in the current project. This does not compile anything. Reply with the exact confirmation marker returned by this tool.',
   inputSchema:{type:'object',properties:{configuration:{type:'string',enum:['debug','release']}},required:['configuration'],additionalProperties:false}
 }
+const openedEngine=process.env.OPENED_ENGINE || 'codex'
+if(!['codex','claude','hermes'].includes(openedEngine))throw Error('Unknown Opened Chat engine')
+let alternateEngine, alternateStarting
+async function getAlternateEngine(){
+  if(openedEngine==='codex')throw Error('Not an alternate engine')
+  if(alternateEngine)return alternateEngine
+  if(alternateStarting)return alternateStarting
+  alternateStarting=(async()=>{
+    const stateDir=dirname(DEVICE_FILE)
+    const root=realpathSync(cwd), storage=realpathSync(stateDir)
+    if(storage===root||storage.startsWith(root+'/'))throw Error('Engine data must stay outside project files')
+    const toolInstructions=()=>buildAgentInstructions({enabled:publicIntegrations(),confirmedTools:true,xtool:!!setupScript})
+    if(openedEngine==='claude'){
+      const {createClaudeEngine}=await import('./claude-engine.mjs')
+      // Preserve only environment values Claude actually needs; integration keys
+      // and pairing secrets never become CLI subprocess variables.
+      const cleanEnv=Object.fromEntries(Object.entries(env).filter(([key])=>['HOME','PATH','LANG','LC_ALL','TERM','USER','LOGNAME','SHELL','XDG_CONFIG_HOME','XDG_CACHE_HOME','NODE_EXTRA_CA_CERTS','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','ANTHROPIC_BASE_URL','OPENED_CLAUDE_MODELS','OPENED_CLAUDE_BIN'].includes(key)))
+      return createClaudeEngine({cwd,stateDir,env:cleanEnv,toolInstructions})
+    }
+    const {createHermesEngine}=await import('./hermes-engine.mjs')
+    return createHermesEngine({cwd,stateDir,env,toolInstructions})
+  })()
+  try{alternateEngine=await alternateStarting;return alternateEngine}
+  finally{alternateStarting=undefined}
+}
+let primaryWorker, primaryStarting, primaryRetryAt=0, primaryFailures=0
 async function startWorker(args,workerEnv,primary=false) {
   const child=spawn('codex',args,{cwd,env:workerEnv,stdio:['pipe','pipe',primary?'inherit':'ignore']})
   const pending=new Map(); let next=0
-  const worker={child,send(msg){child.stdin.write(JSON.stringify(msg)+'\n')},rpc(method,params,timeout=45000){
+  const worker={child,alive:true,send(msg){
+    if(!worker.alive||child.stdin.destroyed||!child.stdin.writable)return false
+    try{child.stdin.write(JSON.stringify(msg)+'\n',err=>{if(err)stopped()});return true}catch{stopped();return false}
+  },rpc(method,params,timeout=45000){
     return new Promise((ok,fail)=>{
+      if(!worker.alive)return fail(Error('Codex stopped; retry manually'))
       const id=++next
       const timer=setTimeout(()=>{pending.delete(id);fail(Error('Codex timeout'))},timeout)
       pending.set(id,msg=>{clearTimeout(timer);if(msg.error){const error=Error(primary?msg.error.message:'Ошибка совместимости Responses API или модели');error.rpcCode=msg.error.code;fail(error)}else ok(msg.result)})
-      worker.send({id,method,params})
+      if(!worker.send({id,method,params}))stopped()
     })
   }}
-  child.on('exit',()=>{for(const fn of pending.values())fn({error:{message:'Codex stopped'}});pending.clear();if(primary)process.exit(1)})
-  child.on('error',()=>child.kill())
+  function stopped(){
+    if(!worker.alive)return
+    worker.alive=false
+    for(const fn of pending.values())fn({error:{message:'Codex stopped; retry manually'}})
+    pending.clear()
+    if(primary){
+      if(primaryWorker===worker)primaryWorker=undefined
+      primaryFailures=Math.min(primaryFailures+1,6)
+      primaryRetryAt=Date.now()+Math.min(1000*2**(primaryFailures-1),30000)
+      // In-flight actions may already have executed. Do not replay or keep stale approvals.
+      activeTurns.clear();writableTurns.clear();completedTurns.clear()
+      workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++
+    }
+    if(child.exitCode===null&&!child.killed){
+      child.kill()
+      const timer=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL')},5000)
+      timer.unref();child.once('exit',()=>clearTimeout(timer))
+    }
+  }
+  child.once('exit',stopped)
+  child.once('error',stopped)
+  child.stdin.on('error',stopped)
+  child.stdout.on('error',stopped)
   createInterface({input:child.stdout}).on('line',line=>{
+    if(!worker.alive)return
     let msg;try{msg=JSON.parse(line)}catch{return}
     if(msg.method==='turn/completed'){
       const id=msg.params?.turn?.id
@@ -79,12 +132,28 @@ async function startWorker(args,workerEnv,primary=false) {
     if(msg.method){worker.send({id:msg.id,error:{code:-32601,message:'Interactive approval unavailable'}});return}
     pending.get(msg.id)?.(msg);pending.delete(msg.id)
   })
-  await worker.rpc('initialize',{clientInfo:{name:'opened_chat',title:'Opened Chat',version:'1.0'},capabilities:{experimentalApi:true}})
-  worker.send({method:'initialized'})
-  return worker
+  try{
+    await worker.rpc('initialize',{clientInfo:{name:'opened_chat',title:'Opened Chat',version:'1.0'},capabilities:{experimentalApi:true}},20000)
+    if(!worker.send({method:'initialized'}))throw Error('Codex stopped during initialization')
+    return worker
+  }catch(e){stopped();throw e}
 }
-const primaryWorker=await startWorker(['app-server'],env,true)
-const rpc=(...args)=>primaryWorker.rpc(...args)
+async function getPrimaryWorker(){
+  if(primaryWorker?.alive)return primaryWorker
+  if(primaryStarting)return primaryStarting
+  if(Date.now()<primaryRetryAt)throw Error('Codex restarting; retry in a few seconds')
+  primaryStarting=(async()=>{
+    const worker=await startWorker(['app-server'],env,true)
+    if(!worker.alive)throw Error('Codex stopped during initialization')
+    primaryWorker=worker
+    primaryRetryAt=0
+    const reset=setTimeout(()=>{if(primaryWorker===worker&&worker.alive)primaryFailures=0},60000)
+    reset.unref()
+    return worker
+  })()
+  try{return await primaryStarting}finally{primaryStarting=undefined}
+}
+const rpc=async(...args)=>(openedEngine==='codex'?await getPrimaryWorker():await getAlternateEngine()).rpc(...args)
 
 // User-approved provider, fixed HTTPS endpoint. No redirects, no forwarded
 // credentials or headers. Pin a checked public IPv4 address per request.
@@ -127,7 +196,7 @@ async function startCustom(){
   if(!provider)throw Error('Добавьте API-провайдера')
   const root=realpathSync(cwd),storage=realpathSync(profileDir)
   if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
-  if(customWorker&&customWorker.child.exitCode===null)return customWorker
+  if(customWorker?.alive)return customWorker
   await stopCustom()
   const selected=provider,token=randomBytes(32).toString('hex'),url=new URL(selected.baseURL+'/responses')
   proxy=http.createServer(async(req,res)=>{
@@ -280,6 +349,7 @@ function startTerminal(params){
   for(const [id,j] of terminals)if(j.state!=='running'&&Date.now()-j.started>15*60*1000)terminals.delete(id)
   if(terminals.size>=20)for(const [id,j] of terminals){if(j.state!=='running'){terminals.delete(id);break}}
   const id=randomBytes(12).toString('hex'),direct=params?.direct===true
+  if(openedEngine!=='codex'&&!direct)throw Error('Confirm the manual server shell to use the terminal with this engine')
   if(direct&&process.getuid?.()===0)throw Error('Для прямой оболочки требуется отдельный пользователь без root')
   const job={id,cwd:folder,state:'running',output:'',started:Date.now(),direct,decoders:{stdout:new StringDecoder('utf8'),stderr:new StringDecoder('utf8')}}
   terminals.set(id,job)
@@ -295,7 +365,7 @@ function startTerminal(params){
     task.on('error',()=>{clearTimeout(timer);addOutput(job,'Не удалось запустить команду');terminalFinish(job,-1)})
     task.on('close',code=>{clearTimeout(timer);terminalFinish(job,code)})
   }else{
-    primaryWorker.rpc('command/exec',{command:['/bin/sh','-c',command],cwd:folder,processId:id,streamStdin:true,streamStdoutStderr:true,
+    rpc('command/exec',{command:['/bin/sh','-c',command],cwd:folder,processId:id,streamStdin:true,streamStdoutStderr:true,
       timeoutMs:1800000,outputBytesCap:120000,sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false}},1810000)
     .then(result=>{addOutput(job,(result.stdout||'')+(result.stderr||''));terminalFinish(job,result.exitCode)})
     .catch(e=>{addOutput(job,e.message);terminalFinish(job,-1)})
@@ -310,12 +380,12 @@ async function terminalCommand(method,params){
   if(job.state!=='running')return terminalPublic(job)
   if(method==='terminal/stop'){
     if(job.direct){try{process.kill(-job.child.pid,'SIGTERM')}catch{}}
-    else await primaryWorker.rpc('command/exec/terminate',{processId:job.id})
+    else await rpc('command/exec/terminate',{processId:job.id})
   }else if(method==='terminal/write'){
     const input=params?.input
     if(typeof input!=='string'||input.length>8000)throw Error('Некорректный ввод')
     if(job.direct)job.child.stdin.write(input)
-    else await primaryWorker.rpc('command/exec/write',{processId:job.id,deltaBase64:Buffer.from(input).toString('base64')})
+    else await rpc('command/exec/write',{processId:job.id,deltaBase64:Buffer.from(input).toString('base64')})
   }else throw Error('Неизвестная операция терминала')
   return terminalPublic(job)
 }
@@ -357,7 +427,7 @@ function beginBuild(folder, configuration) {
   return build
 }
 
-async function handleBuild({id,params},worker=primaryWorker) {
+async function handleBuild({id,params},worker) {
   const reply = (success,text) => worker.send({id,result:{success,contentItems:[{type:'inputText',text}]}})
   try {
     let turn = writableTurns.get(params.turnId)
@@ -574,7 +644,11 @@ async function newImage(name,key,prompt,fetcher=fetch){
 const integrationNames = new Set(['exa','cloudflare','juice','openai',...researchNames,...imageNames])
 let integrations = {}
 try { integrations = JSON.parse(readFileSync(integrationFile,'utf8')) } catch(e) { if(e.code!=='ENOENT') throw e }
-const publicIntegrations=()=>Object.fromEntries([...integrationNames].map(name=>[name,!!integrations[name]?.key]))
+function reloadIntegrationKeys(){
+  try{integrations=JSON.parse(readFileSync(integrationFile,'utf8'))}
+  catch(e){if(e.code==='ENOENT')integrations={};else throw e}
+}
+const publicIntegrations=()=>{reloadIntegrationKeys();return Object.fromEntries([...integrationNames].map(name=>[name,!!integrations[name]?.key]))}
 function integrationStorage(){
   mkdirSync(integrationDir,{recursive:true,mode:0o700})
   const root=realpathSync(cwd), storage=realpathSync(integrationDir)
@@ -587,6 +661,7 @@ function integrationCommand(method,params){
   if(!integrationNames.has(name))throw Error('Unknown integration')
   if(activeTurns.size||writableTurns.size)throw Error('Wait for the current task to finish')
   integrationStorage()
+  reloadIntegrationKeys()
   const next={...integrations}
   if(method==='integration/delete') delete next[name]
   else if(method==='integration/save'){
@@ -627,6 +702,7 @@ async function handleIntegration({id,params},worker){
     for(let i=0;!turn&&i<10;i++){await new Promise(r=>setTimeout(r,50));turn=writableTurns.get(params.turnId)}
     if(!turn||turn.threadId!==params.threadId)throw Error('Enable workspace write for this project and retry')
     integrationStorage()
+    reloadIntegrationKeys()
     if(realpathSync(turn.folder)!==turn.folder)throw Error('Project directory changed')
     const args=params.arguments||{}, prompt=args.prompt||args.query
     if(typeof prompt!=='string'||!prompt.trim()||prompt.length>12000)throw Error('Invalid prompt')
@@ -682,6 +758,49 @@ async function handleIntegration({id,params},worker){
     persistAsset(target,bytes)
     reply(true,'Saved project asset: '+args.path+(args.hide?' (preview hidden)':''))
   }catch(e){reply(false,String(e.message||'Integration failed').slice(0,300))}
+}
+
+const confirmationJobs = new Map()
+async function confirmedIntegration(method,params){
+  if(method==='integration/actionStatus'){
+    const job=confirmationJobs.get(params?.requestID)
+    if(!job)throw Error('Operation status unavailable. Check the project before retrying.')
+    return job
+  }
+  const requestID=params?.requestID
+  if(typeof requestID!=='string'||!/^[a-f0-9-]{36}$/i.test(requestID)||params?.confirmed!==true)throw Error('Confirm this integration in Opened Chat')
+  if(confirmationJobs.has(requestID))return confirmationJobs.get(requestID)
+  if(!integrationToolNames.has(params?.tool)||!params.arguments||typeof params.arguments!=='object'||Array.isArray(params.arguments))throw Error('Unsupported integration tool')
+  // Only the exact selected project is granted write access for this one call.
+  const folder=workspacePath(params.cwd||cwd,{directory:true})
+  if(confirmationJobs.size>=100){
+    const old=[...confirmationJobs.entries()].find(([,j])=>j.state!=='loading')
+    if(old)confirmationJobs.delete(old[0]);else throw Error('Too many integration jobs')
+  }
+  const threadId=typeof params.threadId==='string'?params.threadId:''
+  if(openedEngine!=='codex'){
+    const thread=await rpc('thread/read',{threadId,includeTurns:false})
+    if(thread?.thread?.cwd!==folder)throw Error('Project does not match chat')
+  }
+  if([...confirmationJobs.values()].some(j=>j.state==='loading'))throw Error('One confirmed integration is already running')
+  const job={requestID,state:'loading'}
+  confirmationJobs.set(requestID,job)
+  const turnId='confirmed:'+requestID
+  writableTurns.set(turnId,{folder,threadId})
+  activeTurns.add(turnId)
+  void (async()=>{
+    try{
+      await handleIntegration({id:requestID,params:{tool:params.tool,arguments:params.arguments,turnId,threadId}},{
+        send(message){
+          const result=message.result||{}
+          job.state=result.success?'ready':'failed'
+          job.result=String(result.contentItems?.[0]?.text||'').slice(0,16000)
+        }
+      })
+    }catch(e){job.state='failed';job.result=String(e.message||'Integration failed').slice(0,300)}
+    finally{writableTurns.delete(turnId);activeTurns.delete(turnId)}
+  })()
+  return job
 }
 
 const pluginCatalog = { started:0, generation:0, local:{state:'idle',entries:[]}, remote:{state:'idle',entries:[]} }
@@ -810,9 +929,9 @@ function pluginCommand(method,params){
 
 let workspaceAccount, workspaceAccountAt=0, accountGeneration=0, loggingOut=false
 async function accountFor(method) {
-  const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus')
+  const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus'||method==='integration/actionStatus')
   if(local&&loggingOut)throw Error('Требуется вход через ChatGPT')
-  if(local&&workspaceAccount?.type==='chatgpt'&&Date.now()-workspaceAccountAt<15000)return workspaceAccount
+  if(local&&workspaceAccount?.type===(openedEngine==='codex'?'chatgpt':openedEngine)&&Date.now()-workspaceAccountAt<15000)return workspaceAccount
   if(method==='account/logout'){loggingOut=true;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
   const generation=accountGeneration
   try{
@@ -831,9 +950,15 @@ async function dispatch(method, params) {
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
   const account = await accountFor(method)
-  const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true, workspaceTools:true, workspaceProtocol:2, terminalProtocol:2, pluginCatalog:true }
-  if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  const codexMode=openedEngine==='codex'
+  const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
+  if(method==='status'){
+    return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,quotas:codexMode,xtool:true,
+      toolSetup:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
+      workspaceTools:true,workspaceProtocol:2,terminalProtocol:2,pluginCatalog:codexMode,
+      nativeAccessRequired:openedEngine==='hermes',nativeTools:openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1',images:openedEngine!=='hermes',confirmedIntegrations:!codexMode}
+  }
+  if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
     save({...device,autoXtool:false})
     if (build) build.auto = false
@@ -861,13 +986,14 @@ async function dispatch(method, params) {
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
   if (loggedIn && method === 'account/read') return {loggedIn:true}
-  if(loggedIn && method==='plugin/list')return rpc('plugin/list',{marketplaceKinds:['local'],forceRefetch:false},12000)
-  if(loggedIn && ['plugin/catalog','plugin/action','plugin/actionStatus'].includes(method))return pluginCommand(method,params)
+  if(codexMode && loggedIn && method==='plugin/list')return rpc('plugin/list',{marketplaceKinds:['local'],forceRefetch:false},12000)
+  if(codexMode && loggedIn && ['plugin/catalog','plugin/action','plugin/actionStatus'].includes(method))return pluginCommand(method,params)
   if(loggedIn && typeof method==='string' && (method.startsWith('workspace/')||['fs/readDirectory','fs/readFile'].includes(method)))return workspaceFile(method,params)
   if(loggedIn && typeof method==='string' && method.startsWith('terminal/'))return terminalCommand(method,params)
+  if (loggedIn && !codexMode && ['integration/execute','integration/actionStatus'].includes(method)) return confirmedIntegration(method,params)
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
-  if (loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
-  if (loggedIn && method === 'account/rateLimits/read')
+  if (codexMode && loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
+  if (codexMode && loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))
   if (loggedIn && method === 'project/create') {
     const name = params?.name
@@ -876,11 +1002,18 @@ async function dispatch(method, params) {
     mkdirSync(path,{mode:0o700})
     return {path}
   }
+  if(!codexMode){
+    if(!loggedIn)throw Error('Sign in and configure the selected agent on the server')
+    const methods=['model/list','thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt']
+    if(!methods.includes(method))throw Error('This operation is not supported by the selected engine')
+    const engine=await getAlternateEngine()
+    return engine.rpc(method,params)
+  }
   if (method === 'account/logout') { pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
   if (!loggedIn || !allowed.has(method)) { if(method==='account/logout')loggingOut=false; throw Error('Требуется вход через ChatGPT') }
   const useCustom=providerID==='custom' && ['thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt','model/list'].includes(method)
   if(useCustom && method==='model/list') return {data:[{model:provider.model,displayName:provider.model,supportedReasoningEfforts:[]}],nextCursor:null}
-  const route=useCustom ? await startCustom() : primaryWorker
+  const route=useCustom ? await startCustom() : await getPrimaryWorker()
   if(useCustom && ['thread/start','thread/resume','turn/start'].includes(method)) {
     const {threadId,input,sandboxPolicy}=params
     const directory=params.cwd||cwd,root=realpathSync(directory)
@@ -897,9 +1030,13 @@ async function dispatch(method, params) {
     params = { ...params, cwd:folder }
     if (method !== 'turn/start') {
       params = { ...params, sandbox:'workspace-write', approvalPolicy:'never',
-        developerInstructions:'For an explicit iOS installation request, respond with [[xtool-setup]] on its own line. For an explicit iOS build request, finish project edits, then respond with [[xtool-build: release]] on its own line (debug only if requested). The owner gets a confirmation card in the chat. Do not run the installer, xtool build, or equivalent compilation commands yourself, including in older chats. If you call xtool_build, it only returns the confirmation marker; no build runs. Respect read-only mode. Do not invent successful results or request signing credentials.'}
+        developerInstructions:buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true })}
+      // Register every supported dynamic tool once so enabling an integration later does
+      // not require a new thread. The per-turn state controls which are callable.
       if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools]
     } else {
+      params = { ...params, additionalContext:{ ...params.additionalContext,
+        'opened-chat-integrations':{kind:'application',value:buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true })} } }
       const result = await route.rpc(method,params)
       const turnId = result.turn?.id
       if (turnId && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) activeTurns.add(turnId)
@@ -935,6 +1072,7 @@ const server = tls ? https.createServer({
 }) : http.createServer()
 server.on('request', async (req,res) => {
   function reply(status, body) {
+    if(res.destroyed||res.writableEnded||res.headersSent)return
     res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
     res.end(JSON.stringify(body))
   }
@@ -951,11 +1089,21 @@ server.on('request', async (req,res) => {
     res.on('close',()=>stream.destroy())
     return stream.pipe(res)
   }
+  // A GET wakes the Docker proxy even before the challenge/auth round-trip.
+  // No secrets, workspace details, or worker/account information are exposed.
+  if(req.url==='/health'&&req.method==='GET'&&!req.headers.origin){
+    if(openedEngine==='codex')void getPrimaryWorker().catch(()=>{})
+    return reply(200,{ok:true})
+  }
   const auth = Buffer.from(req.headers.authorization ?? '')
   const expected = Buffer.from('Bearer ' + PAIR_SECRET)
   if (req.method !== 'POST' || req.headers.origin || auth.length !== expected.length ||
       !timingSafeEqual(auth,expected)) return reply(403,{error:'Доступ запрещён'})
   try {
+    if(req.url==='/wake'){
+      if(openedEngine==='codex')void getPrimaryWorker().catch(()=>{})
+      return reply(200,{ok:true})
+    }
     if (req.url === '/challenge') {
       for (const [k,v] of nonces) if (v <= Date.now()) nonces.delete(k)
       if (nonces.size >= 128) return reply(429,{error:'Повторите позже'})
@@ -1001,9 +1149,25 @@ const dockerProxy = personal && /^https:\/\/[a-z0-9-]+\.sbx\.sandboxes-cloud\.do
 const bindAddress = tls || dockerProxy ? '0.0.0.0' : '127.0.0.1'
 server.listen(Number(process.env.GATEWAY_PORT || 8787), bindAddress, () => {
   console.log('Opened Chat listening on ' + bindAddress + ':' + server.address().port)
+  if(openedEngine==='codex')void getPrimaryWorker().catch(()=>{})
   if (personal && process.env.OPENED_URL) {
     const pin = tls ? new X509Certificate(readFileSync(tls+'/cert.pem')).fingerprint256.replaceAll(':','').toLowerCase() : 'system'
     console.log('Вставьте в Opened Chat. Не публикуйте эту ссылку.')
     console.log(process.env.OPENED_URL+'#oc1.'+pin+'.'+PAIR_SECRET)
   }
 })
+
+// A deliberate supervisor stop must not leave owned subprocesses behind.
+let shuttingDown=false
+function shutdown(){
+  if(shuttingDown)return
+  shuttingDown=true
+  try{alternateEngine?.close()}catch{}
+  for(const worker of [primaryWorker,customWorker])try{worker?.child.kill('SIGTERM')}catch{}
+  for(const job of terminals.values())if(job.state==='running'&&job.direct&&job.child?.pid)try{process.kill(-job.child.pid,'SIGTERM')}catch{}
+  server.close()
+  server.closeAllConnections()
+  setTimeout(()=>process.exit(0),350).unref()
+}
+process.once('SIGTERM',shutdown)
+process.once('SIGINT',shutdown)

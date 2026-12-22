@@ -1,0 +1,264 @@
+// Claude Code CLI adapter. The process uses its own server-side Anthropic login.
+// https://code.claude.com/docs/en/cli-reference
+// https://code.claude.com/docs/en/how-claude-code-works
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
+import { resolve, relative, isAbsolute } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const stamp = () => Date.now()
+const copy = x => JSON.parse(JSON.stringify(x))
+const errorText = 'Claude Code request failed. Check the CLI login, server logs and model availability.'
+const modelName = x => typeof x === 'string' && /^[a-zA-Z0-9_.:[\]/-]{1,160}$/.test(x)
+const aliases = ['default', 'sonnet', 'opus', 'haiku']
+const safeTools = ['Read','Glob','Grep']
+const writeTools = ['Edit','Write']
+const maximumTurnMs = 30 * 60 * 1000
+const maxText = 256_000
+
+// Model aliases do not prove access to an account or actual effort support.
+// Only report known exact models observed from Anthropic's session output.
+function effortsFor(model) {
+  if (/^claude-(?:(?:opus|sonnet)-5(?:-[56])?|haiku-5-5|opus-4-[78]|fable-5(?:-[12])?)(?:\[1m\])?$/.test(model ?? '')) return ['low','medium','high','xhigh','max']
+  if (/^claude-(?:opus|sonnet)-4-6(?:\[1m\])?$/.test(model ?? '')) return ['low','medium','high','max']
+  return []
+}
+function describeModel(name, actual) {
+  const efforts = effortsFor(actual ?? name)
+  return {id:name,model:name,displayName:name,isDefault:name==='default',
+    description:actual && actual!==name ? actual : 'Claude Code model selector',
+    supportedReasoningEfforts:efforts.map(reasoningEffort=>({reasoningEffort})),
+    defaultReasoningEffort:efforts.includes('medium')?'medium':'',supportsFast:false}
+}
+function contained(root,path) {
+  const rel=relative(root,path)
+  return !isAbsolute(rel) && rel!=='..' && !rel.startsWith('../')
+}
+function stop(child,signal='SIGTERM') {
+  try { if (process.platform!=='win32' && child.pid) process.kill(-child.pid,signal); else child.kill(signal) } catch {}
+}
+async function capture(binary,args,opts,timeout=8000) {
+  return new Promise((resolve,reject)=>{
+    const child=spawn(binary,args,{...opts,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'})
+    let data='', done=false
+    const finish=(error,value)=>{if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value)}
+    const timer=setTimeout(()=>{stop(child,'SIGKILL');finish(Error('Claude Code CLI timeout'))},timeout)
+    child.stdout.on('data',chunk=>{data+=chunk;if(data.length>1_000_000){stop(child,'SIGKILL');finish(Error('Claude Code output too large'))}})
+    child.stderr.resume()
+    child.on('error',()=>finish(Error('Claude Code CLI not available. Install and authenticate claude on the server.')))
+    child.on('close',code=>finish(null,{code,data}))
+  })
+}
+
+export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstructions='',mcpConfig,mcpTools=[],onTurnCompleted,claudeBinary,turnTimeoutMs=maximumTurnMs}={}) {
+  const root=realpathSync(cwd), folder=resolve(stateDir)
+  if (!statSync(root).isDirectory()) throw Error('Invalid Claude workspace')
+  mkdirSync(folder,{recursive:true,mode:0o700})
+  const db=resolve(folder,'claude-threads.json')
+  const binary=claudeBinary || env.OPENED_CLAUDE_BIN || 'claude'
+  const options={cwd:root,env:{...env,CLAUDE_CODE_SKIP_PROMPT_HISTORY:'0'}}
+  // Never inherit Codex/Gateway credentials in CLI child processes. Anthropic
+  // login/API env remains available. The caller may pass a deliberately clean env.
+  for (const key of Object.keys(options.env)) if (/^(?:OPENED_|CODEX_|OPENAI_|OPENCODE_)/.test(key)) delete options.env[key]
+  delete options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  let data={threads:{},observed:{}}
+  try { const saved=JSON.parse(readFileSync(db,'utf8')); if(saved?.threads && saved?.observed) data=saved } catch(e) { if(e.code!=='ENOENT')throw e }
+  const runs=new Map()
+  function persist() {
+    const temp=db+'.'+randomUUID()+'.tmp'
+    writeFileSync(temp,JSON.stringify(data),{mode:0o600,flag:'wx'})
+    renameSync(temp,db)
+  }
+  // Interrupted gateway restarts never leave a polling client stuck in progress.
+  for(const thread of Object.values(data.threads)) for(const turn of thread.turns||[]) if(turn.status==='inProgress') {
+    turn.status='interrupted';turn.completedAt=stamp()
+  }
+  persist()
+  function directory(path=root) {
+    const canonical=realpathSync(path)
+    if(!contained(root,canonical)||!statSync(canonical).isDirectory())throw Error('Choose a project within the Claude workspace')
+    return canonical
+  }
+  function lookup(id) {
+    if(typeof id!=='string'||!Object.hasOwn(data.threads,id))throw Error('Unknown Claude Code conversation')
+    return data.threads[id]
+  }
+  function publicThread(t, include=true) {
+    const {sessionStarted,...publicData}=t
+    return copy(include ? publicData : {...publicData,turns:[]})
+  }
+  const configuredModels=String(env.OPENED_CLAUDE_MODELS||'').split(',').map(x=>x.trim()).filter(modelName)
+  const listModels=()=>[...new Set([...aliases,...configuredModels,...Object.values(data.observed).filter(modelName)])].map(x=>describeModel(x,data.observed[x]))
+  function validateModel(model) {
+    if(!listModels().some(m=>m.model===model))throw Error('Unknown Claude Code model')
+    return model
+  }
+  let helpPromise
+  async function checkCLI() {
+    helpPromise ??= capture(binary,['--help'],options).then(({code,data})=>{
+      if(code!==0 || !['--restricted','--strict-mcp-config','--tools','--session-id','--resume','--input-format','--system-prompt-snapshot'].every(x=>data.includes(x)))throw Error('Claude Code is outdated. Update the server CLI to a release supporting restricted mode and streaming sessions.')
+      return data
+    }).catch(e=>{helpPromise=null;throw e})
+    return helpPromise
+  }
+  async function auth() {
+    const {code,data}=await capture(binary,['auth','status'],options)
+    let a
+    try { a=JSON.parse(data) } catch { throw Error('Cannot read Claude authentication status; run claude auth login in the server terminal.') }
+    const loggedIn=code===0 && a.loggedIn===true
+    return {loggedIn,account:loggedIn?{type:'claude',email:typeof a.email==='string'?a.email:undefined,planType:typeof a.subscriptionType==='string'?a.subscriptionType:undefined,authMethod:a.authMethod}:null}
+  }
+  function inputBlocks(input) {
+    if(!Array.isArray(input)||!input.length)throw Error('Empty Claude Code request')
+    return input.map(block=>{
+      if(block.type==='text'&&typeof block.text==='string')return {type:'text',text:block.text}
+      if(block.type==='image'&&typeof block.url==='string') {
+        const match=/^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(block.url)
+        if(match)return {type:'image',source:{type:'base64',media_type:match[1],data:match[2]}}
+      }
+      throw Error('Unsupported Claude Code attachment')
+    })
+  }
+  function notify(t,turn) {
+    try { onTurnCompleted?.({threadId:t.id,turn:copy(turn)}) } catch {}
+  }
+  async function start(t,params) {
+    if(runs.has(t.id))throw Error('Claude Code turn already running')
+    if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('A Claude Code conversation cannot be moved to another project')
+    const model=validateModel(params.model||t.model||'default')
+    const capability=listModels().find(x=>x.model===model)
+    if(params.effort && !capability.supportedReasoningEfforts.some(x=>x.reasoningEffort===params.effort))throw Error('This Claude Code model has no verified support for the requested effort')
+    if(params.serviceTierForTurn==='fast')throw Error('Fast mode is not available through this Claude Code adapter')
+    const blocks=inputBlocks(params.input)
+    const writable=params.sandboxPolicy?.type==='workspaceWrite'
+    if(params.sandboxPolicy?.type && !['readOnly','workspaceWrite'].includes(params.sandboxPolicy.type))throw Error('Unsupported permission mode')
+    const help=await checkCLI()
+    if(runs.has(t.id))throw Error('Claude Code turn already running')
+    // Only the explicit integration names supplied by the trusted gateway are
+    // granted unattended permission, not the MCP server wildcard.
+    const config=mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG
+    const explicitMcp=writable&&config?mcpTools.filter(x=>/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/.test(x)):[]
+    const instructions=typeof toolInstructions==='function' ? await toolInstructions({threadId:t.id,cwd:t.cwd,writable}) : toolInstructions
+    if(runs.has(t.id))throw Error('Claude Code turn already running')
+    const args=['-p','--output-format','stream-json','--input-format','stream-json','--verbose',
+      '--restricted','--strict-mcp-config','--permission-mode',writable?'acceptEdits':'plan',
+      '--tools',[...safeTools,...(writable?writeTools:[])].join(','),
+      '--system-prompt-snapshot','off',
+      '--append-system-prompt',[instructions,'Work only in the selected project. Shell execution is unavailable in this restricted integration. Respect the selected read-only/write mode. Never disclose credentials or claim a build/tool has completed unless it actually did.'].filter(Boolean).join('\n'),
+      t.sessionStarted?'--resume':'--session-id',t.id]
+    if(help.includes('--permission-prompts'))args.push('--permission-prompts','none')
+    args.push('--model',model)
+    if(params.effort)args.push('--effort',params.effort)
+    if(explicitMcp.length) {
+      args.push('--mcp-config',typeof config==='string'?config:JSON.stringify(config))
+      args.push('--allowedTools',...explicitMcp)
+    } else args.push('--disallowedTools','mcp__*')
+    const turn={id:randomUUID(),status:'inProgress',model,startedAt:stamp(),items:[{id:randomUUID(),type:'userMessage',content:params.input.map(b=>b.type==='image'?{type:'image'}:{type:'text',text:b.text}),startedAt:stamp()}]}
+    const prompt=blocks.filter(b=>b.type==='text').map(b=>b.text).join(' ').trim()
+    if(!t.name){t.name=prompt.slice(0,96)||'Image request';t.preview=t.name}
+    t.model=model;t.updatedAt=stamp();t.turns.push(turn);persist()
+    const child=spawn(binary,args,{...options,cwd:t.cwd,stdio:['pipe','pipe','pipe'],detached:process.platform!=='win32'})
+    const run={child,turn,interrupted:false,finished:false}
+    runs.set(t.id,run)
+    let resultSeen=false, failure=false, messageCount=0
+    const seen=new Set(), byTool=new Map()
+    const add=(item)=>turn.items.push({...item,startedAt:item.startedAt??stamp()})
+    const finish=(reason)=>{
+      if(run.finished)return
+      run.finished=true;clearTimeout(timer);if(run.killTimer)clearTimeout(run.killTimer);runs.delete(t.id)
+      turn.status=run.interrupted?'interrupted':reason?'failed':'completed'
+      if(reason&&!run.interrupted)turn.error={message:reason}
+      turn.completedAt=stamp();t.updatedAt=stamp()
+      for(const item of turn.items)if(item.status==='inProgress'){item.status=turn.status;item.completedAt=stamp()}
+      persist();notify(t,turn)
+    }
+    const timer=setTimeout(()=>{stop(child,'SIGKILL');finish('Claude Code turn timed out')},Math.min(maximumTurnMs,turnTimeoutMs))
+    const handle=line=>{
+      if(run.finished||line.length>2_000_000)return
+      let event;try{event=JSON.parse(line)}catch{return}
+      if(event.uuid&&seen.has(event.uuid))return
+      if(event.uuid)seen.add(event.uuid)
+      if(event.session_id===t.id)t.sessionStarted=true
+      if(event.type==='system'&&event.subtype==='init'&&modelName(event.model)) {
+        data.observed[model]=event.model
+        turn.model=event.model
+      }
+      if(event.type==='assistant') {
+        const msg=event.message||{}
+        if(modelName(msg.model)) {turn.model=msg.model;data.observed[model]=msg.model}
+        // Persist actual assistant text and process metadata, not hidden reasoning.
+        for(const [index,block] of (Array.isArray(msg.content)?msg.content:[]).entries()) {
+          if(block.type==='text'&&typeof block.text==='string') {
+            const id=(msg.id||event.uuid||randomUUID())+':'+index
+            const prev=turn.items.find(x=>x.id===id)
+            if(prev)prev.text=block.text.slice(0,maxText);else {add({id,type:'agentMessage',text:block.text.slice(0,maxText),model:turn.model});messageCount++}
+          } else if(block.type==='thinking'||block.type==='redacted_thinking') {
+            add({id:randomUUID(),type:'reasoning',status:'completed',completedAt:stamp()})
+          } else if(block.type==='tool_use'&&typeof block.id==='string'&&!byTool.has(block.id)) {
+            const name=String(block.name||'tool'),integration=explicitMcp.includes(name)
+            const tool=name.split('__').at(-1)
+            const type=writeTools.includes(name)?'fileChange':integration?'dynamicToolCall':'toolCall'
+            const item={id:block.id,type,tool:integration?tool:name,status:'inProgress',startedAt:stamp()}
+            byTool.set(block.id,item);turn.items.push(item)
+          }
+        }
+      } else if(event.type==='user') {
+        for(const block of event.message?.content||[])if(block.type==='tool_result'&&byTool.has(block.tool_use_id)){
+          const item=byTool.get(block.tool_use_id);item.status=block.is_error?'failed':'completed';item.completedAt=stamp()
+        }
+      } else if(event.type==='result') {
+        resultSeen=true;failure=event.is_error===true||event.subtype!=='success'
+        if(!failure && !messageCount && typeof event.result==='string')add({id:randomUUID(),type:'agentMessage',text:event.result.slice(0,maxText),model:turn.model})
+      }
+      t.updatedAt=stamp();persist()
+    }
+    createInterface({input:child.stdout}).on('line',handle)
+    child.stderr.resume()
+    child.stdin.on('error',()=>{})
+    child.on('error',()=>finish('Claude Code CLI failed to launch'))
+    child.on('close',code=>finish(code!==0||!resultSeen||failure?errorText:null))
+    child.stdin.end(JSON.stringify({type:'user',message:{role:'user',content:blocks},parent_tool_use_id:null,session_id:t.id})+'\n')
+    return {turn:copy(turn)}
+  }
+  async function rpc(method,params={}) {
+    switch(method) {
+      case 'account/read': return auth()
+      case 'account/logout': {
+        for(const [id,run] of runs){run.interrupted=true;stop(run.child,'SIGKILL')}
+        const result=await capture(binary,['auth','logout'],options)
+        if(result.code!==0)throw Error('Claude Code logout failed')
+        return {}
+      }
+      case 'account/rateLimits/read': return {rateLimits:null}
+      case 'engine/capabilities': return {agent:'claude',workspaceWrite:'restricted-file-tools',readOnly:true,agentShell:false,mcp:!!(mcpConfig||env.OPENED_CLAUDE_MCP_CONFIG),fast:false}
+      case 'model/list': await checkCLI();return {data:listModels(),nextCursor:null}
+      case 'thread/list': {
+        const all=Object.values(data.threads).sort((a,b)=>b.updatedAt-a.updatedAt)
+        const offset=Math.min(all.length,Math.max(0,Number(params.cursor)||0))
+        const limit=Math.min(100,Math.max(1,Number(params.limit)||100))
+        return {data:all.slice(offset,offset+limit).map(t=>publicThread(t,false)),nextCursor:offset+limit<all.length?String(offset+limit):null}
+      }
+      case 'thread/start': {
+        const t={id:randomUUID(),cwd:directory(params.cwd),model:validateModel(params.model||'default'),createdAt:stamp(),updatedAt:stamp(),name:'',preview:'',turns:[],sessionStarted:false}
+        data.threads[t.id]=t;persist();return {thread:publicThread(t)}
+      }
+      case 'thread/read': return {thread:publicThread(lookup(params.threadId),params.includeTurns!==false)}
+      case 'thread/resume': {
+        const t=lookup(params.threadId)
+        if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('A Claude Code conversation cannot be moved to another project')
+        return {thread:publicThread(t)}
+      }
+      case 'turn/start': return start(lookup(params.threadId),params)
+      case 'turn/interrupt': {
+        const run=runs.get(lookup(params.threadId).id)
+        if(!run||run.turn.id!==params.turnId)throw Error('No matching running Claude Code turn')
+        run.interrupted=true;stop(run.child)
+        run.killTimer=setTimeout(()=>stop(run.child,'SIGKILL'),3000);run.killTimer.unref()
+        return {}
+      }
+      default: throw Error('Unsupported Claude Code operation: '+method)
+    }
+  }
+  return {rpc,close(){for(const run of runs.values()){run.interrupted=true;stop(run.child,'SIGKILL')}}}
+}

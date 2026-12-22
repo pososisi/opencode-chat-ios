@@ -60,6 +60,7 @@ struct CodexDesk: View {
     @State private var fileText = ""
     @State private var filename = ""
     @State private var readOnly = false
+    @State private var confirmNativeTurn = false
     @State private var id = ""
     @State private var threadTitle = ""
     @State private var draft = ""
@@ -355,11 +356,11 @@ struct CodexDesk: View {
         ChatHeaderChrome(
             title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle,
             subtitle: [api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "),
-            connected: api.ready,
+            connected: api.reachable,
             fast: api.fast && api.supportsFast,
             onBack: { showingThread = false }
         ) {
-            CodexQuotaButton()
+            if api.supportsLimits { CodexQuotaButton() }
             CodexModelMenu(onHistory: {
                 showProcessHistory = true
                 showProcess = true
@@ -380,7 +381,7 @@ struct CodexDesk: View {
                             Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
                         } else if messages.isEmpty && active.isEmpty {
                             ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.model,
-                                           provider: api.providerID == "chatgpt" ? "ChatGPT" : (api.customProvider?["name"] as? String ?? api.providerID))
+                                           provider: api.providerName)
                         }
 
                         ForEach(messages) { item in
@@ -467,7 +468,8 @@ struct CodexDesk: View {
         case .user:
             MessageBubble(isUser: true, text: item.text)
         case .assistant:
-            let content = XtoolChatRequest.stripping(from: item.text)
+            let rawText = XtoolChatRequest.stripping(from: item.text)
+            let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
                     ProcessPill(progress: summary) {
@@ -477,12 +479,19 @@ struct CodexDesk: View {
                     }
                 }
                 if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    MessageBubble(isUser: false, modelLabel: item.model.map { "codex / " + $0 }, text: content)
+                    MessageBubble(isUser: false, modelLabel: item.model.map { api.engineName + " / " + $0 }, text: content)
                     if item.complete {
                         Button { voice.speak(content, store: store) } label: {
                             Label("Озвучить", systemImage: "speaker.wave.2").font(.caption)
                         }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
                     }
+                }
+                if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(item.text) {
+                    ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
+                        draft = L10n.text("Результат инструмента:") + "\n" + result
+                        focus = true
+                    }
+                    .frame(maxWidth: 320, alignment: .leading)
                 }
                 if item.complete, let request = XtoolChatRequest.in(text: item.text) {
                     XtoolChatCard(host: .codex(api), directory: currentFolder, request: request, messageID: id + ":" + item.id)
@@ -505,7 +514,7 @@ struct CodexDesk: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
-            if readOnly {
+            if readOnly && !api.nativeAccessRequired {
                 Label("Только чтение", systemImage: "hand.raised")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
@@ -526,7 +535,7 @@ struct CodexDesk: View {
 
             HStack(alignment: .bottom, spacing: 9) {
                 Menu {
-                    Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo.on.rectangle") }
+                    if api.supportsImages { Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo.on.rectangle") } }
                     Button { showFile = true } label: { Label("Файлы", systemImage: "folder") }
                     Divider()
                     Button {
@@ -538,7 +547,7 @@ struct CodexDesk: View {
                         Label("Голосовой режим", systemImage: "waveform")
                     }
                     Divider()
-                    Toggle(isOn: $readOnly) { Label("Только чтение", systemImage: "hand.raised") }
+                    if !api.nativeAccessRequired { Toggle(isOn: $readOnly) { Label("Только чтение", systemImage: "hand.raised") } }
                 } label: { ChatComposerGlyph(symbol: "paperclip") }
                 .buttonStyle(.plain).menuIndicator(.hidden)
                 .accessibilityLabel(Text(verbatim: L10n.text("Добавить вложение")))
@@ -730,19 +739,26 @@ struct CodexDesk: View {
         } catch {
             if !Task.isCancelled && key == id {
                 retry = true
-                api.error = error.localizedDescription
+                api.error = L10n.error(error)
             }
         }
         if key == id { loading = false }
     }
 
-    private func send() {
+    private func send(confirmedNative: Bool = false) {
+        if api.nativeAccessRequired {
+            guard api.nativeToolsAvailable else {
+                api.error = L10n.text("Настройте разрешения Hermes на сервере.")
+                return
+            }
+            guard confirmedNative else { confirmNativeTurn = true; return }
+        }
         let text = prepared
         let original = draft
         let wasNew = id.isEmpty
-        let jpg = image
+        let jpg = api.supportsImages ? image : nil
         let directory = currentFolder
-        let policy = readOnly ? "readOnly" : "workspaceWrite"
+        let policy = api.nativeAccessRequired ? "dangerFullAccess" : (readOnly ? "readOnly" : "workspaceWrite")
         let model = api.model
         let effort = api.effort
         let fast = api.supportsFast ? (api.fast ? "fast" : "default") : nil

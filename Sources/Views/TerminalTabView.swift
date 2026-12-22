@@ -24,7 +24,12 @@ struct TerminalTabView: View {
     @State private var directoryInput = ""
     @State private var sendingInput = false
 
-    @AppStorage("openedchat.terminal.directory") private var storedDirectory = ""
+    @AppStorage("openedchat.selected.project") private var selectedProjectID = ""
+    @State private var storedDirectory = ""
+    private var openCodeProject: String {
+        store.visibleProjects.first(where: { $0.id == selectedProjectID })?.canonical ?? store.visibleProjects.first?.canonical ?? store.terminalDirectories().first ?? "/"
+    }
+    private var desiredProject: String { codex == nil ? openCodeProject : projectDirectory }
 
     @State private var entries: [TerminalEntry] = []
     @State private var input = ""
@@ -41,7 +46,7 @@ struct TerminalTabView: View {
         if let codex { return codexDirectory.isEmpty ? (projectDirectory.isEmpty ? codex.cwd : projectDirectory) : codexDirectory }
         let value = storedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if !value.isEmpty { return value }
-        return store.terminalDirectories().first ?? "/"
+        return openCodeProject
     }
 
     private var directoryTitle: String {
@@ -119,17 +124,9 @@ struct TerminalTabView: View {
                 }
             }
             .onDisappear { inputFocused = false }
-            .task(id: projectDirectory) {
-                if codex != nil && !isRunning && lastProjectDirectory != projectDirectory {
-                    codexDirectory = projectDirectory
-                    lastProjectDirectory = projectDirectory
-                }
-            }
+            .task(id: desiredProject) { resetDirectoryIfNeeded() }
             .onChange(of: isRunning) { running in
-                if !running && codex != nil && lastProjectDirectory != projectDirectory {
-                    codexDirectory = projectDirectory
-                    lastProjectDirectory = projectDirectory
-                }
+                if !running { resetDirectoryIfNeeded() }
             }
             .confirmationDialog("Включить прямую оболочку?", isPresented: $confirmDirect, titleVisibility: .visible) {
                 Button("Включить") { direct = true }
@@ -142,6 +139,13 @@ struct TerminalTabView: View {
                 Button("Открыть") { changeDirectory(to: directoryInput, command: "cd " + directoryInput) }
                 Button("Отмена", role: .cancel) {}
             }
+    }
+
+    private func resetDirectoryIfNeeded() {
+        guard !isRunning, lastProjectDirectory != desiredProject else { return }
+        if codex == nil { storedDirectory = desiredProject }
+        else { codexDirectory = desiredProject; direct = false }
+        lastProjectDirectory = desiredProject
     }
 
     private var directoryBar: some View {
@@ -165,8 +169,10 @@ struct TerminalTabView: View {
                     }
                     if codex.terminalToolsSupported {
                         Divider()
-                        Button { direct = false } label: {
-                            menuLabel(L10n.text("Изолированный проект"), systemImage: direct ? "shield" : "checkmark")
+                        if codex.engineID == "codex" {
+                            Button { direct = false } label: {
+                                menuLabel(L10n.text("Изолированный проект"), systemImage: direct ? "shield" : "checkmark")
+                            }
                         }
                         Button { confirmDirect = true } label: {
                             menuLabel(L10n.text("Прямая оболочка сервера"), systemImage: direct ? "checkmark" : "terminal")
@@ -465,6 +471,11 @@ struct TerminalTabView: View {
         let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty, !isRunning, !isChangingDirectory else { return }
 
+        if let codex, codex.engineID != "codex", !direct,
+           !command.hasPrefix("cd "), command != "cd" {
+            confirmDirect = true
+            return
+        }
         input = ""
         remember(command)
         AppHaptics.light()

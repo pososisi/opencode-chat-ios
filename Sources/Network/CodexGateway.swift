@@ -10,6 +10,13 @@ struct GatewayError: LocalizedError {
     init(_ text: String) { errorDescription = text }
 }
 
+struct GatewayHTTPError: LocalizedError {
+    let status: Int
+    let message: String
+    var errorDescription: String? { message }
+    var transient: Bool { [502, 503, 504].contains(status) }
+}
+
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private let pin: String?
     init(pin: String?) { self.pin = pin; super.init() }
@@ -47,6 +54,45 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var limitsUpdated: Date?
     private(set) var supportsLimits = false
     private(set) var supportsPluginCatalog = false
+    @Published private(set) var engineID = "codex"
+    @Published private(set) var reachable = false
+    @Published private(set) var nativeAccessRequired = false
+    @Published private(set) var nativeToolsAvailable = false
+    @Published private(set) var supportsImages = true
+    @Published private(set) var confirmedIntegrations = false
+    var engineName: String {
+        switch engineID {
+        case "claude": return "Claude Code"
+        case "hermes": return "Hermes Agent"
+        default: return "Codex"
+        }
+    }
+    var providerName: String {
+        if engineID != "codex" { return engineName }
+        return providerID == "chatgpt" ? "ChatGPT" : (customProvider?["name"] as? String ?? providerID)
+    }
+    private var expectedEngine = "codex"
+    private var warming: Task<Void, Error>?
+    private var wakeGeneration = UUID()
+    private static let autoEngineKey = "opened.gateway.lastEngine"
+    private static func savedLinkKey(_ engine: String) -> String { "opened.gateway.link." + engine }
+    private static func savedTokenKey(_ engine: String) -> String { "opened.gateway.token." + engine }
+    static var lastEngine: String? { UserDefaults.standard.string(forKey: autoEngineKey) }
+    static func savedLink(for engine: String) -> String? { KeychainStore.read(savedLinkKey(engine)) }
+    static func savedToken(for engine: String) -> String { KeychainStore.read(savedTokenKey(engine)) ?? "" }
+    private func remember(_ link: String, _ token: String, engine: String) {
+        KeychainStore.save(link, for: Self.savedLinkKey(engine))
+        if token.isEmpty { KeychainStore.delete(Self.savedTokenKey(engine)) }
+        else { KeychainStore.save(token, for: Self.savedTokenKey(engine)) }
+        UserDefaults.standard.set(engine, forKey: Self.autoEngineKey)
+    }
+    func disconnectLocally() {
+        UserDefaults.standard.removeObject(forKey: Self.autoEngineKey)
+        warming?.cancel()
+        warming = nil
+        wakeGeneration = UUID()
+        ready = false; reachable = false; code = ""
+    }
     private var connectionID = UUID()
 
     func loadLimits(force: Bool = false) async {
@@ -87,7 +133,8 @@ final class CodexGateway: ObservableObject {
         let profile = providerID == "custom"
             ? [customProvider?["baseURL"] as? String ?? "", customProvider?["model"] as? String ?? ""].joined(separator: "|")
             : email
-        let value = [serverAddress, secret, providerID, profile].joined(separator: "\u{1F}")
+        let fields = engineID == "codex" ? [serverAddress, secret, providerID, profile] : [serverAddress, secret, engineID, providerID, profile]
+        let value = fields.joined(separator: "\u{1F}")
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -115,7 +162,7 @@ final class CodexGateway: ObservableObject {
         visibleModels.compactMap { item in
             guard let id = item["model"] as? String else { return nil }
             let levels = (item["supportedReasoningEfforts"] as? [CodexJSON] ?? []).compactMap { $0["reasoningEffort"] as? String }
-            let fast = providerID == "chatgpt" && ((item["additionalSpeedTiers"] as? [String] ?? []).contains("fast")
+            let fast = (providerID == "chatgpt" || engineID == "hermes") && ((item["additionalSpeedTiers"] as? [String] ?? []).contains("fast")
                 || (item["serviceTiers"] as? [CodexJSON] ?? []).contains { ($0["id"] as? String) == "fast" })
             return CodexModelCapability(id: id, levels: levels, defaultEffort: item["defaultReasoningEffort"] as? String ?? "", supportsFast: fast)
         }
@@ -180,7 +227,7 @@ final class CodexGateway: ObservableObject {
 
     func measureLatency() async throws -> Int {
         let start = Date()
-        _ = try await call("account/read")
+        try await wakeServer()
         return max(0, Int(Date().timeIntervalSince(start) * 1000))
     }
     private(set) var email = ""
@@ -226,16 +273,92 @@ final class CodexGateway: ObservableObject {
             throw GatewayError("Сервер не вернул HTTP-ответ.")
         }
         let status = http.statusCode
+        if [502, 503, 504].contains(status) {
+            reachable = false
+            throw GatewayHTTPError(status: status, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
+        }
         guard let result = (try? JSONSerialization.jsonObject(with: body)) as? CodexJSON else {
             throw GatewayError("Сервер вернул HTTP \(status) без данных Opened Chat. Проверьте адрес, публикацию порта и работу сервера.")
         }
         guard status == 200 else {
             throw GatewayError(result["error"] as? String ?? "Ошибка сервера (HTTP \(status))")
         }
+        reachable = true
         return result
     }
 
+    private static func transient(_ error: Error) -> Bool {
+        if let http = error as? GatewayHTTPError { return http.transient }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+            NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost].contains(ns.code)
+    }
+
+    /// A credential-free HTTPS request wakes an idle Docker proxy. The server
+    /// supervisor and reconnecting app-server handle the actual process start.
+    func wakeServer() async throws {
+        if let warming { return try await warming.value }
+        guard let base else { throw GatewayError("Нет адреса") }
+        let current = wakeGeneration
+        let task = Task { @MainActor in
+            var failure: Error = GatewayHTTPError(status: 502, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
+            for delay in [0, 1, 2, 3, 5, 7] {
+                try Task.checkCancellation()
+                if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
+                do {
+                    var request = URLRequest(url: base.appendingPathComponent("health"))
+                    request.httpMethod = "GET"
+                    request.timeoutInterval = 6
+                    request.cachePolicy = .reloadIgnoringLocalCacheData
+                    let (_, response) = try await session.data(for: request)
+                    if let http = response as? HTTPURLResponse,
+                       [200, 403, 404, 405].contains(http.statusCode) {
+                        // 403/404/405 can be a live legacy gateway that lacks /health.
+                        if current == wakeGeneration { reachable = true }
+                        return
+                    }
+                    if let http = response as? HTTPURLResponse {
+                        failure = GatewayHTTPError(status: http.statusCode, message: "HTTP \(http.statusCode)")
+                    }
+                } catch {
+                    if !Self.transient(error) { throw error }
+                    failure = error
+                }
+            }
+            if current == wakeGeneration { reachable = false }
+            throw failure
+        }
+        warming = task
+        defer { if current == wakeGeneration { warming = nil } }
+        return try await task.value
+    }
+
+    private func challenge() async throws -> CodexJSON {
+        do { return try await post("challenge", Data(), timeout: 12) }
+        catch {
+            guard Self.transient(error) else { throw error }
+            try await wakeServer()
+            return try await post("challenge", Data(), timeout: 12)
+        }
+    }
+
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
+        do { return try await callOnce(method, params) }
+        catch {
+            guard Self.transient(error), !Task.isCancelled else { throw error }
+            reachable = false
+            let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
+                "thread/list", "thread/read", "workspace/list", "workspace/read", "fs/readDirectory", "fs/readFile",
+                "terminal/status", "plugin/catalog", "plugin/actionStatus", "integration/status", "integration/actionStatus", "provider/status",
+                "xtool/status", "xtool/setupStatus", "xtool/pending"]
+            // A lost response to a mutation is ambiguous. Do not submit it a second time.
+            guard retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
+            try await wakeServer()
+            return try await callOnce(method, params)
+        }
+    }
+
+    private func callOnce(_ method: String, _ params: CodexJSON) async throws -> CodexJSON {
         var params = params
         if method == "turn/start", params["serviceTierForTurn"] == nil, supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
         // Personal ECDSA assertions use independent one-time challenges, not
@@ -252,8 +375,8 @@ final class CodexGateway: ObservableObject {
             signing = true
         }
         defer { if serial { signing = false } }
-        let local = method.hasPrefix("workspace/") || method.hasPrefix("fs/") || method.hasPrefix("terminal/") || method == "plugin/catalog" || method == "plugin/actionStatus"
-        let nonce = try await post("challenge", Data(), timeout: 12)
+        let local = method.hasPrefix("workspace/") || method.hasPrefix("fs/") || method.hasPrefix("terminal/") || method == "plugin/catalog" || method == "plugin/actionStatus" || method == "integration/actionStatus"
+        let nonce = try await challenge()
         guard let challenge = nonce["challenge"] as? String else { throw GatewayError("Неверный ответ") }
         let data = try JSONSerialization.data(withJSONObject: [
             "keyId": key, "challenge": challenge, "method": method, "params": params
@@ -310,7 +433,11 @@ final class CodexGateway: ObservableObject {
         return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
-    func connect(_ input: String, _ token: String) async throws {
+    func connect(_ input: String, _ token: String, engine: String = "codex") async throws {
+        guard ["codex", "claude", "hermes"].contains(engine) else { throw GatewayError("Unknown engine") }
+        expectedEngine = engine
+        engineID = engine
+        warming?.cancel(); warming = nil; wakeGeneration = UUID(); reachable = false
         let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "#", omittingEmptySubsequences: false)
         let personal = parts.count == 2
@@ -333,7 +460,8 @@ final class CodexGateway: ObservableObject {
         featherAvailable = fields[1] == "system"
         secret = fields[2]
         signingKey = nil
-        let info = try await post("challenge", Data())
+        try await wakeServer()
+        let info = try await challenge()
         guard let nonce = info["challenge"] as? String, let enrolled = info["enrolled"] as? Bool,
               personal == (info["mode"] as? String == "personal") else {
             throw GatewayError("Проверьте ссылку и режим подключения")
@@ -379,14 +507,27 @@ final class CodexGateway: ObservableObject {
             _ = try await post("pair", data)
         }
         if try await check() == false {
+            guard engine == "codex" else {
+                throw GatewayError(L10n.text("Войдите в аккаунт выбранного агента на сервере и повторите подключение."))
+            }
             let login = try await call("login")
             guard let value = login["userCode"] as? String else { throw GatewayError("Нет кода входа") }
             code = value
         }
+        remember(input, token, engine: engine)
     }
 
     func check() async throws -> Bool {
         let status = try await call("status")
+        let actual = status["engine"] as? String ?? "codex"
+        guard actual == expectedEngine else {
+            throw GatewayError(L10n.text("Ссылка относится к другому движку. Проверьте выбранный сервер."))
+        }
+        engineID = actual
+        nativeAccessRequired = status["nativeAccessRequired"] as? Bool == true
+        nativeToolsAvailable = status["nativeTools"] as? Bool == true
+        supportsImages = status["images"] as? Bool ?? (actual == "codex")
+        confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
         guard status["loggedIn"] as? Bool == true else { return false }
         connectionID = UUID()
         windows = []
@@ -407,7 +548,7 @@ final class CodexGateway: ObservableObject {
         cwd = status["cwd"] as? String ?? ""
         providersSupported = status["modelProviders"] as? Bool == true
         if providersSupported { applyProvider(try await call("provider/status")) }
-        else { providerID = "chatgpt"; customProvider = nil }
+        else { providerID = engineID == "codex" ? "chatgpt" : engineID; customProvider = nil }
         try await loadModels()
         code = ""
         ready = true
@@ -443,7 +584,7 @@ final class CodexGateway: ObservableObject {
         }
         models = catalog.filter { item in
             guard let name = item["model"] as? String else { return false }
-            return providerID == "custom" || name.lowercased().hasPrefix("gpt-")
+            return engineID != "codex" || providerID == "custom" || name.lowercased().hasPrefix("gpt-")
         }
         let scope = modelScope
         let changed = loadedModelScope != scope
@@ -460,7 +601,7 @@ final class CodexGateway: ObservableObject {
         applyChoice(threadChoice)
     }
     var supportsFast: Bool {
-        guard providerID == "chatgpt" else { return false }
+        guard providerID == "chatgpt" || engineID == "hermes" else { return false }
         return (selected["additionalSpeedTiers"] as? [String] ?? []).contains("fast")
             || (selected["serviceTiers"] as? [CodexJSON] ?? []).contains { ($0["id"] as? String) == "fast" }
     }
@@ -482,7 +623,7 @@ final class CodexGateway: ObservableObject {
         Task {
             defer { busy = false }
             do { try await action() }
-            catch { self.error = error.localizedDescription }
+            catch { self.error = L10n.error(error) }
         }
     }
 }

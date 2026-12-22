@@ -804,32 +804,47 @@ struct OpenCodeClient {
     // and base64 preserve whitespace/newlines and non-ASCII file names.
     func listWorkspaceFiles(directory: String, path: String) async throws -> [RemoteFileEntry] {
         let folder = try workspaceAbsolutePath(root: directory, relative: path)
-        do {
-            let listing = "LC_ALL=C find -P " + workspaceQuote(folder) +
-                " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
-            let command = "bash -o pipefail -c " + workspaceQuote(listing)
-            let output = try await workspaceShell(directory: folder, command: command)
-            guard let bytes = Data(base64Encoded: output, options: .ignoreUnknownCharacters) else {
-                throw OpenCodeError.decoding
-            }
-            let fields = bytes.split(separator: 0, omittingEmptySubsequences: true)
-            guard fields.count % 2 == 0 else { throw OpenCodeError.decoding }
-            var entries: [RemoteFileEntry] = []
-            for index in stride(from: 0, to: fields.count, by: 2) {
-                guard let type = String(data: fields[index], encoding: .utf8),
-                      let name = String(data: fields[index + 1], encoding: .utf8),
-                      !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
-                let child = path.isEmpty ? name : (path as NSString).appendingPathComponent(name)
-                entries.append(RemoteFileEntry(path: child, type: type == "d" ? "directory" : "file"))
-            }
-            return entries
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // Older implementations may expose the FS list but not the shell.
-            // That response is already project-relative.
-            return try await listFiles(directory: directory, path: path)
+        // Resolve each directory before enumeration; never silently fall back to
+        // an endpoint that can follow project-external symlinks.
+        let listing = workspaceDirectoryCheck(root: directory, absolute: folder) + "; " +
+            "LC_ALL=C find -P " + workspaceQuote(folder) +
+            " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
+        let command = "bash -o pipefail -c " + workspaceQuote(listing)
+        let output = try await workspaceShell(directory: directory, command: command)
+        guard let bytes = Data(base64Encoded: output, options: .ignoreUnknownCharacters) else {
+            throw OpenCodeError.decoding
         }
+        let fields = bytes.split(separator: 0, omittingEmptySubsequences: true)
+        guard fields.count % 2 == 0 else { throw OpenCodeError.decoding }
+        var entries: [RemoteFileEntry] = []
+        for index in stride(from: 0, to: fields.count, by: 2) {
+            guard let type = String(data: fields[index], encoding: .utf8),
+                  let name = String(data: fields[index + 1], encoding: .utf8),
+                  !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
+            let child = path.isEmpty ? name : (path as NSString).appendingPathComponent(name)
+            entries.append(RemoteFileEntry(path: child, type: type == "d" ? "directory" : "file"))
+        }
+        return entries
+    }
+
+    func projectsRoot() async throws -> String {
+        let command = #"root="${OPENED_PROJECTS_ROOT:-$HOME/work}"; mkdir -p -- "$root" && realpath -e -- "$root""#
+        let output = try await workspaceShell(directory: "/", command: command)
+        guard output.hasPrefix("/"), !output.contains("\n"), output != "/" else { throw WorkspaceError.invalidPath }
+        return output
+    }
+
+    func readWorkspaceFile(directory: String, path: String) async throws -> Data {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        guard !path.isEmpty else { throw WorkspaceError.invalidPath }
+        _ = try await workspaceShell(directory: directory, command: workspaceParentCheck(root: directory, absolute: absolute) + "; test -f " + workspaceQuote(absolute) + " || exit 1")
+        return try await readFileData(directory: directory, path: path)
+    }
+
+    private func workspaceDirectoryCheck(root: String, absolute: String) -> String {
+        "root=$(realpath -e -- " + workspaceQuote(root) + ") || exit 1; " +
+        "folder=$(realpath -e -- " + workspaceQuote(absolute) + ") || exit 1; " +
+        "case \"$folder/\" in \"${root%/}/\"*) ;; *) exit 1;; esac"
     }
 
     func createWorkspaceItem(directory: String, path: String, isDirectory: Bool) async throws {

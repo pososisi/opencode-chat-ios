@@ -115,63 +115,103 @@ struct SetupCommand: View {
 }
 
 struct ServicePicker: View {
-    private enum Destination: Hashable { case openCode, codex }
+    private enum Destination: String, Hashable {
+        case openCode, codex, claude, hermes
+        var title: String {
+            switch self {
+            case .openCode: return "OpenCode"
+            case .codex: return "Codex"
+            case .claude: return "Claude Code"
+            case .hermes: return "Hermes Agent"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .openCode: return "chevron.left.forwardslash.chevron.right"
+            case .codex: return "terminal"
+            case .claude: return "sparkle"
+            case .hermes: return "brain.head.profile"
+            }
+        }
+        var port: Int { self == .claude ? 8788 : self == .hermes ? 8789 : 8787 }
+    }
     @StateObject private var gateway = CodexGateway()
     @State private var address = ""
     @State private var token = ""
     @State private var legacy = false
     @State private var path: [Destination] = []
+    @State private var attemptedRestore = false
 
     var body: some View {
         Group {
             if gateway.ready {
                 CodexTabs {
+                    gateway.disconnectLocally()
                     reset()
                     path.removeAll()
-                    gateway.ready = false
                 }
             } else {
                 NavigationStack(path: $path) {
                     WelcomePage(title: "Opened Chat", detail: L10n.text("Чаты, проекты, модели, файлы, терминал и сборка приложений"), landing: true) {
                         VStack(spacing: 0) {
-                            row(.openCode, "OpenCode", L10n.text("OpenCode на вашем сервере"), "chevron.left.forwardslash.chevron.right")
+                            row(.openCode)
                             Divider().padding(.leading, 74)
-                            row(.codex, "Codex", L10n.text("Codex на вашем сервере"), "terminal")
+                            row(.codex)
+                            Divider().padding(.leading, 74)
+                            row(.claude)
+                            Divider().padding(.leading, 74)
+                            row(.hermes)
                         }
                     }
                     .navigationDestination(for: Destination.self) { destination in
-                        switch destination {
-                        case .openCode: LinkServerView()
-                        case .codex: server
-                        }
+                        if destination == .openCode { LinkServerView() }
+                        else { server(destination) }
                     }
                 }
-                .onChange(of: path) { if $0.isEmpty { reset() } }
+                .onChange(of: path) { if $0.isEmpty && !gateway.busy { reset() } }
             }
         }
         .environmentObject(gateway)
         .tint(AppTheme.accent)
-        .alert("Codex", isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
+        .task {
+            guard !attemptedRestore else { return }
+            attemptedRestore = true
+            if let engine = CodexGateway.lastEngine, let destination = Destination(rawValue: engine),
+               destination != .openCode, CodexGateway.savedLink(for: engine) != nil {
+                prepare(destination)
+                path = [destination]
+                gateway.run { try await gateway.connect(address, legacy ? token : "", engine: engine) }
+            }
+        }
+        .alert(gateway.engineName, isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
             Button("OK") { gateway.error = nil }
         } message: { Text(verbatim: L10n.diagnostic(gateway.error ?? "")) }
     }
 
     private func reset() {
-        address = ""
-        token = ""
-        gateway.code = ""
-        legacy = false
+        address = ""; token = ""; gateway.code = ""; legacy = false
     }
 
-    private func row(_ destination: Destination, _ name: String, _ detail: String, _ icon: String) -> some View {
-        Button { path.append(destination) } label: {
+    private func prepare(_ destination: Destination) {
+        reset()
+        guard destination != .openCode else { return }
+        address = CodexGateway.savedLink(for: destination.rawValue) ?? ""
+        token = CodexGateway.savedToken(for: destination.rawValue)
+        legacy = !token.isEmpty && !address.contains("#")
+    }
+
+    private func row(_ destination: Destination) -> some View {
+        Button {
+            prepare(destination)
+            path.append(destination)
+        } label: {
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.title3.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                Image(systemName: destination.symbol).font(.title3.weight(.semibold)).foregroundStyle(AppTheme.accent)
                     .frame(width: 46, height: 46)
                     .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(name).font(.title3.bold())
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: destination.title).font(.title3.bold())
+                    Text("Сервер и рабочие проекты").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
@@ -179,53 +219,29 @@ struct ServicePicker: View {
         }.buttonStyle(.plain)
     }
 
-    private static let quickStart = #"OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
-
-    private var installer: String {
-        guard let script = Bundle.main.url(forResource: "install", withExtension: "sh"),
-              let server = Bundle.main.url(forResource: "server", withExtension: "mjs"),
-              let bash = try? String(contentsOf: script, encoding: .utf8),
-              let js = try? String(contentsOf: server, encoding: .utf8),
-              let start = bash.range(of: "source_file="), let end = bash.range(of: "cd \"$dir\"") else { return "" }
-        let body = String(bash[..<start.lowerBound]) + "cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"
-            + js + "\nOPENED_JS\n" + String(bash[end.lowerBound...])
-        return "OPENED_IOS=0 bash <<'OPENED_INSTALL'\n" + body + "\nOPENED_INSTALL\n"
+    private func quickStart(_ destination: Destination) -> String {
+        "OPENED_ENGINE=" + destination.rawValue + #" OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
     }
 
-    private var server: some View {
-        WelcomePage(title: gateway.code.isEmpty ? "Codex" : "Вход в ChatGPT",
-                    detail: gateway.code.isEmpty ? "Вставьте ссылку из терминала" : "Введите код в ChatGPT и вернитесь сюда.",
-                    symbol: gateway.code.isEmpty ? "terminal.fill" : "key.fill") {
+    private func server(_ destination: Destination) -> some View {
+        WelcomePage(title: gateway.code.isEmpty ? destination.title : L10n.text("Вход в ChatGPT"),
+                    detail: gateway.code.isEmpty ? L10n.text("Вставьте ссылку из терминала") : L10n.text("Введите код в ChatGPT и вернитесь сюда."),
+                    symbol: gateway.code.isEmpty ? destination.symbol : "key.fill") {
             if gateway.code.isEmpty {
                 Text(LocalizedStringKey(legacy ? "Адрес сервера" : "Личная ссылка")).font(.headline)
                 SecureField(legacy ? "https://server.example.com" : "https://…#oc1.…", text: $address)
                     .accessibilityLabel(legacy ? "Адрес сервера" : "Личная ссылка")
                     .keyboardType(.URL).connectionField()
-                if legacy {
-                    SecureField("Ключ сервера", text: $token).connectionField()
-                }
+                if legacy { SecureField("Ключ сервера", text: $token).connectionField() }
                 if let host = URL(string: address)?.host {
                     Label(host, systemImage: "server.rack").font(.caption).foregroundStyle(.secondary)
                 }
                 WelcomeAction(title: gateway.busy ? "Подключаемся…" : "Подключиться") {
-                    gateway.run { try await gateway.connect(address, legacy ? token : "") }
+                    gateway.run { try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue) }
                 }.disabled(address.isEmpty || (legacy && token.isEmpty))
                 if !legacy {
                     DisclosureGroup("Как получить ссылку?") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("1. Разрешите порт 8787 для iPhone. Выполните на Linux без root.")
-                            SetupCommand(display: Self.quickStart, command: Self.quickStart)
-                            Text("2. Введите IP или HTTPS-адрес. Скопируйте ссылку и оставьте терминал открытым.")
-                            Label("Не делитесь ссылкой. Она даёт доступ к файлам и командам.", systemImage: "lock.fill")
-                                .font(.footnote).foregroundStyle(.secondary)
-                            if !installer.isEmpty {
-                                DisclosureGroup("Встроенный установщик") {
-                                    SetupCommand(display: "Полный скрипт для Linux", command: installer)
-                                    ScrollView { Text(installer).font(.caption.monospaced()).textSelection(.enabled) }.frame(height: 180)
-                                }
-                            }
-                            Button("Сервер с App Attest") { reset(); legacy = true }
-                        }.font(.subheadline).padding(.top, 12)
+                        setupInstructions(destination)
                     }
                 } else {
                     Button("Вернуться к личной ссылке") { reset() }
@@ -246,5 +262,25 @@ struct ServicePicker: View {
         }
         .disabled(gateway.busy)
         .navigationBarBackButtonHidden(gateway.busy)
+    }
+
+    private func setupInstructions(_ destination: Destination) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: L10n.text("Разрешите порт для iPhone:") + " " + String(destination.port))
+            if destination == .claude {
+                Text("Установите Claude Code на сервере и войдите в аккаунт.")
+                SetupCommand(display: "claude auth login", command: "claude auth login")
+            } else if destination == .hermes {
+                Text("Настройте Hermes Agent и его API на локальном адресе (127.0.0.1). Для запуска с инструментами нужен явный доступ владельца.")
+                SetupCommand(display: "hermes setup", command: "hermes setup")
+                Text("Включите API_SERVER_ENABLED=true в настройках Hermes, задайте API_SERVER_KEY и запустите локальный gateway. При запуске Opened Chat введите тот же ключ.")
+                SetupCommand(display: "hermes gateway", command: "hermes gateway")
+            }
+            SetupCommand(display: quickStart(destination), command: quickStart(destination))
+            Text("Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне; повторный запуск покажет меню управления.")
+            Label("Не делитесь ссылкой. Она даёт доступ к файлам и командам.", systemImage: "lock.fill")
+                .font(.footnote).foregroundStyle(.secondary)
+            if destination == .codex { Button("Сервер с App Attest") { reset(); legacy = true } }
+        }.font(.subheadline).padding(.top, 12)
     }
 }

@@ -29,6 +29,7 @@ struct ModelsView: View {
             model.name.localizedCaseInsensitiveContains(query)
                 || model.id.localizedCaseInsensitiveContains(query)
                 || model.providerID.localizedCaseInsensitiveContains(query)
+                || store.providers.contains { $0.id == model.providerID && $0.name.localizedCaseInsensitiveContains(query) }
         }
     }
 
@@ -63,10 +64,6 @@ struct ModelsView: View {
         .sorted { $0.provider.name.localizedCaseInsensitiveCompare($1.provider.name) == .orderedAscending }
     }
 
-    private var hiddenModelCount: Int {
-        store.models.filter { !store.isModelEnabled($0) }.count
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -86,18 +83,13 @@ struct ModelsView: View {
                         Section {
                             providerHeader(group)
 
-                            ProviderAPIRow(provider: group.provider) {
-                                apiProvider = group.provider
-                            }
-
                             ForEach(group.models, id: \.uniqueKey) { model in
                                 ModelToggleRow(
-                                    model: model,
-                                    isProviderEnabled: store.isProviderEnabled(group.provider.id),
+                                    title: model.name,
+                                    subtitle: model.name == model.id ? "" : model.id,
                                     isEnabled: store.isModelEnabled(model),
-                                    onToggle: { enabled in
-                                        store.setModelEnabled(model, enabled: enabled)
-                                    }
+                                    isAvailable: store.isProviderEnabled(group.provider.id),
+                                    onToggle: { store.setModelEnabled(model, enabled: !store.isModelEnabled(model)) }
                                 )
                             }
                         } footer: {
@@ -107,18 +99,14 @@ struct ModelsView: View {
                         }.listRowBackground(AppTheme.cardBackground)
                     }
 
-                    if hiddenModelCount > 0 {
-                        Section {
-                            Text("Выключено моделей: \(hiddenModelCount). Выключенные модели остаются здесь серыми, но не появляются в выборе модели в чате.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    Section {
+                        Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }.listRowBackground(AppTheme.cardBackground)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(AppBackdrop())
+            .settingsSurface()
             .navigationTitle(Text("Модели"))
             .searchable(text: $search, prompt: "Поиск модели или провайдера")
             .refreshable {
@@ -134,21 +122,7 @@ struct ModelsView: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            showAddProvider = true
-                        } label: {
-                            Label("Провайдер из каталога", systemImage: "list.bullet")
-                        }
-
-                        Button {
-                            showCustomProvider = true
-                        } label: {
-                            Label("Custom key", systemImage: "key.horizontal")
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle")
-                    }
+                    addProviderMenu
                 }
             }
             .sheet(isPresented: $showAddProvider) {
@@ -188,18 +162,34 @@ struct ModelsView: View {
         }
     }
 
+    private var addProviderMenu: some View {
+        Menu {
+            Button { showAddProvider = true } label: {
+                Label("Провайдер из каталога", systemImage: "list.bullet")
+            }
+            Button { showCustomProvider = true } label: {
+                Label("Custom key", systemImage: "key.horizontal")
+            }
+        } label: {
+            Image(systemName: "plus.circle")
+        }
+        .accessibilityLabel("Добавить провайдера")
+    }
+
     private func providerHeader(_ group: ProviderGroup) -> some View {
         let enabledCount = group.models.filter { store.isModelEnabled($0) }.count
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(group.provider.name)
-                Text("\(enabledCount) из \(group.models.count)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+        let enabled = store.isProviderEnabled(group.provider.id)
+        let count = "\(enabledCount) / \(group.models.count)"
+        let subtitle = store.activeAPILabel(for: group.provider).map { count + " · " + $0 } ?? count
+        return ModelProviderHeader(
+            title: group.provider.name,
+            subtitle: subtitle,
+            active: enabled,
+            onActivation: { store.setProviderEnabled(group.provider.id, enabled: !enabled) }
+        ) {
+            if let timeout = store.timeout(for: group.provider) {
+                APITimeoutBadge(until: timeout, compact: true)
             }
-
-            Spacer()
-
             Menu {
                 Button {
                     editingBusy = true
@@ -225,19 +215,12 @@ struct ModelsView: View {
                     Label("Удалить провайдера", systemImage: "trash")
                 }
             } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
-                    .foregroundStyle(AppTheme.accent)
+                ModelProviderMenuIcon()
             }
             .buttonStyle(.borderless)
             .disabled(editingBusy)
             .accessibilityLabel("Редактировать провайдера")
-
-            Toggle("", isOn: providerBinding(group.provider))
-                .labelsHidden()
-                .tint(AppTheme.toggleOn)
         }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
     }
 
     private var emptyState: some View {
@@ -276,45 +259,100 @@ struct ModelsView: View {
         .listRowBackground(Color.clear)
     }
 
-    private func providerBinding(_ provider: ProviderInfo) -> Binding<Bool> {
-        Binding(
-            get: { store.isProviderEnabled(provider.id) },
-            set: { store.setProviderEnabled(provider.id, enabled: $0) }
-        )
-    }
 }
 
-private struct ModelToggleRow: View {
-    let model: ModelInfo
-    let isProviderEnabled: Bool
-    let isEnabled: Bool
-    let onToggle: (Bool) -> Void
+/// One provider card heading for every engine. Activation is supplied by the backend:
+/// OpenCode toggles an independent provider; Codex selects its active account.
+struct ModelProviderHeader<Actions: View>: View {
+    let title: String
+    let subtitle: String
+    let active: Bool
+    let onActivation: (() -> Void)?
+    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         HStack(spacing: 12) {
+            Image(systemName: "cpu")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 42, height: 42)
+                .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.name)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
-                Text(model.id)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(title).font(.headline).foregroundStyle(AppTheme.primaryInk)
                     .lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-
-            Spacer(minLength: 8)
-
-            Button {
-                onToggle(!isEnabled)
-            } label: {
-                Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isEnabled ? AppTheme.accent : Color.secondary)
+            Spacer(minLength: 4)
+            actions()
+            if let onActivation {
+                Button(action: onActivation) { ModelVisibilityMark(active: active) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Провайдер"))
+                    .accessibilityValue(Text(verbatim: L10n.text(active ? "Подключён" : "Выключен")))
+            } else {
+                ModelVisibilityMark(active: active)
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .disabled(!isProviderEnabled)
-            .accessibilityLabel(isEnabled ? "Скрыть модель" : "Показать модель")
         }
-        .padding(.vertical, 2)
-        .opacity(isProviderEnabled ? (isEnabled ? 1 : 0.55) : 0.4)
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
+    }
+}
+
+struct ModelProviderMenuIcon: View {
+    var body: some View {
+        Image(systemName: "ellipsis.circle")
+            .font(.title3)
+            .foregroundStyle(AppTheme.accent)
+            .frame(minWidth: 28, minHeight: 44)
+    }
+}
+
+struct ModelVisibilityMark: View {
+    let active: Bool
+
+    var body: some View {
+        Image(systemName: active ? "checkmark.circle.fill" : "circle")
+            .font(.title3)
+            .foregroundStyle(active ? AppTheme.accent : Color.secondary)
+            .frame(minWidth: 28, minHeight: 44)
+    }
+}
+
+struct ModelToggleRow: View {
+    let title: String
+    let subtitle: String
+    let isEnabled: Bool
+    var isAvailable: Bool = true
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isEnabled ? AppTheme.primaryInk : Color.secondary)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                ModelVisibilityMark(active: isEnabled)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isAvailable)
+        .accessibilityValue(Text(verbatim: L10n.text(isEnabled ? "Показана" : "Скрыта")))
+        .opacity(isAvailable ? (isEnabled ? 1 : 0.55) : 0.4)
     }
 }

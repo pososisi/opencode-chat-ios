@@ -7,11 +7,51 @@ die() { echo "$*" >&2; exit 1; }
 for cmd in openssl flock; do
   command -v "$cmd" >/dev/null || die "Установите openssl и util-linux."
 done
-dir="$HOME/.opened-chat/personal"
+engine="${OPENED_ENGINE:-codex}"
+case "$engine" in
+  codex) dir="$HOME/.opened-chat/personal"; default_port=8787 ;;
+  claude) dir="$HOME/.opened-chat/personal-claude"; default_port=8788 ;;
+  hermes) dir="$HOME/.opened-chat/personal-hermes"; default_port=8789 ;;
+  *) die "Выберите OPENED_ENGINE=codex, claude или hermes." ;;
+esac
+export OPENED_ENGINE="$engine"
 mkdir -p "$dir" "$HOME/work"
 chmod 700 "$dir"
 exec 9>"$dir/start.lock"
-flock -n 9 || die "Сервер уже запущен для этого пользователя."
+# A stale PID is never enough to send a signal. Match UID, launch identity,
+# start time and actual command line to this specific supervisor.
+running_pid() {
+  local pid started actual args
+  read -r pid started < "$dir/supervisor.pid" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$started" =~ ^[0-9]+$ ]] || return 1
+  [[ -r "/proc/$pid/stat" && "$(stat -c %u "/proc/$pid" 2>/dev/null)" == "$(id -u)" ]] || return 1
+  actual=$(sed 's/^.*) //' "/proc/$pid/stat" | awk '{print $20}')
+  [[ "$actual" == "$started" ]] || return 1
+  args=$(tr '\0' '\n' < "/proc/$pid/cmdline")
+  grep -Fxq "$dir/supervisor.sh" <<< "$args" || return 1
+  printf '%s' "$pid"
+}
+action="${OPENED_ACTION:-}"
+if ! flock -n 9; then
+  echo "Сервер $engine уже запущен."
+  if [[ -z "$action" && -r /dev/tty ]] && (true </dev/tty) 2>/dev/null; then
+    read -r -p "[1] Оставить запущенным  [2] Остановить  [3] Перезапустить: " choice </dev/tty
+    case "$choice" in 2) action=stop ;; 3) action=restart ;; *) action=status ;; esac
+  fi
+  case "${action:-status}" in
+    stop|restart)
+      pid=$(running_pid) || die "Нет проверенного процесса управления. Остановите старый сервер из его исходного терминала."
+      kill -TERM "$pid"
+      flock -w 20 9 || die "Сервер ещё завершает работу."
+      echo "Сервер остановлен."
+      [[ "$action" == restart ]] || exit 0
+      ;;
+    status) [[ ! -s "$dir/pair-link" ]] || cat "$dir/pair-link"; exit 0 ;;
+    *) die "Неизвестное действие" ;;
+  esac
+else
+  case "$action" in stop|status) echo "Сервер $engine остановлен."; exit 0 ;; esac
+fi
 export PATH="$dir/runtime/bin:$PATH"
 if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node.split(".")[0]<22 ? 1 : 0)' 2>/dev/null; then
   for cmd in curl tar gzip sha256sum; do
@@ -43,12 +83,23 @@ if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node
   trap - EXIT
 fi
 export WORKSPACE="${WORKSPACE:-$HOME/work}" DEVICE_FILE="$dir/device.json" OPENED_MODE=personal
-export GATEWAY_PORT="${GATEWAY_PORT:-8787}"
+export GATEWAY_PORT="${GATEWAY_PORT:-$default_port}"
 [[ "$GATEWAY_PORT" =~ ^[1-9][0-9]{0,4}$ && "$GATEWAY_PORT" -le 65535 ]] || die "Неверный порт"
 [[ -d "$WORKSPACE" ]] || die "Папка WORKSPACE не существует"
 host="${OPENED_HOST:-}"
 if [[ -z "$host" ]]; then
-  read -r -p "IP или домен сервера (либо готовый HTTPS-адрес прокси): " host </dev/tty
+  last=$(cat "$dir/last-host" 2>/dev/null || true)
+  if [[ -n "$last" ]]; then
+    if (true </dev/tty) 2>/dev/null; then
+      read -r -p "Использовать прежний адрес $last? [Y/n]: " reuse </dev/tty
+      case "$reuse" in n|N|н|Н) ;; *) host="$last" ;; esac
+    else
+      host="$last"
+    fi
+  fi
+  if [[ -z "$host" ]]; then
+    read -r -p "IP или домен сервера (либо готовый HTTPS-адрес прокси): " host </dev/tty
+  fi
 fi
 unset OPENED_TLS
 if [[ "$host" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]]; then
@@ -72,16 +123,60 @@ else
   fi
   echo "Разрешите TCP $GATEWAY_PORT только для своих устройств."
 fi
+printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
+for module in claude-engine.mjs hermes-engine.mjs agent-instructions.mjs; do
+  module_file="$(dirname "$0")/$module"
+  if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
+done
 cd "$dir"
-if [[ ! -x node_modules/.bin/codex ]]; then
+if [[ "$engine" == codex && ! -x node_modules/.bin/codex ]]; then
   npm install --no-audit --no-fund --prefix "$dir" @openai/codex
 fi
-export PATH="$dir/node_modules/.bin:$PATH"
+export PATH="$dir/node_modules/.bin:$HOME/.local/bin:$HOME/bin:$PATH"
+if [[ "$engine" == claude ]] && ! command -v claude >/dev/null; then
+  die "Установите Claude Code и войдите в свой аккаунт: https://code.claude.com/docs/en/setup"
+fi
+if [[ "$engine" == hermes ]]; then
+  if [[ -z ${OPENED_HERMES_API_KEY:-} && -n ${API_SERVER_KEY:-} ]]; then
+    OPENED_HERMES_API_KEY="$API_SERVER_KEY"
+  fi
+  if [[ -z ${OPENED_HERMES_API_KEY:-} && -s "$dir/hermes-api-key" ]]; then
+    OPENED_HERMES_API_KEY="$(cat "$dir/hermes-api-key")"
+  fi
+  if [[ -z ${OPENED_HERMES_API_KEY:-} ]]; then
+    if (true </dev/tty) 2>/dev/null; then
+      read -r -s -p "API key of the local Hermes gateway (API_SERVER_KEY): " OPENED_HERMES_API_KEY </dev/tty
+      echo
+    else
+      die "Configure OPENED_HERMES_API_KEY for the local Hermes gateway first."
+    fi
+  fi
+  [[ -n "$OPENED_HERMES_API_KEY" && ${#OPENED_HERMES_API_KEY} -le 4096 ]] || die "Invalid Hermes API key."
+  printf '%s' "$OPENED_HERMES_API_KEY" > "$dir/hermes-api-key"
+  chmod 600 "$dir/hermes-api-key"
+  if [[ -z ${OPENED_HERMES_ALLOW_NATIVE_TOOLS:-} && -s "$dir/hermes-native" ]]; then
+    OPENED_HERMES_ALLOW_NATIVE_TOOLS="$(cat "$dir/hermes-native")"
+  fi
+  if [[ -z ${OPENED_HERMES_ALLOW_NATIVE_TOOLS:-} ]]; then
+    OPENED_HERMES_ALLOW_NATIVE_TOOLS=0
+    if (true </dev/tty) 2>/dev/null; then
+      read -r -p "Hermes uses native server permissions, not an isolated project. Enable per-turn confirmed native tools? [y/N]: " consent </dev/tty
+      [[ "$consent" != y && "$consent" != Y ]] || OPENED_HERMES_ALLOW_NATIVE_TOOLS=1
+    fi
+  fi
+  [[ "$OPENED_HERMES_ALLOW_NATIVE_TOOLS" == 0 || "$OPENED_HERMES_ALLOW_NATIVE_TOOLS" == 1 ]] || die "Invalid native tools setting."
+  printf '%s' "$OPENED_HERMES_ALLOW_NATIVE_TOOLS" > "$dir/hermes-native"
+  OPENED_HERMES_API_URL="${OPENED_HERMES_API_URL:-$(cat "$dir/hermes-url" 2>/dev/null || true)}"
+  OPENED_HERMES_API_URL="${OPENED_HERMES_API_URL:-http://127.0.0.1:8642}"
+  [[ "$OPENED_HERMES_API_URL" =~ ^http://(127[.]0[.]0[.]1|\[::1\])(:[0-9]{1,5})?/?$ ]] || die "Hermes must be local loopback."
+  printf '%s' "$OPENED_HERMES_API_URL" > "$dir/hermes-url"
+  export OPENED_HERMES_API_KEY OPENED_HERMES_ALLOW_NATIVE_TOOLS OPENED_HERMES_API_URL
+fi
 # Use the same fixed installer from the terminal and the paired phone.
-ios="$dir/ios"
+ios="$HOME/.opened-chat/personal/ios"
 export PATH="$ios/bin:$ios/swift/usr/bin:$PATH"
 export OPENED_SETUP="$dir/setup-ios.sh"
 cat > "$OPENED_SETUP" <<'OPENED_IOS_SCRIPT'
@@ -187,5 +282,54 @@ if [[ ${OPENED_IOS:-0} == 1 ]]; then
 fi
 if [[ ! -s secret ]]; then openssl rand -hex 32 > secret; fi
 export PAIR_SECRET="$(cat secret)"
-echo "Opened Chat → Codex. Вставьте ссылку и нажмите «Подключиться». Не закрывайте терминал."
-exec node server.mjs
+pin=system
+if [[ -n ${OPENED_TLS:-} ]]; then
+  pin=$(openssl x509 -in "$dir/cert.pem" -fingerprint -sha256 -noout | cut -d= -f2 | tr -d : | tr A-F a-f)
+fi
+printf '%s#oc1.%s.%s\n' "$OPENED_URL" "$pin" "$PAIR_SECRET" > "$dir/pair-link"
+if [[ ${OPENED_FOREGROUND:-0} == 1 ]]; then
+  echo "Opened Chat → $engine (foreground)."
+  exec node server.mjs
+fi
+command -v setsid >/dev/null || die "Установите util-linux (setsid)."
+cat > "$dir/supervisor.sh" <<'SUPERVISOR'
+#!/usr/bin/env bash
+set -uo pipefail
+child=
+stop() {
+  trap '' TERM INT HUP
+  if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; fi
+  rm -f supervisor.pid
+  exit 0
+}
+trap stop TERM INT HUP
+started=$(sed 's/^.*) //' "/proc/$$/stat" | awk '{print $20}')
+printf '%s %s\n' "$$" "$started" > supervisor.pid
+delay=1
+while true; do
+  begin=$SECONDS
+  node server.mjs &
+  child=$!
+  wait "$child"; result=$?
+  child=
+  echo "Gateway exited ($result); restarting in ${delay}s"
+  (( SECONDS-begin < 60 )) || delay=1
+  sleep "$delay" & child=$!; wait "$child" || true; child=
+  delay=$(( delay < 16 ? delay * 2 : 30 ))
+done
+SUPERVISOR
+chmod 700 "$dir/supervisor.sh"
+: > "$dir/gateway.log"
+nohup setsid bash "$dir/supervisor.sh" </dev/null >>"$dir/gateway.log" 2>&1 &
+# The detached supervisor owns start.lock now; only return the connection
+# link after the actual gateway binds.
+for ((i=0;i<100;i++)); do
+  if grep -q '^Opened Chat listening on ' "$dir/gateway.log"; then
+    grep -m1 '^Opened Chat listening on ' "$dir/gateway.log"
+    echo "Opened Chat → $engine. Сервер продолжит работу после закрытия терминала."
+    cat "$dir/pair-link"
+    exit 0
+  fi
+  sleep .1
+done
+die "Сервер запускается в фоне. Проверьте журнал: $dir/gateway.log"

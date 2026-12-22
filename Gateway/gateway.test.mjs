@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 test('single-device pairing, signed RPC, replay rejection and account gate', async t => {
   const dir = mkdtempSync(tmpdir() + '/opened-')
   const source = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
+  writeFileSync(dir+'/agent-instructions.mjs',readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
   writeFileSync(dir+'/test.mjs', source.replace("'node-app-attest'", "'./mock.mjs'"))
   writeFileSync(dir+'/mock.mjs', `
     export function verifyAttestation({attestation}) {
@@ -60,6 +61,7 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   const dir = mkdtempSync(tmpdir() + '/opened-')
   mkdirSync(dir+'/workspace')
   const source = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
+  writeFileSync(dir+'/agent-instructions.mjs',readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
   writeFileSync(dir+'/test.mjs', source.replace("'node-app-attest'", "'./mock.mjs'").replace("import { lookup } from 'node:dns/promises'", "const lookup=async host=>[{address:host==='private.example'?'127.0.0.1':'93.184.216.34',family:4}]"))
   writeFileSync(dir+'/mock.mjs', `
     export function verifyAttestation({attestation}) {

@@ -15,6 +15,7 @@ func codexReasoningTitle(_ value: String) -> String {
 
 struct CodexModelsView: View {
     @EnvironmentObject private var api: CodexGateway
+    @State private var search = ""
     @State private var name = ""
     @State private var model = ""
     @State private var baseURL = "https://api.openai.com/v1"
@@ -25,13 +26,114 @@ struct CodexModelsView: View {
     @State private var saveError: String?
     @State private var originalURL: String?
 
+    private struct ProviderCard: Identifiable {
+        let id: String
+        let name: String
+        let active: Bool
+        let info: CodexJSON?
+    }
+
+    private var providerCards: [ProviderCard] {
+        guard api.engineID == "codex" else {
+            return [ProviderCard(id: api.engineID, name: api.engineName, active: true, info: nil)]
+        }
+        var cards = [
+            ProviderCard(id: "chatgpt", name: "ChatGPT", active: api.providerID == "chatgpt", info: nil)
+        ]
+        if let provider = api.customProvider, api.providersSupported {
+            cards.append(ProviderCard(
+                id: "custom",
+                name: provider["name"] as? String ?? "API",
+                active: api.providerID == "custom",
+                info: provider
+            ))
+        }
+        return cards
+    }
+
+    private var modelIDs: [String] {
+        Array(Set(api.models.compactMap { $0["model"] as? String })).sorted()
+    }
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func titleForModel(_ id: String) -> String {
+        let item = api.models.first { $0["model"] as? String == id }
+        return item?["displayName"] as? String ?? item?["name"] as? String ?? id
+    }
+
+    private func displayedIDs(_ card: ProviderCard) -> [String] {
+        guard card.active else { return [] }
+        if query.isEmpty || card.name.localizedCaseInsensitiveContains(query) || card.id.localizedCaseInsensitiveContains(query) {
+            return modelIDs
+        }
+        return modelIDs.filter { $0.localizedCaseInsensitiveContains(query) || titleForModel($0).localizedCaseInsensitiveContains(query) }
+    }
+
+    private var filteredCards: [ProviderCard] {
+        guard !query.isEmpty else { return providerCards }
+        return providerCards.filter { card in
+            card.name.localizedCaseInsensitiveContains(query)
+                || card.id.localizedCaseInsensitiveContains(query)
+                || !displayedIDs(card).isEmpty
+        }
+    }
+
     var body: some View {
         List {
-            providerSection
-            availableModelsSection
+            if api.busy && modelIDs.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Загружаем модели…").foregroundStyle(.secondary)
+                }.listRowBackground(AppTheme.cardBackground)
+            }
+            if filteredCards.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.largeTitle).foregroundStyle(.secondary)
+                    Text("Ничего не найдено").font(.headline)
+                    Text("Попробуйте другое название модели или провайдера.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 40)
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(filteredCards) { provider in
+                    providerSection(provider)
+                }
+                Section {
+                    Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if api.visibleIDs.isEmpty {
+                        Text("Включите модель для отправки запросов.").foregroundStyle(.secondary)
+                    }
+                    if api.engineID == "codex" && api.providersSupported {
+                        Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }.listRowBackground(AppTheme.cardBackground)
+            }
         }
         .settingsSurface()
         .navigationTitle(Text("Модели"))
+        .searchable(text: $search, prompt: "Поиск модели или провайдера")
+        .refreshable {
+            guard !api.busy else { return }
+            api.busy = true
+            defer { api.busy = false }
+            do { try await api.loadModels() }
+            catch { api.error = error.localizedDescription }
+        }
+        .toolbar {
+            if api.engineID == "codex" && api.providersSupported && api.customProvider == nil {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { openEditor(nil) } label: {
+                        Image(systemName: "plus.circle")
+                    }
+                    .accessibilityLabel("Добавить провайдера")
+                }
+            }
+        }
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
@@ -40,61 +142,48 @@ struct CodexModelsView: View {
         }
     }
 
-    private var providerSection: some View {
-        Section("Провайдер") {
-            Button {
-                api.run { try await api.chooseProvider("chatgpt") }
-            } label: {
-                providerRow("ChatGPT", L10n.text("Модели подписки OpenAI"), active: api.providerID == "chatgpt", provider: true)
-            }.disabled(api.busy || !api.providersSupported)
-            customProviderRows
-            Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
-                .font(.footnote).foregroundStyle(.secondary)
-        }.listRowBackground(AppTheme.cardBackground)
-    }
-
-    @ViewBuilder private var customProviderRows: some View {
-        if let provider = api.customProvider {
-            Button {
-                api.run { try await api.chooseProvider("custom") }
-            } label: {
-                providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom", provider: true)
-            }.disabled(api.busy)
-            Menu {
-                Button { openEditor(provider) } label: { Label("Редактировать провайдера", systemImage: "pencil") }
-                Button(role: .destructive) { confirmDelete = true } label: { Label("Удалить провайдера", systemImage: "trash") }
-            } label: {
-                Label("Управление провайдером", systemImage: "ellipsis.circle")
-            }.disabled(api.busy)
-        } else if api.providersSupported {
-            Button { openEditor(nil) } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
-        } else {
-            Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
-        }
-    }
-
-    private var modelIDs: [String] {
-        Array(Set(api.models.compactMap { $0["model"] as? String })).sorted()
-    }
-
-    private var availableModelsSection: some View {
-        Section("Доступные модели") {
-            ForEach(modelIDs, id: \.self) { id in
-                modelRow(id)
+    private func providerSection(_ provider: ProviderCard) -> some View {
+        Section {
+            ModelProviderHeader(
+                title: provider.name,
+                subtitle: provider.active
+                    ? "\(api.visibleIDs.count) / \(modelIDs.count)"
+                    : L10n.text("Выберите провайдера, чтобы увидеть модели"),
+                active: provider.active,
+                onActivation: api.engineID == "codex" && api.providersSupported ? {
+                    if !provider.active { api.run { try await api.chooseProvider(provider.id) } }
+                } : nil
+            ) {
+                if let info = provider.info {
+                    Menu {
+                        Button { openEditor(info) } label: {
+                            Label("Редактировать провайдера", systemImage: "pencil")
+                        }
+                        Button { openEditor(info) } label: {
+                            Label("API-ключи", systemImage: "key.horizontal")
+                        }
+                        Button(role: .destructive) { confirmDelete = true } label: {
+                            Label("Удалить провайдера", systemImage: "trash")
+                        }
+                    } label: { ModelProviderMenuIcon() }
+                    .buttonStyle(.borderless).accessibilityLabel("Редактировать провайдера")
+                }
             }
-            Button("Обновить модели") { api.run { try await api.loadModels() } }.disabled(api.busy)
-            Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
-                .font(.footnote).foregroundStyle(.secondary)
-            if api.visibleIDs.isEmpty { Text("Включите модель для отправки запросов.").foregroundStyle(.secondary) }
-        }.listRowBackground(AppTheme.cardBackground)
-    }
+            .disabled(api.busy)
 
-    private func modelRow(_ id: String) -> some View {
-        let visible = !api.hiddenModelIDs.contains(id)
-        return Button { api.setModelVisible(id, !visible) } label: {
-            providerRow(id, "", active: visible)
-        }.disabled(api.busy)
-        .accessibilityValue(Text(verbatim: L10n.text(visible ? "Показана" : "Скрыта")))
+            ForEach(displayedIDs(provider), id: \.self) { id in
+                let title = titleForModel(id)
+                let enabled = !api.hiddenModelIDs.contains(id)
+                ModelToggleRow(
+                    title: title,
+                    subtitle: id == title ? "" : id,
+                    isEnabled: enabled,
+                    isAvailable: !api.busy,
+                    onToggle: { api.setModelVisible(id, !enabled) }
+                )
+            }
+        }
+        .listRowBackground(AppTheme.cardBackground)
     }
 
     private var editorSheet: some View {
@@ -168,21 +257,7 @@ struct CodexModelsView: View {
         }
     }
 
-    private func providerRow(_ title: String, _ subtitle: String, active: Bool, provider: Bool = false) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
-            }
-            Spacer()
-            if provider {
-                if active { Text("Подключён").font(.caption).foregroundStyle(AppTheme.accent) }
-            } else {
-                Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(active ? AppTheme.accent : Color.secondary)
-            }
-        }.foregroundStyle(.primary)
-    }
+
 }
 
 struct CodexModelMenu: View {

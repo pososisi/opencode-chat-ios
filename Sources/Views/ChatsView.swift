@@ -96,15 +96,10 @@ struct ChatsView: View {
                 .environmentObject(store)
             }
             .sheet(isPresented: $showNewProject) {
-                DirectoryPickerView(
-                    title: "Новый проект",
-                    initialDirectory: commonProjectsParent,
-                    confirmTitle: "Создать проект"
-                ) { directory in
+                OpenCodeNewProjectView { directory in
                     showNewProject = false
                     createProject(at: directory)
-                }
-                .environmentObject(store)
+                }.environmentObject(store)
             }
             .confirmationDialog(
                 deleteTitle,
@@ -510,22 +505,7 @@ struct ChatsView: View {
         }
     }
 
-    private var commonProjectsParent: String {
-        let parents = store.projects.map {
-            URL(fileURLWithPath: $0.canonical).deletingLastPathComponent().path
-        }
-        guard let first = parents.first else { return "/" }
-        var components = first.split(separator: "/").map(String.init)
-        for parent in parents.dropFirst() {
-            let other = parent.split(separator: "/").map(String.init)
-            var shared: [String] = []
-            for (lhs, rhs) in zip(components, other) where lhs == rhs {
-                shared.append(lhs)
-            }
-            components = shared
-        }
-        return components.isEmpty ? "/" : "/" + components.joined(separator: "/")
-    }
+
 }
 
 private struct SessionRow: View {

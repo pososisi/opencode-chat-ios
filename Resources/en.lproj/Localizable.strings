@@ -51,6 +51,7 @@
 "GitHub не подключён" = "GitHub not connected";
 "Groq дополнительно подключается к вашему серверу OpenCode — только чтобы текстовые модели появились в каталоге. Аудио, Speechmatics и Deepgram работают напрямую с телефона, сервер OpenCode его не получает." = "Groq also connects to your OpenCode server to add text models to its catalog. Audio, Speechmatics and Deepgram work directly from the phone. OpenCode does not receive the audio.";
 "Groq расшифровывает речь в диалоге и отвечает выбранной ниже текстовой моделью. Speechmatics и Deepgram, если подключены, остаются готовыми к переключению." = "Groq transcribes speech and responds using the text model selected below. Connected Speechmatics and Deepgram remain available.";
+"Hermes использует собственные разрешения сервера и не предоставляет изоляцию проекта Codex. Доступ может выходить за пределы выбранной папки. Разрешение действует только на этот запрос." = "Hermes uses its own server permissions, not Codex project isolation. Access can extend outside the selected folder. Permission applies to this request only.";
 "ID workflow из codemagic.yaml" = "Workflow ID from codemagic.yaml";
 "ID используется в opencode.json и в выборе модели. Разрешены латинские буквы, цифры, точка, дефис и подчёркивание." = "The ID is used in opencode.json and the model picker. Use Latin letters, digits, periods, hyphens or underscores.";
 "ID модели" = "Model ID";
@@ -145,9 +146,11 @@
 "ВАМ ОТВЕЧАЕТ" = "REPLYING TO YOU";
 "Ваша речь" = "Your speech";
 "Введите OPENCODE_PASSWORD или оставьте поле пустым, если пароля нет." = "Enter OPENCODE_PASSWORD or leave empty if there is no password.";
+"Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне; повторный запуск покажет меню управления." = "Enter an address or reuse the saved one. The server runs in the background; rerun the command to manage it.";
 "Введите имя без разделителей" = "Enter a name without separators";
 "Введите код в ChatGPT и вернитесь сюда." = "Enter the code in ChatGPT and return here.";
 "Введите команду. Например, pwd или ls." = "Enter a command, e.g. pwd or ls.";
+"Введите свой пароль при первом запуске. Повторите команду для остановки. Направьте HTTPS‑прокси на 127.0.0.1:4096." = "Choose your password on the first launch. Run the command again to stop. Forward the HTTPS proxy to 127.0.0.1:4096.";
 "Введите число в строке ввода ниже" = "Enter a number below";
 "Ввести код в ChatGPT" = "Enter code in ChatGPT";
 "Ввод в процесс" = "Process input";
@@ -162,6 +165,7 @@
 "Ветка %@ · %lld файлов" = "Branch %@ · %lld files";
 "Ветка или тег" = "Branch or tag";
 "Видео" = "Video";
+"Включите API_SERVER_ENABLED=true в настройках Hermes, задайте API_SERVER_KEY и запустите локальный gateway. При запуске Opened Chat введите тот же ключ." = "Set API_SERVER_ENABLED=true and API_SERVER_KEY in Hermes settings, then run its local gateway. Enter the same key when starting Opened Chat.";
 "Включите модель для отправки запросов." = "Enable a model to send requests.";
 "Включите провайдера или модель во вкладке «Модели»." = "Enable a provider or model in Models.";
 "Включите хотя бы одну доступную модель." = "Enable at least one available model.";
@@ -171,8 +175,10 @@
 "Включён" = "Enabled";
 "Вложение" = "Attachment";
 "Вложенных папок нет." = "No nested folders.";
+"Вне проекта могут находиться конфиденциальные файлы. Режим полного доступа не передаёт файлы агенту." = "Files outside the project may be confidential. Full-access mode does not share files with the agent.";
 "Внешний вид" = "Appearance";
 "Вниз" = "Down";
+"Войдите в аккаунт выбранного агента на сервере и повторите подключение." = "Sign in to the selected agent on the server, then reconnect.";
 "Войти" = "Sign in";
 "Войти в MEGA" = "Sign in to MEGA";
 "Время" = "Time";
@@ -196,12 +202,14 @@
 "Выберите вариант или напишите свой ответ." = "Select an option or write your own answer.";
 "Выберите да или нет" = "Select yes or no";
 "Выберите изображение меньшего размера" = "Select a smaller image";
+"Выберите провайдера, чтобы увидеть модели" = "Select the provider to view models";
 "Выберите путь внутри рабочей папки" = "Choose a path inside the workspace";
 "Выберите файл UTF-8 до 48 КБ" = "Select a UTF-8 file up to 48 KB";
 "Выберите, с чем работать" = "Choose how to work";
 "Выбрать" = "Select";
 "Выбрать API" = "Select API";
 "Выбрать все" = "Select all";
+"Выбрать папку" = "Choose folder";
 "Выбрать проект" = "Select project";
 "Выйти" = "Sign out";
 "Выйти из ChatGPT на сервере" = "Sign out of ChatGPT on server";
@@ -211,6 +219,7 @@
 "Выполнил команду" = "Command completed";
 "Выполнится в папке проекта. Это обычный терминал, а не подключение к GitHub. Если репозиторий вложен — начните с cd папка && …" = "Runs in the project folder. This is a regular terminal, not a GitHub connection. For nested repositories start with cd folder && …";
 "Выполнить" = "Run";
+"Выполнить вызов интеграции?" = "Run the integration call?";
 "Выполняется" = "Running";
 "Выполняется…" = "Running…";
 "Выполняю команду" = "Executing command";
@@ -360,11 +369,14 @@
 "Имя файла" = "File name";
 "Индиго и морская волна" = "Indigo and teal";
 "Инструмент" = "Tool";
+"Инструмент агента" = "Agent tool";
 "Инструмент завершён" = "Tool completed";
+"Инструмент ожидает подтверждения владельца." = "The tool awaits owner confirmation.";
 "Инструмент подключён" = "Tool connected";
 "Инструменты Exa доступны" = "Exa tools available";
 "Инструменты Exa не подключены" = "Exa tools not connected";
 "Инструменты iOS" = "iOS tools";
+"Инструменты агента и сборка приложений" = "Agent tools and app builds";
 "Инструменты готовы" = "Tools ready";
 "Интеграции" = "Integrations";
 "Ирис" = "Iris";
@@ -496,6 +508,8 @@
 "Настроить GitHub…" = "Configure GitHub…";
 "Настроить речь" = "Configure speech";
 "Настройки" = "Settings";
+"Настройте Hermes Agent и его API на локальном адресе (127.0.0.1). Для запуска с инструментами нужен явный доступ владельца." = "Configure Hermes Agent and its API on loopback (127.0.0.1). Running tools requires explicit owner access.";
+"Настройте разрешения Hermes на сервере." = "Configure Hermes permissions on the server.";
 "Начало" = "Start";
 "Начать заново" = "Start over";
 "Начать запись" = "Start recording";
@@ -572,6 +586,7 @@
 "Нужен доступ, чтобы продолжить" = "Permission is needed to continue";
 "Нужен ответ в чате" = "Response needed in chat";
 "Нужен ответ в чате." = "Response needed in chat.";
+"Нужен установленный совместимый OpenCode 2. Команда запускает сервер и запоминает адрес." = "A compatible OpenCode 2 installation is required. This command starts the server and remembers the address.";
 "Нужны workflow_dispatch без обязательных полей и право Actions на запись. Запуск использует выбранную ветку GitHub." = "Requires workflow_dispatch without required inputs and Actions write permission. Runs use the selected GitHub branch.";
 "Облачная память" = "Cloud memory";
 "Обновите сервер Codex" = "Update the Codex server";
@@ -685,11 +700,13 @@
 "Папка недоступна" = "Folder unavailable";
 "Папка появится в корне сервера." = "The folder will appear at the server root.";
 "Папка появится внутри «%@»." = "The folder will appear inside “%@”.";
+"Папка проектов" = "Projects folder";
 "Папка пустая" = "Empty folder";
 "Папка пустая." = "The folder is empty.";
 "Папки" = "Folders";
 "Папки пока нельзя прикреплять." = "Folders cannot be attached yet.";
 "Параметры" = "Settings";
+"Параметры выше будут отправлены выбранному API. Вызов может быть платным. Файл будет сохранён только внутри выбранного проекта." = "The parameters above will be sent to the chosen API. The call may incur charges. The file will be saved only within the selected project.";
 "Параметры по умолчанию · новые чаты" = "Default options · new chats";
 "Параметры применяются к новым чатам; отдельный чат настраивается в меню." = "Parameters apply to new chats; configure each chat in its menu.";
 "Пароль" = "Password";
@@ -698,6 +715,7 @@
 "Пауза" = "Pause";
 "Перебить" = "Interrupt";
 "Перед сменой адреса удалите прежние сохранённые ключи." = "Remove previously saved keys before changing the address.";
+"Передать результат агенту" = "Pass result to agent";
 "Переименовать проект" = "Rename project";
 "Переименовать чат" = "Rename chat";
 "Перечислите ID моделей через запятую или с новой строки. Они появятся во вкладке «Модели» и в выборе модели в чате." = "List model IDs separated by commas or new lines. They'll appear in Models and the chat model picker.";
@@ -745,6 +763,7 @@
 "Подключён" = "Connected";
 "Подключённые проекты" = "Connected projects";
 "Подписать и установить скачанный IPA можно в Feather через меню экспорта. Пароль OpenCode не передаётся сторонним приложениям." = "Sign and install the downloaded IPA in Feather via the export menu. The OpenCode password is not shared with other apps.";
+"Подтвердить вызов" = "Confirm call";
 "Подтвердить сборку" = "Confirm build";
 "Подтвердить установку" = "Confirm installation";
 "Поиск" = "Search";
@@ -760,6 +779,7 @@
 "Показать модель" = "Show model";
 "Показать полностью" = "Show more";
 "Показать токен" = "Show token";
+"Полный доступ к файлам сервера?" = "Full access to server files?";
 "Полный скрипт для Linux" = "Complete Linux script";
 "Получить ключ в консоли Deepgram" = "Get a key in Deepgram console";
 "Получить ключ в личном кабинете" = "Get key in your account";
@@ -851,8 +871,11 @@
 "Размышляю…" = "Reasoning…";
 "Разработка" = "Development";
 "Разрешите доступ к микрофону" = "Allow microphone access";
+"Разрешите порт для iPhone:" = "Allow this port for iPhone:";
 "Разрешите распознавание речи в настройках iPhone" = "Allow speech recognition in iPhone Settings";
 "Разрешить" = "Allow";
+"Разрешить и отправить" = "Allow and send";
+"Разрешить инструменты Hermes?" = "Allow Hermes tools?";
 "Распаковка Swift" = "Extracting Swift";
 "Распознавание" = "Speech recognition";
 "Распознавание и озвучка вызываются с iPhone напрямую через api.deepgram.com. Модель Nova-3 понимает русский и английский." = "Speech recognition and synthesis go directly from iPhone to api.deepgram.com. Nova-3 understands Russian and English.";
@@ -870,6 +893,7 @@
 "Режим" = "Mode";
 "Режим модели" = "Model mode";
 "Результат" = "Result";
+"Результат инструмента:" = "Tool result:";
 "Репозитории" = "Repositories";
 "Репозитории не загружены" = "Repositories not loaded";
 "Репозитории проектов" = "Project repositories";
@@ -881,6 +905,7 @@
 "Рисуем…" = "Generating…";
 "Рисую экран и изображения…" = "Generating screen and images…";
 "Рисую…" = "Drawing…";
+"Родительская папка" = "Parent folder";
 "Роза" = "Rose";
 "Русский голос" = "Russian voice";
 "Русское распознавание и озвучка: Nova-3 и Flux TTS" = "Russian recognition and speech: Nova-3 and Flux TTS";
@@ -911,15 +936,18 @@
 "Свой сервер и выбор моделей" = "Your own server and model selection";
 "Свой цвет" = "Custom color";
 "Связываюсь с моделью" = "Connecting to the model";
+"Связь прервалась. Проверьте результат операции перед повтором." = "The connection was interrupted. Check the operation result before retrying.";
 "Сгенерировать изображение" = "Generate image";
 "Сервер" = "Server";
 "Сервер OpenCode" = "OpenCode server";
 "Сервер занят другим запросом. Повторите позже." = "The server is busy with another request. Try again later.";
+"Сервер и рабочие проекты" = "Server and workspace projects";
 "Сервер не вернул IPA" = "Server did not return an IPA";
 "Сервер не вернул плагинов" = "Server returned no plugins";
 "Сервер не вернул файл" = "Server did not return a file";
 "Сервер не запустил терминал" = "Server could not start the terminal";
 "Сервер не отвечает — нажмите для проверки" = "Server not responding — tap to check";
+"Сервер пока недоступен. Пробуем восстановить соединение." = "The server is unavailable. Reconnecting.";
 "Сервер с App Attest" = "Server with App Attest";
 "Сервис сборки" = "Build service";
 "Сервисы" = "Services";
@@ -988,6 +1016,7 @@
 "Средний" = "Medium";
 "Ссылка" = "Link";
 "Ссылка истекла. Откройте IPA в разделе сборок." = "Link expired. Open the IPA in Builds.";
+"Ссылка относится к другому движку. Проверьте выбранный сервер." = "The link belongs to a different engine. Check the selected server.";
 "Ссылку можно будет ввести заново." = "You can enter the link again.";
 "Старая версия сервера: только короткие команды без интерактивного ввода." = "Older server: short commands only, without interactive input.";
 "Старая версия сервера: чтение и скачивание доступны. Обновите сервер для редактирования." = "Older server: reading and downloading are available. Update the server to edit.";
@@ -1033,6 +1062,7 @@
 "Удалить чат" = "Delete chat";
 "Управление провайдером" = "Manage provider";
 "Уровень рассуждения" = "Reasoning effort";
+"Установите Claude Code на сервере и войдите в аккаунт." = "Install Claude Code on the server and sign in.";
 "Установите Feather или скачайте IPA в разделе сборок." = "Install Feather or download the IPA in Builds.";
 "Установите Feather или скачайте IPA вручную." = "Install Feather or download the IPA manually.";
 "Установите Swift 6.4+ вручную для ubuntu." = "Install Swift 6.4+ manually for Ubuntu.";

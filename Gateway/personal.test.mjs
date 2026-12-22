@@ -24,6 +24,10 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
         return
       }
       if (id==='agent') { global.lastAnswer=answer; return }
+      if (method==='thread/read' && params.crash) {
+        require('fs').appendFileSync(process.cwd()+'/crash-marker','x')
+        process.exit(2)
+      }
       if (method==='thread/read') { console.log(JSON.stringify({id,result:global.lastAnswer||{}})); return }
       if (method==='command/exec') {
         if (params.sandboxPolicy.type!=='workspaceWrite' || params.sandboxPolicy.networkAccess!==false) process.exit(2)
@@ -50,11 +54,11 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
-    server+'\nOPENED_JS\n'+script.slice(script.indexOf('cd "$dir"'))
+    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+script.slice(script.indexOf('cd "$dir"'))
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
-    child = spawn('bash',[],{env:{OPENED_IOS:'0',PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
+    child = spawn('bash',[],{env:{OPENED_FOREGROUND:'1',OPENED_IOS:'0',PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
     child.stdin.end("exec bash <<'OPENED_INSTALL'\n"+body+"\nOPENED_INSTALL\n")
     for await (const line of createInterface({input:child.stdout})) {
       if (line.startsWith('https://')) return new URL(line)
@@ -207,6 +211,13 @@ echo @missing
   await call('xtool/start',{cwd:path,configuration:'debug'})
   assert.equal((await waitBuild()).state,'failed')
   assert.equal((await call('xtool/pending',{})).id,undefined)
+  assert.equal((await call('thread/read',{crash:true})).status,400)
+  // The HTTP listener survives process exit, the paired device still works,
+  // and no potentially side-effecting call is replayed.
+  assert.equal((await post('/challenge')).enrolled,true)
+  await new Promise(resolve=>setTimeout(resolve,1200))
+  assert.equal((await call('status',{})).loggedIn,true)
+  assert.equal(readFileSync(home+'/work/crash-marker','utf8'),'x')
   child.kill()
   await once(child,'exit')
   assert.equal((await start()).href,url.href)

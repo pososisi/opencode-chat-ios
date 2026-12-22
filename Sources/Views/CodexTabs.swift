@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
+    @Environment(\.scenePhase) private var scenePhase
     @State private var projectFolder = ""
     @State private var selectedTab = 0
     let disconnect: () -> Void
@@ -30,6 +31,13 @@ struct CodexTabs: View {
         .tint(AppTheme.accent)
         .foregroundStyle(AppTheme.primaryInk)
         .onAppear { RootView.applyTabBarAppearance() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                _ = try? await api.measureLatency()
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            }
+        }
     }
 }
 
@@ -48,7 +56,7 @@ struct CodexSettings: View {
     var body: some View {
         List {
             Section {
-                SettingsIdentityCard(name: "Codex", subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
+                SettingsIdentityCard(name: api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
                                      symbol: "terminal")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
@@ -63,11 +71,13 @@ struct CodexSettings: View {
                 LanguageSettingsRow()
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
-                NavigationLink { CodexLimitsView() } label: {
-                    SettingsRow(title: "Лимиты Codex", subtitle: "Использование и время сброса", symbol: "gauge")
+                if api.supportsLimits {
+                    NavigationLink { CodexLimitsView() } label: {
+                        SettingsRow(title: "Лимиты Codex", subtitle: "Использование и время сброса", symbol: "gauge")
+                    }
                 }
                 NavigationLink { CodexIntegrations(directory: directory) } label: {
-                    SettingsRow(title: "Интеграции", subtitle: "GPT-плагины, сборка приложений", symbol: "square.grid.2x2")
+                    SettingsRow(title: "Интеграции", subtitle: api.engineID == "codex" ? L10n.text("GPT-плагины, сборка приложений") : L10n.text("Инструменты агента и сборка приложений"), symbol: "square.grid.2x2")
                 }
             }.listRowBackground(AppTheme.cardBackground)
             Section { SettingsAbout() }
@@ -118,8 +128,10 @@ struct CodexSettings: View {
             }.listRowBackground(AppTheme.cardBackground)
             Section {
                 Button("Отключиться", role: .destructive) { confirmDisconnect = true }
-                Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }
-                    .disabled(api.busy)
+                if api.engineID == "codex" {
+                    Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }
+                        .disabled(api.busy)
+                }
             }
         }
         .settingsSurface()

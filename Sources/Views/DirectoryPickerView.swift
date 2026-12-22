@@ -199,3 +199,74 @@ struct DirectoryPickerView: View {
         }
     }
 }
+
+/// New projects are immediate children of the server's configured workspace.
+/// Legacy projects remain selectable in the existing project list.
+struct OpenCodeNewProjectView: View {
+    let onPick: (String) -> Void
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var root: String?
+    @State private var children: [RemoteFileEntry] = []
+    @State private var name = ""
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let root {
+                    Section {
+                        Label(root, systemImage: "folder.fill")
+                        TextField("Название проекта", text: $name)
+                            .textInputAutocapitalization(.never)
+                        Button("Создать проект") { create(in: root) }
+                            .disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } header: { Text("Папка проектов") }
+                    Section("Папки") {
+                        ForEach(children) { entry in
+                            Button {
+                                onPick((root as NSString).appendingPathComponent(entry.path))
+                            } label: {
+                                Label(entry.name, systemImage: "folder")
+                            }.disabled(busy)
+                        }
+                    }
+                } else if error == nil {
+                    ProgressView("Читаем папки…")
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(AppTheme.danger) }
+                }
+            }
+            .navigationTitle(Text("Новый проект"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+            }
+            .task {
+                do {
+                    let path = try await store.openCodeProjectsRoot()
+                    root = path
+                    children = try await store.listWorkspaceFiles(directory: path, path: "").filter(\.isDirectory)
+                } catch { self.error = L10n.error(error) }
+            }
+        }
+    }
+
+    private func create(in root: String) {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != "..", !cleaned.contains("/"), !cleaned.contains("\0") else {
+            error = L10n.text("Введите имя без разделителей")
+            return
+        }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await store.createWorkspaceItem(directory: root, path: cleaned, isDirectory: true)
+                onPick((root as NSString).appendingPathComponent(cleaned))
+            } catch { self.error = L10n.error(error) }
+        }
+    }
+}

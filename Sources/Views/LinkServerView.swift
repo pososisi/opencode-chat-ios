@@ -19,7 +19,7 @@ struct LinkServerView: View {
     @State private var isConnecting = false
     @State private var errorText: String?
 
-    private let command = "OPENCODE_PASSWORD=\"$(openssl rand -hex 24)\"\nexport OPENCODE_PASSWORD\nprintf '%s\\n' \"$OPENCODE_PASSWORD\"\nopencode serve --hostname 127.0.0.1 --port 4096"
+    private let command = #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/opencode-setup.sh)""#
 
     var body: some View {
         WelcomePage(title: enteringPassword ? "Пароль" : "OpenCode",
@@ -60,9 +60,9 @@ struct LinkServerView: View {
             } else if mode == .password {
                 DisclosureGroup("Как запустить сервер?") {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("OpenCode 2 и OpenSSL. Выполните в папке проекта.")
+                        Text("Нужен установленный совместимый OpenCode 2. Команда запускает сервер и запоминает адрес.")
                         SetupCommand(display: command, command: command)
-                        Text("Сохраните пароль из первой строки. Направьте HTTPS‑прокси на 127.0.0.1:4096.")
+                        Text("Введите свой пароль при первом запуске. Повторите команду для остановки. Направьте HTTPS‑прокси на 127.0.0.1:4096.")
                     }.font(.subheadline).padding(.top, 12)
                 }
             } else {
