@@ -58,7 +58,7 @@ struct WelcomePage<Content: View>: View {
     }
 
     var body: some View {
-        GeometryReader { size in
+        GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 26) {
                     header
@@ -67,7 +67,7 @@ struct WelcomePage<Content: View>: View {
                 }
                 .frame(maxWidth: 500)
                 .padding(.horizontal, 22).padding(.vertical, 36)
-                .frame(maxWidth: .infinity, minHeight: landing ? size.height : 0)
+                .frame(maxWidth: .infinity, minHeight: landing ? geometry.size.height : 0)
             }.scrollDismissesKeyboard(.interactively)
         }
         .background(LinearGradient(colors: [AppTheme.accent.opacity(0.22), Color(uiColor: .systemBackground)],
