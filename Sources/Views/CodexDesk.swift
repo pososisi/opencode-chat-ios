@@ -17,6 +17,9 @@ private struct DeskLibrary: Codable {
 
 struct CodexDesk: View {
     let disconnect: () -> Void
+    @Environment(\.openURL) private var openURL
+    @State private var ipaJob = ""
+    @State private var ipaPath = ""
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var theme = ThemeStore.shared
     @StateObject private var voice = CodexDictation()
@@ -310,6 +313,24 @@ struct CodexDesk: View {
                     if !active.isEmpty {
                         HStack { ThinkingGlyph(size: 18); Text("Работаю…").font(.footnote) }
                     }
+                    if api.featherAvailable && !ipaJob.isEmpty && !ipaPath.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label((ipaPath as NSString).lastPathComponent, systemImage: "shippingbox.fill")
+                                .font(.headline)
+                            Button {
+                                let job = ipaJob
+                                let path = ipaPath
+                                api.run {
+                                    let url = try await api.featherURL(job: job, path: path)
+                                    guard job == ipaJob else { return }
+                                    openURL(url) { accepted in
+                                        if !accepted { api.error = "Не удалось открыть Feather. Скачайте IPA в разделе сборок." }
+                                    }
+                                }
+                            } label: { Label("Открыть в Feather", systemImage: "arrow.up.forward.app") }
+                            .buttonStyle(.borderedProminent).disabled(api.busy)
+                        }.padding(14).background(JuiceCardBackground(cornerRadius: 18))
+                    }
                     Color.clear.frame(height: 1).id("end")
                 }.padding(16).textSelection(.enabled)
             }
@@ -438,6 +459,8 @@ struct CodexDesk: View {
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
         clearAttachment()
+        ipaJob = ""
+        ipaPath = ""
         messages = []
         active = ""
         resumed = false
@@ -557,6 +580,9 @@ struct CodexDesk: View {
             }
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
+        let ipa = result["openedIPA"] as? CodexJSON
+        ipaJob = ipa?["id"] as? String ?? ""
+        ipaPath = ipa?["path"] as? String ?? ""
         messages = history
         let wasRunning = !active.isEmpty
         active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""

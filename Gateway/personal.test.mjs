@@ -15,7 +15,22 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   writeFileSync(dir+'/node_modules/.bin/codex', `#!/usr/bin/env node
     let reads = 0
     require('readline').createInterface({input:process.stdin}).on('line', line => {
-      const {id,method,params}=JSON.parse(line)
+      const {id,method,params,result:answer}=JSON.parse(line)
+      if (method==='turn/start' && params.testTool) {
+        console.log(JSON.stringify({id,result:{turn:{id:'t'+id}}}))
+        setTimeout(()=>console.log(JSON.stringify({id:'agent',method:'item/tool/call',params:{
+          threadId:params.threadId,turnId:'t'+id,tool:'xtool_build',arguments:{configuration:'release'}
+        }})),10)
+        return
+      }
+      if (id==='agent') { global.lastAnswer=answer; return }
+      if (method==='thread/read') { console.log(JSON.stringify({id,result:global.lastAnswer||{}})); return }
+      if (method==='command/exec') {
+        if (params.sandboxPolicy.type!=='workspaceWrite' || params.sandboxPolicy.networkAccess!==false) process.exit(2)
+        const run=require('child_process').spawnSync(params.command[0],params.command.slice(1),{cwd:params.cwd,encoding:'utf8'})
+        console.log(JSON.stringify({id,result:{exitCode:run.status,stdout:run.stdout,stderr:run.stderr}}))
+        return
+      }
       if (method === 'account/rateLimits/read') {
         const codex = {limitId:'codex',primary:{usedPercent:25,windowDurationMins:300,resetsAt:1920000000},secondary:{usedPercent:100,windowDurationMins:10080}}
         const other = {limitName:'Review',primary:{usedPercent:0},secondary:null}
@@ -27,6 +42,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
       if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt',planType:'plus'}}:params}))
     })`, {mode:0o700})
   writeFileSync(dir+'/node_modules/.bin/xtool', `#!/usr/bin/env node
+    require('fs').writeFileSync('Sample.ipa',Buffer.from('504b03040102','hex'))
     console.log(process.argv.slice(2).join(' '))
     console.log('Wrote to '+process.cwd()+'/Sample.ipa')
     setTimeout(()=>process.exit(process.argv.at(-1)==='debug'?1:0),250)
@@ -116,6 +132,40 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.ok(built.log.includes(path+'/Sample.ipa'))
   assert.equal((await call('xtool/start',{cwd:home,configuration:'release'})).status,400)
   assert.equal((await call('xtool/start',{cwd:path,configuration:'other'})).status,400)
+  const started = await call('thread/start',{cwd:path})
+  assert.equal(started.dynamicTools[0].name,'xtool_build')
+  for (const type of ['readOnly','workspaceWrite']) {
+    await call('turn/start',{threadId:'agent-thread',cwd:path,sandboxPolicy:{type},testTool:true})
+    let answer
+    for(let n=0;n<40;n++){
+      await new Promise(resolve=>setTimeout(resolve,45))
+      answer=await call('thread/read',{})
+      if(answer.success===(type==='workspaceWrite')) break
+    }
+    assert.equal(answer.success,type==='workspaceWrite')
+    if(type==='readOnly') assert.equal((await call('xtool/status',{})).id,built.id)
+    else assert.ok(answer.contentItems[0].text.includes(path+'/Sample.ipa'))
+  }
+  const current=await call('xtool/status',{})
+  assert.equal((await call('thread/read',{threadId:'agent-thread'})).openedIPA.id,current.id)
+  assert.equal((await call('thread/read',{threadId:'other'})).openedIPA,undefined)
+  const args={id:current.id,path:path+'/Sample.ipa'}
+  assert.equal((await call('xtool/feather',{...args,path:home+'/other.ipa'})).status,400)
+  assert.equal((await call('xtool/feather',{...args,id:built.id})).status,400)
+  const {token}=await call('xtool/feather',args)
+  assert.match(token,/^[0-9a-f]{64}$/)
+  const fetchIPA=method=>new Promise((ok,fail)=>{
+    const r=request(new URL('/feather/'+token+'.ipa',url),{method,ca,agent:false},res=>{
+      const chunks=[]
+      res.on('data',chunk=>chunks.push(chunk))
+      res.on('end',()=>ok([res.statusCode,Buffer.concat(chunks).toString('hex')]))
+    })
+    r.on('error',fail)
+    r.end()
+  })
+  assert.deepEqual(await fetchIPA('HEAD'),[200,''])
+  assert.deepEqual(await fetchIPA('GET'),[200,'504b03040102'])
+  assert.equal((await fetchIPA('GET'))[0],403)
   await call('xtool/start',{cwd:path,configuration:'debug'})
   assert.equal((await waitBuild()).state,'failed')
   child.kill()

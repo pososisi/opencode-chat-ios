@@ -4,6 +4,7 @@ struct XtoolLauncher: View {
     let host: BuildHost
     let initialDirectory: String
     @Binding var busy: Bool
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var store: AppStore
     @State private var directory = ""
     @State private var folders: [String] = []
@@ -49,6 +50,20 @@ struct XtoolLauncher: View {
             } else {
                 Text("Обновите сервер установщиком из версии 0.9.54 или новее.")
             }
+            if case .codex(let api) = host, available {
+                Button("Обновить сборку агента") {
+                    Task { @MainActor in
+                        busy = true
+                        defer { busy = false }
+                        do {
+                            let last = try await api.call("xtool/status")
+                            problem = nil
+                            if last["state"] as? String == "idle" { status = "Сборок пока нет" }
+                            else { apply(last); if running { poll = UUID() } }
+                        } catch { problem = error.localizedDescription }
+                    }
+                }.disabled(busy || running)
+            }
             Link("Установка xtool и iOS SDK", destination: URL(string: "https://xtool.sh/documentation/xtool/installation-linux/")!)
         } header: {
             Text("xtool · на сервере")
@@ -72,6 +87,13 @@ struct XtoolLauncher: View {
                         Text(output).font(.caption.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 270)
+                }
+                if !artifactPath.isEmpty, case .codex(let api) = host, api.featherAvailable {
+                    Button { importIPA(api) } label: {
+                        Label("Открыть в Feather", systemImage: "arrow.up.forward.app")
+                    }.disabled(busy || running)
+                    Text("Одноразовая ссылка на IPA действует 2 минуты. Подпись и установка — в Feather.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let artifact {
                     ShareLink(item: artifact) { Label("Поделиться IPA", systemImage: "square.and.arrow.up") }
@@ -171,6 +193,8 @@ struct XtoolLauncher: View {
     }
 
     private func apply(_ result: CodexJSON) {
+        artifact = nil
+        artifactPath = ""
         job = result["id"] as? String ?? ""
         buildDirectory = result["folder"] as? String ?? directory
         output = result["log"] as? String ?? ""
@@ -195,6 +219,20 @@ struct XtoolLauncher: View {
             let path = URL(fileURLWithPath: file, relativeTo: base).standardizedFileURL.path
             if path.hasPrefix(base.path + "/"), path.hasSuffix(".ipa") { artifactPath = path }
             break
+        }
+    }
+
+    private func importIPA(_ api: CodexGateway) {
+        busy = true
+        problem = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let url = try await api.featherURL(job: job, path: artifactPath)
+                openURL(url) { accepted in
+                    if !accepted { problem = "Установите Feather или скачайте IPA вручную." }
+                }
+            } catch { problem = error.localizedDescription }
         }
     }
 

@@ -1,3 +1,4 @@
+import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
 import https from 'node:https'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
 import http from 'node:http'
@@ -6,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 const personal = process.env.OPENED_MODE === 'personal'
 const { verifyAttestation, verifyAssertion } = personal ? {} : await import('node-app-attest')
@@ -27,6 +29,7 @@ const mode = personal ? 'personal' : 'attest'
 if (device && (device.mode ?? 'attest') !== mode) throw Error('Wrong device profile')
 const cwd = resolve(WORKSPACE)
 const env = { ...process.env }
+env.PATH = [env.PATH, ...['.local/bin','.local/share/swiftly/bin','.swiftly/bin','bin'].map(p=>resolve(homedir(),p)), '/usr/local/bin'].filter(Boolean).join(':')
 delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
@@ -34,11 +37,18 @@ const child = spawn('codex', ['app-server'], { cwd, env, stdio: ['pipe','pipe','
 child.on('exit', () => process.exit(1))
 let next = 0
 const pending = new Map()
+const writableTurns = new Map()
+const buildTool = {
+  type:'function', name:'xtool_build',
+  description:'Build the current iOS project into an IPA with xtool when the user requests a build. Returns the build log. Requires workspace write access.',
+  inputSchema:{type:'object',properties:{configuration:{type:'string',enum:['debug','release']}},
+    required:['configuration'],additionalProperties:false}
+}
 const send = msg => child.stdin.write(JSON.stringify(msg) + '\n')
-function rpc(method, params) {
+function rpc(method, params, timeout = 45000) {
   return new Promise((ok, fail) => {
     const id = ++next
-    const timer = setTimeout(() => { pending.delete(id); fail(Error('Codex timeout')) }, 45000)
+    const timer = setTimeout(() => { pending.delete(id); fail(Error('Codex timeout')) }, timeout)
     pending.set(id, msg => {
       clearTimeout(timer)
       if (msg.error) fail(Error(msg.error.message))
@@ -49,7 +59,12 @@ function rpc(method, params) {
 }
 createInterface({input:child.stdout}).on('line', line => {
   const msg = JSON.parse(line)
+  if (msg.method === 'turn/completed') writableTurns.delete(msg.params?.turn?.id)
   if (msg.id == null) return
+  if (msg.method === 'item/tool/call' && msg.params?.tool === 'xtool_build') {
+    handleBuild(msg)
+    return
+  }
   if (msg.method) {
     // Never grant unattended approvals.
     send({ id:msg.id, error:{ code:-32601, message:'Interactive approval unavailable' } })
@@ -90,6 +105,38 @@ function buildState() {
   return {id,state,log,folder,configuration}
 }
 
+function beginBuild(folder, configuration) {
+  if (build?.state === 'running') throw Error('Сборка уже запущена')
+  if (!['debug','release'].includes(configuration)) throw Error('Неизвестная конфигурация')
+  build = {id:randomBytes(12).toString('hex'),folder,configuration,state:'running',log:''}
+  return build
+}
+
+async function handleBuild({id,params}) {
+  const reply = (success,text) => send({id,result:{success,contentItems:[{type:'inputText',text}]}})
+  let job
+  try {
+    const turn = writableTurns.get(params.turnId)
+    if (!turn || turn.threadId !== params.threadId)
+      throw Error('Для сборки выберите «Изменения в проекте» и повторите запрос.')
+    const folder = realpathSync(turn.folder)
+    if (folder !== turn.folder) throw Error('Рабочая папка изменилась')
+    job = beginBuild(folder,params.arguments?.configuration)
+    job.threadId = turn.threadId
+    const result = await rpc('command/exec',{
+      cwd:folder,command:['xtool','dev','build','--ipa','--configuration',job.configuration],
+      sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false},
+      env:{PATH:env.PATH},timeoutMs:3600000,outputBytesCap:60000
+    },3610000)
+    job.log = [result.stdout,result.stderr].filter(Boolean).join('\n').slice(-60000)
+    job.state = result.exitCode === 0 ? 'finished' : 'failed'
+    reply(job.state === 'finished', 'xtool exit ' + result.exitCode + '\n' + job.log.slice(-8000))
+  } catch (err) {
+    if (job) { job.state='failed'; job.log=err.message }
+    reply(false,err.message)
+  }
+}
+
 function startXtool(params) {
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   const folder = realpathSync(params.cwd || cwd)
@@ -97,12 +144,10 @@ function startXtool(params) {
   if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
     throw Error('Выберите папку рабочего пространства')
   const configuration = params.configuration
-  if (!['debug','release'].includes(configuration)) throw Error('Неизвестная конфигурация')
-  const job = {id:randomBytes(12).toString('hex'),folder,configuration,state:'running',log:''}
+  const job = beginBuild(folder, configuration)
   const task = spawn('xtool',['dev','build','--ipa','--configuration',configuration],{
     cwd:folder,env,stdio:['ignore','pipe','pipe'],timeout:3600000
   })
-  build = job
   for (const stream of [task.stdout,task.stderr]) {
     stream.setEncoding('utf8')
     stream.on('data',part=>{job.log=(job.log+part).slice(-60000)})
@@ -115,11 +160,43 @@ function startXtool(params) {
   return buildState()
 }
 
+// Only the paired client can mint a download for the last successful build.
+let ticket
+function revokeTicket() {
+  if (!ticket) return
+  clearTimeout(ticket.timer)
+  closeSync(ticket.fd)
+  ticket = undefined
+}
+function artifactPath() {
+  const match = build.log.split(/\r?\n/).reverse().find(line=>line.includes('Wrote to '))
+  return resolve(build.folder, match?.split('Wrote to ').at(-1).trim() ?? '')
+}
+function featherTicket({id,path}) {
+  if (!build || build.id !== id || build.state !== 'finished') throw Error('Обновите результат сборки')
+  const file = artifactPath()
+  if (!file.endsWith('.ipa') || file !== path || !file.startsWith(build.folder+'/') || realpathSync(file)!==file)
+    throw Error('Проверьте путь IPA')
+  const fd = openSync(file,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = fstatSync(fd)
+    const magic = Buffer.alloc(4)
+    if (!stat.isFile() || readSync(fd,magic,0,4,0)!==4 || magic.toString('hex')!=='504b0304')
+      throw Error('Некорректный архив IPA')
+    revokeTicket()
+    const token = randomBytes(32).toString('hex')
+    ticket = {fd,size:stat.size,url:'/feather/'+token+'.ipa',expires:Date.now()+120000,
+      timer:setTimeout(revokeTicket,120000).unref()}
+    return {token}
+  } catch (error) { closeSync(fd); throw error }
+}
+
 async function dispatch(method, params) {
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
   if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
+  if (loggedIn && method === 'xtool/feather') return featherTicket(params)
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
   if (loggedIn && method === 'account/rateLimits/read')
@@ -131,6 +208,7 @@ async function dispatch(method, params) {
     mkdirSync(path,{mode:0o700})
     return {path}
   }
+  if (method === 'account/logout') revokeTicket()
   if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
   if (['thread/start','thread/resume','turn/start'].includes(method)) {
     const folder = realpathSync(params.cwd || cwd)
@@ -138,10 +216,25 @@ async function dispatch(method, params) {
     if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
       throw Error('Выберите папку рабочего пространства')
     params = { ...params, cwd:folder }
-    if (method !== 'turn/start') params = { ...params, sandbox:'workspace-write', approvalPolicy:'never' }
+    if (method !== 'turn/start') {
+      params = { ...params, sandbox:'workspace-write', approvalPolicy:'never',
+        developerInstructions:'For an iOS IPA build requested by the user, use xtool_build in the current project. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
+      if (method === 'thread/start') params.dynamicTools = [buildTool]
+    } else {
+      const result = await rpc(method,params)
+      const turnId = result.turn?.id
+      if (turnId && params.threadId && params.sandboxPolicy?.type === 'workspaceWrite')
+        writableTurns.set(turnId,{folder,threadId:params.threadId})
+      return result
+    }
   }
   if (method === 'command/exec') params = { command:params.command, cwd, timeoutMs:30000 }
-  return rpc(method, params)
+  const response = await rpc(method, params)
+  if (method === 'thread/read' && build?.threadId && build.threadId === params.threadId &&
+      build.state === 'finished' && artifactPath().endsWith('.ipa')) {
+    return {...response,openedIPA:{id:build.id,path:artifactPath()}}
+  }
+  return response
 }
 
 const nonces = new Map()
@@ -153,6 +246,19 @@ server.on('request', async (req,res) => {
   function reply(status, body) {
     res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
     res.end(JSON.stringify(body))
+  }
+  if (ticket && req.url === ticket.url && Date.now() < ticket.expires &&
+      !req.headers.origin && ['GET','HEAD'].includes(req.method)) {
+    res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':ticket.size,
+      'Cache-Control':'private, no-store','Content-Disposition':'attachment; filename="OpenedChat.ipa"'})
+    if (req.method === 'HEAD') return res.end()
+    const {fd,timer} = ticket
+    ticket = undefined
+    clearTimeout(timer)
+    const stream = createReadStream(null,{fd,start:0})
+    stream.on('error',()=>res.destroy())
+    res.on('close',()=>stream.destroy())
+    return stream.pipe(res)
   }
   const auth = Buffer.from(req.headers.authorization ?? '')
   const expected = Buffer.from('Bearer ' + PAIR_SECRET)

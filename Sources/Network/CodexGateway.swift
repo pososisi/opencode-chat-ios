@@ -83,6 +83,16 @@ final class CodexGateway: ObservableObject {
     private(set) var cwd = ""
     private var base: URL?
     private var secret = ""
+    private(set) var featherAvailable = false
+
+    func featherURL(job: String, path: String) async throws -> URL {
+        guard let base, featherAvailable else { throw GatewayError("Скачайте IPA и откройте его в Feather через Файлы.") }
+        let result = try await call("xtool/feather", ["id": job, "path": path])
+        guard let token = result["token"] as? String, token.count == 64, token.allSatisfy({ $0.isHexDigit }),
+              let url = FeatherInstaller.importURL(for: base.appendingPathComponent("feather").appendingPathComponent(token + ".ipa"))
+        else { throw GatewayError("Не удалось подготовить IPA для Feather") }
+        return url
+    }
     private var key = ""
     private let attest = DCAppAttestService.shared
     private var session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: nil), delegateQueue: nil)
@@ -147,6 +157,7 @@ final class CodexGateway: ObservableObject {
         session = URLSession(configuration: .ephemeral,
             delegate: NoRedirect(pin: fields[1] == "system" ? nil : fields[1]), delegateQueue: nil)
         base = url
+        featherAvailable = fields[1] == "system"
         secret = fields[2]
         signingKey = nil
         let info = try await post("challenge", Data())
