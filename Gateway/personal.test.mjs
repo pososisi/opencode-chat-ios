@@ -54,7 +54,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
-    child = spawn('bash',[],{env:{PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
+    child = spawn('bash',[],{env:{OPENED_IOS:'0',PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
     child.stdin.end("exec bash <<'OPENED_INSTALL'\n"+body+"\nOPENED_INSTALL\n")
     for await (const line of createInterface({input:child.stdout})) {
       if (line.startsWith('https://')) return new URL(line)

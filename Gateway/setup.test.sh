@@ -25,7 +25,7 @@ require("readline").createInterface({input:process.stdin}).on("line",s=>{
 })
 JS
 chmod +x "$dir/node_modules/.bin/codex"
-export OPENED_HOST=127.0.0.1
+export OPENED_IOS=0 OPENED_HOST=127.0.0.1
 timeout 2 bash setup.sh > "$HOME/out" || [[ $? == 124 ]]
 grep -q '^https://127.0.0.1:8787#oc1[.]' "$HOME/out"
 cmp Gateway/server.mjs "$dir/server.mjs"
@@ -39,3 +39,33 @@ for target in 'https://8787-test.sbx.sandboxes-cloud.docker.com' 'https://proxy.
   grep -Fq "$target#oc1.system." "$HOME/out"
 done
 echo 'Docker and standard proxy checks passed'
+
+export OPENED_IOS=1 OPENED_XCODE="$HOME/My Xcode.xip"
+printf '#!/bin/bash\necho "Swift version 6.4.4"\n' > "$HOME/bin/swift"
+cat > "$HOME/bin/xtool" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$*" in
+  --version) echo 'xtool 1.26.0' ;;
+  'sdk status') if [[ -f "$HOME/imports" ]]; then echo Installed; else echo 'Not installed'; fi ;;
+  'sdk install '*)
+    [[ "$3" == "$OPENED_XCODE" && "$4" == --slim && -f "$3" ]]
+    echo imported >> "$HOME/imports" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$HOME/bin/"{swift,xtool}
+try_setup() {
+  timeout 2 bash setup.sh > "$HOME/out" 2>&1 || [[ $? == 124 ]]
+  grep -Fq "$OPENED_HOST#oc1.system." "$HOME/out"
+}
+try_setup
+grep -q 'Xcode.xip' "$HOME/out"
+touch "$OPENED_XCODE"
+try_setup
+try_setup
+[[ $(wc -l < "$HOME/imports") == 1 ]]
+printf '#!/bin/bash\nexit 1\n' > "$HOME/bin/xtool"
+try_setup
+grep -q 'Codex продолжит работу' "$HOME/out"
+echo 'Optional SDK, repeat setup and tool failure checks passed'

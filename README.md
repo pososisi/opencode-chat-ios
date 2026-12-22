@@ -32,6 +32,8 @@ bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-io
 
 3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
+**Build for iPhone.** On supported Linux servers, setup installs Swift and xtool. To import the iOS SDK, put your [Xcode 27.1 archive](https://developer.apple.com/download/all/?q=Xcode) at `~/Xcode.xip` on the server before setup. Use `OPENED_IOS=0` to skip build tools.
+
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.
 
