@@ -18,6 +18,8 @@ const a=process.argv.slice(2)
 if(a[0]==='--help'){console.log('--restricted --strict-mcp-config --tools --session-id --resume --input-format --system-prompt-snapshot');process.exit(0)}
 if(a[0]==='auth'){console.log(JSON.stringify({loggedIn:true}));process.exit(0)}
 const id=a[a.indexOf(a.includes('--resume')?'--resume':'--session-id')+1]
+const context=a[a.indexOf('--append-system-prompt')+1]
+if(!context.includes('"service":"exa","state":"enabled"')||context.includes('not trusted'))process.exit(3)
 process.stdin.resume();process.stdin.on('end',()=>{
 console.log(JSON.stringify({type:'system',subtype:'init',model:'claude-sonnet-5-6',session_id:id}))
 console.log(JSON.stringify({type:'assistant',uuid:'a',session_id:id,message:{id:'m',model:'claude-sonnet-5-6',content:[{type:'text',text:'hi'}]}}))
@@ -64,7 +66,7 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
-  await call('turn/start',{threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'}})
+  await call('turn/start',{threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hi')
   assert.ok(Array.isArray((await call('workspace/list',{path:workspace})).entries))
   await assert.rejects(call('terminal/start',{cwd:workspace,command:'pwd',direct:false}),/Confirm/)
@@ -75,6 +77,12 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert.equal(first.requestID,second.requestID)
   const done=await call('integration/actionStatus',{requestID:params.requestID})
   assert.equal(done.state,'failed');assert.match(done.result,/Enable this integration/)
+  await assert.rejects(call('secret-method-name',{key:'secret-parameter'}))
+  const logs=await call('diagnostics/logs')
+  assert(logs.entries.some(e=>e.operation==='turn/start'&&e.status===200&&e.engine==='claude'))
+  assert(logs.entries.some(e=>e.operation==='unknown'&&e.status===400))
+  assert(logs.entries.every(e=>Object.keys(e).sort().join(',')==='durationMs,engine,operation,status,timestamp' && e.durationMs>=0))
+  assert.doesNotMatch(JSON.stringify(logs),/secret-method-name|secret-parameter|test-hermes-key/)
 })
 test('signed Hermes gateway gates native execution and returns actual model and turn',async t=>{
   const mock=createServer(async(req,res)=>{
@@ -82,7 +90,13 @@ test('signed Hermes gateway gates native execution and returns actual model and 
     let out
     if(req.url==='/v1/capabilities')out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}
     else if(req.url==='/v1/models')out={data:[{id:'hermes-agent'}]}
-    else if(req.url==='/v1/runs')out={run_id:'actual-run'}
+    else if(req.url==='/v1/runs'){
+      let body='';for await(const chunk of req)body+=chunk
+      const context=JSON.parse(body).instructions
+      assert.match(context,/"service":"exa","state":"enabled"/)
+      assert.doesNotMatch(context,/not trusted/)
+      out={run_id:'actual-run'}
+    }
     else if(req.url==='/v1/runs/actual-run')out={status:'completed',output:'hermes reply'}
     else {res.statusCode=404;out={}}
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
@@ -92,8 +106,9 @@ test('signed Hermes gateway gates native execution and returns actual model and 
   const status=await call('status');assert.equal(status.engine,'hermes');assert.equal(status.nativeAccessRequired,true);assert.equal(status.nativeTools,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
-  const params={threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}]}
+  const params={threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'}
   await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'workspaceWrite'}}),/explicit native/)
   await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hermes reply')
+  assert((await call('diagnostics/logs')).entries.some(e=>e.operation==='turn/start'&&e.status===400&&e.engine==='hermes'))
 })

@@ -49,6 +49,13 @@ struct SettingsView: View {
                 }
             }.listRowBackground(AppTheme.cardBackground)
             Section {
+                NavigationLink { DiagnosticsView(engine: .opencode) } label: {
+                    SettingsRow(title: CatalogLanguage.text("Логи", "Logs", "Журнали"),
+                                subtitle: CatalogLanguage.text("Диагностика запросов", "Request diagnostics", "Діагностика запитів"),
+                                symbol: "doc.text.magnifyingglass")
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+            Section {
                 SettingsAbout()
             }
         }
@@ -58,7 +65,7 @@ struct SettingsView: View {
     private var memorySettings: some View {
         List { Section("MEGA") { megaSection } }
             .settingsSurface().navigationTitle(Text("Облачная память"))
-            .confirmationDialog("Загрузить память из MEGA?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            .alert("Загрузить память из MEGA?", isPresented: $confirmRestore) {
                 Button("Импортировать чаты") { restore() }
                 Button("Отмена", role: .cancel) {}
             } message: {
@@ -103,7 +110,7 @@ struct SettingsView: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Отключиться от OpenCode?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+        .alert("Отключиться от OpenCode?", isPresented: $confirmDisconnect) {
             Button("Отключиться", role: .destructive) { store.disconnect() }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Ссылку можно будет ввести заново.") }

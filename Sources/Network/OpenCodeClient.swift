@@ -123,6 +123,10 @@ struct OpenCodeClient {
     }
 
     static func redeem(_ link: PairingLink) async throws -> OpenCodeConnection {
+        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: "GET /auth/connect/:id")
+        var outcome = DiagnosticsOutcome.failure
+        var httpStatus: Int?
+        defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
         guard var components = URLComponents(url: link.baseURL, resolvingAgainstBaseURL: false) else {
             throw OpenCodeError.invalidLink
         }
@@ -149,6 +153,7 @@ struct OpenCodeClient {
             throw OpenCodeError.unreachable
         }
 
+        httpStatus = http.statusCode
         switch http.statusCode {
         case 200..<300:
             guard let session = try? JSONDecoder().decode(PairingSessionResponse.self, from: data),
@@ -156,6 +161,7 @@ struct OpenCodeClient {
             else {
                 throw OpenCodeError.decoding
             }
+            outcome = .success
             return OpenCodeConnection(baseURL: link.baseURL.absoluteString, password: session.token)
         case 401, 403, 404, 410:
             throw OpenCodeError.expiredLink
@@ -728,6 +734,10 @@ struct OpenCodeClient {
         contentType: String?,
         timeout: TimeInterval = 30
     ) async throws -> Data {
+        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: DiagnosticsOperation.openCode(method, path: path))
+        var outcome = DiagnosticsOutcome.failure
+        var httpStatus: Int?
+        defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
         guard let url = makeURL(path: path, query: query) else {
             throw OpenCodeError.unreachable
         }
@@ -749,6 +759,7 @@ struct OpenCodeClient {
         do {
             (data, response) = try await URLSession.shared.data(for: request)
         } catch let error as URLError where error.code == .cancelled {
+            outcome = .cancelled
             throw error
         } catch {
             throw OpenCodeError.unreachable
@@ -758,6 +769,7 @@ struct OpenCodeClient {
             throw OpenCodeError.unreachable
         }
 
+        httpStatus = http.statusCode
         if http.statusCode == 401 {
             throw OpenCodeError.unauthorized
         }
@@ -781,6 +793,7 @@ struct OpenCodeClient {
             throw OpenCodeError.server(String(trimmed.prefix(400)))
         }
 
+        outcome = .success
         return data
     }
 

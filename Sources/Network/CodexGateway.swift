@@ -139,6 +139,8 @@ final class CodexGateway: ObservableObject {
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    var menuReceiptScope: String { modelScope }
+
     private var preferenceKey: String { "opened.codex.models." + modelScope }
     private func savedChoice(_ suffix: String) -> CodexModelChoice? {
         guard let data = UserDefaults.standard.data(forKey: preferenceKey + suffix) else { return nil }
@@ -260,7 +262,12 @@ final class CodexGateway: ObservableObject {
     private var signingKey: P256.Signing.PrivateKey?
     private var signing = false
 
-    private func post(_ path: String, _ data: Data, signature: String? = nil, timeout: TimeInterval = 60) async throws -> CodexJSON {
+    private func post(_ path: String, _ data: Data, signature: String? = nil, timeout: TimeInterval = 60, diagnosticMethod: String? = nil) async throws -> CodexJSON {
+        let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex,
+                                            operation: DiagnosticsOperation.gateway(diagnosticMethod ?? path))
+        var outcome = DiagnosticsOutcome.failure
+        var httpStatus: Int?
+        defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
         guard let base else { throw GatewayError("Нет адреса") }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
@@ -274,6 +281,7 @@ final class CodexGateway: ObservableObject {
             throw GatewayError("Сервер не вернул HTTP-ответ.")
         }
         let status = http.statusCode
+        httpStatus = status
         if [502, 503, 504].contains(status) {
             reachable = false
             throw GatewayHTTPError(status: status, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
@@ -285,6 +293,7 @@ final class CodexGateway: ObservableObject {
             throw GatewayError(result["error"] as? String ?? "Ошибка сервера (HTTP \(status))")
         }
         reachable = true
+        outcome = .success
         return result
     }
 
@@ -307,15 +316,21 @@ final class CodexGateway: ObservableObject {
                 try Task.checkCancellation()
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
                 do {
+                    let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "health")
+                    var outcome = DiagnosticsOutcome.failure
+                    var httpStatus: Int?
+                    defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
                     var request = URLRequest(url: base.appendingPathComponent("health"))
                     request.httpMethod = "GET"
                     request.timeoutInterval = 6
                     request.cachePolicy = .reloadIgnoringLocalCacheData
                     let (_, response) = try await session.data(for: request)
+                    httpStatus = (response as? HTTPURLResponse)?.statusCode
                     if let http = response as? HTTPURLResponse,
                        [200, 403, 404, 405].contains(http.statusCode) {
                         // 403/404/405 can be a live legacy gateway that lacks /health.
                         if current == wakeGeneration { reachable = true }
+                        outcome = .success
                         return
                     }
                     if let http = response as? HTTPURLResponse {
@@ -362,6 +377,10 @@ final class CodexGateway: ObservableObject {
     private func callOnce(_ method: String, _ params: CodexJSON) async throws -> CodexJSON {
         var params = params
         if method == "turn/start", params["serviceTierForTurn"] == nil, supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
+        if method == "turn/start", let thread = params["threadId"] as? String {
+            let receipts = OpenedMenuReceiptStore.receipts(scope: menuReceiptScope, session: thread)
+            if !receipts.isEmpty { params["openedMenuReceipts"] = receipts.map(\.payload) }
+        }
         // Personal ECDSA assertions use independent one-time challenges, not
         // a device counter. Permit concurrent file/terminal/status requests
         // while a long model request is in flight. App Attest has a monotonic
@@ -390,7 +409,7 @@ final class CodexGateway: ObservableObject {
         }
         let submittedScope = loadedModelScope
         let submittedConnection = connectionID
-        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60)
+        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60, diagnosticMethod: method)
         if submittedConnection == connectionID { observeLiveWork(method: method, parameters: params, result: result) }
         if method == "turn/start", submittedScope == loadedModelScope,
            let requestedModel = params["model"] as? String, let thread = params["threadId"] as? String {

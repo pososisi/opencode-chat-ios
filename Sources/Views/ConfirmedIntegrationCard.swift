@@ -124,7 +124,7 @@ struct ConfirmedIntegrationCard: View {
         .padding(14)
         .background(JuiceCardBackground(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.accent.opacity(0.13), lineWidth: 1))
-        .confirmationDialog("Выполнить вызов интеграции?", isPresented: $confirm, titleVisibility: .visible) {
+        .alert("Выполнить вызов интеграции?", isPresented: $confirm) {
             Button("Выполнить") { Task { await start() } }
             Button("Отмена", role: .cancel) {}
         } message: {

@@ -147,13 +147,12 @@ struct ProviderAPIsView: View {
             .presentationDetents([.medium])
             .presentationDragIndicator(.visible)
         }
-        .confirmationDialog(
+        .alert(
             "Удалить API?",
             isPresented: Binding(
                 get: { deleteProfile != nil },
                 set: { if !$0 { deleteProfile = nil } }
             ),
-            titleVisibility: .visible,
             presenting: deleteProfile
         ) { profile in
             Button("Удалить «\(profile.displayLabel)»", role: .destructive) {

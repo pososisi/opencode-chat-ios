@@ -44,6 +44,9 @@ struct ChatView: View {
     @State private var archiveScope = ""
     @State private var showGit = false
     @State private var showCodemagicConnect = false
+    @State private var codemagicReceiptScope = ""
+    @State private var codemagicReceiptSession = ""
+    @State private var codemagicReceiptBaseline: OpenedMenuReceipt.State?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTextSelected = false
     @State private var chatScroll = ChatScrollState()
@@ -459,6 +462,25 @@ struct ChatView: View {
         github.repo(for: project)
     }
 
+    private func openLegacyCodemagicSetup() {
+        codemagicReceiptScope = store.menuReceiptScope
+        codemagicReceiptSession = activeID
+        codemagicReceiptBaseline = OpenedMenuEvidence.localSnapshot(service: "codemagic-bind", project: project, api: nil, store: store)?.state
+        showCodemagicConnect = true
+    }
+
+    private func finishLegacyCodemagicSetup() {
+        let scope = codemagicReceiptScope
+        let session = codemagicReceiptSession
+        codemagicReceiptScope = ""
+        codemagicReceiptSession = ""
+        guard !scope.isEmpty, scope == store.menuReceiptScope, session == activeID,
+              let observed = OpenedMenuEvidence.localSnapshot(service: "codemagic-bind", project: project, api: nil, store: store) else { return }
+        let state = OpenedMenuReceipt.afterDismissal(before: codemagicReceiptBaseline, after: observed.state)
+        OpenedMenuReceiptStore.record(.init(service: "codemagic-bind", state: state), scope: scope, session: session)
+        Task { @MainActor in await store.syncMenuReceipts(sessionID: session, expectedScope: scope) }
+    }
+
     private var canOfferCodemagic: Bool {
         guard let project, let repo = github.repo(for: project), !repo.isEmpty else {
             return false
@@ -614,9 +636,9 @@ struct ChatView: View {
                     GitHubRepoView(repo: gitRepo)
                 }
             }
-            .sheet(isPresented: $showCodemagicConnect) {
+            .sheet(isPresented: $showCodemagicConnect, onDismiss: finishLegacyCodemagicSetup) {
                 if let project {
-                    CodemagicConnectSheet(project: project, sessionID: activeID)
+                    CodemagicConnectSheet(project: project, sessionID: nil)
                         .environmentObject(store)
                 }
             }
@@ -777,9 +799,11 @@ struct ChatView: View {
         // Read it once per row instead of once per check: on a long answer the
         // repeated joins show up as a hitch whenever a row is created.
         let displayText = message.displayText
+        let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
+            ? OpenedMenuRequest.extract(displayText) : (text: displayText, requests: [])
         let text = message.isUser ? displayText
-            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: displayText)
-                ? AgentActionMarker.stripping(from: displayText) : displayText)
+            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: menu.text)
+                ? AgentActionMarker.stripping(from: menu.text) : menu.text)
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -821,7 +845,7 @@ struct ChatView: View {
 
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
-                    showCodemagicConnect = true
+                    openLegacyCodemagicSetup()
                 }
                 .frame(maxWidth: 320, alignment: .leading)
             }
@@ -833,7 +857,7 @@ struct ChatView: View {
                     sessionID: activeID,
                     messageID: message.id,
                     isConnected: codemagic.isProjectConnected(project),
-                    onConnect: { showCodemagicConnect = true }
+                    onConnect: { openLegacyCodemagicSetup() }
                 )
                 .frame(maxWidth: 320, alignment: .leading)
             }
@@ -847,6 +871,15 @@ struct ChatView: View {
                     requestedFile: workflowRequest.workflowFile
                 )
                 .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            ForEach(menu.requests, id: \.self) { request in
+                OpenedMenuCard(request: request, project: project, api: nil,
+                               directory: sessionDirectory ?? "", sessionID: activeID) { catalog in
+                    draft += (draft.isEmpty ? "" : "\n\n") + catalog
+                    composerFocused = true
+                }
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
@@ -974,6 +1007,7 @@ struct ChatView: View {
                 }
             }
         }
+        .background(AppTheme.chatBackground.ignoresSafeArea(edges: .top))
     }
 
     private var topBar: some View {

@@ -129,16 +129,21 @@ struct TerminalTabView: View {
             .onChange(of: isRunning) { running in
                 if !running { resetDirectoryIfNeeded() }
             }
-            .confirmationDialog("Включить прямую оболочку?", isPresented: $confirmDirect, titleVisibility: .visible) {
-                Button("Включить") { direct = true }
+            .alert(confirmDirect ? L10n.text("Включить прямую оболочку?") : L10n.text("Рабочая папка"),
+                   isPresented: Binding(get: { confirmDirect || askDirectory }, set: { shown in
+                       if !shown { confirmDirect = false; askDirectory = false }
+                   }), presenting: confirmDirect ? true : (askDirectory ? false : nil)) { directRequest in
+                if directRequest {
+                    Button("Включить") { direct = true }
+                } else {
+                    TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never)
+                    Button("Открыть") { changeDirectory(to: directoryInput, command: "cd " + directoryInput) }
+                }
                 Button("Отмена", role: .cancel) {}
-            } message: {
-                Text("Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере.")
-            }
-            .alert("Рабочая папка", isPresented: $askDirectory) {
-                TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never)
-                Button("Открыть") { changeDirectory(to: directoryInput, command: "cd " + directoryInput) }
-                Button("Отмена", role: .cancel) {}
+            } message: { directRequest in
+                if directRequest {
+                    Text("Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере.")
+                }
             }
     }
 

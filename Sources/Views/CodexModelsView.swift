@@ -128,8 +128,9 @@ struct CodexModelsView: View {
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
-        .confirmationDialog("Удалить провайдера?", isPresented: $confirmDelete) {
+        .alert("Удалить провайдера?", isPresented: $confirmDelete) {
             Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider() } }
+            Button("Отмена", role: .cancel) {}
         }
     }
 

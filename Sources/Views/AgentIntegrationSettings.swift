@@ -13,7 +13,7 @@ struct CodexAgentIntegrationSettings: View {
     var body: some View {
         Form {
             Section {
-                IntegrationCatalogRow(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), tags: [name == "juice" ? "api.tryjuice.ai" : (name == "exa" ? "api.exa.ai" : (name == "cloudflare" ? "api.cloudflare.com" : "api.openai.com")), "API"])
+                IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), tags: [name == "juice" ? "api.tryjuice.ai" : (name == "exa" ? "api.exa.ai" : (name == "cloudflare" ? "api.cloudflare.com" : "api.openai.com")), "API"])
             }
             Section {
                 Label(connected ? "Ключ сохранён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
@@ -51,7 +51,7 @@ struct CodexAgentIntegrationSettings: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .settingsSurface().navigationTitle(title)
+        .integrationSurface().navigationTitle(title)
         .task { await refresh() }
     }
 
@@ -84,7 +84,7 @@ struct OpenCodeImageToolsView: View {
     var body: some View {
         Form {
             Section {
-                IntegrationCatalogRow(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", tags: ["api.openai.com", "API"])
+                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", tags: ["api.openai.com", "API"])
             }
             Section {
                 Label(connected ? "Инструмент подключён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
@@ -107,7 +107,7 @@ struct OpenCodeImageToolsView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .settingsSurface().navigationTitle(Text("OpenAI · изображения"))
+        .integrationSurface().navigationTitle(Text("OpenAI · изображения"))
         .task {
             if let states = try? await store.catalogMCPActivations() {
                 connected = states["opened_images"]?.configured == true

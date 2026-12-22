@@ -34,7 +34,7 @@ struct JuiceSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle(Text("Дизайн"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить tryjuice.ai?", isPresented: $showDeleteConfirm) {
@@ -50,19 +50,8 @@ struct JuiceSettingsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Juice", symbol: "paintpalette.fill")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("tryjuice.ai")
-                    .font(.headline)
-                Text("Juice-1 создаёт дизайн экранов и страниц")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Juice", detail: CatalogLanguage.text("Дизайн экранов и страниц", "Screen and page design", "Дизайн екранів та сторінок"),
+                                symbol: "paintpalette.fill", tags: ["api.tryjuice.ai", "API"])
     }
 
     private var credentialsSection: some View {

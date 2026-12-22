@@ -169,6 +169,19 @@ final class GitHubStore: ObservableObject {
         return projectRepos[project.canonical] ?? projectRepos[project.id]
     }
 
+    /// Verify the exact repository against the currently configured key, without mutating associations.
+    func verifiedRepo(_ requested: String) async throws -> GitHubRepo {
+        guard let client else { throw GitHubError.notConfigured }
+        guard let slug = OpenedMenuRequest.repoSlug(requested), slug == requested else {
+            throw URLError(.badURL)
+        }
+        let result = try await client.repo(fullName: slug)
+        guard result.fullName.caseInsensitiveCompare(requested) == .orderedSame else {
+            throw URLError(.badServerResponse)
+        }
+        return result
+    }
+
     func defaultBranch(for repo: String) async -> String {
         if let cached = repos.first(where: { $0.fullName == repo }) {
             return cached.defaultBranch

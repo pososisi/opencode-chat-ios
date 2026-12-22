@@ -471,25 +471,40 @@ fi
 hash -r
 swift --version
 xtool --version
+# The owner supplies a legitimately acquired Apple toolchain. xtool 1.26.0
+# accepts the original XIP, an extracted Xcode.app, or a self-built SDK bundle.
+# Do not fetch SDKs from third parties or allow a model to choose a path.
+sdk_input_valid() {
+  case "$1" in
+    *.xip) [[ -f "$1" ]] ;;
+    *.app) [[ -d "$1/Contents/Developer" && -s "$1/Contents/Info.plist" ]] ;;
+    *.xtoolsdk) [[ -d "$1" && -s "$1/info.json" && -s "$1/toolset.json" ]] ;;
+    *) return 1 ;;
+  esac
+}
 archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
 if [[ -z ${OPENED_XCODE:-} ]]; then
-  for file in "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.xip; do
-    if [[ -f "$file" ]]; then archive="$file"; break; fi
+  for file in "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.xip "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.app "$HOME"/{,Downloads/}darwin.xtoolsdk; do
+    if sdk_input_valid "$file"; then archive="$file"; break; fi
   done
 fi
 echo @sdk
 status=$(xtool sdk status)
 echo "iOS SDK: $status"
 if [[ -z "$status" || "$status" == *"Not installed"* ]]; then
-  if [[ -f "$archive" ]]; then
+  if sdk_input_valid "$archive"; then
     echo @import
-    xtool sdk install "$archive" --slim
+    case "$archive" in
+      *.xtoolsdk) xtool sdk install "$archive" ;;
+      *) xtool sdk install "$archive" --slim ;;
+    esac
     status=$(xtool sdk status)
     [[ -n "$status" && "$status" != *"Not installed"* ]] || exit 1
   else
     echo @missing
-    echo "Для сборки IPA скачайте Xcode 27.1 с https://developer.apple.com/download/all/?q=Xcode"
-    echo "Сохраните архив на сервере как ~/Xcode.xip для импорта SDK."
+    echo "Для сборки IPA нужен Xcode 27.1 или совместимый Darwin SDK: https://developer.apple.com/download/all/?q=Xcode"
+    echo "Сохраните собственный Xcode.xip, Xcode.app или darwin.xtoolsdk в домашней папке/Downloads, или задайте OPENED_XCODE."
+    echo "Используйте только полный SDK из доверенного официального Xcode, совместимый с архитектурой сервера и Swift."
   fi
 fi
 OPENED_IOS_SCRIPT

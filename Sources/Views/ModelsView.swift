@@ -124,9 +124,9 @@ struct ModelsView: View {
             .sheet(isPresented: $showProviderEditor, onDismiss: { editingProvider = nil }) {
                 if let editingProvider { CustomProviderView(existing: editingProvider) }
             }
-            .confirmationDialog("Удалить провайдера?", isPresented: Binding(
+            .alert("Удалить провайдера?", isPresented: Binding(
                 get: { deleteProvider != nil }, set: { if !$0 { deleteProvider = nil } }
-            ), titleVisibility: .visible, presenting: deleteProvider) { provider in
+            ), presenting: deleteProvider) { provider in
                 Button("Удалить", role: .destructive) {
                     deleteProvider = nil
                     editingBusy = true
@@ -136,6 +136,7 @@ struct ModelsView: View {
                         editingBusy = false
                     }
                 }
+                Button("Отмена", role: .cancel) { deleteProvider = nil }
             } message: { _ in
                 Text("Ключи будут удалены. Провайдер из встроенного каталога будет отключён, но его можно подключить заново.")
             }

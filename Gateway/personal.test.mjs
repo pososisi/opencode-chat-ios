@@ -19,7 +19,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
       if (method==='turn/start' && params.testTool) {
         console.log(JSON.stringify({id,result:{turn:{id:'t'+id}}}))
         setTimeout(()=>console.log(JSON.stringify({id:'agent',method:'item/tool/call',params:{
-          threadId:params.threadId,turnId:'t'+id,tool:'xtool_build',arguments:{configuration:'release'}
+          threadId:params.threadId,turnId:'t'+id,tool:params.testTool===true?'xtool_build':params.testTool,arguments:params.testTool===true?{configuration:'release'}:params.testArgs
         }})),10)
         return
       }
@@ -146,8 +146,15 @@ echo @missing
   assert.equal(path,home+'/work/Проект 1')
   assert.equal((await call('thread/start',{cwd:path})).cwd,path)
   assert.equal((await call('thread/resume',{cwd:path})).cwd,path)
-  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'}})
+  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'},{service:'github',state:'secret payload'}],openedClientReceiptContext:'not trusted'})
   assert.equal(turn.cwd,path)
+  assert(!('openedMenuReceipts' in turn))
+  assert(!('openedClientReceiptContext' in turn))
+  assert.match(turn.additionalContext['opened-chat-integrations'].value,/"service":"exa","state":"enabled"/)
+  assert.doesNotMatch(turn.additionalContext['opened-chat-integrations'].value,/secret payload|not trusted/)
+  const logs=await call('diagnostics/logs',{})
+  assert(logs.entries.some(e=>e.operation==='turn/start'&&e.engine==='codex'))
+  assert.doesNotMatch(JSON.stringify(logs),/secret payload|not trusted|Проект 1/)
   assert.equal(turn.sandboxPolicy.type,'readOnly')
   assert.equal((await call('project/create',{name:'../outside'})).status,400)
   assert.equal((await call('thread/start',{cwd:home})).status,400)
@@ -182,6 +189,25 @@ echo @missing
     assert.equal(answer.success,type==='workspaceWrite')
     if(type==='readOnly') assert.equal((await call('xtool/status',{})).id,built.id)
     else assert.ok(answer.contentItems[0].text.includes('[[xtool-build: release]]'))
+    assert.equal((await call('xtool/status',{})).id,built.id)
+  }
+  // Menu discovery and proposal are allowed in read-only mode and do not start builds.
+  for(const [tool,args,success,expected] of [
+    ['opened_list_actions',{},true,'github-bind'],
+    ['opened_propose_menu',{action:'connect',service:'codemagic'},true,'[[opened-menu: {"action":"connect","service":"codemagic"}]]'],
+    ['opened_propose_menu',{action:'connect',service:'codemagic',token:'private-token'},false,'Invalid menu arguments']
+  ]) {
+    assert(started.dynamicTools.some(x=>x.name===tool))
+    await call('turn/start',{threadId:'agent-thread',cwd:path,sandboxPolicy:{type:'readOnly'},testTool:tool,testArgs:args})
+    let answer
+    for(let n=0;n<40;n++) {
+      await new Promise(resolve=>setTimeout(resolve,45))
+      answer=await call('thread/read',{})
+      if(answer.success===success&&answer.contentItems?.[0]?.text?.includes(expected))break
+    }
+    assert.equal(answer.success,success)
+    assert(answer.contentItems[0].text.includes(expected))
+    assert(!JSON.stringify(answer).includes('private-token'))
     assert.equal((await call('xtool/status',{})).id,built.id)
   }
   // Only a separately signed owner action starts compilation.

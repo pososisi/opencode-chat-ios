@@ -31,7 +31,7 @@ struct VoiceSettingsView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle(Text("Речь и голос"))
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -80,6 +80,15 @@ struct CodexSettings: View {
                     SettingsRow(title: "Интеграции", subtitle: api.engineID == "codex" ? L10n.text("GPT-плагины, сборка приложений") : L10n.text("Инструменты агента и сборка приложений"), symbol: "square.grid.2x2")
                 }
             }.listRowBackground(AppTheme.cardBackground)
+            Section {
+                NavigationLink {
+                    DiagnosticsView(engine: DiagnosticsEngine(rawValue: api.engineID) ?? .codex, api: api)
+                } label: {
+                    SettingsRow(title: CatalogLanguage.text("Логи", "Logs", "Журнали"),
+                                subtitle: CatalogLanguage.text("Диагностика запросов", "Request diagnostics", "Діагностика запитів"),
+                                symbol: "doc.text.magnifyingglass")
+                }
+            }.listRowBackground(AppTheme.cardBackground)
             Section { SettingsAbout() }
         }
         .settingsSurface()
@@ -137,18 +146,23 @@ struct CodexSettings: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Отключиться от сервера?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-            Button("Отключиться", role: .destructive) { disconnect() }
-            Button("Отмена", role: .cancel) {}
-        }
-        .confirmationDialog("Выйти из ChatGPT на сервере?", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("Выйти", role: .destructive) {
-                api.run {
-                    _ = try await api.call("account/logout")
-                    disconnect()
+        .alert(confirmLogout ? L10n.text("Выйти из ChatGPT на сервере?") : L10n.text("Отключиться от сервера?"),
+               isPresented: Binding(get: { confirmLogout || confirmDisconnect }, set: { shown in
+                   if !shown { confirmLogout = false; confirmDisconnect = false }
+               }), presenting: confirmLogout ? true : (confirmDisconnect ? false : nil)) { logout in
+            if logout {
+                Button("Выйти", role: .destructive) {
+                    api.run {
+                        _ = try await api.call("account/logout")
+                        disconnect()
+                    }
                 }
+            } else {
+                Button("Отключиться", role: .destructive) { disconnect() }
             }
             Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text("Ссылку можно будет ввести заново.")
         }
     }
 

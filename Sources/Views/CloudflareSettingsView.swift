@@ -47,7 +47,7 @@ struct CloudflareSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle(Text("Изображения"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить Cloudflare?", isPresented: $showDeleteConfirm) {
@@ -69,19 +69,8 @@ struct CloudflareSettingsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Cloudflare", symbol: "cloud")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Cloudflare Workers AI")
-                    .font(.headline)
-                Text("Генерация изображений прямо в чате")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Cloudflare", detail: CatalogLanguage.text("Генерация изображений прямо в чате", "Generate images directly in chat", "Генерація зображень безпосередньо в чаті"),
+                                symbol: "cloud", tags: ["api.cloudflare.com", "API"])
     }
 
     private var credentialsSection: some View {

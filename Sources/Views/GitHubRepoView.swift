@@ -147,6 +147,9 @@ struct GitHubRepoView: View {
                 }
             }
             .background(AppBackdrop())
+            .tint(AppTheme.accent)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .navigationTitle(repo)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -164,7 +167,7 @@ struct GitHubRepoView: View {
                 }
             }
         }
-        .presentationDragIndicator(.visible)
+        .integrationSheetBackdrop()
         .task {
             await load()
         }
@@ -215,7 +218,7 @@ struct GitHubRepoView: View {
                 }
             }
         }
-        .settingsSurface()
+        .integrationSurface()
         .scrollIndicators(.hidden)
     }
 
@@ -249,7 +252,7 @@ struct GitHubRepoView: View {
                 }
             }
         }
-        .settingsSurface()
+        .integrationSurface()
         .scrollIndicators(.hidden)
     }
 

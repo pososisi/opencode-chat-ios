@@ -99,7 +99,7 @@ struct FilesTabView: View {
                     .accessibilityLabel("Выбрать папку")
                 }
             }
-            .confirmationDialog("Полный доступ к файлам сервера?", isPresented: $showServerConfirmation, titleVisibility: .visible) {
+            .alert("Полный доступ к файлам сервера?", isPresented: $showServerConfirmation) {
                 Button("Открыть") { scope = .server(requestedServerRoot) }
                 Button("Отмена", role: .cancel) {}
             } message: {

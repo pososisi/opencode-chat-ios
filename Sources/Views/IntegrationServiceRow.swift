@@ -146,6 +146,91 @@ struct IntegrationServiceRow<Detail: View>: View {
                         }
                     }
             }
+            .integrationSheetBackdrop()
         }
+    }
+}
+
+// Keep the lists, forms and sheets on the same full-screen theme as the workspace.
+// Native navigation chrome remains responsible for the back/close controls.
+extension View {
+    func integrationSurface() -> some View {
+        settingsSurface()
+            .tint(AppTheme.accent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    @ViewBuilder
+    func integrationSheetBackdrop() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground { AppBackdrop() }
+                .presentationDragIndicator(.visible)
+        } else {
+            self.presentationDragIndicator(.visible)
+        }
+    }
+}
+
+// A single branded overview, separate from editing controls. The icon is decorative;
+// all text remains selectable by VoiceOver and wraps at accessibility text sizes.
+struct IntegrationDetailHeader: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    var tags: [String] = []
+    var status: String? = nil
+    var colorOverride: Color? = nil
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            IntegrationBrandBadge(name: title, symbol: symbol, colorOverride: colorOverride, size: 62)
+                .background {
+                    GlassRoundedBackground(cornerRadius: 17)
+                }
+            Text(verbatim: title)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(AppTheme.primaryInk)
+            Text(verbatim: detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !tags.isEmpty {
+                Label {
+                    Text(verbatim: tags.joined(separator: " · "))
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "tag")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppTheme.accent)
+            }
+            if let status {
+                Text(verbatim: status)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if reduceTransparency {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+            } else {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(.thinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(AppTheme.glassStroke, lineWidth: 0.8)
+                    }
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+        .accessibilityElement(children: .combine)
     }
 }

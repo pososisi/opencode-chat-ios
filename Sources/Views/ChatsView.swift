@@ -13,7 +13,7 @@ struct ChatsView: View {
     @ObservedObject private var codemagic = CodemagicStore.shared
     @ObservedObject private var router = AppRouter.shared
 
-    @State private var showGitHubSettings = false
+    @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
     @State private var projectsExpanded = false
     @State private var pendingProjectCreation = false
@@ -90,11 +90,9 @@ struct ChatsView: View {
             }
             .toolbar(router.chatsPath.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(isPresented: $showModels) { ModelsView(showsCloseButton: true).environmentObject(store) }
-            .sheet(isPresented: $showGitHubSettings) {
-                NavigationStack {
-                    GitHubSettingsView()
-                }
-                .environmentObject(store)
+            .sheet(item: $projectIntegration) { destination in
+                ProjectIntegrationSheet(destination: destination, syncOpenCodeInstructions: true)
+                    .environmentObject(store)
             }
             .sheet(isPresented: $showNewProject) {
                 OpenCodeNewProjectView { directory in
@@ -102,10 +100,9 @@ struct ChatsView: View {
                     createProject(at: directory)
                 }.environmentObject(store)
             }
-            .confirmationDialog(
+            .alert(
                 deleteTitle,
-                isPresented: $confirmDeleteProject,
-                titleVisibility: .visible
+                isPresented: $confirmDeleteProject
             ) {
                 Button("Удалить \(sessions.count) чатов", role: .destructive) {
                     deleteProjectChats()
@@ -126,50 +123,8 @@ struct ChatsView: View {
 
     private var mainMenu: some View {
         Menu {
-            Menu {
-                Button {
-                    bindRepo(nil)
-                } label: {
-                    Label("Не выбран", systemImage: "minus.circle")
-                }
-
-                if github.isConfigured {
-                    if github.repos.isEmpty {
-                        Button {
-                            Task { await github.refreshRepos() }
-                        } label: {
-                            Label("Загрузить список репозиториев", systemImage: "arrow.clockwise")
-                        }
-                    } else {
-                        ForEach(github.repos) { repo in
-                            Button {
-                                bindRepo(repo.fullName)
-                            } label: {
-                                if gitRepo == repo.fullName {
-                                    Label(repo.fullName, systemImage: "checkmark")
-                                } else {
-                                    Text(repo.fullName)
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label(
-                    gitRepo ?? (github.isConfigured ? "Репозиторий GitHub" : "GitHub не подключён"),
-                    systemImage: "arrow.triangle.branch"
-                )
-            }
-            .disabled(!github.isConfigured || selectedProject == nil)
-
-            Divider()
-
-            Button {
-                showGitHubSettings = true
-            } label: {
-                Label("Настроить GitHub…", systemImage: "chevron.left.forwardslash.chevron.right")
-            }
-
+            ProjectIntegrationMenu(project: selectedProject, bindRepo: bindRepo,
+                                   present: { projectIntegration = $0 })
             Divider()
 
             Button {

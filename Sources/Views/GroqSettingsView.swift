@@ -68,7 +68,7 @@ struct GroqSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle("Groq")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -95,19 +95,8 @@ struct GroqSettingsView: View {
     @State private var showDeleteConfirm = false
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Groq", symbol: "bolt.fill")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Groq")
-                    .font(.headline)
-                Text("Быстрый текст и голосовой диалог с агентом")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Быстрый текст и голосовой диалог с агентом", "Fast text and voice conversations", "Швидкі текстові та голосові діалоги"),
+                                symbol: "bolt.fill", tags: ["api.groq.com", "API"])
     }
 
     private var keySection: some View {

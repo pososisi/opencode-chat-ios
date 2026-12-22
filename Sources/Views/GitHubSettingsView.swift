@@ -14,8 +14,10 @@ struct GitHubSettingsView: View {
     var body: some View {
         List {
             Section {
-                IntegrationCatalogRow(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", tags: ["api.github.com", "API"])
-                if github.isConnected {
+                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", tags: ["api.github.com", "API"])
+            }
+            if github.isConnected {
+                Section {
                     Toggle(CatalogLanguage.text("Использовать интеграцию", "Use integration", "Використовувати інтеграцію"), isOn: $github.integrationEnabled)
                         .tint(AppTheme.accent)
                     NavigationLink { ServiceBuildLauncher(useActions: true) } label: {
@@ -48,8 +50,8 @@ struct GitHubSettingsView: View {
                 .padding(.vertical, 2)
             }
         }
-        .settingsSurface()
-        .navigationTitle("Connect GitHub")
+        .integrationSurface()
+        .navigationTitle("GitHub")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if github.isConnected && github.repos.isEmpty {

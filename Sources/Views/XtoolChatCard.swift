@@ -40,6 +40,8 @@ struct XtoolChatCard: View {
     @State private var status = ""
     @State private var output = ""
     @State private var issue: String?
+    @State private var sdkMissing = false
+    @State private var sdkDeferred = false
     @State private var artifactPath = ""
     @State private var localURL: URL?
     @State private var watch = UUID()
@@ -72,7 +74,19 @@ struct XtoolChatCard: View {
                     Text(verbatim: status).font(.subheadline)
                 }
             }
-            if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+            if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled) }
+            if sdkMissing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !sdkDeferred {
+                        Button { deferSDK() } label: {
+                            Label(CatalogLanguage.text("Пропустить пока", "Skip for now", "Пропустити поки"), systemImage: "minus.circle")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.bordered)
+                    }
+                }
+            }
             if !output.isEmpty {
                 DisclosureGroup("Журнал") {
                     ScrollView {
@@ -85,7 +99,7 @@ struct XtoolChatCard: View {
                 Button { confirmation = request } label: {
                     Label("Собрать IPA", systemImage: "hammer")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).disabled(busy || directory.isEmpty)
+                }.buttonStyle(.borderedProminent).disabled(busy || directory.isEmpty || sdkMissing)
             }
             Button { confirmation = .setup } label: {
                 Label("Установить / проверить xtool", systemImage: "arrow.down.circle")
@@ -108,26 +122,28 @@ struct XtoolChatCard: View {
             }
         }
         .padding(14)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
-        .confirmationDialog(
+        .background(JuiceCardBackground(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 1))
+        .alert(
             confirmation == .setup ? L10n.text("Установить xtool?") : L10n.text("Запустить сборку?"),
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let action = confirmation {
-                Button(action == .setup ? L10n.text("Подтвердить установку") : L10n.text("Подтвердить сборку")) {
-                    start(action)
-                }
+            presenting: confirmation
+        ) { action in
+            Button(action == .setup ? L10n.text("Подтвердить установку") : L10n.text("Подтвердить сборку")) {
+                start(action)
             }
             Button("Отмена", role: .cancel) { confirmation = nil }
-        } message: {
-            if confirmation == .setup {
-                Text("На сервер будут скачаны Swift и xtool. Понадобится не менее 5 ГиБ и архив Xcode.xip для SDK.")
+        } message: { action in
+            if action == .setup {
+                Text(verbatim: CatalogLanguage.text("На сервер будут скачаны Swift и xtool. Для сборки нужен собственный Xcode или готовый Darwin SDK. Импортируйте только доверенные файлы, соответствующие Swift и архитектуре сервера.", "Swift and xtool will be downloaded to the server. Builds need your own Xcode or a prepared Darwin SDK. Import only trusted files matching Swift and the server architecture.", "На сервер буде завантажено Swift і xtool. Для збирання потрібен власний Xcode або готовий Darwin SDK. Імпортуйте лише довірені файли, сумісні зі Swift та архітектурою сервера."))
             } else {
                 Text(verbatim: directory + "\n" + L10n.text("В сборку попадут все изменения в папке. Выбирайте только доверенные проекты."))
             }
         }
-        .task(id: watch) { await resume() }
+        .task(id: watch) {
+            sdkDeferred = UserDefaults.standard.bool(forKey: scope + ".sdkDeferred")
+            await resume()
+        }
     }
 
     private func remember() {
@@ -139,6 +155,7 @@ struct XtoolChatCard: View {
     private func start(_ action: XtoolChatRequest) {
         guard !busy else { return }
         confirmation = nil
+        if action == .setup { resetSDKDeferral() }
         working = true
         output = ""; issue = nil; artifactPath = ""; localURL = nil
         status = L10n.text("Запуск…")
@@ -257,10 +274,34 @@ struct XtoolChatCard: View {
         }
     }
 
+    private func deferSDK() {
+        // Dismiss only the missing-SDK reminder. The real server state and
+        // build prerequisites are unchanged. Explicit retry clears this choice.
+        guard sdkMissing else { return }
+        sdkDeferred = true
+        UserDefaults.standard.set(true, forKey: scope + ".sdkDeferred")
+        status = CatalogLanguage.text("SDK отложен · сборка недоступна", "SDK deferred · build unavailable", "SDK відкладено · збирання недоступне")
+        issue = nil
+    }
+
+    private func resetSDKDeferral() {
+        sdkDeferred = false
+        UserDefaults.standard.removeObject(forKey: scope + ".sdkDeferred")
+    }
+
     private func setupResult(_ state: String) {
+        sdkMissing = state == "missing"
         switch state {
-        case "ready": status = L10n.text("Swift, xtool и iOS SDK готовы")
-        case "missing": status = L10n.text("Ожидание архива Xcode"); issue = L10n.text("Загрузите Xcode.xip на сервер и повторите установку.")
+        case "ready":
+            resetSDKDeferral()
+            status = L10n.text("Swift, xtool и iOS SDK готовы")
+            issue = nil
+        case "missing":
+            if sdkDeferred { deferSDK() }
+            else {
+                status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
+                issue = CatalogLanguage.text("Поместите Xcode.xip, Xcode.app или darwin.xtoolsdk в ~/Downloads и повторите установку.", "Place Xcode.xip, Xcode.app or darwin.xtoolsdk in ~/Downloads, then retry installation.", "Помістіть Xcode.xip, Xcode.app або darwin.xtoolsdk у ~/Downloads і повторіть встановлення.")
+            }
         default: status = L10n.text("Ошибка установки")
         }
     }

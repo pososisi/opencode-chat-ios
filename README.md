@@ -52,6 +52,10 @@ In Codex, open **Models** to add one custom public HTTPS Responses API endpoint,
 - **Integrations** · Browse plugins and configure GitHub Actions or Codemagic. Check and install xtool directly in settings; builds are confirmed in the chat.
 - **Appearance** · Choose system, light or dark mode and customize both accent colors across OpenCode and Codex.
 
+**Diagnostics.** Settings → Logs includes request status, HTTP codes and timings for all four engines. Local history is limited to 125 entries per engine with filtering, clearing and sharing. Updated Codex, Claude and Hermes gateways expose up to 200 recent server request summaries to a paired device. The logs exclude URLs, keys, prompts, paths and raw error contents. Re-run the engine installer to enable the new gateway summary and menu receipts.
+
+**Agent menus.** The agent can propose supported integration settings and existing Codex/OpenCode plugin settings. Opening settings and subsequent actions require owner consent. Closing a settings screen records observed connectivity status in that chat, not credentials or proof of API health; Codex/Claude/Hermes receive it on the next turn.
+
 **Workspace and voice.** Both modes share light/dark appearance, language (English, Ukrainian, Russian), model visibility and per-chat model settings. Codex includes project file editing, downloads and a project terminal; direct owner-shell mode requires explicit confirmation. Voice recording and spoken replies are turn-based, with OpenAI, existing speech integrations or local iOS fallback.
 
 **Agent integrations.** On an updated Codex gateway, connect Exa, OpenAI images, Cloudflare or Juice in Settings → Integrations. Start a new chat to register tools. Image tools save new assets in the current project; `hide` suppresses preview, not status or cost. For OpenCode, connect its OpenAI image tool separately. Keys are separate from ChatGPT and provider usage may incur charges.

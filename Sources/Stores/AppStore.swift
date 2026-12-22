@@ -1333,9 +1333,45 @@ final class AppStore: ObservableObject {
         }
     }
 
+    var menuReceiptScope: String {
+        guard let connection else { return "" }
+        let raw = "opencode|" + connection.baseURL + "|" + connection.password
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func syncMenuReceipts(sessionID: String, expectedScope: String) async {
+        guard !expectedScope.isEmpty, menuReceiptScope == expectedScope, let client else { return }
+        await syncInstruction(client: client, sessionID: sessionID, key: "opened-menu-receipts",
+            value: OpenedMenuReceiptStore.instruction(scope: expectedScope, session: sessionID))
+    }
+
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
         await syncInstruction(client: client, sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
+        // Session-scoped catalog only: no API tokens, passwords, or device secrets.
+        let menuCatalog = """
+        Opened Chat owner-confirmed menus. On a request for available client actions,
+        explain the catalog and show [[opened-menu: {"action":"list"}]] on its own line.
+        Offer to connect integrations with [[opened-menu: {"action":"connect","service":"codemagic"}]]
+        or open integration settings with [[opened-menu: {"action":"settings","service":"exa"}]].
+        Supported services: github, codemagic, xtool, exa, brave, tavily, perplexity, firecrawl,
+        openai, cloudflare, stability, recraft, gemini, openrouter-images, juice,
+        openai-voice, groq, speechmatics, deepgram, plugins (general plugin catalog).
+        Settings-only destinations: integrations, voice, search, images, design, development, models.
+        To open an exact existing OpenCode MCP tool, use [[opened-menu: {"action":"settings","service":"plugins","plugin":"public-slug"}]]. Supply only a known public name or title (ASCII letters/digits/dot/underscore/hyphen), never a private integration ID, URL, path or command. The client verifies a unique match and requires owner confirmation for enable/disable. No arbitrary plugin installation is supported.
+        When a relevant GitHub repository URL is mentioned, offer to connect that repository
+        to the current project using [[opened-menu: {"action":"github-bind","repo":"owner/repo"}]].
+        Use only owner/repo, never a URL or credentials. The app verifies GitHub access
+        and obtains owner consent before associating it. Offer to link Codemagic to a project
+        with [[opened-menu: {"action":"codemagic-bind"}]].
+        For owner-confirmed builds use the existing xtool, GitHub workflow and Codemagic
+        markers when appropriate. Menus are available even if the service is not configured.
+        Emit each marker on its own line; a proposal never means a connection or build succeeded.
+        Do not invent a command, run a separate installation, ask for a key in chat,
+        or claim that a provider is configured merely because its menu exists.
+        """
+        await syncInstruction(client: client, sessionID: sessionID, key: "opened-menu", value: menuCatalog)
+        await syncMenuReceipts(sessionID: sessionID, expectedScope: menuReceiptScope)
 
         let agentMCP = try? await client.fetchMCPServers()
         if agentMCP?.contains(where: { $0.name == "opened_images" && $0.isConnected }) == true {

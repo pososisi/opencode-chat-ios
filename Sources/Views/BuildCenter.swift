@@ -60,6 +60,125 @@ struct BuildCenter: View {
     }
 }
 
+
+// Shared project-scoped entries for the chats list, not a generic catalog.
+enum ProjectIntegrationDestination: Identifiable {
+    case githubSettings
+    case codemagicSettings
+    case codemagicConnect(Project)
+    case codemagicBuild(Project)
+
+    var id: String {
+        switch self {
+        case .githubSettings: return "github-settings"
+        case .codemagicSettings: return "codemagic-settings"
+        case .codemagicConnect(let project): return "codemagic-connect/" + project.canonical
+        case .codemagicBuild(let project): return "codemagic-build/" + project.canonical
+        }
+    }
+}
+
+struct ProjectIntegrationMenu: View {
+    let project: Project?
+    let bindRepo: (String?) -> Void
+    let present: (ProjectIntegrationDestination) -> Void
+    @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var codemagic = CodemagicStore.shared
+
+    private var repo: String? { github.repo(for: project) }
+    private var connection: CodemagicProjectConnection? { codemagic.connection(for: project) }
+    private var githubTitle: String {
+        repo ?? (github.isConfigured
+            ? CatalogLanguage.text("Репозиторий GitHub", "GitHub repository", "Репозиторій GitHub")
+            : CatalogLanguage.text("GitHub не подключён", "GitHub not connected", "GitHub не підключено"))
+    }
+    private var codemagicTitle: String {
+        if let connection, connection.isComplete, codemagic.isAvailable {
+            return "Codemagic · " + (connection.appName.isEmpty ? connection.appID : connection.appName)
+        }
+        return CatalogLanguage.text("Подключить Codemagic к проекту…", "Connect Codemagic to project…", "Підключити Codemagic до проєкту…")
+    }
+
+    var body: some View {
+        Menu {
+            Button { bindRepo(nil) } label: {
+                Label(CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), systemImage: "minus.circle")
+            }
+            if github.isConfigured {
+                if github.repos.isEmpty {
+                    Button {
+                        Task { await github.refreshRepos() }
+                    } label: {
+                        Label(CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), systemImage: "arrow.clockwise")
+                    }
+                } else {
+                    ForEach(github.repos) { item in
+                        Button { bindRepo(item.fullName) } label: {
+                            if repo == item.fullName { Label(item.fullName, systemImage: "checkmark") }
+                            else { Text(verbatim: item.fullName) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label(githubTitle, systemImage: "arrow.triangle.branch")
+        }
+        .disabled(!github.isConfigured || project == nil)
+
+        Button { present(.githubSettings) } label: {
+            Label(CatalogLanguage.text("Настроить GitHub…", "Configure GitHub…", "Налаштувати GitHub…"), systemImage: "chevron.left.forwardslash.chevron.right")
+        }
+
+        Divider()
+
+        Button {
+            guard let project else { return }
+            if connection?.isComplete == true && codemagic.isAvailable {
+                present(.codemagicBuild(project))
+            } else {
+                present(.codemagicConnect(project))
+            }
+        } label: {
+            Label(codemagicTitle, systemImage: "hammer")
+        }
+        .disabled(project == nil)
+
+        Button { present(.codemagicSettings) } label: {
+            Label(CatalogLanguage.text("Настроить Codemagic…", "Configure Codemagic…", "Налаштувати Codemagic…"), systemImage: "gearshape")
+        }
+    }
+}
+
+struct ProjectIntegrationSheet: View {
+    let destination: ProjectIntegrationDestination
+    let syncOpenCodeInstructions: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        switch destination {
+        case .githubSettings:
+            settings { GitHubSettingsView() }
+        case .codemagicSettings:
+            settings { CodemagicSettingsView() }
+        case .codemagicConnect(let project):
+            CodemagicConnectSheet(project: project, sessionID: nil,
+                                  syncOpenCodeInstructions: syncOpenCodeInstructions)
+        case .codemagicBuild(let project):
+            CodemagicBuildSheet(project: project, sessionID: nil)
+        }
+    }
+
+    private func settings<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            content().toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // Each service owns its launcher; no duplicate generic row in Integrations.
 struct ServiceBuildLauncher: View {
     let useActions: Bool

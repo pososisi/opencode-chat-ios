@@ -55,6 +55,7 @@ struct CodemagicConnectSheet: View {
 
     let project: Project
     var sessionID: String?
+    var syncOpenCodeInstructions = true
 
     @State private var isConnecting = false
     @State private var errorText: String?
@@ -129,7 +130,7 @@ struct CodemagicConnectSheet: View {
                     }
                 }
             }
-            .settingsSurface()
+            .integrationSurface()
             .scrollIndicators(.hidden)
             .navigationTitle(Text("Подключить Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
@@ -141,6 +142,7 @@ struct CodemagicConnectSheet: View {
                 }
             }
         }
+        .integrationSheetBackdrop()
     }
 
     private func connect() {
@@ -155,7 +157,9 @@ struct CodemagicConnectSheet: View {
             defer { isConnecting = false }
             do {
                 let connection = try await codemagic.connectProject(project)
-                await store.syncProjectInstructions(project: project)
+                if syncOpenCodeInstructions {
+                    await store.syncProjectInstructions(project: project)
+                }
                 AppHaptics.medium()
                 dismiss()
                 if let sessionID {
@@ -174,7 +178,7 @@ struct CodemagicConnectSheet: View {
 
 struct CodemagicBuildSheet: View {
     let project: Project
-    let sessionID: String
+    let sessionID: String?
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -184,6 +188,7 @@ struct CodemagicBuildSheet: View {
     @State private var isStarting = false
     @State private var isRefreshing = false
     @State private var errorText: String?
+    @State private var buildResult: CodemagicBuildLink?
 
     private var connection: CodemagicProjectConnection? {
         codemagic.connection(for: project)
@@ -261,7 +266,7 @@ struct CodemagicBuildSheet: View {
                                 }
                             }
                         }
-                        .disabled(isRefreshing)
+                        .disabled(isRefreshing || isStarting)
                     } header: {
                         Text("Workflow")
                     } footer: {
@@ -292,7 +297,17 @@ struct CodemagicBuildSheet: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(AppTheme.accent)
-                        .disabled(!canStart || isStarting)
+                        .disabled(!canStart || isStarting || isRefreshing)
+                    }
+                    if let buildResult {
+                        Section {
+                            Label(buildResult.id, systemImage: "checkmark.circle")
+                            if let url = buildResult.url {
+                                Link(CatalogLanguage.text("Открыть сборку и артефакты", "Open build and artifacts", "Відкрити збірку та артефакти"), destination: url)
+                            }
+                        } header: {
+                            Text(verbatim: CatalogLanguage.text("Запрос принят", "Build requested", "Запит прийнято"))
+                        }
                     }
                 } else {
                     Section {
@@ -301,7 +316,7 @@ struct CodemagicBuildSheet: View {
                     }
                 }
             }
-            .settingsSurface()
+            .integrationSurface()
             .scrollIndicators(.hidden)
             .navigationTitle(Text("Сборка Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
@@ -316,6 +331,7 @@ struct CodemagicBuildSheet: View {
                 selectedWorkflowID = connection?.selectedWorkflowID ?? connection?.workflows.first?.id ?? ""
             }
         }
+        .integrationSheetBackdrop()
     }
 
     private func refresh() {
@@ -336,9 +352,10 @@ struct CodemagicBuildSheet: View {
     }
 
     private func start() {
-        guard canStart else { return }
+        guard canStart, !isStarting, !isRefreshing else { return }
         isStarting = true
         errorText = nil
+        buildResult = nil
 
         Task { @MainActor in
             defer { isStarting = false }
@@ -349,14 +366,16 @@ struct CodemagicBuildSheet: View {
                     workflowID: selectedWorkflowID
                 )
                 AppHaptics.medium()
-                dismiss()
-                if let connection = codemagic.connection(for: project) {
+                if let sessionID, !sessionID.isEmpty, let connection = codemagic.connection(for: project) {
+                    dismiss()
                     let signal = AgentSignals.codemagicBuildStarted(
                         connection: connection,
                         build: build,
                         projectPath: project.canonical
                     )
                     Task { await store.notifyAgent(signal, sessionID: sessionID) }
+                } else {
+                    buildResult = build
                 }
             } catch {
                 errorText = error.localizedDescription

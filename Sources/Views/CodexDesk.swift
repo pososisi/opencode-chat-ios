@@ -47,7 +47,7 @@ struct CodexDesk: View {
     @State private var recent: [DeskEntry] = []
     @Binding var folder: String
     @State private var showingThread = false
-    @State private var showingBuilds = false
+    @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
     @State private var projectsExpanded = false
     @State private var pendingProjectCreation = false
@@ -91,6 +91,10 @@ struct CodexDesk: View {
     private var projects: [String] { folders }
     private var entries: [DeskEntry] { recent }
     private var currentFolder: String { folder.isEmpty ? home : folder }
+    private var selectedIntegrationProject: Project? {
+        guard !currentFolder.isEmpty else { return nil }
+        return Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil)
+    }
     private var folderTitle: String {
         currentFolder == home ? "Среда по умолчанию" : (currentFolder as NSString).lastPathComponent
     }
@@ -135,7 +139,9 @@ struct CodexDesk: View {
                 transcript
                 .background(AppBackdrop())
                 .background(InteractivePopGesture().frame(width: 0, height: 0).allowsHitTesting(false))
-                .safeAreaInset(edge: .top, spacing: 0) { header }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    header.background(AppTheme.chatBackground.ignoresSafeArea(edges: .top))
+                }
                 .safeAreaInset(edge: .bottom, spacing: 0) { composer }
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.hidden, for: .navigationBar)
@@ -176,15 +182,9 @@ struct CodexDesk: View {
                 }
             }
         }
-        .sheet(isPresented: $showingBuilds) {
-            NavigationStack {
-                BuildCenter(host: .codex(api), initialDirectory: currentFolder)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Закрыть") { showingBuilds = false }
-                        }
-                    }
-            }
+        .sheet(item: $projectIntegration) { destination in
+            ProjectIntegrationSheet(destination: destination, syncOpenCodeInstructions: false)
+                .environmentObject(store)
         }
         .fullScreenCover(isPresented: $showVoiceMode, onDismiss: { voice.stop(); speakNextReply = false }) {
             CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
@@ -237,9 +237,10 @@ struct CodexDesk: View {
             Toggle("Закреплённые", isOn: $pinnedOnly)
             Toggle("Сначала старые", isOn: $ascending)
             Divider()
-            Button { showingBuilds = true } label: {
-                Label("Сборка приложений", systemImage: "hammer")
-            }
+            ProjectIntegrationMenu(project: selectedIntegrationProject, bindRepo: { repo in
+                guard let project = selectedIntegrationProject else { return }
+                GitHubStore.shared.bind(project: project, repo: repo)
+            }, present: { projectIntegration = $0 })
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
         }.accessibilityLabel("Ещё")
@@ -477,7 +478,8 @@ struct CodexDesk: View {
         case .user:
             MessageBubble(isUser: true, text: item.text)
         case .assistant:
-            let rawText = XtoolChatRequest.stripping(from: item.text)
+            let menu = item.complete ? OpenedMenuRequest.extract(item.text) : (text: item.text, requests: [])
+            let rawText = XtoolChatRequest.stripping(from: menu.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
@@ -498,6 +500,15 @@ struct CodexDesk: View {
                 if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(item.text) {
                     ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
                         draft = L10n.text("Результат инструмента:") + "\n" + result
+                        focus = true
+                    }
+                    .frame(maxWidth: 320, alignment: .leading)
+                }
+                ForEach(menu.requests, id: \.self) { request in
+                    OpenedMenuCard(request: request,
+                                   project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil),
+                                   api: api, directory: currentFolder, sessionID: id) { catalog in
+                        draft += (draft.isEmpty ? "" : "\n\n") + catalog
                         focus = true
                     }
                     .frame(maxWidth: 320, alignment: .leading)

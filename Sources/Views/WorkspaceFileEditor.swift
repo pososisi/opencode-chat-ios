@@ -402,7 +402,7 @@ struct WorkspaceFileEditor: View {
                     } label: { Image(systemName: "ellipsis.circle") }.disabled(snapshot == nil || loading || saving)
                 }
             }
-            .confirmationDialog("Закрыть без сохранения?", isPresented: $confirming, titleVisibility: .visible) {
+            .alert("Закрыть без сохранения?", isPresented: $confirming) {
                 Button("Не сохранять", role: .destructive) { dismiss() }
                 Button("Отмена", role: .cancel) {}
             }

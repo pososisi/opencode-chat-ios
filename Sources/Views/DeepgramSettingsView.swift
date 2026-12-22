@@ -43,7 +43,7 @@ struct DeepgramSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle("Deepgram")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Удалить ключ Deepgram?", isPresented: $showDeleteConfirm) {
@@ -57,19 +57,8 @@ struct DeepgramSettingsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Deepgram", symbol: "waveform")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Deepgram")
-                    .font(.headline)
-                Text("Русское распознавание и озвучка: Nova-3 и Flux TTS")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Deepgram", detail: CatalogLanguage.text("Распознавание речи и озвучка", "Speech recognition and synthesis", "Розпізнавання та синтез мовлення"),
+                                symbol: "waveform", tags: ["api.deepgram.com", "API"])
     }
 
     private var keySection: some View {

@@ -39,7 +39,7 @@ struct SpeechmaticsSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle("Speechmatics")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Удалить ключ Speechmatics?", isPresented: $showDeleteConfirm) {
@@ -53,19 +53,8 @@ struct SpeechmaticsSettingsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Speechmatics", symbol: "waveform")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Speechmatics")
-                    .font(.headline)
-                Text("Точное распознавание речи для голосового диалога")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Распознавание речи для голосового диалога", "Speech recognition for voice conversations", "Розпізнавання мовлення для голосових діалогів"),
+                                symbol: "waveform", tags: ["speechmatics.com", "API"])
     }
 
     private var keySection: some View {

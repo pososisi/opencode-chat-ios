@@ -6,6 +6,10 @@ struct OpenAIVoiceSettings: View {
 
     var body: some View {
         List {
+            Section {
+                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
+                                        symbol: "waveform", tags: ["api.openai.com", "API"])
+            }
             Section("OpenAI") {
                 SecureField("API-ключ OpenAI", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -38,7 +42,7 @@ struct OpenAIVoiceSettings: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle("OpenAI")
     }
 }

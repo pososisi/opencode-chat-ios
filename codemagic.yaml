@@ -22,6 +22,16 @@ workflows:
           grep -E 'MARKETING_VERSION:|CURRENT_PROJECT_VERSION:' project.yml
           xcodebuild -version
 
+      - name: Verify agent menu parser
+        script: |
+          mkdir -p build
+          xcrun swiftc Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o build/opened-menu-test
+          build/opened-menu-test
+          xcrun swiftc Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
+          build/opened-menu-receipt-test
+          xcrun swiftc Sources/Stores/DiagnosticsStore.swift Support/diagnostics-safety.test.swift -o build/diagnostics-safety-test
+          build/diagnostics-safety-test
+
       - name: Generate Xcode project
         script: |
           if ! command -v xcodegen >/dev/null 2>&1; then

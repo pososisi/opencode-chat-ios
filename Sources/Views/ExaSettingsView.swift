@@ -59,19 +59,18 @@ struct ExaSettingsView: View {
 
             infoSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle(Text("Веб-поиск Exa"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await store.reloadAPIProfiles()
         }
-        .confirmationDialog(
+        .alert(
             "Удалить ключ Exa?",
             isPresented: Binding(
                 get: { profileToDelete != nil },
                 set: { if !$0 { profileToDelete = nil } }
             ),
-            titleVisibility: .visible,
             presenting: profileToDelete
         ) { profile in
             Button("Удалить «\(profile.displayLabel)»", role: .destructive) {
@@ -87,19 +86,8 @@ struct ExaSettingsView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            IntegrationBrandBadge(name: "Exa", symbol: "globe")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Exa")
-                    .font(.headline)
-                Text("Веб-поиск для агента OpenCode")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 4)
+        IntegrationDetailHeader(title: "Exa", detail: CatalogLanguage.text("Веб-поиск для агента OpenCode", "Web search for the OpenCode agent", "Вебпошук для агента OpenCode"),
+                                symbol: "globe", tags: ["api.exa.ai", "API"])
     }
 
     private var keySection: some View {

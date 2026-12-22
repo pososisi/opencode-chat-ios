@@ -15,8 +15,10 @@ struct CodemagicSettingsView: View {
     var body: some View {
         List {
             Section {
-                IntegrationCatalogRow(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", tags: ["api.codemagic.io", "API"])
-                if codemagic.isConnected {
+                IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", tags: ["api.codemagic.io", "API"])
+            }
+            if codemagic.isConnected {
+                Section {
                     Toggle(CatalogLanguage.text("Использовать интеграцию", "Use integration", "Використовувати інтеграцію"), isOn: $codemagic.integrationEnabled)
                         .tint(AppTheme.accent)
                     NavigationLink { ServiceBuildLauncher(useActions: false) } label: {
@@ -41,7 +43,7 @@ struct CodemagicSettingsView: View {
 
             howItWorksSection
         }
-        .settingsSurface()
+        .integrationSurface()
         .navigationTitle("Codemagic")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -1,4 +1,4 @@
-import { buildAgentInstructions } from './agent-instructions.mjs'
+import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalog, openedMenuReceiptContext } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
@@ -56,6 +56,23 @@ const buildTool = {
 }
 const openedEngine=process.env.OPENED_ENGINE || 'codex'
 if(!['codex','claude','hermes'].includes(openedEngine))throw Error('Unknown Opened Chat engine')
+// Bounded, in-memory diagnostics. Only known operation labels and numeric
+// status/timing are stored. Never record request params, URLs, output, errors,
+// headers, tokens, user messages, model IDs or file paths.
+const diagnosticEntries=[]
+const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read',
+  'model/list','thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt',
+  'command/exec','fs/readDirectory','fs/readFile','project/create','workspace/list','workspace/read','workspace/write','workspace/createDirectory','workspace/directory',
+  'terminal/start','terminal/status','terminal/stop','terminal/write',
+  'integration/status','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
+  'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus',
+  'provider/status','provider/select','provider/save','provider/delete',
+  'xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
+function recordDiagnostic(method,status,start){
+  const operation=diagnosticMethods.has(method)||method==='gateway/start'?method:'unknown'
+  diagnosticEntries.push({timestamp:new Date().toISOString(),engine:openedEngine,operation,status,durationMs:Math.max(0,Math.round(performance.now()-start))})
+  if(diagnosticEntries.length>200)diagnosticEntries.splice(0,diagnosticEntries.length-200)
+}
 let alternateEngine, alternateStarting
 async function getAlternateEngine(){
   if(openedEngine==='codex')throw Error('Not an alternate engine')
@@ -65,7 +82,7 @@ async function getAlternateEngine(){
     const stateDir=dirname(DEVICE_FILE)
     const root=realpathSync(cwd), storage=realpathSync(stateDir)
     if(storage===root||storage.startsWith(root+'/'))throw Error('Engine data must stay outside project files')
-    const toolInstructions=()=>buildAgentInstructions({enabled:publicIntegrations(),confirmedTools:true,xtool:!!setupScript})
+    const toolInstructions=()=>buildAgentInstructions({enabled:publicIntegrations(),confirmedTools:true,xtool:!!setupScript,engine:openedEngine})
     if(openedEngine==='claude'){
       const {createClaudeEngine}=await import('./claude-engine.mjs')
       // Preserve only environment values Claude actually needs; integration keys
@@ -129,6 +146,17 @@ async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
     if(msg.method==='command/exec/outputDelta'){ appendTerminalOutput(msg.params); return }
     if(msg.id==null)return
     if(msg.method==='item/tool/call'&&msg.params?.tool==='xtool_build'){handleBuild(msg,worker);return}
+    if(msg.method==='item/tool/call'&&menuTools.some(tool=>tool.name===msg.params?.tool)){
+      const reply=(success,text)=>worker.send({id:msg.id,result:{success,contentItems:[{type:'inputText',text}]}})
+      try {
+        const args=msg.params.arguments
+        if(msg.params.tool==='opened_list_actions'){
+          if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length)throw Error('Invalid menu arguments')
+          reply(true,JSON.stringify(openedMenuCatalog()))
+        } else reply(true,openedMenuProposal(args))
+      } catch(e){reply(false,e.message)}
+      return
+    }
     if(msg.method==='item/tool/call'&&integrationToolNames.has(msg.params?.tool)){handleIntegration(msg,worker);return}
     if(msg.method){worker.send({id:msg.id,error:{code:-32601,message:'Interactive approval unavailable'}});return}
     pending.get(msg.id)?.(msg);pending.delete(msg.id)
@@ -600,7 +628,10 @@ function archiveStamp() {
   for (const path of paths) {
     try {
       const file = statSync(path)
-      if (file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
+      // Directory inputs can still be uploading and prebuilt SDKs contain
+      // executable toolchain components. Never auto-import a directory: the
+      // owner explicitly confirms the install/retry from settings or chat.
+      if (path.endsWith('.xip') && file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
     } catch {}
   }
 }
@@ -1040,6 +1071,13 @@ async function accountFor(method) {
 }
 
 async function dispatch(method, params) {
+  // Consume the signed client receipt at the gateway; never forward unknown
+  // Opened Chat RPC fields or accept caller-supplied internal context.
+  const receiptContext = method === 'turn/start' ? openedMenuReceiptContext(params?.openedMenuReceipts) : ''
+  if(params && typeof params==='object'){
+    const {openedMenuReceipts,openedClientReceiptContext,...remaining}=params
+    params=remaining
+  }
   // The signed idle poll needs no Codex round trip and never issues a ticket.
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
@@ -1101,7 +1139,7 @@ async function dispatch(method, params) {
     const methods=['model/list','thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt']
     if(!methods.includes(method))throw Error('This operation is not supported by the selected engine')
     const engine=await getAlternateEngine()
-    return engine.rpc(method,params)
+    return engine.rpc(method,method==='turn/start' ? {...params,openedClientReceiptContext:receiptContext} : params)
   }
   if (method === 'account/logout') { pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
   if (!loggedIn || !allowed.has(method)) { if(method==='account/logout')loggingOut=false; throw Error('Требуется вход через ChatGPT') }
@@ -1127,10 +1165,10 @@ async function dispatch(method, params) {
         developerInstructions:buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true })}
       // Register every supported dynamic tool once so enabling an integration later does
       // not require a new thread. The per-turn state controls which are callable.
-      if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools]
+      if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools,...menuTools]
     } else {
       params = { ...params, additionalContext:{ ...params.additionalContext,
-        'opened-chat-integrations':{kind:'application',value:buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true })} } }
+        'opened-chat-integrations':{kind:'application',value:[buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true }),receiptContext].filter(Boolean).join('\n')} } }
       const result = await route.rpc(method,params)
       const turnId = result.turn?.id
       if (turnId && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) activeTurns.add(turnId)
@@ -1235,14 +1273,23 @@ server.on('request', async (req,res) => {
       const {signCount} = verifyAssertion({...app,...device,payload,assertion})
       save({...device,signCount})
     }
-    try { reply(200, await dispatch(method,params)) }
-    catch(e) { reply(400,{error:e.message}) }
+    // Only verified paired-device requests reach diagnostics, even if the
+    // underlying agent is temporarily unavailable.
+    if(method==='diagnostics/logs')return reply(200,{entries:diagnosticEntries.slice().reverse()})
+    const started=performance.now()
+    try {
+      const result=await dispatch(method,params)
+      recordDiagnostic(method,200,started);reply(200,result)
+    } catch(e) {
+      recordDiagnostic(method,400,started);reply(400,{error:e.message})
+    }
   } catch { reply(403,{error:'Не удалось проверить устройство'}) }
 })
 const dockerProxy = personal && /^https:\/\/[a-z0-9-]+\.sbx\.sandboxes-cloud\.docker\.com\/?$/i.test(process.env.OPENED_URL ?? '')
 const bindAddress = tls || dockerProxy ? '0.0.0.0' : '127.0.0.1'
 server.listen(Number(process.env.GATEWAY_PORT || 8787), bindAddress, () => {
   console.log('Opened Chat listening on ' + bindAddress + ':' + server.address().port)
+  recordDiagnostic('gateway/start',200,performance.now())
   if(openedEngine==='codex')void getPrimaryWorker().catch(()=>{})
   if (personal && process.env.OPENED_URL) {
     const pin = tls ? new X509Certificate(readFileSync(tls+'/cert.pem')).fingerprint256.replaceAll(':','').toLowerCase() : 'system'

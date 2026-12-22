@@ -162,7 +162,7 @@ struct CodexPlugins: View {
                 }
             }
         }
-        .settingsSurface().navigationTitle(pt("GPT-плагины", "GPT plugins", "GPT-плагіни"))
+        .integrationSurface().navigationTitle(pt("GPT-плагины", "GPT plugins", "GPT-плагіни"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: Text(verbatim: pt("Название или категория", "Name or category", "Назва або категорія")))
         .toolbar { ToolbarItem(placement: .primaryAction) {
@@ -274,6 +274,7 @@ private struct CodexPluginDetail: View {
     let onChanged: () -> Void
     @EnvironmentObject private var api: CodexGateway
     @State private var confirm = false
+    @State private var confirmToggle = false
     @State private var working = false
     @State private var status: String?
     @State private var complete = false
@@ -281,15 +282,11 @@ private struct CodexPluginDetail: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 14) {
-                    PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 68)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: plugin.title).font(.title2.weight(.bold))
-                        Text(verbatim: plugin.status).font(.subheadline).foregroundStyle(AppTheme.accent)
-                    }
-                }.padding(.vertical, 5)
-                Text(verbatim: plugin.fullDescription.isEmpty ? plugin.about : plugin.fullDescription)
-                    .foregroundStyle(.secondary)
+                IntegrationDetailHeader(title: plugin.title,
+                    detail: plugin.fullDescription.isEmpty ? plugin.about : plugin.fullDescription,
+                    symbol: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).symbol,
+                    status: plugin.status,
+                    colorOverride: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).color)
             }
             Section(pt("Сведения", "Details", "Відомості")) {
                 detailRow(pt("Автор", "Developer", "Автор"), plugin.developer, "person.crop.circle")
@@ -299,6 +296,18 @@ private struct CodexPluginDetail: View {
                 detailRow(pt("Категория", "Category", "Категорія"), plugin.category, "tag")
                 detailRow(pt("Возможности", "Capabilities", "Можливості"), plugin.capabilities.joined(separator: ", "), "wand.and.stars")
                 detailRow(pt("Теги", "Tags", "Теги"), plugin.keywords.joined(separator: ", "), "tag.fill")
+            }
+            if plugin.canToggle && plugin.installed {
+                Section {
+                    Button {
+                        confirmToggle = true
+                    } label: {
+                        Label(plugin.enabled ? pt("Выключить", "Disable", "Вимкнути") : pt("Включить", "Enable", "Увімкнути"),
+                              systemImage: plugin.enabled ? "power" : "checkmark.circle")
+                    }.disabled(working || complete)
+                    if working { ProgressView() }
+                    if let status { Text(verbatim: status).foregroundStyle(.secondary) }
+                }
             }
             if plugin.canInstall || plugin.canUninstall {
                 Section {
@@ -314,8 +323,14 @@ private struct CodexPluginDetail: View {
                 Text(verbatim: pt("Установка недоступна для этого аккаунта или сервера.", "Installation is unavailable for this account or server.", "Встановлення недоступне для цього акаунта або сервера.")).foregroundStyle(.secondary)
             }
         }
-        .settingsSurface().navigationTitle(plugin.title).navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(pt("Подтвердите действие", "Confirm action", "Підтвердіть дію"), isPresented: $confirm, titleVisibility: .visible) {
+        .integrationSurface().navigationTitle(plugin.title).navigationBarTitleDisplayMode(.inline)
+        .alert(pt("Изменить состояние плагина?", "Change plugin activation?", "Змінити стан плагіна?"), isPresented: $confirmToggle) {
+            Button(plugin.enabled ? pt("Выключить", "Disable", "Вимкнути") : pt("Включить", "Enable", "Увімкнути")) {
+                Task { await perform(action: plugin.enabled ? "disable" : "enable") }
+            }
+            Button(pt("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+        }
+        .alert(pt("Подтвердите действие", "Confirm action", "Підтвердіть дію"), isPresented: $confirm) {
             Button(plugin.installed ? pt("Удалить", "Remove", "Видалити") : pt("Установить", "Install", "Встановити"), role: plugin.installed ? .destructive : nil) { Task { await perform() } }
             Button(pt("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
         } message: {
@@ -337,12 +352,12 @@ private struct CodexPluginDetail: View {
         }
     }
 
-    private func perform() async {
+    private func perform(action: String? = nil) async {
         working = true
         defer { working = false }
         status = pt("Выполняется…", "Working…", "Виконується…")
         do {
-            var result = try await api.call("plugin/action", ["key": plugin.key, "confirmed": true, "action": plugin.installed ? "uninstall" : "install"])
+            var result = try await api.call("plugin/action", ["key": plugin.key, "confirmed": true, "action": action ?? (plugin.installed ? "uninstall" : "install")])
             guard let id = result["id"] as? String else { throw GatewayError("Invalid plugin operation") }
             for _ in 0..<100 {
                 let state = result["state"] as? String ?? "failed"
@@ -362,5 +377,77 @@ private struct CodexPluginDetail: View {
             }
             status = pluginStateText("timeout")
         } catch { status = L10n.error(error) }
+    }
+}
+
+/// Exact read-only matching by public catalog name, not the server's opaque
+/// action key. Existing detail performs its own owner-confirmed actions.
+@MainActor
+enum OpenedNamedPluginLookup {
+    fileprivate static func find(_ slug: String, api: CodexGateway) async -> CatalogPlugin? {
+        guard OpenedMenuRequest.validPluginSlug(slug), api.engineID == "codex", api.supportsPluginCatalog else { return nil }
+        for attempt in 0..<12 {
+            guard let response = try? await api.call("plugin/catalog", ["refresh": attempt == 0]),
+                  let local = response["local"] as? CodexJSON,
+                  let remote = response["remote"] as? CodexJSON else { return nil }
+            let states = [local["state"] as? String, remote["state"] as? String]
+            if states.contains("loading") {
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                if Task.isCancelled { return nil }
+                continue
+            }
+            guard states.allSatisfy({ $0 == "ready" }),
+                  local["warning"] as? Bool != true, remote["warning"] as? Bool != true else { return nil }
+            let entries = ((local["entries"] as? [CodexJSON] ?? []) + (remote["entries"] as? [CodexJSON] ?? [])).compactMap(CatalogPlugin.init)
+            let matches = entries.filter { $0.name == slug }
+            guard matches.count == 1 else { return nil }
+            return matches[0]
+        }
+        return nil
+    }
+
+    static func state(_ slug: String, api: CodexGateway) async -> OpenedMenuReceipt.State? {
+        guard let plugin = await find(slug, api: api) else { return nil }
+        return state(plugin)
+    }
+
+    fileprivate static func state(_ plugin: CatalogPlugin) -> OpenedMenuReceipt.State {
+        if plugin.installed { return plugin.enabled ? .enabled : .installed }
+        return plugin.available ? .notConfigured : .unsupported
+    }
+}
+
+struct OpenedNamedPluginSettings: View {
+    let slug: String
+    let api: CodexGateway
+    let onMatched: (OpenedMenuReceipt.State) -> Void
+    @State private var plugin: CatalogPlugin?
+    @State private var loading = true
+    @State private var generation = UUID()
+
+    var body: some View {
+        Group {
+            if let plugin {
+                CodexPluginDetail(plugin: plugin, onChanged: { generation = UUID() })
+                    .id(plugin.key + ":" + String(plugin.installed) + ":" + String(plugin.enabled))
+                    .environmentObject(api)
+            } else if loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    Text(verbatim: pt("Точный плагин не найден или каталог недоступен.", "Exact plugin not found or catalog unavailable.", "Точний плагін не знайдено або каталог недоступний."))
+                        .foregroundStyle(.secondary)
+                    Button(pt("Повторить", "Retry", "Повторити")) { generation = UUID() }
+                }.padding()
+            }
+        }
+        .task(id: generation) {
+            loading = true
+            let match = await OpenedNamedPluginLookup.find(slug, api: api)
+            guard !Task.isCancelled else { return }
+            plugin = match
+            loading = false
+            if let match { onMatched(OpenedNamedPluginLookup.state(match)) }
+        }
     }
 }

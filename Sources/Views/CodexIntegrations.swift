@@ -159,7 +159,7 @@ private struct IntegrationCatalogView: View {
                 }
             }
         }
-        .settingsSurface().navigationTitle(L10n.text("Интеграции"))
+        .integrationSurface().navigationTitle(L10n.text("Интеграции"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: Text(verbatim: L10n.text("Название или категория")))
     }
@@ -229,7 +229,7 @@ private struct IntegrationCategoryView: View {
             }
             if loading { ProgressView().frame(maxWidth: .infinity) }
         }
-        .settingsSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
+        .integrationSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .refreshable { await reload() }
     }
@@ -324,7 +324,9 @@ private struct ResearchSettings: View {
     var body: some View {
         Form {
             Section {
-                IntegrationCatalogRow(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
+                IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
+            }
+            Section {
                 Link(destination: provider.docs) {
                     Label(tr("Документация и ключи", "Documentation and keys", "Документація та ключі"), systemImage: "arrow.up.right.square")
                 }
@@ -356,7 +358,7 @@ private struct ResearchSettings: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let failure { Text(verbatim: failure).foregroundStyle(.red) }
-        }.settingsSurface().navigationTitle(provider.title)
+        }.integrationSurface().navigationTitle(provider.title)
         .task {
             do {
                 if let api {
@@ -388,12 +390,74 @@ private struct ResearchSettings: View {
     }
 }
 
+/// Exact public slug matching against the current OpenCode tool catalog. The
+/// underlying server identifier is kept on device and never put in a receipt.
+@MainActor
+enum OpenedNamedOpenCodePluginLookup {
+    fileprivate struct Catalog {
+        let entries: [MCPServerInfo]
+        let activations: [String: IntegrationActivation]
+    }
+
+    fileprivate static func isCatalogIntegration(_ name: String) -> Bool {
+        let value = name.lowercased()
+        return value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
+            value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
+    }
+
+    fileprivate static func load(store: AppStore, requireConfig: Bool) async throws -> Catalog {
+        var entries = try await store.openCodeMCPEntries().filter {
+            !isCatalogIntegration($0.name) && !($0.integrationID.map(isCatalogIntegration) ?? false)
+        }
+        let activations: [String: IntegrationActivation]
+        if requireConfig { activations = try await store.catalogMCPActivations() }
+        else { activations = (try? await store.catalogMCPActivations()) ?? [:] }
+        for (name, state) in activations where state.configured && !isCatalogIntegration(name)
+            && !entries.contains(where: { $0.name == name }) {
+            entries.append(MCPServerInfo(name: name,
+                status: MCPServerStatus(status: state.enabled ? "disconnected" : "disabled", error: nil),
+                title: nil, integrationID: nil))
+        }
+        return Catalog(entries: entries, activations: activations)
+    }
+
+    fileprivate static func match(_ slug: String, in catalog: Catalog) -> MCPServerInfo? {
+        guard OpenedMenuRequest.validPluginSlug(slug) else { return nil }
+        // Match exactly one existing name or title. Never accept URLs,
+        // integration IDs, fuzzy matching or supplied configuration paths.
+        let candidates = catalog.entries.map { (name: $0.name, title: $0.title) }
+        guard let index = OpenedMenuRequest.exactPluginMatchIndex(slug, candidates: candidates) else { return nil }
+        return catalog.entries[index]
+    }
+
+    fileprivate static func state(_ entry: MCPServerInfo, in catalog: Catalog) -> OpenedMenuReceipt.State {
+        let activation = catalog.activations[entry.name]
+        if activation?.configured == true && activation?.enabled == false || entry.status?.status == "disabled" {
+            return .disabled
+        }
+        if entry.isConnected { return .verified }
+        if activation?.enabled == true { return .enabled }
+        return .installed
+    }
+
+    static func state(_ slug: String, store: AppStore) async -> OpenedMenuReceipt.State? {
+        guard let catalog = try? await load(store: store, requireConfig: true),
+              let entry = match(slug, in: catalog) else { return nil }
+        return state(entry, in: catalog)
+    }
+}
+
 private struct OpenCodeMCPList: View {
+    var requestedSlug: String? = nil
+    var onMatched: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
     @State private var entries: [MCPServerInfo] = []
     @State private var activations: [String: IntegrationActivation] = [:]
     @State private var changing: String?
     @State private var status = ""
+    @State private var confirmChange = false
+    @State private var pendingChange: MCPServerInfo?
+    @State private var pendingEnabled = false
 
     var body: some View {
         List {
@@ -414,24 +478,42 @@ private struct OpenCodeMCPList: View {
                         OpenCodeMCPDetail(entry: entry)
                     }
             }
-        }.settingsSurface().navigationTitle(tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти"))
+        }.integrationSurface().navigationTitle(tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти"))
             .navigationBarTitleDisplayMode(.inline)
             .task { await reload() }
             .refreshable { await reload() }
-    }
-
-    private func isCatalogIntegration(_ name: String) -> Bool {
-        let value = name.lowercased()
-        return value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
-            value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
+            .alert(tr("Изменить состояние инструмента?", "Change tool activation?", "Змінити стан інструмента?"), isPresented: $confirmChange) {
+                Button(pendingEnabled ? tr("Включить", "Enable", "Увімкнути") : tr("Выключить", "Disable", "Вимкнути")) {
+                    if let entry = pendingChange { applyChange(entry, enabled: pendingEnabled) }
+                    pendingChange = nil
+                }
+                Button(tr("Отмена", "Cancel", "Скасувати"), role: .cancel) { pendingChange = nil }
+            }
     }
 
     private func change(_ entry: MCPServerInfo, enabled: Bool) {
+        guard changing == nil else { return }
+        if requestedSlug != nil {
+            pendingChange = entry
+            pendingEnabled = enabled
+            confirmChange = true
+        } else { applyChange(entry, enabled: enabled) }
+    }
+
+    private func applyChange(_ entry: MCPServerInfo, enabled: Bool) {
         guard changing == nil else { return }
         changing = entry.name
         Task {
             defer { changing = nil }
             do {
+                if let slug = requestedSlug {
+                    let catalog = try await OpenedNamedOpenCodePluginLookup.load(store: store, requireConfig: true)
+                    guard let matched = OpenedNamedOpenCodePluginLookup.match(slug, in: catalog),
+                          matched.name == entry.name, catalog.activations[matched.name]?.configured == true else {
+                        status = tr("Инструмент изменился или недоступен. Обновите.", "Tool changed or is unavailable. Refresh first.", "Інструмент змінився або недоступний. Оновіть.")
+                        return
+                    }
+                }
                 try await store.setCatalogMCPEnabled(entry.name, enabled: enabled)
                 await reload()
             } catch { status = L10n.error(error) }
@@ -441,17 +523,25 @@ private struct OpenCodeMCPList: View {
     private func reload() async {
         status = tr("Загрузка…", "Loading…", "Завантаження…")
         do {
-            entries = try await store.openCodeMCPEntries().filter {
-                !isCatalogIntegration($0.name) && !($0.integrationID.map(isCatalogIntegration) ?? false)
+            let catalog = try await OpenedNamedOpenCodePluginLookup.load(store: store, requireConfig: requestedSlug != nil)
+            activations = catalog.activations
+            if let slug = requestedSlug {
+                if let entry = OpenedNamedOpenCodePluginLookup.match(slug, in: catalog) {
+                    entries = [entry]
+                    status = ""
+                    onMatched?(OpenedNamedOpenCodePluginLookup.state(entry, in: catalog))
+                } else {
+                    entries = []
+                    status = tr("Точный инструмент не найден или неоднозначен.", "Exact tool not found or ambiguous.", "Точний інструмент не знайдено або неоднозначний.")
+                }
+            } else {
+                entries = catalog.entries
+                status = tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.")
             }
-            activations = (try? await store.catalogMCPActivations()) ?? [:]
-            let missing = activations.filter { $0.value.configured }
-            // A disabled MCP server may no longer be returned by the runtime.
-            for (name, state) in missing where !isCatalogIntegration(name) && !entries.contains(where: { $0.name == name }) {
-                entries.append(MCPServerInfo(name: name, status: MCPServerStatus(status: state.enabled ? "disconnected" : "disabled", error: nil), title: nil, integrationID: nil))
-            }
-            status = tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.")
-        } catch { status = L10n.error(error) }
+        } catch {
+            if requestedSlug != nil { entries = []; activations = [:] }
+            status = L10n.error(error)
+        }
     }
 }
 
@@ -460,15 +550,12 @@ private struct OpenCodeMCPDetail: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 12) {
-                    PluginBadge(name: entry.title ?? entry.name, category: "MCP", size: 64)
-                    VStack(alignment: .leading) {
-                        Text(verbatim: entry.title ?? entry.name).font(.title2.weight(.semibold))
-                        Label(entry.isConnected ? tr("Подключён", "Connected", "Підключено") : tr("Не подключён", "Disconnected", "Не підключено"), systemImage: entry.isConnected ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(AppTheme.accent)
-                    }
-                }
-                Text(verbatim: tr("Инструмент MCP в конфигурации вашего сервера OpenCode. Сервер не передал описание или автора.", "An MCP tool configured on your OpenCode server. The server did not provide a description or developer.", "Інструмент MCP в конфігурації вашого сервера OpenCode. Сервер не передав опис або автора."))
-                    .font(.subheadline).foregroundStyle(.secondary)
+                IntegrationDetailHeader(title: entry.title ?? entry.name,
+                    detail: tr("Инструмент MCP в конфигурации вашего сервера OpenCode. Сервер не передал описание или автора.", "An MCP tool configured on your OpenCode server. The server did not provide a description or developer.", "Інструмент MCP в конфігурації вашого сервера OpenCode. Сервер не передав опис або автора."),
+                    symbol: PluginBadge(name: entry.title ?? entry.name, category: "MCP").symbol,
+                    tags: ["OpenCode", "MCP"],
+                    status: entry.isConnected ? tr("Подключён", "Connected", "Підключено") : tr("Не подключён", "Disconnected", "Не підключено"),
+                    colorOverride: PluginBadge(name: entry.title ?? entry.name, category: "MCP").color)
             }
             Section {
                 Label(entry.name, systemImage: "tag").foregroundStyle(AppTheme.accent)
@@ -476,6 +563,63 @@ private struct OpenCodeMCPDetail: View {
                 if let id = entry.integrationID { Label(id, systemImage: "link").foregroundStyle(AppTheme.accent) }
                 if let error = entry.status?.error { Text(verbatim: L10n.diagnostic(error)).font(.footnote).foregroundStyle(.secondary) }
             }
-        }.settingsSurface().navigationTitle(entry.title ?? entry.name).navigationBarTitleDisplayMode(.inline)
+        }.integrationSurface().navigationTitle(entry.title ?? entry.name).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Uses the same real settings destinations as the integration catalog.
+struct OpenedMenuDestination: View {
+    let service: String
+    let api: CodexGateway?
+    let directory: String
+    var plugin: String? = nil
+    var onPluginMatched: ((OpenedMenuReceipt.State) -> Void)? = nil
+    var onXtoolObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
+
+    @ViewBuilder var body: some View {
+        switch service {
+        case "github": GitHubSettingsView()
+        case "codemagic": CodemagicSettingsView()
+        case "xtool": XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory, onObserved: onXtoolObserved)
+        case "exa":
+            if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
+            else { ExaSettingsView() }
+        case "openai":
+            if let api { CodexAgentIntegrationSettings(name: "openai", title: "OpenAI").environmentObject(api) }
+            else { OpenCodeImageToolsView() }
+        case "cloudflare":
+            if let api { CodexAgentIntegrationSettings(name: "cloudflare", title: "Cloudflare").environmentObject(api) }
+            else { CloudflareSettingsView() }
+        case "juice":
+            if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
+            else { JuiceSettingsView() }
+        case "openai-voice": OpenAIVoiceSettings()
+        case "groq": GroqSettingsView()
+        case "speechmatics": SpeechmaticsSettingsView()
+        case "deepgram": DeepgramSettingsView()
+        case "models":
+            if let api { CodexModelsView().environmentObject(api) }
+            else { ModelsView() }
+        case "integrations": IntegrationCatalogView(api: api, directory: directory)
+        case "voice": VoiceSettingsView()
+        case "plugins":
+            if let api, api.engineID == "codex" {
+                if let plugin { OpenedNamedPluginSettings(slug: plugin, api: api, onMatched: { onPluginMatched?($0) }) }
+                else { CodexPlugins().environmentObject(api) }
+            } else if api == nil {
+                OpenCodeMCPList(requestedSlug: plugin, onMatched: onPluginMatched)
+            }
+            else { Text(tr("Недоступно для этого движка", "Unavailable for this engine", "Недоступно для цього рушія")) }
+        case "search", "images", "design", "development":
+            if let category = IntegrationCategory(rawValue: service) {
+                IntegrationCategoryView(category: category, api: api, directory: directory)
+            }
+        default:
+            if let provider = ResearchProvider.all.first(where: { $0.id == service }) {
+                ResearchSettings(provider: provider, api: api)
+            } else if let provider = ResearchProvider.images.first(where: { $0.id == service }) {
+                ResearchSettings(provider: provider, api: api, image: true)
+            }
+        }
     }
 }

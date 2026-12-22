@@ -145,7 +145,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
       '--restricted','--strict-mcp-config','--permission-mode',writable?'acceptEdits':'plan',
       '--tools',[...safeTools,...(writable?writeTools:[])].join(','),
       '--system-prompt-snapshot','off',
-      '--append-system-prompt',[instructions,'Work only in the selected project. Shell execution is unavailable in this restricted integration. Respect the selected read-only/write mode. Never disclose credentials or claim a build/tool has completed unless it actually did.'].filter(Boolean).join('\n'),
+      '--append-system-prompt',[instructions,params.openedClientReceiptContext,'Work only in the selected project. Shell execution is unavailable in this restricted integration. Respect the selected read-only/write mode. Never disclose credentials or claim a build/tool has completed unless it actually did.'].filter(Boolean).join('\n'),
       t.sessionStarted?'--resume':'--session-id',t.id]
     if(help.includes('--permission-prompts'))args.push('--permission-prompts','none')
     args.push('--model',model)
