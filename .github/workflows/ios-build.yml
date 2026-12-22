@@ -17,7 +17,7 @@ jobs:
 
       - name: Select Xcode 26
         run: |
-          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_26.2*.app | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
@@ -50,9 +50,10 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/dd/Build/Products/Release-iphoneos/OpenedChat.app build/ipa/Payload/
           cd build/ipa
-          zip -qry ../OpenedChat.ipa.zip Payload
+          zip -qry - Payload > ../OpenedChat.ipa
+          unzip -tq ../OpenedChat.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenedChat.ipa
-          path: build/ipa/*
+          path: build/OpenedChat.ipa

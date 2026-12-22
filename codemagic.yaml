@@ -5,7 +5,7 @@ workflows:
       events:
         - push
       branch_patterns:
-        - pattern: 'feature/codex-opened-chat'
+        - pattern: 'main'
           include: true
           source: true
     max_build_duration: 60
@@ -16,8 +16,10 @@ workflows:
         XCODE_PROJECT: OpenedChat.xcodeproj
         XCODE_SCHEME: OpenedChat
     scripts:
-      - name: Show Xcode version
+      - name: Show commit, app version and Xcode version
         script: |
+          git rev-parse HEAD
+          grep -E 'MARKETING_VERSION:|CURRENT_PROJECT_VERSION:' project.yml
           xcodebuild -version
 
       - name: Generate Xcode project
@@ -45,6 +47,8 @@ workflows:
           APP="build/dd/Build/Products/Release-iphoneos/$APP_NAME.app"
           test -s "$APP/install.sh" && test -s "$APP/server.mjs" || exit 1
           bash -n "$APP/install.sh"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
 
       - name: Package unsigned IPA
         script: |
