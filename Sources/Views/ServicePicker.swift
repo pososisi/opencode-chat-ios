@@ -9,36 +9,61 @@ struct WelcomePage<Content: View>: View {
     var landing = false
     @ViewBuilder let content: () -> Content
 
+    private var header: some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: Swift.min(iconSize, 40), weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 76, height: 76)
+                .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(.largeTitle, design: .rounded).bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(detail).font(.body).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+    }
+
+    @ViewBuilder private var cardFill: some View {
+        if solid {
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+        } else {
+            shape.fill(Material.regular)
+        }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 16) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(landing ? 8 : 18)
+            .background(cardFill)
+            .overlay(shape.stroke(Color.primary.opacity(0.08), lineWidth: 1).allowsHitTesting(false))
+    }
+
+    @ViewBuilder private var versionLabel: some View {
+        if landing, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            Text("v\(version) (\(build))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         GeometryReader { size in
             ScrollView {
                 VStack(spacing: 26) {
-                    VStack(spacing: 14) {
-                        Image(systemName: symbol)
-                            .font(.system(size: min(iconSize, 40), weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 76, height: 76)
-                            .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
-                            .accessibilityHidden(true)
-                        Text(title).font(.system(.largeTitle, design: .rounded).bold()).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                        Text(detail).font(.body).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }.multilineTextAlignment(.center)
-                    VStack(alignment: .leading, spacing: 16) { content() }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(landing ? 8 : 18)
-                        .background {
-                            let card = RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            if solid { card.fill(Color(uiColor: .secondarySystemGroupedBackground)) }
-                            else { card.fill(.regularMaterial) }
-                        }
-                        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .stroke(Color.primary.opacity(0.08), lineWidth: 1).allowsHitTesting(false))
-                    if landing, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-                        Text("v" + version + " (" + build + ")").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
+                    header
+                    card
+                    versionLabel
                 }
                 .frame(maxWidth: 500)
                 .padding(.horizontal, 22).padding(.vertical, 36)
