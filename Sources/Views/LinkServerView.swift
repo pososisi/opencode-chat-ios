@@ -23,7 +23,8 @@ struct LinkServerView: View {
 
     var body: some View {
         WelcomePage(title: enteringPassword ? "Пароль" : "OpenCode",
-                    detail: enteringPassword ? serverURL : "Подключитесь к серверу OpenCode 2 с API v2. Проверено в проекте на версии 2.5.0.") {
+                    detail: enteringPassword ? serverURL : "OpenCode 2 · API v2",
+                    symbol: enteringPassword ? "lock.fill" : "chevron.left.forwardslash.chevron.right") {
             if !enteringPassword {
                 Picker("Способ", selection: $mode) {
                     ForEach(Mode.allCases) { item in Text(item.rawValue).tag(item) }
@@ -33,7 +34,7 @@ struct LinkServerView: View {
                 if enteringPassword {
                     SecureField("Пароль OpenCode", text: $password)
                         .textContentType(.password).submitLabel(.go).onSubmit(connect)
-                    Text("Используйте значение OPENCODE_PASSWORD. Если пароль не задан, оставьте поле пустым.")
+                    Text("Введите OPENCODE_PASSWORD или оставьте поле пустым, если пароля нет.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else if mode == .password {
                     Text("Адрес сервера").font(.headline)
@@ -44,8 +45,7 @@ struct LinkServerView: View {
                     SecureField("https://…/auth/connect/…", text: $link).submitLabel(.go).onSubmit(connect)
                 }
             }
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .connectionField()
             if let errorText { Text(errorText).font(.subheadline).foregroundStyle(.red) }
             if mode == .password && !enteringPassword {
                 WelcomeAction(title: "Далее", action: advance).disabled(!canConnect)
@@ -60,9 +60,9 @@ struct LinkServerView: View {
             } else if mode == .password {
                 DisclosureGroup("Как запустить сервер?") {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Установите OpenCode 2 и проверьте версию командой opencode --version. Выполните в папке проекта на сервере с OpenSSL.")
+                        Text("OpenCode 2 и OpenSSL. Выполните в папке проекта.")
                         SetupCommand(display: command, command: command)
-                        Text("Первая строка вывода — ваш пароль. Сохраните его. Для доступа с iPhone направьте HTTPS‑прокси на 127.0.0.1:4096 и введите его внешний адрес выше.")
+                        Text("Сохраните пароль из первой строки. Направьте HTTPS‑прокси на 127.0.0.1:4096.")
                     }.font(.subheadline).padding(.top, 12)
                 }
             } else {

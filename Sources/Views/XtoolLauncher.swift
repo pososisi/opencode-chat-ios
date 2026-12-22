@@ -23,7 +23,7 @@ struct XtoolLauncher: View {
 
     private var available: Bool {
         if case .codex(let api) = host { return api.supportsXtool }
-        return host.hasTerminal
+        return true
     }
 
     var body: some View {
@@ -107,7 +107,6 @@ struct XtoolLauncher: View {
                     }
                 }
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-        case .cloud: return
         }
         initialized = !Task.isCancelled
     }
@@ -135,7 +134,6 @@ struct XtoolLauncher: View {
                 case .codex(let api):
                     let result = try await api.call("xtool/start", ["cwd": buildDirectory, "configuration": configuration])
                     apply(result)
-                case .cloud: return
                 }
                 poll = UUID()
             } catch {
@@ -167,7 +165,6 @@ struct XtoolLauncher: View {
                         return
                     }
                     apply(result)
-                case .cloud: return
                 }
             }
         } catch { if !Task.isCancelled { problem = error.localizedDescription } }
@@ -218,7 +215,6 @@ struct XtoolLauncher: View {
                     guard let raw = result["dataBase64"] as? String, let decoded = Data(base64Encoded: raw)
                     else { throw GatewayError("Сервер не вернул IPA") }
                     data = decoded
-                case .cloud: return
                 }
                 guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else { throw GatewayError("Файл не является архивом IPA") }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

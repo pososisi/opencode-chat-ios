@@ -16,7 +16,6 @@ private struct DeskLibrary: Codable {
 }
 
 struct CodexDesk: View {
-    let cloud: Bool
     let disconnect: () -> Void
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var theme = ThemeStore.shared
@@ -32,9 +31,6 @@ struct CodexDesk: View {
     @State private var ascending = false
     @State private var creating = false
     @State private var name = ""
-    @State private var showWeb = false
-    @State private var handoff = false
-    @State private var transferPending = false
     @State private var choosePhoto = false
     @State private var unsent: [String:String] = [:]
     @Environment(\.scenePhase) private var phase
@@ -56,9 +52,9 @@ struct CodexDesk: View {
     @State private var poll = UUID()
     @FocusState private var focus: Bool
 
-    private var home: String { cloud ? "" : api.cwd }
-    private var projects: [String] { cloud ? library.projects : folders }
-    private var entries: [DeskEntry] { cloud ? library.entries : recent }
+    private var home: String { api.cwd }
+    private var projects: [String] { folders }
+    private var entries: [DeskEntry] { recent }
     private var currentFolder: String { folder.isEmpty ? home : folder }
     private var folderTitle: String {
         currentFolder == home ? "Среда по умолчанию" : (currentFolder as NSString).lastPathComponent
@@ -73,7 +69,7 @@ struct CodexDesk: View {
     }
     private var storage: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(cloud ? "codex-local-drafts.json" : "codex-thread-pins.json")
+            .appendingPathComponent("codex-thread-pins.json")
     }
     private func persist() {
         do {
@@ -101,14 +97,10 @@ struct CodexDesk: View {
                     })
             }
         }
-        .sheet(isPresented: $showWeb) { CloudBrowser().ignoresSafeArea() }
-        .sheet(isPresented: $handoff, onDismiss: {
-            if transferPending { transferPending = false; showWeb = true }
-        }) { transfer }
         .photosPicker(isPresented: $choosePhoto, selection: $photo, matching: .images)
         .onChange(of: phase) { next in
-            if next == .active && !cloud { Task { await api.loadLimits() } }
-            if next == .background { voice.stop(); saveDraft() }
+            if next == .active { Task { await api.loadLimits() } }
+            if next == .background { voice.stop() }
         }
         .fileImporter(isPresented: $showFile, allowedContentTypes: [.text, .json, .sourceCode]) { importText($0) }
         .onChange(of: photo) { item in
@@ -125,10 +117,10 @@ struct CodexDesk: View {
                 initial = false
             }
             await refresh()
-            if !cloud { await api.loadLimits() }
+            await api.loadLimits()
         }
         .task(id: selection) {
-            guard !cloud, !id.isEmpty, !resumed else { return }
+            guard !id.isEmpty, !resumed else { return }
             await reload()
         }
         .onChange(of: active) { _ in poll = UUID() }
@@ -157,17 +149,11 @@ struct CodexDesk: View {
             }.accessibilityLabel("Меню")
             VStack(alignment: .leading, spacing: 2) {
                 Text("Codex").font(.title2.bold())
-                Text(cloud ? "Облако OpenAI · Черновики" : api.model)
+                Text(api.model)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            CodexQuotaButton(cloud: cloud)
-            if cloud {
-                Button { showWeb = true } label: {
-                    Label("Задачи", systemImage: "cloud").font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 12).frame(height: 38).background(GlassPillBackground())
-                }
-            }
+            CodexQuotaButton()
             Button { open(nil, at: currentFolder) } label: {
                 Image(systemName: "square.and.pencil").frame(width: 42, height: 42)
                     .background(ChromeCircleBackground(diameter: 42))
@@ -197,13 +183,13 @@ struct CodexDesk: View {
                 }.refreshable { await refresh() }
                 Divider()
                 HStack {
-                    Image(systemName: cloud ? "icloud" : "person.crop.circle").font(.title2).foregroundStyle(AppTheme.accent)
+                    Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(AppTheme.accent)
                     VStack(alignment: .leading) {
-                        Text(cloud ? "OpenAI" : (api.email.isEmpty ? "Свой сервер" : api.email)).font(.subheadline.bold()).lineLimit(1)
-                        Text(cloud ? "Локальные черновики" : api.plan.capitalized).font(.caption).foregroundStyle(.secondary)
+                        Text((api.email.isEmpty ? "Свой сервер" : api.email)).font(.subheadline.bold()).lineLimit(1)
+                        Text(api.plan.capitalized).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { saveDraft(); disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 40, height: 40) }
+                    Button { disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 40, height: 40) }
                         .accessibilityLabel("К выбору сервиса").disabled(api.busy)
                 }
             }
@@ -213,43 +199,27 @@ struct CodexDesk: View {
                 TextField("Название", text: $name)
                 Button("Создать") { createProject() }
                 Button("Отмена", role: .cancel) { name = "" }
-            } message: { Text(cloud ? "Папка черновиков на этом iPhone" : "Папка в рабочей среде сервера") }
+            } message: { Text("Папка в рабочей среде сервера") }
         }
     }
 
     @ViewBuilder
     private var shortcuts: some View {
         Button { open(nil, at: home) } label: {
-            Label(cloud ? "Новый черновик" : "Новый чат", systemImage: "square.and.pencil")
+            Label("Новый чат", systemImage: "square.and.pencil")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(13).background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
         }
         Button { creating = true } label: {
-            Label(cloud ? "Пространство на iPhone" : "Новая папка проекта", systemImage: "folder.badge.plus")
-        }.disabled(!cloud && !api.projectsEnabled)
+            Label("Новая папка проекта", systemImage: "folder.badge.plus")
+        }.disabled(!api.projectsEnabled)
         NavigationLink {
-            BuildCenter(host: cloud ? .cloud : .codex(api), initialDirectory: currentFolder)
+            BuildCenter(host: .codex(api), initialDirectory: currentFolder)
                 .navigationBarHidden(false)
         } label: { Label("Сборка приложений", systemImage: "hammer") }
         NavigationLink {
-            List {
-                NavigationLink {
-                    CodexIntegrations(cloud: cloud, directory: currentFolder)
-                } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
-                NavigationLink("Оформление") { AccentColorView() }
-                if cloud {
-                    Button("Открыть Codex Cloud") { showWeb = true }
-                    Text("Проекты и черновики на этом iPhone хранятся отдельно от истории ChatGPT.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    CodexModelControls()
-                    LabeledContent("Рабочая папка", value: currentFolder)
-                    if !api.projectsEnabled {
-                        Text("Для выбора папок перезапустите обновлённый установщик на сервере.")
-                    }
-                }
-            }.scrollContentBackground(.hidden).background(AppBackdrop())
-                .navigationTitle("Настройки").navigationBarHidden(false)
+            CodexSettings(directory: currentFolder, disconnect: disconnect)
+                .navigationBarHidden(false)
         } label: { Label("Настройки", systemImage: "gearshape") }
     }
 
@@ -259,10 +229,10 @@ struct CodexDesk: View {
             Text("Проекты").font(.headline)
             Spacer()
             Button { creating = true } label: { Image(systemName: "plus") }
-                .disabled(!cloud && !api.projectsEnabled)
+                .disabled(!api.projectsEnabled)
         }.padding(.top, 10)
         if projects.isEmpty {
-            Text(cloud ? "Пока нет локальных проектов" : (api.projectsEnabled ? "Нет папок в рабочей среде" : "Обновите сервер для работы с проектами"))
+            Text((api.projectsEnabled ? "Нет папок в рабочей среде" : "Обновите сервер для работы с проектами"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(projects, id: \.self) { path in
@@ -277,7 +247,7 @@ struct CodexDesk: View {
     @ViewBuilder
     private var historyRows: some View {
         HStack {
-            Text(cloud ? "Черновики на iPhone" : "Недавние").font(.headline)
+            Text("Недавние").font(.headline)
             Spacer()
             Menu {
                 Toggle("Закреплённые", isOn: $pinnedOnly)
@@ -298,15 +268,7 @@ struct CodexDesk: View {
                         else { library.pins.append(entry.id) }
                         persist()
                     }
-                    Button("Скопировать") { UIPasteboard.general.string = cloud ? entry.body : entry.title }
-                    if cloud {
-                        Button("Удалить черновик", role: .destructive) {
-                            library.entries.removeAll { $0.id == entry.id }
-                            library.pins.removeAll { $0 == entry.id }
-                            if id == entry.id { id = ""; draft = ""; clearAttachment() }
-                            persist()
-                        }
-                    }
+                    Button("Скопировать") { UIPasteboard.general.string = entry.title }
                 } label: { Image(systemName: "ellipsis").frame(width: 34, height: 30) }
             }
         }
@@ -321,12 +283,12 @@ struct CodexDesk: View {
                         Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
                     } else if messages.isEmpty {
                         VStack(spacing: 14) {
-                            Image(systemName: cloud ? "cloud" : "terminal")
+                            Image(systemName: "terminal")
                                 .font(.system(size: 30, weight: .semibold))
                                 .foregroundStyle(AppTheme.actionGradient)
                                 .frame(width: 72, height: 72).background(JuiceCardBackground(cornerRadius: 24))
                             Text("Что будем создавать?").font(.system(.title2, design: .rounded).bold())
-                            Text(cloud ? "Подготовьте запрос здесь. Отправка и ответы доступны в ChatGPT." : "Задайте вопрос или приложите файл проекта.")
+                            Text("Задайте вопрос или приложите файл проекта.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }.padding(.top, 68).padding(.horizontal, 22).frame(maxWidth: .infinity)
                     }
@@ -365,17 +327,13 @@ struct CodexDesk: View {
                         Button((path as NSString).lastPathComponent) { folder = path }
                     }
                 } label: {
-                    Label(folderTitle, systemImage: cloud ? "folder" : "server.rack")
+                    Label(folderTitle, systemImage: "server.rack")
                         .lineLimit(1).font(.footnote.weight(.medium))
-                }.disabled(!cloud && !id.isEmpty)
+                }.disabled(!id.isEmpty)
                 Spacer()
-                if cloud {
-                    Button("Сохранить") { saveDraft() }.font(.footnote.bold()).disabled(prepared.isEmpty)
-                } else {
-                    Menu { CodexModelControls() } label: {
-                        Label(api.effort.isEmpty ? "Модель" : api.effort, systemImage: "brain")
-                            .font(.footnote.weight(.semibold))
-                    }
+                Menu { CodexModelControls() } label: {
+                    Label(api.effort.isEmpty ? "Модель" : api.effort, systemImage: "brain")
+                        .font(.footnote.weight(.semibold))
                 }
             }
             if !filename.isEmpty {
@@ -390,19 +348,15 @@ struct CodexDesk: View {
             HStack(spacing: 16) {
                 Menu {
                     Button { showFile = true } label: { Label("Текстовый файл", systemImage: "doc") }
-                    if !cloud {
-                        Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo") }
-                    }
+                    Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo") }
                 } label: { Image(systemName: "plus").frame(width: 35, height: 40) }
-                if !cloud {
-                    Menu {
-                        Button("Только чтение") { readOnly = true }
-                        Button("Изменения в проекте") { readOnly = false }
-                    } label: {
-                        Image(systemName: readOnly ? "hand.raised.fill" : "pencil.and.outline")
-                            .frame(width: 32, height: 40)
-                    }.accessibilityLabel(readOnly ? "Только чтение" : "Изменения в проекте")
-                }
+                Menu {
+                    Button("Только чтение") { readOnly = true }
+                    Button("Изменения в проекте") { readOnly = false }
+                } label: {
+                    Image(systemName: readOnly ? "hand.raised.fill" : "pencil.and.outline")
+                        .frame(width: 32, height: 40)
+                }.accessibilityLabel(readOnly ? "Только чтение" : "Изменения в проекте")
                 Spacer()
                 Button {
                     if voice.recording { voice.stop() }
@@ -417,15 +371,14 @@ struct CodexDesk: View {
                 }.accessibilityLabel("Диктовка")
                 Button {
                     voice.stop()
-                    if cloud { handoff = true }
-                    else if active.isEmpty { send() }
+                    if active.isEmpty { send() }
                     else { api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) } }
                 } label: {
-                    Image(systemName: cloud ? "square.and.arrow.up" : (active.isEmpty ? "arrow.up" : "stop.fill"))
+                    Image(systemName: (active.isEmpty ? "arrow.up" : "stop.fill"))
                         .font(.headline).foregroundStyle(.white).frame(width: 44, height: 44)
                         .background(AppTheme.actionGradient, in: Circle())
                         .opacity(canSend ? 1 : 0.35)
-                }.disabled(!canSend).accessibilityLabel(cloud ? "Передать в ChatGPT" : (active.isEmpty ? "Отправить" : "Остановить"))
+                }.disabled(!canSend).accessibilityLabel((active.isEmpty ? "Отправить" : "Остановить"))
             }.font(.title3)
         }
         .padding(16).background(GlassRoundedBackground(cornerRadius: 26))
@@ -437,19 +390,6 @@ struct CodexDesk: View {
     }
     private var canSend: Bool {
         !api.busy && !loading && (!active.isEmpty || (!retry && (!prepared.isEmpty || image != nil)))
-    }
-
-    private var transfer: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Передать в Codex Cloud").font(.title2.bold())
-            Text("Скопируйте запрос, вставьте его в ChatGPT и выберите облачную среду. Ответ останется в ChatGPT.")
-            ScrollView { Text(prepared).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-            Button("Скопировать и открыть ChatGPT") {
-                UIPasteboard.general.setItems([["public.utf8-plain-text": prepared]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
-                transferPending = true
-                handoff = false
-            }.buttonStyle(.borderedProminent)
-        }.padding(22).presentationDetents([.medium, .large])
     }
 
     private func clearAttachment() {
@@ -490,32 +430,19 @@ struct CodexDesk: View {
         } catch { api.error = error.localizedDescription }
     }
 
-    private func saveDraft() {
-        guard cloud && !prepared.isEmpty else { return }
-        if id.isEmpty { id = UUID().uuidString }
-        library.entries.removeAll { $0.id == id }
-        library.entries.insert(DeskEntry(id: id, title: String(prepared.prefix(70)), folder: currentFolder, body: prepared), at: 0)
-        persist()
-        AppHaptics.light()
-    }
-
     private func open(_ entry: DeskEntry?, at path: String) {
         voice.stop()
-        if cloud && !prepared.isEmpty && entry?.id != id { saveDraft() }
-        if let entry, entry.id == id && cloud { menu(false); return }
-        if !cloud {
-            unsent[id.isEmpty ? "new." + currentFolder : id] = draft
-        }
+        unsent[id.isEmpty ? "new." + currentFolder : id] = draft
         folder = path
         id = entry?.id ?? ""
         selection = UUID()
-        draft = cloud ? (entry?.body ?? "") : (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
+        draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
         clearAttachment()
         messages = []
         active = ""
         resumed = false
         retry = false
-        loading = !cloud && entry != nil
+        loading = entry != nil
         menu(false)
     }
 
@@ -523,23 +450,16 @@ struct CodexDesk: View {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         name = ""
         guard !value.isEmpty, !value.contains("/"), !projects.contains(value) else { return }
-        if cloud {
-            library.projects.append(value)
-            persist()
-            open(nil, at: value)
-        } else {
-            api.run {
-                let result = try await api.call("project/create", ["name":value])
-                if let path = result["path"] as? String {
-                    folders.append(path)
-                    open(nil, at: path)
-                }
+        api.run {
+            let result = try await api.call("project/create", ["name":value])
+            if let path = result["path"] as? String {
+                folders.append(path)
+                open(nil, at: path)
             }
         }
     }
 
     private func refresh() async {
-        guard !cloud else { return }
         do {
             let result = try await api.call("thread/list", ["limit": 100])
             recent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in

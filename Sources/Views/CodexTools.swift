@@ -28,6 +28,7 @@ struct CodexFiles: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background(AppBackdrop())
         .navigationTitle((path as NSString).lastPathComponent)
         .sheet(isPresented: $showing) {
             ScrollView { Text(preview).font(.body.monospaced()).textSelection(.enabled).padding() }
@@ -60,7 +61,8 @@ struct CodexConsole: View {
             }
             if api.busy { ProgressView() }
             Text(output).font(.body.monospaced()).textSelection(.enabled)
-        }.navigationTitle("Терминал")
+        }.scrollContentBackground(.hidden).background(AppBackdrop())
+        .navigationTitle("Терминал")
     }
 }
 
@@ -106,6 +108,7 @@ struct CodexPlugins: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background(AppBackdrop())
         .searchable(text: $search, prompt: "Название или категория")
         .task {
             do {

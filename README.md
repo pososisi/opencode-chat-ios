@@ -19,8 +19,7 @@ Ask your agent to fix a layout, inspect the edits in the project files, then run
 | Mode | What you can do |
 | --- | --- |
 | **OpenCode** | Connect by address and password or a pairing link. Switch projects, providers and models. |
-| **Codex · Your server** | Resume chats, choose a GPT model and reasoning effort, inspect files and use the terminal. |
-| **Codex · Cloud** | Draft on iPhone and continue on the ChatGPT website. Cloud history stays there. No local terminal or file access. |
+| **Codex** | Resume chats, choose a GPT model and reasoning effort, inspect files and use the terminal. |
 
 ## Connect your own Codex server
 
@@ -31,7 +30,7 @@ Ask your agent to fix a layout, inspect the edits in the project files, then run
 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
 ```
 
-3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex → Your server**. Complete ChatGPT sign-in if prompted.
+3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.

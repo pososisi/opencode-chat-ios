@@ -30,40 +30,32 @@ struct CodexWindow: Decodable, Identifiable {
 private let usagePage = URL(string: "https://chatgpt.com/codex/settings/usage")!
 
 struct CodexQuotaButton: View {
-    let cloud: Bool
     @EnvironmentObject private var api: CodexGateway
     @State private var show = false
 
     var body: some View {
-        if cloud {
-            Link(destination: usagePage) {
-                Image(systemName: "gauge").frame(width: 38, height: 38)
-                    .background(ChromeCircleBackground(diameter: 38))
-            }.accessibilityLabel("Лимиты на сайте ChatGPT")
-        } else {
-            Button { show = true } label: {
-                TimelineView(.periodic(from: .now, by: 60)) { _ in
-                    HStack(spacing: 5) {
-                        Image(systemName: "gauge")
-                        if let quota = api.windows.first(where: { $0.bucket == "codex" }), !quota.expired,
-                           api.limitsError == nil {
-                            Text(quota.value).monospacedDigit().foregroundStyle(quota.tint)
-                        } else if api.limitsLoading { ProgressView().controlSize(.small) }
-                    }
-                    .font(.subheadline.bold()).padding(.horizontal, 10).frame(height: 38)
-                    .background(GlassPillBackground())
+        Button { show = true } label: {
+            TimelineView(.periodic(from: .now, by: 60)) { _ in
+                HStack(spacing: 5) {
+                    Image(systemName: "gauge")
+                    if let quota = api.windows.first(where: { $0.bucket == "codex" }), !quota.expired,
+                       api.limitsError == nil {
+                        Text(quota.value).monospacedDigit().foregroundStyle(quota.tint)
+                    } else if api.limitsLoading { ProgressView().controlSize(.small) }
                 }
-            }.accessibilityHint("Остаток основного лимита. Открыть все периоды")
-            .sheet(isPresented: $show) {
-                NavigationStack {
-                    CodexLimitsView()
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Готово") { show = false }
-                            }
-                        }
-                }.presentationDetents([.medium, .large])
+                .font(.subheadline.bold()).padding(.horizontal, 10).frame(height: 38)
+                .background(GlassPillBackground())
             }
+        }.accessibilityHint("Остаток основного лимита. Открыть все периоды")
+        .sheet(isPresented: $show) {
+            NavigationStack {
+                CodexLimitsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { show = false }
+                        }
+                    }
+            }.presentationDetents([.medium, .large])
         }
     }
 }

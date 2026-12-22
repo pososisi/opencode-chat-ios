@@ -6,22 +6,29 @@ struct CodexTabs: View {
 
     var body: some View {
         TabView {
-            CodexDesk(cloud: false, disconnect: disconnect)
+            CodexDesk(disconnect: disconnect)
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }
             NavigationStack { CodexFiles(path: api.cwd) }
                 .tabItem { Label("Файлы", systemImage: "folder") }
             NavigationStack { CodexConsole() }
                 .tabItem { Label("Терминал", systemImage: "terminal") }
             NavigationStack {
-                settings.navigationTitle("Настройки")
+                CodexSettings(directory: api.cwd, disconnect: disconnect)
             }.tabItem { Label("Настройки", systemImage: "gearshape") }
         }
     }
 
-    private var settings: some View {
+}
+
+struct CodexSettings: View {
+    @EnvironmentObject private var api: CodexGateway
+    let directory: String
+    let disconnect: () -> Void
+
+    var body: some View {
         Form {
             NavigationLink {
-                CodexIntegrations(cloud: false, directory: api.cwd)
+                CodexIntegrations(directory: directory)
             } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
             if !api.email.isEmpty {
                 LabeledContent(api.email, value: api.plan)
@@ -31,6 +38,10 @@ struct CodexTabs: View {
             }
             CodexModelControls()
             NavigationLink("Оформление") { AccentColorView() }
+            LabeledContent("Рабочая папка", value: directory)
+            if !api.projectsEnabled {
+                Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
+            }
             Button("Отключиться") { disconnect() }
             Button("Выйти из ChatGPT на сервере", role: .destructive) {
                 api.run {
@@ -39,8 +50,9 @@ struct CodexTabs: View {
                 }
             }.disabled(api.busy)
         }
+        .scrollContentBackground(.hidden).background(AppBackdrop())
+        .navigationTitle("Настройки")
     }
-
 }
 
 struct CodexModelControls: View {

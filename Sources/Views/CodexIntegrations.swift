@@ -21,7 +21,6 @@ struct BuildSettingsLabel: View {
 }
 
 struct CodexIntegrations: View {
-    let cloud: Bool
     let directory: String
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var github = GitHubStore.shared
@@ -29,7 +28,6 @@ struct CodexIntegrations: View {
     @State private var search = ""
     @State private var plugins: [CodexJSON] = []
     @State private var status = "Загрузка…"
-    @State private var web = false
 
     private func matches(_ value: String) -> Bool {
         search.isEmpty || value.localizedCaseInsensitiveContains(search)
@@ -46,30 +44,24 @@ struct CodexIntegrations: View {
     var body: some View {
         List {
             Section("Установленные плагины GPT") {
-                if cloud {
-                    Button("Открыть плагины в ChatGPT") { web = true }
-                    Text("Список облачных плагинов доступен в аккаунте ChatGPT.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    if plugins.isEmpty { Text(status).foregroundStyle(.secondary) }
-                    else if filtered.isEmpty { Text("Нет совпадений").foregroundStyle(.secondary) }
-                    ForEach(filtered.indices, id: \.self) { index in
-                        let plugin = filtered[index]
-                        let enabled = plugin["enabled"] as? Bool == true
-                        HStack {
-                            Image(systemName: "puzzlepiece.extension.fill").foregroundStyle(AppTheme.accent)
-                            Text(plugin["name"] as? String ?? "Плагин")
-                            Spacer()
-                            Text(enabled ? "Включён" : "Выключен").font(.caption).foregroundStyle(.secondary)
-                        }
+                if plugins.isEmpty { Text(status).foregroundStyle(.secondary) }
+                else if filtered.isEmpty { Text("Нет совпадений").foregroundStyle(.secondary) }
+                ForEach(filtered.indices, id: \.self) { index in
+                    let plugin = filtered[index]
+                    let enabled = plugin["enabled"] as? Bool == true
+                    HStack {
+                        Image(systemName: "puzzlepiece.extension.fill").foregroundStyle(AppTheme.accent)
+                        Text(plugin["name"] as? String ?? "Плагин")
+                        Spacer()
+                        Text(enabled ? "Включён" : "Выключен").font(.caption).foregroundStyle(.secondary)
                     }
-                    NavigationLink("Каталог плагинов") { CodexPlugins().navigationTitle("Плагины") }
                 }
+                NavigationLink("Каталог плагинов") { CodexPlugins().navigationTitle("Плагины") }
             }
             Section("Интеграции") {
                 if matches("Сборки приложений GitHub Actions workflow Codemagic xtool CI IPA") {
                     NavigationLink {
-                        BuildCenter(host: cloud ? .cloud : .codex(api), initialDirectory: directory)
+                        BuildCenter(host: .codex(api), initialDirectory: directory)
                     } label: { BuildSettingsLabel() }
                 }
                 if matches("Разработка GitHub git") {
@@ -90,11 +82,9 @@ struct CodexIntegrations: View {
         .scrollContentBackground(.hidden).background(AppBackdrop())
         .task { await refresh() }
         .refreshable { await refresh() }
-        .sheet(isPresented: $web) { CloudBrowser().ignoresSafeArea() }
     }
 
     private func refresh() async {
-        guard !cloud else { return }
         do {
             let response = try await api.call("plugin/list")
             let markets = response["marketplaces"] as? [CodexJSON] ?? []

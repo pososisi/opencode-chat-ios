@@ -3,12 +3,6 @@ import SwiftUI
 enum BuildHost {
     case openCode
     case codex(CodexGateway)
-    case cloud
-
-    var hasTerminal: Bool {
-        if case .cloud = self { return false }
-        return true
-    }
 }
 
 private enum BuildProvider: String, CaseIterable {
@@ -40,7 +34,7 @@ struct BuildCenter: View {
         if let provider = BuildProvider(rawValue: saved), options.contains(provider) {
             return provider
         }
-        return magic.isConnected || !host.hasTerminal ? .codemagic : .xtool
+        return magic.isConnected ? .codemagic : .xtool
     }
 
     var body: some View {
@@ -65,11 +59,7 @@ struct BuildCenter: View {
                 if magic.isConnected { MagicLauncher(busy: $busy) }
                 else { NavigationLink("Подключить Codemagic") { CodemagicSettingsView() } }
             case .xtool:
-                if host.hasTerminal {
-                    XtoolLauncher(host: host, initialDirectory: initialDirectory, busy: $busy)
-                } else {
-                    Text("Для xtool подключитесь к своему серверу OpenCode или Codex. В облаке OpenAI терминал недоступен.")
-                }
+                XtoolLauncher(host: host, initialDirectory: initialDirectory, busy: $busy)
             }
         }
         .scrollContentBackground(.hidden).background(AppBackdrop())

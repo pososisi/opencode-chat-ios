@@ -82,5 +82,5 @@ fi
 export PATH="$dir/node_modules/.bin:$PATH"
 if [[ ! -s secret ]]; then openssl rand -hex 32 > secret; fi
 export PAIR_SECRET="$(cat secret)"
-echo "Opened Chat → Codex → Свой сервер. Вставьте ссылку ниже и нажмите Продолжить. Оставьте терминал открытым."
+echo "Opened Chat → Codex. Вставьте ссылку и нажмите «Подключиться». Не закрывайте терминал."
 exec node server.mjs
