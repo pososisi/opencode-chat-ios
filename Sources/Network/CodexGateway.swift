@@ -80,6 +80,9 @@ final class CodexGateway: ObservableObject {
     private(set) var plan = ""
     private(set) var supportsXtool = false
     private(set) var supportsToolSetup = false
+    private(set) var automaticXtool = false
+    @Published var xtoolEnabled = false
+    @Published var buildWatch = UUID()
     private(set) var projectsEnabled = false
     private(set) var cwd = ""
     private var base: URL?
@@ -137,7 +140,14 @@ final class CodexGateway: ObservableObject {
         } else {
             proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
         }
-        return try await post("rpc", data, signature: proof.base64EncodedString())
+        let result = try await post("rpc", data, signature: proof.base64EncodedString())
+        if method == "xtool/enable" || method == "xtool/disable" || method == "xtool/setupStatus" {
+            if let enabled = result["enabled"] as? Bool, xtoolEnabled != enabled { xtoolEnabled = enabled }
+        }
+        if xtoolEnabled && (method == "turn/start" || method == "xtool/start") {
+            buildWatch = UUID()
+        }
+        return result
     }
 
     func connect(_ input: String, _ token: String) async throws {
@@ -225,6 +235,8 @@ final class CodexGateway: ObservableObject {
         email = status["email"] as? String ?? ""
         plan = status["plan"] as? String ?? ""
         supportsXtool = status["xtool"] as? Bool == true
+        automaticXtool = status["automaticXtool"] as? Bool == true
+        xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         cwd = status["cwd"] as? String ?? ""

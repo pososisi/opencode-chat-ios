@@ -85,13 +85,24 @@ struct XtoolLauncher: View {
                     }
                     Text("Можно закрыть этот экран. Установка продолжится на сервере.")
                         .font(.footnote).foregroundStyle(.secondary)
+                } else if api.automaticXtool && !api.xtoolEnabled {
+                    Label("На сервер будут скачаны файлы xtool и Swift. Оставьте 5 ГиБ для инструментов и дополнительное место для SDK.", systemImage: "arrow.down.circle")
+                        .font(.subheadline)
+                    Text(api.featherAvailable
+                         ? "После сборки неподписанный IPA автоматически откроется в Feather."
+                         : "Для автоматической передачи в Feather нужен HTTPS с доверенным сертификатом.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    WelcomeAction(title: "Включить xtool") { configure(api, "xtool/enable") }
+                        .disabled(busy || running)
                 } else if setupState == "ready" {
                     Label("Swift, xtool и iOS SDK готовы", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)
                 } else {
                     if setupState == "missing" {
                         Label("Swift и xtool готовы", systemImage: "checkmark.circle.fill")
-                        Text("Для iOS SDK сохраните архив Xcode 27.1 на сервере как ~/Xcode.xip.")
+                        Text(api.xtoolEnabled
+                             ? "Ожидаем ~/Xcode.xip на сервере. Импорт SDK начнётся автоматически."
+                             : "Для iOS SDK сохраните архив Xcode 27.1 на сервере как ~/Xcode.xip.")
                             .font(.subheadline).textSelection(.enabled)
                         Link("Скачать Xcode у Apple", destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!)
                             .frame(minHeight: 44)
@@ -103,15 +114,16 @@ struct XtoolLauncher: View {
                         Text("Для Swift и xtool нужно 5 ГиБ на сервере. Если в домашней папке есть Xcode.xip, установим и iOS SDK.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    WelcomeAction(title: setupState == "missing" ? "Импортировать SDK" :
-                        (setupState == "failed" ? "Повторить установку" : "Установить Swift и xtool")) {
-                        requesting = true
-                        Task { @MainActor in
-                            defer { requesting = false; refreshSetup = UUID() }
-                            do { applySetup(try await api.call("xtool/setup")) }
-                            catch { setupError = error.localizedDescription }
-                        }
-                    }.disabled(busy || running)
+                    if setupState != "missing" || !api.xtoolEnabled {
+                        WelcomeAction(title: setupState == "missing" ? "Импортировать SDK" :
+                            (setupState == "failed" ? "Повторить установку" : "Установить Swift и xtool")) {
+                            configure(api, "xtool/setup")
+                        }.disabled(busy || running)
+                    }
+                }
+                if api.xtoolEnabled && !installing {
+                    Button("Отключить автоматизацию") { configure(api, "xtool/disable") }
+                        .font(.footnote).frame(minHeight: 44).disabled(busy || running)
                 }
             }
             .padding(.vertical, 6)
@@ -123,8 +135,9 @@ struct XtoolLauncher: View {
                         let update = try await api.call("xtool/setupStatus")
                         try Task.checkCancellation()
                         applySetup(update)
-                        if !installing { return }
-                        try await Task.sleep(nanoseconds: 900_000_000)
+                        let waiting = api.xtoolEnabled && setupState == "missing"
+                        if !installing && !waiting { return }
+                        try await Task.sleep(nanoseconds: waiting ? 5_000_000_000 : 900_000_000)
                     } while !Task.isCancelled
                 } catch {
                     if !Task.isCancelled { setupError = error.localizedDescription }
@@ -137,6 +150,15 @@ struct XtoolLauncher: View {
     }
 
     @State private var setupMessage: String?
+
+    private func configure(_ api: CodexGateway, _ method: String) {
+        requesting = true
+        Task { @MainActor in
+            defer { requesting = false; refreshSetup = UUID() }
+            do { applySetup(try await api.call(method)) }
+            catch { setupError = error.localizedDescription }
+        }
+    }
 
     private func applySetup(_ result: CodexJSON) {
         setupError = nil
@@ -165,7 +187,7 @@ struct XtoolLauncher: View {
                 }.pickerStyle(.segmented).disabled(busy || running)
                 Text("xtool dev build --ipa --configuration \(configuration)")
                     .font(.caption.monospaced()).textSelection(.enabled)
-                Button("Собрать IPA") { start() }
+                Button("Собрать IPA без подписи") { start() }
                     .disabled(!initialized || busy || running || (installer != nil && (installing || setupState == "missing" || setupState == "idle")) || !directory.hasPrefix("/"))
             } else {
                 Text("Обновите сервер установщиком из версии 0.9.54 или новее.")

@@ -8,7 +8,7 @@ import { request } from 'node:https'
 import { generateKeyPairSync, sign, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
 
-test('personal installer, TLS, device binding, restart and signed calls', {timeout:15000}, async t => {
+test('personal installer, TLS, device binding, restart and signed calls', {timeout:35000}, async t => {
   const home = mkdtempSync(tmpdir() + '/opened-tls-')
   const dir = home + '/.opened-chat/personal'
   mkdirSync(dir+'/node_modules/.bin',{recursive:true})
@@ -99,6 +99,8 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal((await call('status',{})).plan,'plus')
   assert.equal((await call('status',{})).quotas,true)
   assert.equal((await call('status',{})).toolSetup,true)
+  assert.equal((await call('status',{})).xtoolEnabled,false)
+  assert.equal((await call('xtool/pending',{})).id,undefined)
   const scriptPath = dir+'/setup-ios.sh'
   const original = readFileSync(scriptPath,'utf8')
   writeFileSync(scriptPath,`echo @swiftDownload
@@ -108,7 +110,8 @@ echo @verify
 echo @missing
 `)
   const setup = () => call('xtool/setupStatus',{})
-  assert.equal((await call('xtool/setup',{})).state,'running')
+  assert.equal((await call('xtool/enable',{})).state,'running')
+  assert.equal((await call('xtool/enable',{})).enabled,true)
   await new Promise(resolve=>setTimeout(resolve,150))
   const progress = await setup()
   assert.equal(progress.stage,'swiftDownload')
@@ -118,8 +121,9 @@ echo @missing
   while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'missing')
   writeFileSync(scriptPath,'echo @import\nexit 1\n')
-  await call('xtool/setup',{})
-  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
+  writeFileSync(home+'/Xcode_27.1.xip','test fixture')
+  for (let n=0;n<48 && (await setup()).state!=='failed';n++)
+    await new Promise(resolve=>setTimeout(resolve,250))
   assert.equal((await setup()).state,'failed')
   writeFileSync(scriptPath,original)
   writeFileSync(dir+'/node_modules/.bin/swift','#!/bin/bash\necho "Swift version 6.4.4"\n',{mode:0o700})
@@ -157,6 +161,7 @@ echo @missing
   const built=await waitBuild()
   assert.equal(built.state,'finished')
   assert.ok(built.log.includes('dev build --ipa --configuration release'))
+  assert.ok(!built.log.includes('--sign'))
   assert.ok(built.log.includes(path+'/Sample.ipa'))
   assert.equal((await call('xtool/start',{cwd:home,configuration:'release'})).status,400)
   assert.equal((await call('xtool/start',{cwd:path,configuration:'other'})).status,400)
@@ -177,10 +182,12 @@ echo @missing
   const current=await call('xtool/status',{})
   assert.equal((await call('thread/read',{threadId:'agent-thread'})).openedIPA.id,current.id)
   assert.equal((await call('thread/read',{threadId:'other'})).openedIPA,undefined)
+  assert.equal((await call('xtool/pending',{})).id,current.id)
   const args={id:current.id,path:path+'/Sample.ipa'}
   assert.equal((await call('xtool/feather',{...args,path:home+'/other.ipa'})).status,400)
   assert.equal((await call('xtool/feather',{...args,id:built.id})).status,400)
   const {token}=await call('xtool/feather',args)
+  assert.equal((await call('xtool/pending',{})).id,undefined)
   assert.match(token,/^[0-9a-f]{64}$/)
   const fetchIPA=method=>new Promise((ok,fail)=>{
     const r=request(new URL('/feather/'+token+'.ipa',url),{method,ca,agent:false},res=>{
@@ -196,9 +203,14 @@ echo @missing
   assert.equal((await fetchIPA('GET'))[0],403)
   await call('xtool/start',{cwd:path,configuration:'debug'})
   assert.equal((await waitBuild()).state,'failed')
+  assert.equal((await call('xtool/pending',{})).id,undefined)
   child.kill()
   await once(child,'exit')
   assert.equal((await start()).href,url.href)
   assert.equal((await post('/challenge')).enrolled,true)
+  assert.equal((await call('status',{})).xtoolEnabled,true)
+  assert.equal((await call('xtool/pending',{})).id,undefined)
+  assert.equal((await call('xtool/disable',{})).enabled,false)
+  assert.equal((await call('status',{})).xtoolEnabled,false)
   await status()
 })

@@ -110,7 +110,7 @@ function beginBuild(folder, configuration) {
   if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   if (!['debug','release'].includes(configuration)) throw Error('Неизвестная конфигурация')
-  build = {id:randomBytes(12).toString('hex'),folder,configuration,state:'running',log:''}
+  build = {id:randomBytes(12).toString('hex'),folder,configuration,auto:automationEnabled(),state:'running',log:''}
   return build
 }
 
@@ -123,6 +123,15 @@ async function handleBuild({id,params}) {
       throw Error('Для сборки выберите «Изменения в проекте» и повторите запрос.')
     const folder = realpathSync(turn.folder)
     if (folder !== turn.folder) throw Error('Рабочая папка изменилась')
+    if (automationEnabled()) {
+      while (setup.state === 'running' || setup.state === 'checking') {
+        await new Promise(resolve=>setTimeout(resolve,750))
+        if (writableTurns.get(params.turnId) !== turn) throw Error('Запрос завершён')
+      }
+      if (setup.state === 'missing') throw Error('Ожидается ~/Xcode.xip на сервере для автоматического импорта SDK.')
+      if (setup.state !== 'ready') throw Error('Не удалось подготовить xtool. Проверьте состояние в меню сборки.')
+      if (realpathSync(folder) !== folder) throw Error('Рабочая папка изменилась')
+    }
     job = beginBuild(folder,params.arguments?.configuration)
     job.threadId = turn.threadId
     const result = await rpc('command/exec',{
@@ -190,6 +199,7 @@ function featherTicket({id,path}) {
     const token = randomBytes(32).toString('hex')
     ticket = {fd,size:stat.size,url:'/feather/'+token+'.ipa',expires:Date.now()+120000,
       timer:setTimeout(revokeTicket,120000).unref()}
+    build.auto = false
     return {token}
   } catch (error) { closeSync(fd); throw error }
 }
@@ -197,9 +207,39 @@ function featherTicket({id,path}) {
 // Setup accepts no paths, commands or download URLs from clients.
 const setupScript = personal && process.env.OPENED_SETUP
 let setup = {state:'idle'}
+const automationEnabled = () => !!setupScript && device?.autoXtool === true
+function setupStatus() {
+  return {...setup, enabled:automationEnabled()}
+}
+
+// Ignore incomplete transfers. A changed file gets another chance after a failed import.
+function archiveStamp() {
+  const paths = env.OPENED_XCODE ? [env.OPENED_XCODE] :
+    ['','Downloads'].flatMap(dir=>['Xcode.xip','Xcode_27.1.xip'].map(name=>resolve(homedir(),dir,name)))
+  for (const path of paths) {
+    try {
+      const file = statSync(path)
+      if (file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
+    } catch {}
+  }
+}
+let observed, attempted
+function checkArchive() {
+  if (!automationEnabled() || build?.state === 'running' ||
+      !(setup.state === 'missing' || (setup.state === 'failed' && setup.stage === 'import'))) return
+  const stamp = archiveStamp()
+  if (stamp && stamp === observed && stamp !== attempted) setupTools()
+  observed = stamp
+}
+if (setupScript) {
+  setInterval(checkArchive, 5000).unref()
+  if (automationEnabled()) setupTools()
+}
+
 function setupTools(check = false) {
   if (setup.state === 'running' || setup.state === 'checking') return setup
   if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
+  if (!check) attempted = archiveStamp()
   const job = setup = {state:check?'checking':'running', stage:'check'}
   const task = spawn('bash', [setupScript, check?'check':'install'], {
     env, cwd:homedir(), stdio:['ignore','pipe','pipe']
@@ -232,14 +272,35 @@ function setupTools(check = false) {
 }
 
 async function dispatch(method, params) {
+  // The signed idle poll needs no Codex round trip and never issues a ticket.
+  if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
+    return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled() }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
-  if (loggedIn && setupScript && method === 'xtool/setup') return setupTools()
+  if (loggedIn && setupScript && method === 'xtool/disable') {
+    save({...device,autoXtool:false})
+    if (build) build.auto = false
+    return setupStatus()
+  }
+  if (loggedIn && setupScript && method === 'xtool/enable') {
+    if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
+    if (!automationEnabled()) save({...device,autoXtool:true})
+    if (!['ready','missing'].includes(setup.state)) setupTools()
+    return setupStatus()
+  }
+  if (loggedIn && automationEnabled() && method === 'xtool/pending') {
+    if (build?.auto && build.state === 'finished') return {id:build.id,path:artifactPath(),watch:writableTurns.size>0}
+    return {}
+  }
+  if (loggedIn && setupScript && method === 'xtool/setup') {
+    setupTools()
+    return setupStatus()
+  }
   if (loggedIn && setupScript && method === 'xtool/setupStatus') {
-    if (setup.state === 'idle' && !setup.stage && build?.state !== 'running') return setupTools(true)
-    return setup
+    if (setup.state === 'idle' && !setup.stage && build?.state !== 'running') setupTools(true)
+    return setupStatus()
   }
   if (loggedIn && method === 'xtool/feather') return featherTicket(params)
   if (loggedIn && method === 'xtool/start') return startXtool(params)
@@ -253,7 +314,7 @@ async function dispatch(method, params) {
     mkdirSync(path,{mode:0o700})
     return {path}
   }
-  if (method === 'account/logout') revokeTicket()
+  if (method === 'account/logout') { revokeTicket(); if (build) build.auto = false }
   if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
   if (['thread/start','thread/resume','turn/start'].includes(method)) {
     const folder = realpathSync(params.cwd || cwd)
@@ -263,7 +324,7 @@ async function dispatch(method, params) {
     params = { ...params, cwd:folder }
     if (method !== 'turn/start') {
       params = { ...params, sandbox:'workspace-write', approvalPolicy:'never',
-        developerInstructions:'For an iOS IPA build requested by the user, use xtool_build in the current project. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
+        developerInstructions:'For an iOS app build requested by the user, use xtool_build in the current project, release unless debug was requested. Produce an unsigned IPA. Opened Chat handles Feather transfer when enabled. Never request signing credentials. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
       if (method === 'thread/start') params.dynamicTools = [buildTool]
     } else {
       const result = await rpc(method,params)

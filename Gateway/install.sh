@@ -158,7 +158,11 @@ hash -r
 swift --version
 xtool --version
 archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
-if [[ -z ${OPENED_XCODE:-} && ! -f "$archive" ]]; then archive="$HOME/Downloads/Xcode.xip"; fi
+if [[ -z ${OPENED_XCODE:-} ]]; then
+  for file in "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.xip; do
+    if [[ -f "$file" ]]; then archive="$file"; break; fi
+  done
+fi
 echo @sdk
 status=$(xtool sdk status)
 echo "iOS SDK: $status"
@@ -171,12 +175,12 @@ if [[ -z "$status" || "$status" == *"Not installed"* ]]; then
   else
     echo @missing
     echo "Для сборки IPA скачайте Xcode 27.1 с https://developer.apple.com/download/all/?q=Xcode"
-    echo "Сохраните архив на сервере как ~/Xcode.xip и повторите запуск."
+    echo "Сохраните архив на сервере как ~/Xcode.xip для импорта SDK."
   fi
 fi
 OPENED_IOS_SCRIPT
-if [[ ${OPENED_IOS:-1} == 1 ]]; then
-  bash "$OPENED_SETUP" || echo "Настройка сборки iOS не завершена. Codex продолжит работу. Проверьте ошибку выше и повторите запуск." >&2
+if [[ ${OPENED_IOS:-0} == 1 ]]; then
+  bash "$OPENED_SETUP" || echo "Настройка сборки iOS не завершена. Codex продолжит работу. Проверьте ошибку выше для импорта SDK." >&2
 fi
 if [[ ! -s secret ]]; then openssl rand -hex 32 > secret; fi
 export PAIR_SECRET="$(cat secret)"

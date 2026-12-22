@@ -2,7 +2,16 @@ import SwiftUI
 
 struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    @State private var attemptedJob = ""
+    @State private var deferredURL: URL?
+    @State private var validUntil = Date.distantPast
     let disconnect: () -> Void
+
+    private var watchID: UUID? {
+        phase == .active && api.xtoolEnabled && api.featherAvailable ? api.buildWatch : nil
+    }
 
     var body: some View {
         TabView {
@@ -15,6 +24,54 @@ struct CodexTabs: View {
             NavigationStack {
                 CodexSettings(directory: api.cwd, disconnect: disconnect)
             }.tabItem { Label("Настройки", systemImage: "gearshape") }
+        }
+        .task(id: watchID) {
+            guard watchID != nil else { return }
+            await checkForBuilds()
+        }
+    }
+
+    private func presentFeather(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted { api.error = "Установите Feather или скачайте IPA в разделе сборок." }
+        }
+    }
+
+    // Keep the transfer alive across tabs, and stop polling when the server is idle.
+    @MainActor private func checkForBuilds() async {
+        if let url = deferredURL {
+            deferredURL = nil
+            if Date() < validUntil { presentFeather(url); return }
+            api.error = "Ссылка истекла. Откройте IPA в разделе сборок."
+        }
+        var failures = 0
+        while !Task.isCancelled && watchID != nil {
+            do {
+                let result = try await api.call("xtool/pending")
+                try Task.checkCancellation()
+                if let job = result["id"] as? String, let path = result["path"] as? String,
+                   job != attemptedJob, !job.isEmpty {
+                    let url = try await api.featherURL(job: job, path: path)
+                    guard api.ready, api.xtoolEnabled else { return }
+                    attemptedJob = job
+                    if phase != .active {
+                        deferredURL = url
+                        validUntil = Date().addingTimeInterval(110)
+                        return
+                    }
+                    presentFeather(url)
+                }
+                failures = 0
+                if result["watch"] as? Bool != true { return }
+            } catch {
+                if Task.isCancelled { return }
+                failures += 1
+                if failures >= 3 {
+                    api.error = "Не удалось проверить сборку. Результат доступен в меню xtool."
+                    return
+                }
+            }
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         }
     }
 

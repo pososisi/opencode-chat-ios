@@ -32,7 +32,7 @@ OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/ope
 
 3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
-**Build for iPhone.** In Codex, open **Settings → Integrations → App builds → xtool** and tap **Install Swift and xtool**. You can leave the screen while the server works. To import the iOS SDK, save [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) as `~/Xcode.xip` on the server, then tap **Import SDK**.
+**Build for iPhone.** In Codex, open **App builds → xtool** and enable it once. The server downloads Swift and xtool. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` for automatic SDK import. Ask Codex to build an unsigned IPA. With trusted HTTPS, Opened Chat opens the result in Feather for signing.
 
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.
