@@ -197,7 +197,7 @@ struct ServicePicker: View {
                     detail: gateway.code.isEmpty ? "Вставьте ссылку из терминала" : "Введите код в ChatGPT и вернитесь сюда.",
                     symbol: gateway.code.isEmpty ? "terminal.fill" : "key.fill") {
             if gateway.code.isEmpty {
-                Text(legacy ? "Адрес сервера" : "Личная ссылка").font(.headline)
+                Text(LocalizedStringKey(legacy ? "Адрес сервера" : "Личная ссылка")).font(.headline)
                 SecureField(legacy ? "https://server.example.com" : "https://…#oc1.…", text: $address)
                     .accessibilityLabel(legacy ? "Адрес сервера" : "Личная ссылка")
                     .keyboardType(.URL).connectionField()

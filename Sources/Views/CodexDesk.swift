@@ -7,12 +7,22 @@ private struct DeskEntry: Codable, Identifiable {
     var title: String
     var folder: String
     var body: String = ""
+    var updated: Date? = nil
 }
 
 private struct DeskLibrary: Codable {
     var entries: [DeskEntry] = []
     var projects: [String] = []
     var pins: [String] = []
+}
+
+private struct DeskMessage: Identifiable, Equatable {
+    enum Kind: Equatable { case user, assistant, tool, command, error }
+    let id: String
+    let kind: Kind
+    let text: String
+    var model: String? = nil
+    var complete = true
 }
 
 struct CodexDesk: View {
@@ -31,6 +41,8 @@ struct CodexDesk: View {
     @Binding var folder: String
     @State private var showingThread = false
     @State private var showingBuilds = false
+    @State private var showModels = false
+    @State private var projectsExpanded = false
     @State private var draftFolder = ""
     @State private var listLoading = false
     @State private var search = ""
@@ -48,10 +60,12 @@ struct CodexDesk: View {
     @State private var filename = ""
     @State private var readOnly = false
     @State private var id = ""
+    @State private var threadTitle = ""
     @State private var draft = ""
     @State private var active = ""
     @State private var resumed = false
-    @State private var messages: [String] = []
+    @State private var messages: [DeskMessage] = []
+    @State private var chatScroll = ChatScrollState()
     @State private var loading = false
     @State private var selection = UUID()
     @State private var initial = true
@@ -101,15 +115,18 @@ struct CodexDesk: View {
                         Image(systemName: "plus.bubble")
                     }.disabled(api.busy).accessibilityLabel("Новый чат")
                 }
-                ToolbarItem(placement: .navigationBarTrailing) { mainMenu }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showModels = true } label: { Image(systemName: "cpu") }
+                        .accessibilityLabel("Модели")
+                    mainMenu
+                }
             }
             .navigationDestination(isPresented: $showingThread) {
-                VStack(spacing: 0) {
-                    header
-                    transcript
-                    composer
-                }
+                transcript
                 .background(AppBackdrop())
+                .background(InteractivePopGesture().frame(width: 0, height: 0).allowsHitTesting(false))
+                .safeAreaInset(edge: .top, spacing: 0) { header }
+                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
@@ -132,6 +149,15 @@ struct CodexDesk: View {
             showingThread = false
             Task { await refresh() }
         }
+        .sheet(isPresented: $showModels) {
+            NavigationStack {
+                CodexModelsView().toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { showModels = false }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showingBuilds) {
             NavigationStack {
                 BuildCenter(host: .codex(api), initialDirectory: currentFolder)
@@ -142,7 +168,7 @@ struct CodexDesk: View {
                     }
             }
         }
-        .sheet(isPresented: $showVoiceMode, onDismiss: { voice.stop(); speakNextReply = false }) {
+        .fullScreenCover(isPresented: $showVoiceMode, onDismiss: { voice.stop(); speakNextReply = false }) {
             CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
                 model: api.model, provider: store.voiceProviderTitle,
                 record: { voice.toggle(store: store) { text in
@@ -205,39 +231,49 @@ struct CodexDesk: View {
     }
 
     private var projectSelector: some View {
-        Menu {
-            ForEach([home] + projects.filter { $0 != home }, id: \.self) { path in
-                Button { folder = path } label: {
-                    if path == currentFolder { Label(projectName(path), systemImage: "checkmark") }
-                    else { Text(projectName(path)) }
+        VStack(spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded.toggle() }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.actionInk)
+                        .frame(width: 38, height: 38)
+                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
+                        Text(verbatim: projectName(currentFolder)).font(.body.weight(.semibold)).lineLimit(1)
+                        Text(currentFolder).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: projectsExpanded ? "chevron.up" : "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(JuiceCardBackground(cornerRadius: 18))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("Выбрать проект")
+            if projectsExpanded {
+                ProjectPickerPanel(canCreate: api.projectsEnabled, create: {
+                    projectsExpanded = false
+                    creating = true
+                }) {
+                    ForEach([home] + projects.filter { $0 != home }, id: \.self) { path in
+                        Button {
+                            folder = path
+                            withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                        } label: {
+                            ProjectPickerRow(name: projectName(path), path: path, selected: path == currentFolder)
+                        }.buttonStyle(.plain)
+                    }
+                }.transition(.opacity.combined(with: .move(edge: .top)))
             }
-            Divider()
-            Button { creating = true } label: { Label("Новый проект", systemImage: "folder.badge.plus") }
-                .disabled(!api.projectsEnabled)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "square.stack.3d.up.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AppTheme.actionInk)
-                    .frame(width: 38, height: 38)
-                    .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
-                    Text(projectName(currentFolder)).font(.body.weight(.semibold)).lineLimit(1)
-                    Text(currentFolder).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(JuiceCardBackground(cornerRadius: 18))
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("Выбрать проект")
+        }
     }
 
     private func projectName(_ path: String) -> String {
-        path == home ? "Среда по умолчанию" : (path as NSString).lastPathComponent
+        path == home ? L10n.text("Среда по умолчанию") : (path as NSString).lastPathComponent
     }
 
     private var chatsList: some View {
@@ -258,15 +294,8 @@ struct CodexDesk: View {
                 } else {
                     ForEach(filtered) { entry in
                         Button { open(entry, at: entry.folder) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: library.pins.contains(entry.id) ? "pin.fill" : "bubble.left")
-                                    .foregroundStyle(AppTheme.accent)
-                                    .frame(width: 34, height: 34)
-                                    .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                                Text(entry.title).font(.body.weight(.medium)).lineLimit(2)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                            }.frame(minHeight: 44).contentShape(Rectangle())
+                            WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
+                                             updated: entry.updated, pinned: library.pins.contains(entry.id))
                         }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
                         .contextMenu {
                             Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
@@ -287,180 +316,223 @@ struct CodexDesk: View {
     }
 
     private var header: some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 8) {
-                Button {
-                    showingThread = false
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AppTheme.primaryInk)
-                        .frame(width: 44, height: 44)
-                        .background(ChromeCircleBackground(diameter: 44))
-                        .contentShape(Circle())
-                }.buttonStyle(.plain).accessibilityLabel("Назад")
-
-                VStack(spacing: 2) {
-                    Text(recent.first(where: { $0.id == id })?.title ?? (id.isEmpty ? "Новый чат" : folderTitle))
-                        .font(.system(size: 16, weight: .semibold)).tracking(-0.2)
-                        .foregroundStyle(AppTheme.primaryInk)
-                        .lineLimit(1).truncationMode(.tail)
-                        .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 4) {
-                        Circle().fill(api.ready ? AppTheme.mint : Color.secondary).frame(width: 5, height: 5)
-                            .accessibilityHidden(true)
-                        if api.fast && api.supportsFast {
-                            Image(systemName: "bolt.fill")
-                                .font(AppFont.micro(9.5)).foregroundStyle(AppTheme.accent)
-                                .accessibilityLabel("Быстрый режим")
-                        }
-                        Text([api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(AppFont.micro(9.5)).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .background(GlassPillBackground())
-                .overlay(Capsule().strokeBorder(AppTheme.glassStroke, lineWidth: 0.7))
-                CodexQuotaButton()
-                CodexModelMenu()
-            }.padding(.horizontal, 16)
-            Rectangle().fill(AppTheme.glassStroke).frame(height: 0.7)
-        }.padding(.top, 6).padding(.bottom, 2)
+        ChatHeaderChrome(
+            title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle,
+            subtitle: [api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "),
+            connected: api.ready,
+            fast: api.fast && api.supportsFast,
+            onBack: { showingThread = false }
+        ) {
+            CodexQuotaButton()
+            CodexModelMenu()
+        }
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if loading { ProgressView().frame(maxWidth: .infinity) }
-                    else if retry {
-                        Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
-                    } else if messages.isEmpty {
-                        VStack(spacing: 14) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 30, weight: .semibold))
-                                .foregroundStyle(AppTheme.actionGradient)
-                                .frame(width: 72, height: 72).background(JuiceCardBackground(cornerRadius: 24))
-                            Text("Что будем создавать?").font(.system(.title2, design: .rounded).bold())
-                            Text("Задайте вопрос или приложите файл проекта.")
-                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }.padding(.top, 68).padding(.horizontal, 22).frame(maxWidth: .infinity)
-                    }
-                    ForEach(messages.indices, id: \.self) { index in
-                        let item = messages[index]
-                        if item.hasPrefix("Вы\n") {
-                            Text(String(item.dropFirst(3))).foregroundStyle(.white)
-                                .padding(.horizontal, 16).padding(.vertical, 12)
-                                .background(AppTheme.userBubbleGradient, in: JuiceBubbleShape())
-                                .padding(.leading, 34).frame(maxWidth: .infinity, alignment: .trailing)
-                        } else if item.hasPrefix("§ ") {
-                            Label(String(item.dropFirst(2)), systemImage: "sparkles")
-                                .font(.caption).foregroundStyle(.secondary).padding(12)
-                                .background(JuiceCardBackground(cornerRadius: 14))
-                        } else if item.hasPrefix("$ ") {
-                            Text(item).font(.footnote.monospaced()).padding(12)
-                                .background(JuiceCardBackground(cornerRadius: 14))
-                        } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                MarkdownText(text: item.hasPrefix("Codex\n") ? String(item.dropFirst(6)) : item)
-                                if item.hasPrefix("Codex\n") {
-                                    Button { voice.speak(String(item.dropFirst(6)), store: store) } label: {
-                                        Label("Озвучить", systemImage: "speaker.wave.2")
-                                            .font(.caption)
+                VStack(spacing: 0) {
+                    ChatScrollObserver(state: chatScroll)
+                        .frame(width: 1, height: 1)
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if loading {
+                            ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                        } else if retry {
+                            Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
+                        } else if messages.isEmpty && active.isEmpty {
+                            ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.model,
+                                           provider: api.providerID == "chatgpt" ? "ChatGPT" : (api.customProvider?["name"] as? String ?? api.providerID))
+                        }
+
+                        ForEach(messages) { item in
+                            transcriptRow(item)
+                        }
+                        if !active.isEmpty {
+                            HStack(spacing: 7) {
+                                ThinkingGlyph(size: 15)
+                                Text(verbatim: L10n.text("Думаю…"))
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(AppTheme.working)
+                            }
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(Capsule().fill(AppTheme.cardBackground.opacity(0.9)))
+                            .overlay(Capsule().strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1))
+                        }
+
+                        if api.featherAvailable && !ipaJob.isEmpty && !ipaPath.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label((ipaPath as NSString).lastPathComponent, systemImage: "shippingbox.fill")
+                                    .font(.headline)
+                                Button {
+                                    let job = ipaJob
+                                    let path = ipaPath
+                                    api.run {
+                                        let url = try await api.featherURL(job: job, path: path)
+                                        guard job == ipaJob else { return }
+                                        openURL(url) { accepted in
+                                            if !accepted { api.error = L10n.text("Не удалось открыть Feather. Скачайте IPA в разделе сборок.") }
+                                        }
                                     }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(AppTheme.accent)
-                                }
-                            }.padding(.vertical, 6)
+                                } label: { Label("Открыть в Feather", systemImage: "arrow.up.forward.app") }
+                                .buttonStyle(.borderedProminent).disabled(api.busy)
+                            }.padding(14).background(JuiceCardBackground(cornerRadius: 18))
                         }
                     }
-                    if !active.isEmpty {
-                        HStack { ThinkingGlyph(size: 18); Text("Работаю…").font(.footnote) }
-                    }
-                    if api.featherAvailable && !ipaJob.isEmpty && !ipaPath.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label((ipaPath as NSString).lastPathComponent, systemImage: "shippingbox.fill")
-                                .font(.headline)
-                            Button {
-                                let job = ipaJob
-                                let path = ipaPath
-                                api.run {
-                                    let url = try await api.featherURL(job: job, path: path)
-                                    guard job == ipaJob else { return }
-                                    openURL(url) { accepted in
-                                        if !accepted { api.error = "Не удалось открыть Feather. Скачайте IPA в разделе сборок." }
-                                    }
-                                }
-                            } label: { Label("Открыть в Feather", systemImage: "arrow.up.forward.app") }
-                            .buttonStyle(.borderedProminent).disabled(api.busy)
-                        }.padding(14).background(JuiceCardBackground(cornerRadius: 18))
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }.padding(16).textSelection(.enabled)
+                    .padding(.horizontal, 20).padding(.vertical, 18)
+                    ChatBottomAnchor(state: chatScroll)
+                        .frame(maxWidth: .infinity).frame(height: 1).id("end")
+                }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.count) { _ in proxy.scrollTo("end", anchor: .bottom) }
+            .scrollEdgeEffectHiddenIfAvailable()
+            .simultaneousGesture(TapGesture().onEnded { focus = false })
+            .onChange(of: messages) { _ in followIfNeeded(proxy) }
+            .onChange(of: active) { _ in followIfNeeded(proxy) }
+            .onChange(of: ipaPath) { _ in followIfNeeded(proxy) }
+            .onAppear { followIfNeeded(proxy) }
+            .overlay(alignment: .bottomTrailing) {
+                ChatScrollToBottomButton(state: chatScroll) {
+                    chatScroll.cancelInertia()
+                    chatScroll.follow()
+                    followIfNeeded(proxy)
+                }
+            }
+        }
+    }
+
+    private func followIfNeeded(_ proxy: ScrollViewProxy) {
+        guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
+        DispatchQueue.main.async {
+            guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
+            if !chatScroll.scrollToBottom(animated: false) { proxy.scrollTo("end", anchor: .bottom) }
+        }
+    }
+
+    @ViewBuilder
+    private func transcriptRow(_ item: DeskMessage) -> some View {
+        switch item.kind {
+        case .user:
+            MessageBubble(isUser: true, text: item.text)
+        case .assistant:
+            let content = XtoolChatRequest.stripping(from: item.text)
+            VStack(alignment: .leading, spacing: 7) {
+                if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    MessageBubble(isUser: false, modelLabel: item.model.map { "codex / " + $0 }, text: content)
+                    if item.complete {
+                        Button { voice.speak(content, store: store) } label: {
+                            Label("Озвучить", systemImage: "speaker.wave.2").font(.caption)
+                        }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
+                    }
+                }
+                if item.complete, let request = XtoolChatRequest.in(text: item.text) {
+                    XtoolChatCard(host: .codex(api), directory: currentFolder, request: request, messageID: id + ":" + item.id)
+                        .environmentObject(store)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+            }
+        case .tool:
+            Label(item.text, systemImage: "sparkles").font(.caption)
+                .foregroundStyle(.secondary).padding(12)
+                .background(JuiceCardBackground(cornerRadius: 14))
+        case .command:
+            Label(item.text, systemImage: "terminal").font(.footnote.monospaced())
+                .textSelection(.enabled).padding(12)
+                .background(JuiceCardBackground(cornerRadius: 14))
+        case .error:
+            MessageBubble(isUser: false, isError: true, text: item.text)
         }
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !filename.isEmpty {
-                HStack {
-                    Label(filename, systemImage: image == nil ? "doc.text" : "photo").lineLimit(1)
-                    Spacer()
-                    Button { clearAttachment() } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }.accessibilityLabel("Удалить вложение")
-                }.font(.footnote)
+        VStack(spacing: 8) {
+            if readOnly {
+                Label("Только чтение", systemImage: "hand.raised")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            TextField("Поручите что угодно", text: $draft, axis: .vertical)
-                .lineLimit(2...6).focused($focus).disabled(voice.recording)
-            HStack(spacing: 8) {
+            if !filename.isEmpty {
+                HStack(spacing: 8) {
+                    Label(filename, systemImage: image == nil ? "doc.text" : "photo").lineLimit(1)
+                    Button { clearAttachment() } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 32, height: 32)
+                    }.accessibilityLabel(Text(verbatim: L10n.text("Удалить вложение")))
+                }.font(.caption)
+                .padding(.horizontal, 8).background(JuiceCardBackground(cornerRadius: 14))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(alignment: .bottom, spacing: 9) {
                 Menu {
-                    Button { showFile = true } label: { Label("Текстовый файл", systemImage: "doc") }
-                    Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo") }
-                } label: { Image(systemName: "plus").foregroundStyle(AppTheme.primaryInk)
-                        .frame(width: 44, height: 44).background(ChromeCircleBackground(diameter: 44))
-                        .contentShape(Circle()) }.accessibilityLabel("Добавить вложение")
-                Menu {
-                    Button("Только чтение") { readOnly = true }
-                    Button("Изменения в проекте") { readOnly = false }
-                } label: {
-                    Image(systemName: readOnly ? "hand.raised.fill" : "pencil.and.outline")
-                        .foregroundStyle(AppTheme.primaryInk)
-                        .frame(width: 44, height: 44).background(ChromeCircleBackground(diameter: 44))
-                        .contentShape(Circle())
-                }.accessibilityLabel(readOnly ? "Только чтение" : "Изменения в проекте")
-                Spacer()
+                    Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo.on.rectangle") }
+                    Button { showFile = true } label: { Label("Файлы", systemImage: "folder") }
+                    Divider()
+                    Button {
+                        focus = false
+                        voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
+                    } label: { Label("Записать голосовое сообщение", systemImage: "mic") }
+                    .disabled(voice.busy || api.busy || !active.isEmpty)
+                    Button { voice.stop(); showVoiceMode = true } label: {
+                        Label("Голосовой режим", systemImage: "waveform")
+                    }
+                    Divider()
+                    Toggle(isOn: $readOnly) { Label("Только чтение", systemImage: "hand.raised") }
+                } label: { ChatComposerGlyph(symbol: "paperclip") }
+                .buttonStyle(.plain).menuIndicator(.hidden)
+                .accessibilityLabel(Text(verbatim: L10n.text("Добавить вложение")))
+
+                TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
+                    .font(.body).textFieldStyle(.plain)
+                    .lineLimit(1...6).focused($focus).disabled(voice.recording)
+                    .padding(.vertical, 9).frame(minHeight: 40, alignment: .center)
+
+                if voice.recording {
+                    Button {
+                        voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
+                    } label: {
+                        ChatComposerGlyph(symbol: "waveform.circle.fill", tint: .red)
+                    }.accessibilityLabel(Text(verbatim: L10n.text("Завершить запись")))
+                }
+
                 Button {
-                    focus = false
-                    voice.toggle(store: store) { text in
-                        draft += (draft.isEmpty ? "" : " ") + text
+                    if !active.isEmpty {
+                        voice.stop()
+                        api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
+                    } else if canSend {
+                        voice.stop()
+                        send()
+                    } else if voiceShortcut {
+                        voice.stop()
+                        showVoiceMode = true
                     }
                 } label: {
-                    Image(systemName: voice.recording ? "waveform.circle.fill" : "mic")
-                        .foregroundStyle(voice.recording ? Color.red : Color.primary).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel(voice.recording ? "Завершить запись" : "Записать голосовое сообщение")
-                .background(ChromeCircleBackground(diameter: 44))
-                .disabled((voice.busy && !voice.recording) || api.busy || !active.isEmpty)
-                Button { voice.stop(); showVoiceMode = true } label: {
-                    Image(systemName: "waveform.circle").foregroundStyle(AppTheme.accent).frame(width: 44, height: 44)
-                }.background(ChromeCircleBackground(diameter: 44)).accessibilityLabel("Голосовой режим")
-                Button {
-                    voice.stop()
-                    if active.isEmpty { send() }
-                    else { api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) } }
-                } label: {
-                    Image(systemName: (active.isEmpty ? "arrow.up" : "stop.fill"))
-                        .font(.headline).foregroundStyle(.white).frame(width: 44, height: 44)
-                        .background(AppTheme.actionGradient, in: Circle())
-                        .opacity(canSend ? 1 : 0.35)
-                }.disabled(!canSend).accessibilityLabel((active.isEmpty ? "Отправить" : "Остановить"))
-            }.font(.title3)
+                    ZStack {
+                        Circle().fill(canSend || voiceShortcut ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
+                            .frame(width: 40, height: 40)
+                            .shadow(color: (canSend || voiceShortcut) ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
+                        if api.busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: !active.isEmpty ? "stop.fill" : (voiceShortcut ? "waveform" : "arrow.up"))
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(canSend || voiceShortcut ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
+                        }
+                    }
+                }.buttonStyle(.plain).disabled((!canSend && !voiceShortcut) || voice.recording)
+                .accessibilityLabel(Text(verbatim: L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
+            }
+            .padding(.horizontal, 7).padding(.vertical, 6)
+            .background(GlassRoundedBackground(cornerRadius: 28))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(focus ? AppTheme.accent.opacity(0.45) : .clear, lineWidth: 1.1))
         }
-        .padding(16).background(GlassRoundedBackground(cornerRadius: 26))
-        .padding(.horizontal, 12).padding(.bottom, 10)
+        .padding(.horizontal, 12).padding(.vertical, 2)
+    }
+
+    private var voiceShortcut: Bool {
+        !api.busy && !loading && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil
     }
 
     private var prepared: String {
@@ -520,6 +592,7 @@ struct CodexDesk: View {
         folder = path
         draftFolder = path
         id = entry?.id ?? ""
+        threadTitle = entry?.title ?? ""
         api.activateThread(id)
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
@@ -527,6 +600,7 @@ struct CodexDesk: View {
         ipaJob = ""
         ipaPath = ""
         messages = []
+        chatScroll.follow()
         active = ""
         resumed = false
         retry = false
@@ -556,7 +630,11 @@ struct CodexDesk: View {
                 guard let key = item["id"] as? String else { return nil }
                 let title = item["name"] as? String ?? item["preview"] as? String ?? ""
                 let path = item["cwd"] as? String ?? home
-                return DeskEntry(id: key, title: title.isEmpty ? "Без названия" : title, folder: path)
+                let updated = (item["updatedAt"] as? NSNumber).map { timestamp -> Date in
+                    let value = timestamp.doubleValue
+                    return Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value)
+                }
+                return DeskEntry(id: key, title: title.isEmpty ? L10n.text("Без названия") : title, folder: path, updated: updated)
             }
             if api.projectsEnabled {
                 let result = try await api.call("fs/readDirectory", ["path":home])
@@ -627,7 +705,9 @@ struct CodexDesk: View {
             guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
             else { throw GatewayError("Нет идентификатора ответа") }
             active = key
-            messages.append("Вы\n" + text + (jpg == nil ? "" : "\n📷 Фото"))
+            chatScroll.follow()
+            messages.append(DeskMessage(id: key + ":optimistic", kind: .user,
+                text: text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))))
             if wasNew { unsent.removeValue(forKey: "new." + directory) }
             if draft == original { draft = "" }
             clearAttachment()
@@ -641,21 +721,32 @@ struct CodexDesk: View {
         guard expected == id else { return }
         guard let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
-        var history: [String] = []
-        for turn in turns {
-            for item in turn["items"] as? [CodexJSON] ?? [] {
+        if let name = thread["name"] as? String, !name.isEmpty { threadTitle = name }
+        else if threadTitle.isEmpty, let preview = thread["preview"] as? String, !preview.isEmpty {
+            threadTitle = preview
+        }
+        var history: [DeskMessage] = []
+        for (turnIndex, turn) in turns.enumerated() {
+            let turnKey = turn["id"] as? String ?? String(turnIndex)
+            for (itemIndex, item) in (turn["items"] as? [CodexJSON] ?? []).enumerated() {
+                let messageKey = item["id"] as? String ?? turnKey + ":" + String(itemIndex)
                 switch item["type"] as? String {
                 case "userMessage":
                     let content = item["content"] as? [CodexJSON] ?? []
-                    history.append("Вы\n" + content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 Фото" : nil) }.joined(separator: "\n"))
-                case "agentMessage": history.append("Codex\n" + (item["text"] as? String ?? ""))
-                case "commandExecution": history.append("$ " + (item["command"] as? String ?? ""))
+                    history.append(DeskMessage(id: messageKey, kind: .user,
+                        text: content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")))
+                case "agentMessage":
+                    history.append(DeskMessage(id: messageKey, kind: .assistant, text: item["text"] as? String ?? "",
+                        model: item["model"] as? String ?? turn["model"] as? String,
+                        complete: turn["status"] as? String == "completed"))
+                case "commandExecution":
+                    history.append(DeskMessage(id: messageKey, kind: .command, text: item["command"] as? String ?? ""))
                 case "dynamicToolCall":
                     let tool = item["tool"] as? String ?? ""
                     let label: String
                     switch tool {
                     case "opened_generate_image": label = L10n.text("Генерация изображения")
-                    case "opened_web_search": label = L10n.text("Поиск в интернете")
+                    case "opened_web_search", "opened_research_search": label = L10n.text("Поиск в интернете")
                     case "opened_design": label = L10n.text("Генерация дизайна")
                     case "xtool_build": label = L10n.text("Сборка приложений")
                     default: continue
@@ -666,12 +757,12 @@ struct CodexDesk: View {
                     case "failed": status = L10n.text("Ошибка")
                     default: status = L10n.text("В процессе")
                     }
-                    history.append("§ " + label + " · " + status)
+                    history.append(DeskMessage(id: messageKey, kind: .tool, text: label + " · " + status))
                 default: break
                 }
             }
             if let failure = turn["error"] as? CodexJSON, let message = failure["message"] as? String {
-                history.append(message)
+                history.append(DeskMessage(id: turnKey + ":error", kind: .error, text: message))
             }
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }

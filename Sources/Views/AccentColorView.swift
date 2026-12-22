@@ -105,12 +105,12 @@ struct AccentColorView: View {
                 } header: {
                     Text("Готовая палитра")
                 } footer: {
-                    Text(paletteFooter)
+                    Text(LocalizedStringKey(paletteFooter))
                 }
             }
         }
         .settingsSurface()
-        .navigationTitle("Внешний вид")
+        .navigationTitle(Text("Внешний вид"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCustomColor) {
             CustomColorSheet(target: target)
@@ -236,7 +236,7 @@ struct AccentColorView: View {
                     Text(verbatim: L10n.text(title))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(subtitle)
+                    Text(LocalizedStringKey(subtitle))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -341,7 +341,7 @@ struct AccentColorView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
-                    Text(subtitle)
+                    Text(LocalizedStringKey(subtitle))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -432,7 +432,7 @@ private struct CustomColorSheet: View {
                     }
                 }
             }
-            .navigationTitle("Свой цвет")
+            .navigationTitle(Text("Свой цвет"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

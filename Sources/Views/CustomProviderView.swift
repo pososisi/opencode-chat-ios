@@ -4,6 +4,8 @@ struct CustomProviderView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    private let existing: CustomProviderInput?
+
     @State private var name = ""
     @State private var providerID = ""
     @State private var baseURL = ""
@@ -12,6 +14,15 @@ struct CustomProviderView: View {
     @State private var isSaving = false
     @State private var errorText: String?
     @State private var didEditID = false
+
+    init(existing: CustomProviderInput? = nil) {
+        self.existing = existing
+        _name = State(initialValue: existing?.name ?? "")
+        _providerID = State(initialValue: existing?.providerID ?? "")
+        _baseURL = State(initialValue: existing?.baseURL ?? "")
+        _models = State(initialValue: existing?.modelIDs.joined(separator: ", ") ?? "")
+        _didEditID = State(initialValue: existing != nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -54,6 +65,7 @@ struct CustomProviderView: View {
                         }
 
                     TextField("ID провайдера, например my-server", text: $providerID)
+                        .disabled(existing != nil)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onChange(of: providerID) { value in
@@ -81,7 +93,7 @@ struct CustomProviderView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
 
-                    SecureField("API-ключ", text: $apiKey)
+                    SecureField(existing == nil ? L10n.text("API-ключ") : L10n.text("Новый ключ (необязательно)"), text: $apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.password)
@@ -89,6 +101,9 @@ struct CustomProviderView: View {
                     Text("API")
                 } footer: {
                     Text("Адрес должен быть OpenAI-совместимым и обычно заканчивается на /v1.")
+                    if existing != nil {
+                        Text("Перед сменой адреса удалите прежние сохранённые ключи.")
+                    }
                 }
 
                 Section {
@@ -122,7 +137,7 @@ struct CustomProviderView: View {
                             if isSaving {
                                 ProgressView()
                             }
-                            Text(isSaving ? "Создаём провайдера…" : "Создать провайдера")
+                            Text(L10n.text(isSaving ? "Сохраняем…" : (existing == nil ? "Создать провайдера" : "Сохранить")))
                                 .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -135,7 +150,7 @@ struct CustomProviderView: View {
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Custom key")
+            .navigationTitle(L10n.text(existing == nil ? "Custom key" : "Редактировать провайдера"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -153,7 +168,7 @@ struct CustomProviderView: View {
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !providerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (!apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || existing?.baseURL == baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
             && !modelList.isEmpty
     }
 
@@ -178,7 +193,7 @@ struct CustomProviderView: View {
         )
 
         Task { @MainActor in
-            let success = await store.createCustomProvider(input)
+            let success = await store.createCustomProvider(input, editing: existing != nil)
             isSaving = false
 
             if success {

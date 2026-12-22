@@ -18,7 +18,7 @@ struct RootView: View {
             } else {
                 TabView(selection: tabSelection) {
                     ChatsView()
-                        .modifier(TabContentNudge(index: 0, selection: router.selectedTab))
+                        .modifier(TabContentNudge(index: 0, selection: router.selectedTab, previous: router.previousTab))
                         .id(theme.revision)
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right")
@@ -26,17 +26,8 @@ struct RootView: View {
                         }
                         .tag(0)
 
-                    ModelsView()
-                        .modifier(TabContentNudge(index: 1, selection: router.selectedTab))
-                        .id(theme.revision)
-                        .tabItem {
-                            Label("Модели", systemImage: "cpu")
-                                .symbolVariant(.fill)
-                        }
-                        .tag(1)
-
                     FilesTabView()
-                        .modifier(TabContentNudge(index: 2, selection: router.selectedTab))
+                        .modifier(TabContentNudge(index: 2, selection: router.selectedTab, previous: router.previousTab))
                         .id(theme.revision)
                         .tabItem {
                             Label("Файлы", systemImage: "folder")
@@ -45,7 +36,7 @@ struct RootView: View {
                         .tag(2)
 
                     TerminalTabView()
-                        .modifier(TabContentNudge(index: 3, selection: router.selectedTab))
+                        .modifier(TabContentNudge(index: 3, selection: router.selectedTab, previous: router.previousTab))
                         .id(theme.revision)
                         .tabItem {
                             Label("Терминал", systemImage: "terminal")
@@ -54,7 +45,7 @@ struct RootView: View {
                         .tag(3)
 
                     SettingsView()
-                        .modifier(TabContentNudge(index: 4, selection: router.selectedTab))
+                        .modifier(TabContentNudge(index: 4, selection: router.selectedTab, previous: router.previousTab))
                         .tabItem {
                             Label("Настройки", systemImage: "gearshape")
                                 .symbolVariant(.fill)
@@ -146,15 +137,32 @@ struct TabContentNudge: ViewModifier {
     let index: Int
     let selection: Int
 
-    private var displacement: CGFloat {
-        guard !reduceMotion, index != selection else { return 0 }
-        return index > selection ? 22 : -22
-    }
+    let previous: Int
+    @State private var displacement: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
             .offset(x: displacement)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection)
             .background(AppBackdrop())
+            .clipped()
+            .task(id: selection) {
+                guard selection == index else {
+                    displacement = 0
+                    return
+                }
+                guard !reduceMotion, previous != selection else {
+                    displacement = 0
+                    return
+                }
+                // Start the incoming page on the appropriate side, without
+                // ever moving the permanent backdrop or hiding the page.
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    displacement = selection > previous ? 56 : -56
+                }
+                do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
+                withAnimation(.easeOut(duration: 0.29)) { displacement = 0 }
+            }
     }
 }

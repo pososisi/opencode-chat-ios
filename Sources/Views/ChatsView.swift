@@ -14,6 +14,8 @@ struct ChatsView: View {
     @ObservedObject private var router = AppRouter.shared
 
     @State private var showGitHubSettings = false
+    @State private var showModels = false
+    @State private var projectsExpanded = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
@@ -73,7 +75,9 @@ struct ChatsView: View {
                     .accessibilityLabel("Новый чат")
                 }
 
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showModels = true } label: { Image(systemName: "cpu") }
+                        .accessibilityLabel("Модели")
                     mainMenu
                 }
             }
@@ -88,6 +92,7 @@ struct ChatsView: View {
                 }
             }
             .toolbar(router.chatsPath.isEmpty ? .visible : .hidden, for: .tabBar)
+            .sheet(isPresented: $showModels) { ModelsView(showsCloseButton: true).environmentObject(store) }
             .sheet(isPresented: $showGitHubSettings) {
                 NavigationStack {
                     GitHubSettingsView()
@@ -294,98 +299,77 @@ struct ChatsView: View {
     }
 
     private var projectSelector: some View {
-        Menu {
-            if visibleProjects.isEmpty {
-                Text("Нет открытых проектов")
-            } else {
-                ForEach(visibleProjects) { project in
-                    Button {
-                        selectedProjectID = project.id
-                    } label: {
-                        if project.id == selectedProject?.id {
-                            Label(project.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(project.displayName)
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
+        VStack(spacing: 6) {
             Button {
-                showNewProject = true
+                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded.toggle() }
             } label: {
-                Label("Новый проект", systemImage: "folder.badge.plus")
-            }
-
-            if !store.closedProjectIDs.isEmpty {
-                Divider()
-                Menu {
-                    ForEach(store.projects.filter { store.closedProjectIDs.contains($0.id) }) { project in
-                        Button {
-                            store.reopenProject(project)
-                            selectedProjectID = project.id
-                        } label: {
-                            Label(project.displayName, systemImage: "arrow.uturn.backward")
-                        }
-                    }
-                } label: {
-                    Label("Закрытые проекты", systemImage: "archivebox")
-                }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.accentSecondary, AppTheme.accent],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.actionInk)
+                        .frame(width: 38, height: 38)
+                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
+                        Text(verbatim: selectedProject?.displayName ?? L10n.text("Нет проекта"))
+                            .font(.body.weight(.semibold)).lineLimit(1)
+                        if let canonical = selectedProject?.canonical, !canonical.isEmpty {
+                            Text(canonical).font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if gitRepo != nil {
+                        Label("git", systemImage: "arrow.triangle.branch")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                    }
+                    Image(systemName: projectsExpanded ? "chevron.up" : "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                .frame(width: 38, height: 38)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("ПРОЕКТ")
-                        .font(AppFont.micro(9))
-                        .tracking(0.4)
-                        .foregroundStyle(.secondary)
-                    Text(selectedProject?.displayName ?? "Нет проекта")
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-                    if let canonical = selectedProject?.canonical, !canonical.isEmpty {
-                        Text(canonical)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(JuiceCardBackground(cornerRadius: 18))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Выбрать проект")
+            if projectsExpanded {
+                ProjectPickerPanel(create: {
+                    projectsExpanded = false
+                    showNewProject = true
+                }) {
+                    if visibleProjects.isEmpty {
+                        Text("Нет открытых проектов")
+                            .foregroundStyle(.secondary).padding(12)
+                    }
+                    ForEach(visibleProjects) { project in
+                        Button {
+                            selectedProjectID = project.id
+                            withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                        } label: {
+                            ProjectPickerRow(name: project.displayName, path: project.canonical,
+                                             selected: project.id == selectedProject?.id)
+                        }.buttonStyle(.plain)
+                    }
+                    if !store.closedProjectIDs.isEmpty {
+                        Divider().padding(.horizontal, 12)
+                        Text("Закрытые проекты").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                        ForEach(store.projects.filter { store.closedProjectIDs.contains($0.id) }) { project in
+                            Button {
+                                store.reopenProject(project)
+                                selectedProjectID = project.id
+                                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                            } label: {
+                                ProjectPickerRow(name: project.displayName, path: project.canonical,
+                                                 selected: false, symbol: "archivebox")
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }
-
-                Spacer(minLength: 8)
-
-                if gitRepo != nil {
-                    Label("git", systemImage: "arrow.triangle.branch")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
-                }
-
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(JuiceCardBackground(cornerRadius: 18))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     private var loadingRow: some View {
@@ -401,7 +385,7 @@ struct ChatsView: View {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text(visibleProjects.isEmpty ? "Нет открытых проектов" : "В этом проекте пока нет чатов")
+            Text(LocalizedStringKey(visibleProjects.isEmpty ? "Нет открытых проектов" : "В этом проекте пока нет чатов"))
                 .font(.headline)
             Text("Напишите первое сообщение — чат создастся сам и получит название после начала диалога.")
                 .font(.footnote)
@@ -546,58 +530,57 @@ private struct SessionRow: View {
     let gitRepo: String?
 
     var body: some View {
+        WorkspaceChatRow(title: session.displayTitle, reference: "ses_" + String(session.id.suffix(4)),
+                         updated: session.updatedAt, gitRepo: gitRepo)
+    }
+}
+
+struct WorkspaceChatRow: View {
+    let title: String
+    let reference: String
+    var updated: Date? = nil
+    var gitRepo: String? = nil
+    var pinned = false
+
+    var body: some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(AppTheme.accent.opacity(0.14))
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 0.8)
-                Image(systemName: "bubble.left.fill")
+                Image(systemName: pinned ? "pin.fill" : "bubble.left.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
             }
             .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.displayTitle)
+                Text(verbatim: title)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
-
                 HStack(spacing: 6) {
-                    if let updated = session.updatedAt {
+                    if let updated {
                         Text(updated, style: .relative)
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
-
-                    Text("ses_\(session.id.suffix(4))")
-                        .font(AppFont.mono(9))
-                        .foregroundStyle(.quaternary)
-
+                    Text(verbatim: reference).font(AppFont.mono(9)).foregroundStyle(.tertiary)
                     if let gitRepo {
                         HStack(spacing: 3) {
-                            Text("git")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
+                            Text("git").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 1.5)
                                 .background(Capsule().fill(AppTheme.accent))
-                            Text(gitRepo)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(AppTheme.accent)
-                                .lineLimit(1)
+                            Text(gitRepo).font(.caption2.weight(.medium))
+                                .foregroundStyle(AppTheme.accent).lineLimit(1)
                         }
                     }
                 }
             }
-
             Spacer(minLength: 0)
-
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
         .padding(.vertical, 3)
     }

@@ -10,7 +10,12 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     var code: String {
         if self != .system { return rawValue }
         let preferred = Locale.preferredLanguages.first ?? "en"
-        return ["ru", "uk", "en"].first { preferred == $0 || preferred.hasPrefix($0 + "-") } ?? "en"
+        return Self.code(for: Locale(identifier: preferred))
+    }
+
+    static func code(for locale: Locale) -> String {
+        let language = locale.language.languageCode?.identifier ?? "en"
+        return ["en", "uk", "ru"].contains(language) ? language : "en"
     }
 
     var locale: Locale { Locale(identifier: code) }
@@ -31,12 +36,26 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 enum L10n {
     static var locale: Locale { AppLanguage.current.locale }
 
-    // Dynamic UI strings use the same resource catalogue as SwiftUI literals.
-    // User content, model IDs, project paths and server commands are not translated.
-    static func text(_ key: String) -> String {
-        guard let path = Bundle.main.path(forResource: AppLanguage.current.code, ofType: "lproj"),
-              let bundle = Bundle(path: path) else { return key }
+    private static let catalog: [String: [String: String]] = {
+        guard let url = Bundle.main.url(forResource: "AppLocalization", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let translations = try? JSONDecoder().decode([String: [String: String]].self, from: data)
+        else { return [:] }
+        return translations
+    }()
+
+    static func text(_ key: String, locale: Locale = L10n.locale) -> String {
+        let code = AppLanguage.code(for: locale)
+        if let value = catalog[code]?[key] { return value }
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("\(code).lproj", isDirectory: true),
+              let bundle = Bundle(url: url) else { return key }
         return bundle.localizedString(forKey: key, value: key, table: nil)
+    }
+
+    static func diagnostic(_ message: String) -> String {
+        let whole = text(message)
+        if whole != message { return whole }
+        return message.components(separatedBy: "\n").map { text($0) }.joined(separator: "\n")
     }
 
     static func format(_ key: String, _ arguments: CVarArg...) -> String {
@@ -49,6 +68,7 @@ enum L10n {
 }
 
 struct LanguageSettingsRow: View {
+    @Environment(\.locale) private var locale
     @AppStorage(AppLanguage.storageKey) private var selection = AppLanguage.system.rawValue
 
     var body: some View {
@@ -59,7 +79,7 @@ struct LanguageSettingsRow: View {
                         selection = language.rawValue
                     } label: {
                         HStack {
-                            Text(verbatim: language.title).foregroundStyle(.primary)
+                            Text(verbatim: language == .system ? L10n.text("Как в системе", locale: locale) : language.title).foregroundStyle(.primary)
                             Spacer()
                             if selection == language.rawValue {
                                 Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
@@ -71,9 +91,9 @@ struct LanguageSettingsRow: View {
                 }
             }
             .settingsSurface()
-            .navigationTitle("Язык")
+            .navigationTitle(Text("Язык"))
         } label: {
-            SettingsRow(title: "Язык", subtitle: (AppLanguage(rawValue: selection) ?? .system).title, symbol: "globe")
+            SettingsRow(title: "Язык", subtitle: selection == AppLanguage.system.rawValue ? L10n.text("Как в системе", locale: locale) : (AppLanguage(rawValue: selection) ?? .system).title, symbol: "globe")
         }
     }
 }

@@ -35,7 +35,7 @@ struct JuiceSettingsView: View {
             infoSection
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Дизайн")
+        .navigationTitle(Text("Дизайн"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить tryjuice.ai?", isPresented: $showDeleteConfirm) {
             Button("Отключить", role: .destructive) {
@@ -115,7 +115,7 @@ struct JuiceSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Проверяем…" : "Подключить tryjuice.ai")
+                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить tryjuice.ai"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -141,7 +141,7 @@ struct JuiceSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(isConnected ? "Новый ключ" : "API-ключ")
+            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ"))
         } footer: {
             Text("Ключ ms_live_… хранится только в Keychain на iPhone. На сервер OpenCode он не отправляется: запросы к tryjuice.ai делает приложение.")
         }

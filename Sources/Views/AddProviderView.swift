@@ -133,7 +133,7 @@ struct AddProviderView: View {
                                 if isSaving {
                                     ProgressView()
                                 }
-                                Text(isSaving ? "Подключаем…" : "Подключить API")
+                                Text(LocalizedStringKey(isSaving ? "Подключаем…" : "Подключить API"))
                                     .font(.body.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -154,7 +154,7 @@ struct AddProviderView: View {
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Новый провайдер")
+            .navigationTitle(Text("Новый провайдер"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

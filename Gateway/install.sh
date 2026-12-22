@@ -90,7 +90,9 @@ set -euo pipefail
 umask 077
 die() { echo "$*" >&2; exit 1; }
 ios="$HOME/.opened-chat/personal/ios"
-export PATH="$ios/bin:$ios/swift/usr/bin:$PATH"
+export PATH="$ios/bin:$ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+for cmd in flock; do command -v "$cmd" >/dev/null || die "Missing command: $cmd. Install util-linux on the server."; done
+mkdir -p "$HOME/.opened-chat/personal"
 exec 8>"$HOME/.opened-chat/personal/ios.lock"
 flock -n 8 || die "Установка уже выполняется."
 echo @check
@@ -101,6 +103,7 @@ if [[ ${1:-} == check ]]; then
   [[ -n "$status" && "$status" != *"Not installed"* ]] || exit 3
   exit 0
 fi
+for cmd in curl tar gzip sha256sum; do command -v "$cmd" >/dev/null || die "Missing command: $cmd. Install the required packages on the server."; done
 mkdir -p "$ios/bin"
 tmp=$(mktemp -d "$ios/setup.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -114,9 +117,9 @@ esac
 if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; then
   . /etc/os-release
   case "$ID-$VERSION_ID" in
-    ubuntu-22.04|ubuntu-24.04) platform="ubuntu$VERSION_ID" ;;
+    ubuntu-22.04|ubuntu-24.04|ubuntu-26.04) platform="ubuntu$VERSION_ID" ;;
     debian-12|debian-13) platform=debian12 ;;
-    *) die "Установите Swift 6.4+ вручную для $ID." ;;
+    *) die "Unsupported Swift installation target: ${ID:-unknown} ${VERSION_ID:-unknown} ($(uname -m)). Install Swift 6.4 or later using https://www.swift.org/install/linux/ and make it available in PATH, then retry." ;;
   esac
   command -v gpg >/dev/null || die "Установите gnupg для проверки Swift."
   [[ $(df -Pk . | awk 'END{print $4}') -ge 5242880 ]] || die "Освободите 5 ГиБ для Swift."
@@ -137,7 +140,7 @@ if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9
   echo @extract
   mkdir swift
   tar -xzf swift.tar.gz --strip-components=1 -C swift
-  swift/usr/bin/swift --version
+  swift/usr/bin/swift --version || die "Swift was downloaded but cannot run. Check system dependencies at https://www.swift.org/install/linux/."
   if [[ -d "$ios/swift" ]]; then mv "$ios/swift" old-swift; fi
   mv swift "$ios/swift"
 fi

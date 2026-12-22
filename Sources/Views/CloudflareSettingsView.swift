@@ -48,7 +48,7 @@ struct CloudflareSettingsView: View {
             infoSection
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Изображения")
+        .navigationTitle(Text("Изображения"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить Cloudflare?", isPresented: $showDeleteConfirm) {
             Button("Отключить", role: .destructive) {
@@ -143,7 +143,7 @@ struct CloudflareSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Проверяем…" : "Подключить Cloudflare")
+                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Cloudflare"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -172,7 +172,7 @@ struct CloudflareSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(isConnected ? "Новые данные" : "Доступ к Workers AI")
+            Text(LocalizedStringKey(isConnected ? "Новые данные" : "Доступ к Workers AI"))
         } footer: {
             Text("Токен хранится только в Keychain на iPhone. Account ID нужен, чтобы приложение обращалось к вашему аккаунту Cloudflare; на сервер OpenCode они не отправляются.")
         }
@@ -264,7 +264,7 @@ struct CloudflareSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isTesting ? "Рисуем…" : "Попробовать")
+                    Text(LocalizedStringKey(isTesting ? "Рисуем…" : "Попробовать"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)

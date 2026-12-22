@@ -798,11 +798,117 @@ struct OpenCodeClient {
         return response.data
     }
 
+    // The directory-picker endpoint may omit ordinary files. For the actual
+    // workspace browser ask the authenticated shell for a bounded, nonrecursive
+    // listing of the selected folder, including hidden files. NUL delimiters
+    // and base64 preserve whitespace/newlines and non-ASCII file names.
+    func listWorkspaceFiles(directory: String, path: String) async throws -> [RemoteFileEntry] {
+        let folder = try workspaceAbsolutePath(root: directory, relative: path)
+        do {
+            let listing = "LC_ALL=C find -P " + workspaceQuote(folder) +
+                " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
+            let command = "bash -o pipefail -c " + workspaceQuote(listing)
+            let output = try await workspaceShell(directory: folder, command: command)
+            guard let bytes = Data(base64Encoded: output, options: .ignoreUnknownCharacters) else {
+                throw OpenCodeError.decoding
+            }
+            let fields = bytes.split(separator: 0, omittingEmptySubsequences: true)
+            guard fields.count % 2 == 0 else { throw OpenCodeError.decoding }
+            var entries: [RemoteFileEntry] = []
+            for index in stride(from: 0, to: fields.count, by: 2) {
+                guard let type = String(data: fields[index], encoding: .utf8),
+                      let name = String(data: fields[index + 1], encoding: .utf8),
+                      !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
+                let child = path.isEmpty ? name : (path as NSString).appendingPathComponent(name)
+                entries.append(RemoteFileEntry(path: child, type: type == "d" ? "directory" : "file"))
+            }
+            return entries
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Older implementations may expose the FS list but not the shell.
+            // That response is already project-relative.
+            return try await listFiles(directory: directory, path: path)
+        }
+    }
+
+    func createWorkspaceItem(directory: String, path: String, isDirectory: Bool) async throws {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        guard !path.isEmpty else { throw WorkspaceError.invalidPath }
+        let quote = workspaceQuote(absolute)
+        // Exclusive creation: do not truncate an existing file on an accidental duplicate name.
+        let operation = isDirectory ? "mkdir -- \(quote)" : "(set -C; : > \(quote))"
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        _ = try await workspaceShell(directory: directory, command: check + "; " + operation)
+    }
+
+    func saveWorkspaceFile(directory: String, path: String, previous: Data, data: Data) async throws {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        guard !path.isEmpty, data.count <= 180_000 else { throw WorkspaceError.tooLarge }
+        _ = try await workspaceShell(directory: directory, command: workspaceParentCheck(root: directory, absolute: absolute))
+        let existing = try await readFileData(directory: directory, path: path)
+        guard existing == previous else { throw WorkspaceError.conflict }
+        try await writeFileData(path: absolute, data: data)
+    }
+
+
+    private func workspaceParentCheck(root: String, absolute: String) -> String {
+        // Check resolved parents, not just lexical components, before any
+        // owner-initiated mutation. Refuse an existing symlink as the target.
+        let parent = (absolute as NSString).deletingLastPathComponent
+        return "root=$(realpath -e -- " + workspaceQuote(root) + ") || exit 1; " +
+            "parent=$(realpath -e -- " + workspaceQuote(parent) + ") || exit 1; " +
+            "case \"$parent/\" in \"${root%/}/\"*) ;; *) exit 1;; esac; " +
+            "test ! -L " + workspaceQuote(absolute) + " || exit 1"
+    }
+
+    private func workspaceQuote(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private func workspaceAbsolutePath(root: String, relative: String) throws -> String {
+        guard root.hasPrefix("/"), !relative.hasPrefix("/"),
+              !relative.contains("\0"), !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        else { throw WorkspaceError.invalidPath }
+        return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
+    }
+
+    private func workspaceShell(directory: String, command: String) async throws -> String {
+        let info = try await createShell(directory: directory, command: command)
+        do {
+            var cursor = 0
+            var output = ""
+            var status = info
+            let deadline = Date().addingTimeInterval(20)
+            while true {
+                try Task.checkCancellation()
+                let page = try await shellOutput(id: info.id, directory: directory, cursor: cursor)
+                guard !page.truncated, output.utf8.count + page.output.utf8.count < 2 * 1024 * 1024 else {
+                    throw OpenCodeError.server(L10n.text("Слишком много файлов в папке"))
+                }
+                if page.cursor > cursor {
+                    output += page.output
+                    cursor = page.cursor
+                }
+                status = try await shellStatus(id: info.id, directory: directory)
+                if !status.isRunning && cursor >= page.size { break }
+                guard Date() < deadline else { throw OpenCodeError.server(L10n.text("Не удалось прочитать папку")) }
+                try await Task.sleep(nanoseconds: 120_000_000)
+            }
+            guard !status.failed else { throw OpenCodeError.server(output.isEmpty ? status.finishedLabel : output) }
+            try? await removeShell(id: info.id, directory: directory)
+            return output.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            try? await removeShell(id: info.id, directory: directory)
+            throw error
+        }
+    }
+
     func readFileData(directory: String, path: String) async throws -> Data {
         let clean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let encoded = clean
             .split(separator: "/", omittingEmptySubsequences: true)
-            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))) ?? String($0) }
             .joined(separator: "/")
         return try await performRaw(
             path: "/api/fs/read/" + encoded,

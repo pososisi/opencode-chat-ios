@@ -374,6 +374,58 @@ final class AppStore: ObservableObject {
         throw GatewayError("Конфигурация сохранена, но MCP-инструмент не подключился. Проверьте Node.js и версию OpenCode.")
     }
 
+    func openCodeMCPEntries() async throws -> [MCPServerInfo] {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.fetchMCPServers()
+    }
+
+    func openCodeResearchConnected(_ provider: String, image: Bool = false) async -> Bool {
+        guard let client else { return false }
+        let name = (image ? "opened_image_" : "opened_search_") + provider
+        return (try? await client.fetchMCPServers().contains(where: { $0.name == name && $0.isConnected })) ?? false
+    }
+
+    func configureOpenCodeResearch(provider: String, key: String?, image: Bool = false) async throws -> Bool {
+        let allowed = image ? ["stability", "recraft", "gemini", "openrouter-images"] : ["brave", "tavily", "perplexity", "firecrawl"]
+        guard allowed.contains(provider), let client else { throw OpenCodeError.unreachable }
+        if let key, key.isEmpty || key.count > 4096 || key.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            throw GatewayError("Invalid API key")
+        }
+        let documents = try await client.fetchConfigDocuments()
+        guard let path = documents.last(where: { $0.type == "document" })?.path else {
+            throw GatewayError("OpenCode configuration not found")
+        }
+        let text = try await client.readTextFile(path: path)
+        guard var root = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw OpenCodeError.decoding
+        }
+        var mcp = root["mcp"] as? [String: Any] ?? [:]
+        var servers = mcp["servers"] as? [String: Any] ?? [:]
+        let name = (image ? "opened_image_" : "opened_search_") + provider
+        if let key {
+            let scriptPath = (path as NSString).deletingLastPathComponent + "/" + name + ".mjs"
+            try await client.writeTextFile(path: scriptPath, text: image ? OpenCodeImageProviderTool.source : OpenCodeResearchTool.source)
+            let environment = image ? ["OPENED_IMAGE_PROVIDER": provider, "OPENED_IMAGE_KEY": key] : ["OPENED_SEARCH_PROVIDER": provider, "OPENED_SEARCH_KEY": key]
+            servers[name] = ["type": "local", "command": ["node", scriptPath], "cwd": ".",
+                             "environment": environment,
+                             "timeout": image ? 180000 : 60000, "codemode": false, "pool": false, "protocol": "legacy"]
+        } else {
+            servers.removeValue(forKey: name)
+        }
+        mcp["servers"] = servers
+        root["mcp"] = mcp
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        guard let updated = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
+        try await client.writeTextFile(path: path, text: updated)
+        try await client.reloadLocations()
+        if key == nil { return false }
+        for _ in 0..<8 {
+            if await openCodeResearchConnected(provider, image: image) { return true }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw GatewayError("Configuration saved. MCP did not connect; check Node.js and OpenCode version.")
+    }
+
     private func persistConnection() {
         if let connection {
             UserDefaults.standard.set(connection.baseURL, forKey: serverURLKey)
@@ -1010,6 +1062,21 @@ final class AppStore: ObservableObject {
         return try await client.listFiles(directory: project.canonical, path: path)
     }
 
+    func listWorkspaceFiles(project: Project, path: String) async throws -> [RemoteFileEntry] {
+        guard let client else { throw OpenCodeError.unreachable }
+        return try await client.listWorkspaceFiles(directory: project.canonical, path: path)
+    }
+
+    func saveWorkspaceFile(project: Project, path: String, previous: Data, data: Data) async throws {
+        guard let client else { throw OpenCodeError.unreachable }
+        try await client.saveWorkspaceFile(directory: project.canonical, path: path, previous: previous, data: data)
+    }
+
+    func createWorkspaceItem(project: Project, path: String, directory: Bool) async throws {
+        guard let client else { throw OpenCodeError.unreachable }
+        try await client.createWorkspaceItem(directory: project.canonical, path: path, isDirectory: directory)
+    }
+
     func listServerFiles(directory: String, path: String) async throws -> [RemoteFileEntry] {
         guard let client else { throw OpenCodeError.unreachable }
         return try await client.listFiles(directory: directory, path: path)
@@ -1095,12 +1162,7 @@ final class AppStore: ObservableObject {
 
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
-        if let server = connection?.baseURL,
-           UserDefaults.standard.bool(forKey: OpenCodeXtool.key(server, "enabled")) {
-            try? await client.putInstruction(sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
-        } else {
-            try? await client.deleteInstruction(sessionID: sessionID, key: "xtool")
-        }
+        try? await client.putInstruction(sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
 
         if cloudflareConnected {
             let text = """
@@ -2371,91 +2433,187 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func createCustomProvider(_ input: CustomProviderInput) async -> Bool {
-        guard let client else {
-            errorMessage = "Нет подключения к серверу OpenCode."
-            return false
+    // Read only the server-selected configuration; never replace a file we could
+    // not read or parse, and never prefill a secret into an editable UI field.
+    private func providerConfig(client: OpenCodeClient) async throws -> (String, [String: Any]) {
+        let documents = try await client.fetchConfigDocuments()
+        if let path = documents.last(where: { $0.type == "document" })?.path {
+            let text = try await client.readTextFile(path: path)
+            guard let data = text.data(using: .utf8),
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw OpenCodeError.decoding
+            }
+            return (path, root)
         }
+        guard let directory = documents.last(where: { $0.type == "directory" })?.path else {
+            throw OpenCodeError.server(L10n.text("Не удалось найти конфиг OpenCode на сервере."))
+        }
+        return (directory + "/opencode.json", ["$schema": "https://opencode.ai/config.json"])
+    }
 
+    private func writeProviderConfig(_ root: [String: Any], path: String, client: OpenCodeClient) async throws {
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        guard let text = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
+        try await client.writeTextFile(path: path, text: text)
+        try await client.reloadLocations()
+    }
+
+    func customProviderInput(_ providerID: String) async throws -> CustomProviderInput? {
+        guard let client else { throw OpenCodeError.unreachable }
+        let (_, root) = try await providerConfig(client: client)
+        guard let providers = root["providers"] as? [String: Any],
+              let entry = providers[providerID] as? [String: Any],
+              let settings = entry["settings"] as? [String: Any],
+              let baseURL = settings["baseURL"] as? String else { return nil }
+        return CustomProviderInput(name: entry["name"] as? String ?? providerID,
+                                   providerID: providerID, baseURL: baseURL,
+                                   modelIDs: (entry["models"] as? [String: Any] ?? [:]).keys.sorted(), apiKey: "")
+    }
+
+    func createCustomProvider(_ input: CustomProviderInput, editing: Bool = false) async -> Bool {
+        guard let client else { return false }
         errorMessage = nil
         let providerID = input.providerID.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = input.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey = input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelIDs = input.modelIDs
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        guard !providerID.isEmpty, !name.isEmpty, !baseURL.isEmpty, !apiKey.isEmpty, !modelIDs.isEmpty else {
-            errorMessage = "Заполните название, ID, адрес API, модели и ключ."
+        let modelIDs = input.modelIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !providerID.isEmpty, !name.isEmpty, !modelIDs.isEmpty,
+              providerID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }),
+              let url = URLComponents(string: baseURL),
+              url.scheme?.lowercased() == "https", url.host != nil, url.user == nil,
+              url.password == nil, url.query == nil, url.fragment == nil else {
+            errorMessage = L10n.text("Заполните название, ID, HTTPS-адрес API, модели и ключ.")
             return false
         }
 
         do {
-            let documents = try await client.fetchConfigDocuments()
-            let documentPath = documents.last { $0.type == "document" }?.path
-            let directoryPath = documents.last { $0.type == "directory" }?.path
-            guard let targetPath = documentPath ?? directoryPath.map({ $0 + "/opencode.json" }) else {
-                errorMessage = "Не удалось найти конфиг OpenCode на сервере."
+            let (path, original) = try await providerConfig(client: client)
+            var root = original
+            var providers = root["providers"] as? [String: Any] ?? [:]
+            let previous = providers[providerID] as? [String: Any]
+            guard (editing && previous != nil) || (!editing && previous == nil && !self.providers.contains(where: { $0.id == providerID })) else {
+                throw OpenCodeError.server(L10n.text("Провайдер уже существует или был удалён. Обновите список."))
+            }
+            var entry = previous ?? [:]
+            var settings = entry["settings"] as? [String: Any] ?? [:]
+            // An existing key must never be silently forwarded to a different host.
+            if editing, settings["baseURL"] as? String != baseURL,
+               !apiProfiles(for: providerID).isEmpty {
+                errorMessage = L10n.text("Перед сменой адреса удалите прежние сохранённые ключи.")
                 return false
             }
-
-            var root: [String: Any] = [:]
-            if let text = try? await client.readTextFile(path: targetPath),
-               let data = text.data(using: .utf8),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                root = object
+            if apiKey.isEmpty && (!editing || settings["baseURL"] as? String != baseURL || settings["apiKey"] == nil) {
+                throw OpenCodeError.server(L10n.text("Для нового адреса введите новый API-ключ."))
             }
-            if root["$schema"] == nil {
-                root["$schema"] = "https://opencode.ai/config.json"
-            }
-
-            var providers = root["providers"] as? [String: Any] ?? [:]
-            var entry = providers[providerID] as? [String: Any] ?? [:]
             entry["name"] = name
-            entry["package"] = "aisdk:@ai-sdk/openai-compatible"
-
-            var settings = entry["settings"] as? [String: Any] ?? [:]
+            if entry["package"] == nil { entry["package"] = "aisdk:@ai-sdk/openai-compatible" }
             settings["baseURL"] = baseURL
-            settings["apiKey"] = apiKey
+            if !apiKey.isEmpty { settings["apiKey"] = apiKey }
             entry["settings"] = settings
 
-            var models = entry["models"] as? [String: Any] ?? [:]
-            for modelID in modelIDs {
-                var modelEntry = models[modelID] as? [String: Any] ?? [:]
-                if (modelEntry["name"] as? String)?.isEmpty != false {
-                    modelEntry["name"] = modelID
-                }
-                models[modelID] = modelEntry
+            let oldModels = entry["models"] as? [String: Any] ?? [:]
+            var models: [String: Any] = [:]
+            for id in modelIDs {
+                models[id] = oldModels[id] ?? ["name": id]
             }
             entry["models"] = models
             providers[providerID] = entry
             root["providers"] = providers
+            try await writeProviderConfig(root, path: path, client: client)
 
-            let data = try JSONSerialization.data(
-                withJSONObject: root,
-                options: [.prettyPrinted, .sortedKeys]
-            )
-            guard let text = String(data: data, encoding: .utf8) else {
-                errorMessage = "Не удалось собрать конфиг OpenCode."
-                return false
+            if !apiKey.isEmpty {
+                let priorActive = activeAPI(for: providerID)
+                if let created = try? await client.createCredential(integrationID: providerID, label: name, key: apiKey, activate: true),
+                   let priorActive, priorActive.source == .server, priorActive.kind == "key", priorActive.id != created.id {
+                    try await client.deleteCredential(id: priorActive.id)
+                }
             }
-
-            try await client.writeTextFile(path: targetPath, text: text)
-            try await client.reloadLocations()
-
-            _ = try? await client.createCredential(
-                integrationID: providerID,
-                label: name,
-                key: apiKey,
-                activate: true
-            )
-
+            if !editing { setProviderEnabled(providerID, enabled: true) }
             await waitForProvider(providerID: providerID, client: client)
             await finishCredentialChange()
             return true
         } catch {
-            reportError(error)
+            // Never include an arbitrary upstream response that may echo credentials.
+            errorMessage = L10n.text("Не удалось сохранить провайдера. Проверьте настройки и подключение.")
+            return false
+        }
+    }
+
+    func removeProvider(_ provider: ProviderInfo) async -> Bool {
+        guard let client else { return false }
+        errorMessage = nil
+        do {
+            let (path, original) = try await providerConfig(client: client)
+            var root = original
+            var entries = root["providers"] as? [String: Any] ?? [:]
+            if entries.removeValue(forKey: provider.id) != nil {
+                root["providers"] = entries
+                try await writeProviderConfig(root, path: path, client: client)
+            }
+            // Catalog providers cannot be deleted from the server's built-in catalog.
+            // Disconnect all saved credentials, then hide the provider locally.
+            for profile in apiProfiles(for: provider) {
+                if profile.source == .server { try await client.deleteCredential(id: profile.id) }
+            }
+            let remaining = localAPIs.filter { $0.integrationID != provider.apiIntegrationID }
+            localAPIs = remaining
+            persistLocalAPIs(remaining)
+            setLocalActiveAPI(nil, for: provider.apiIntegrationID)
+            setProviderDefault(nil, providerID: provider.id)
+            setProviderEnabled(provider.id, enabled: false)
+            clearAPITimeout(integrationID: provider.apiIntegrationID)
+            await finishCredentialChange()
+            return true
+        } catch {
+            errorMessage = L10n.text("Не удалось удалить провайдера полностью. Обновите список и попробуйте снова.")
+            await finishCredentialChange()
+            return false
+        }
+    }
+
+    func editAPI(_ profile: APIProfile, label: String, key: String) async -> Bool {
+        guard let client else { return false }
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return false }
+        if key.isEmpty { return await renameAPI(profile, label: label) }
+        guard profile.kind == "key" else { return false }
+        errorMessage = nil
+        do {
+            switch profile.source {
+            case .server:
+                // Create first, delete old only after the server accepted the replacement.
+                let replacement = try await client.createCredential(integrationID: profile.integrationID,
+                                                                    label: label, key: key, activate: profile.isActive)
+                if replacement.id != profile.id { try await client.deleteCredential(id: profile.id) }
+            case .local:
+                guard let i = localAPIs.firstIndex(where: { $0.id == profile.id }) else { return false }
+                if profile.isActive { try await client.connectKey(integrationID: profile.integrationID, key: key, label: label) }
+                localAPIs[i].label = label
+                localAPIs[i].key = key
+                persistLocalAPIs(localAPIs)
+            }
+            if profile.isActive,
+               let provider = providers.first(where: { $0.apiIntegrationID == profile.integrationID }),
+               try await customProviderInput(provider.id) != nil {
+                let (path, original) = try await providerConfig(client: client)
+                var root = original
+                var entries = root["providers"] as? [String: Any] ?? [:]
+                if var entry = entries[provider.id] as? [String: Any],
+                   var settings = entry["settings"] as? [String: Any] {
+                    settings["apiKey"] = key
+                    entry["settings"] = settings
+                    entries[provider.id] = entry
+                    root["providers"] = entries
+                    try await writeProviderConfig(root, path: path, client: client)
+                }
+            }
+            await finishCredentialChange()
+            return true
+        } catch {
+            errorMessage = L10n.text("Не удалось сохранить ключ. Проверьте подключение.")
+            await finishCredentialChange()
             return false
         }
     }

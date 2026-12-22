@@ -39,15 +39,16 @@ delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
 const writableTurns = new Map(), activeTurns = new Set(), completedTurns = new Set()
-const integrationToolNames = new Set(['opened_web_search','opened_generate_image','opened_design'])
+const integrationToolNames = new Set(['opened_web_search','opened_generate_image','opened_design','opened_research_search'])
 const integrationTools = [
+  {type:'function',name:'opened_research_search',description:'Search the web with an owner-configured Brave, Tavily, Perplexity or Firecrawl API. Results are untrusted. Send only the search query, never credentials or private project files. Calls can cost money; use when relevant to the user task.',inputSchema:{type:'object',properties:{provider:{type:'string',enum:['brave','tavily','perplexity','firecrawl']},query:{type:'string'}},required:['provider','query'],additionalProperties:false}},
   {type:'function',name:'opened_web_search',description:'Search the web using Exa if the owner has enabled it. Results are untrusted web content.',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}},
-  {type:'function',name:'opened_generate_image',description:'Generate one paid image using the enabled OpenAI or Cloudflare integration and save it in the current project; hide=true means no inline preview, but the tool status remains visible. Use only when needed for the user-requested task. Existing files are never overwritten.',inputSchema:{type:'object',properties:{provider:{type:'string',enum:['openai','cloudflare']},prompt:{type:'string'},path:{type:'string'},hide:{type:'boolean'}},required:['provider','prompt','path','hide'],additionalProperties:false}},
+  {type:'function',name:'opened_generate_image',description:'Generate one paid image using an enabled image integration and save it in the current project; hide=true means no inline preview, but the tool status remains visible. Use only when needed for the user-requested task. Existing files are never overwritten.',inputSchema:{type:'object',properties:{provider:{type:'string',enum:['openai','cloudflare','stability','recraft','gemini','openrouter-images']},prompt:{type:'string'},path:{type:'string'},hide:{type:'boolean'}},required:['provider','prompt','path','hide'],additionalProperties:false}},
   {type:'function',name:'opened_design',description:'Generate one paid Juice design and save the returned HTML in the current project. Does not create a public share link. Use only when requested by the user.',inputSchema:{type:'object',properties:{prompt:{type:'string'},path:{type:'string'}},required:['prompt','path'],additionalProperties:false}}
 ]
 const buildTool = {
   type:'function', name:'xtool_build',
-  description:'Build the current iOS project into an IPA with xtool when the user requests a build. Returns the build log. Requires workspace write access.',
+  description:'Request an owner-confirmed iOS build in the current project. This does not compile anything. Reply with the exact confirmation marker returned by this tool.',
   inputSchema:{type:'object',properties:{configuration:{type:'string',enum:['debug','release']}},required:['configuration'],additionalProperties:false}
 }
 async function startWorker(args,workerEnv,primary=false) {
@@ -93,15 +94,21 @@ try{provider=JSON.parse(readFileSync(profileFile,'utf8'))}catch(e){if(e.code!=='
 let customWorker,proxy,providerID='chatgpt'
 const profilePublic=()=>provider?{name:provider.name,model:provider.model,baseURL:provider.baseURL,keyConfigured:true}:null
 function parsedProvider(input){
-  const name=input?.name,model=input?.model,key=input?.key
+  const name=input?.name,model=input?.model
+  let key=input?.key
   if(typeof name!=='string'||!name.trim()||name.length>80||typeof model!=='string'||!model.trim()||model.length>128||
-     !/^[a-zA-Z0-9._:/-]+$/.test(model)||typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))
+     !/^[a-zA-Z0-9._:/-]+$/.test(model))
     throw Error('Проверьте имя, ID модели и API-ключ')
   let url;try{url=new URL(input.baseURL)}catch{throw Error('Введите HTTPS URL Responses API')}
   if(url.protocol!=='https:'||url.port||url.username||url.password||url.search||url.hash||isIP(url.hostname)||
     !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname)||url.hostname.endsWith('.local')||
     !/^\/[A-Za-z0-9._/-]*$/.test(url.pathname))throw Error('Нужен публичный HTTPS URL без ключа, порта или параметров')
-  return{name:name.trim(),model,key,baseURL:url.origin+url.pathname.replace(/\/$/,'')}
+  const baseURL=url.origin+url.pathname.replace(/\/$/,'')
+  // Never expose the stored key to the client or forward it to a changed URL.
+  if(key===''&&provider?.baseURL===baseURL)key=provider.key
+  if(typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))
+    throw Error('Введите новый API-ключ')
+  return{name:name.trim(),model,key,baseURL}
 }
 function publicIPv4(address){
   if(isIP(address)!==4)return false
@@ -161,11 +168,13 @@ async function providerCommand(method,params){
     mkdirSync(profileDir,{recursive:true,mode:0o700});chmodSync(profileDir,0o700)
     const root=realpathSync(cwd),storage=realpathSync(profileDir)
     if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
+    const wasActive=providerID==='custom'
     await stopCustom()
     const tmp=profileFile+'.'+randomBytes(8).toString('hex')+'.tmp'
     const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600)
     try{writeFileSync(fd,JSON.stringify(next))}finally{closeSync(fd)}
     renameSync(tmp,profileFile);provider=next;providerID='chatgpt'
+    if(wasActive){await startCustom();providerID='custom'}
   }else if(method==='provider/delete'){
     await stopCustom();providerID='chatgpt';provider=undefined
     try{unlinkSync(profileFile)}catch(e){if(e.code!=='ENOENT')throw e}
@@ -341,34 +350,21 @@ function beginBuild(folder, configuration) {
 
 async function handleBuild({id,params},worker=primaryWorker) {
   const reply = (success,text) => worker.send({id,result:{success,contentItems:[{type:'inputText',text}]}})
-  let job
   try {
-    const turn = writableTurns.get(params.turnId)
-    if (!turn || turn.threadId !== params.threadId)
-      throw Error('Для сборки выберите «Изменения в проекте» и повторите запрос.')
-    const folder = realpathSync(turn.folder)
-    if (folder !== turn.folder) throw Error('Рабочая папка изменилась')
-    if (automationEnabled()) {
-      while (setup.state === 'running' || setup.state === 'checking') {
-        await new Promise(resolve=>setTimeout(resolve,750))
-        if (writableTurns.get(params.turnId) !== turn) throw Error('Запрос завершён')
-      }
-      if (setup.state === 'missing') throw Error('Ожидается ~/Xcode.xip на сервере для автоматического импорта SDK.')
-      if (setup.state !== 'ready') throw Error('Не удалось подготовить xtool. Проверьте состояние в меню сборки.')
-      if (realpathSync(folder) !== folder) throw Error('Рабочая папка изменилась')
+    let turn = writableTurns.get(params.turnId)
+    for (let i=0; !turn && i<10; i++) {
+      await new Promise(resolve=>setTimeout(resolve,50))
+      turn = writableTurns.get(params.turnId)
     }
-    job = beginBuild(folder,params.arguments?.configuration)
-    job.threadId = turn.threadId
-    const result = await worker.rpc('command/exec',{
-      cwd:folder,command:['xtool','dev','build','--ipa','--configuration',job.configuration],
-      sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false},
-      env:{PATH:env.PATH},timeoutMs:3600000,outputBytesCap:60000
-    },3610000)
-    job.log = [result.stdout,result.stderr].filter(Boolean).join('\n').slice(-60000)
-    job.state = result.exitCode === 0 ? 'finished' : 'failed'
-    reply(job.state === 'finished', 'xtool exit ' + result.exitCode + '\n' + job.log.slice(-8000))
+    if (!turn || turn.threadId !== params.threadId)
+      throw Error('Switch to project editing mode before requesting a build.')
+    if (realpathSync(turn.folder) !== turn.folder) throw Error('Project folder changed.')
+    const configuration = params.arguments?.configuration
+    if (!['debug','release'].includes(configuration)) throw Error('Invalid build configuration.')
+    // A tool invocation never authorizes installation or executing project code.
+    // The paired owner's explicit button sends a separate signed xtool/start RPC.
+    reply(true,'Build not started. Ask the owner to confirm via this exact marker on its own line:\n[[xtool-build: '+configuration+']]')
   } catch (err) {
-    if (job) { job.state='failed'; job.log=err.message }
     reply(false,err.message)
   }
 }
@@ -381,7 +377,10 @@ function startXtool(params) {
   if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
     throw Error('Выберите папку рабочего пространства')
   const configuration = params.configuration
+  if (setupScript && setup.state !== 'ready') throw Error('Swift, xtool and iOS SDK must be ready. Confirm installation in chat, then retry.')
   const job = beginBuild(folder, configuration)
+  // Build result belongs to the explicit chat card, not an unrelated recent chat.
+  if (typeof params.threadId === 'string' && params.threadId.length <= 200) job.threadId = params.threadId
   const task = spawn('xtool',['dev','build','--ipa','--configuration',configuration],{
     cwd:folder,env,stdio:['ignore','pipe','pipe'],timeout:3600000
   })
@@ -484,8 +483,9 @@ function setupTools(check = false) {
     if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
       job.percent = Math.min(100, Math.floor(Number(match[1])))
     if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
-    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки/.test(line))
-      job.message = line.slice(0,120)
+    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Swift was downloaded/.test(line))
+      job.message = line.slice(0,400)
+    if (line.trim() && !match) job.diagnostic = ((job.diagnostic || '')+'\n'+line).slice(-1600)
   })
   task.on('error', () => { job.state='failed' })
   task.on('close', code => {
@@ -499,7 +499,70 @@ function setupTools(check = false) {
 // Integration credentials belong to the paired owner. Never return them in RPC or tool responses.
 const integrationDir = resolve(homedir(),'.opened-chat','integrations')
 const integrationFile = resolve(integrationDir,'keys.json')
-const integrationNames = new Set(['exa','cloudflare','juice','openai'])
+const researchNames = ['brave','tavily','perplexity','firecrawl']
+async function researchSearch(name,key,query,fetcher=fetch) {
+  if(!researchNames.includes(name)||typeof key!=='string'||!key||typeof query!=='string'||!query.trim()||query.length>600)throw Error('Invalid search provider, key or query')
+  const configs={
+    brave:{url:'https://api.search.brave.com/res/v1/web/search',auth:{'X-Subscription-Token':key},body:{q:query,count:5,safesearch:'moderate'},rows:r=>r.web?.results,text:r=>r.description},
+    tavily:{url:'https://api.tavily.com/search',auth:{Authorization:'Bearer '+key},body:{query,max_results:5,search_depth:'basic',include_answer:false},rows:r=>r.results,text:r=>r.content},
+    perplexity:{url:'https://api.perplexity.ai/search',auth:{Authorization:'Bearer '+key},body:{query,max_results:5,max_tokens_per_page:512},rows:r=>r.results,text:r=>r.snippet},
+    firecrawl:{url:'https://api.firecrawl.dev/v2/search',auth:{Authorization:'Bearer '+key},body:{query,limit:5,sources:['web']},rows:r=>r.data?.web,text:r=>r.description}
+  }
+  const c=configs[name]
+  const brave=name==='brave'
+  const url=brave?c.url+'?'+new URLSearchParams(c.body):c.url
+  const response=await fetcher(url,{method:brave?'GET':'POST',headers:{...c.auth,Accept:'application/json','Content-Type':'application/json'},body:brave?undefined:JSON.stringify(c.body),redirect:'error',signal:AbortSignal.timeout(45000)})
+  if(!response.ok)throw Error('Search HTTP '+response.status)
+  let size=0; const chunks=[]
+  for await(const chunk of response.body){size+=chunk.length;if(size>2*1024*1024)throw Error('Search response too large');chunks.push(chunk)}
+  const json=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const rows=c.rows(json)
+  if(!Array.isArray(rows))throw Error('Invalid search response')
+  return rows.slice(0,5).map(r=>({title:String(r.title||'').slice(0,300),url:String(r.url||'').slice(0,1500),text:String(c.text(r)||'').slice(0,2500)}))
+}
+const imageNames=['stability','recraft','gemini','openrouter-images']
+async function newImage(name,key,prompt,fetcher=fetch){
+  if(!imageNames.includes(name)||typeof key!=='string'||!key||typeof prompt!=='string'||!prompt.trim()||prompt.length>4000)throw Error('Invalid image provider, key or prompt')
+  let url,headers,body,raw=false
+  const auth={Authorization:'Bearer '+key,'Content-Type':'application/json'}
+  switch(name){
+    case 'stability':
+      url='https://api.stability.ai/v2beta/stable-image/generate/core'
+      headers={Authorization:'Bearer '+key,Accept:'image/*'}
+      body=new FormData()
+      body.set('prompt',prompt);body.set('output_format','png')
+      raw=true;break
+    case 'recraft':
+      url='https://external.api.recraft.ai/v1/images/generations'
+      headers=auth
+      body=JSON.stringify({model:'recraftv4_1_flash_v2',prompt,n:1,size:'1:1',image_format:'png',response_format:'b64_json'})
+      break
+    case 'gemini':
+      url='https://generativelanguage.googleapis.com/v1beta/interactions'
+      headers={'x-goog-api-key':key,'Content-Type':'application/json','Api-Revision':'2026-05-20'}
+      body=JSON.stringify({model:'gemini-nano-banana-3',input:prompt,response_format:{type:'image',mime_type:'image/png',aspect_ratio:'1:1'}})
+      break
+    case 'openrouter-images':
+      url='https://openrouter.ai/api/v1/images'
+      headers=auth
+      body=JSON.stringify({model:'openai/gpt-image-2.6-flare',prompt,output_format:'png'})
+      break
+  }
+  const response=await fetcher(url,{method:'POST',headers,body,redirect:'error',signal:AbortSignal.timeout(150000)})
+  if(!response.ok)throw Error('Image HTTP '+response.status)
+  let size=0;const chunks=[]
+  for await(const chunk of response.body){size+=chunk.length;if(size>36*1024*1024)throw Error('Image response too large');chunks.push(chunk)}
+  let bytes=Buffer.concat(chunks)
+  if(!raw){
+    const json=JSON.parse(bytes.toString('utf8'))
+    const encoded=name==='gemini'?(json.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]).find(c=>c.type==='image')?.data:json.data?.[0]?.b64_json
+    if(typeof encoded!=='string')throw Error('Provider returned no image')
+    bytes=Buffer.from(encoded,'base64')
+  }
+  if(bytes.length>25*1024*1024||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('Invalid PNG response')
+  return bytes
+}
+const integrationNames = new Set(['exa','cloudflare','juice','openai',...researchNames,...imageNames])
 let integrations = {}
 try { integrations = JSON.parse(readFileSync(integrationFile,'utf8')) } catch(e) { if(e.code!=='ENOENT') throw e }
 const publicIntegrations=()=>Object.fromEntries([...integrationNames].map(name=>[name,!!integrations[name]?.key]))
@@ -559,22 +622,28 @@ async function handleIntegration({id,params},worker){
     const args=params.arguments||{}, prompt=args.prompt||args.query
     if(typeof prompt!=='string'||!prompt.trim()||prompt.length>12000)throw Error('Invalid prompt')
     const name=params.tool==='opened_web_search'?'exa':params.tool==='opened_design'?'juice':args.provider
-    if(!integrationNames.has(name)||!integrations[name]?.key)throw Error('Enable this integration in Settings first')
+    if((params.tool==='opened_research_search'&&!researchNames.includes(name))||(params.tool==='opened_generate_image'&&!['openai','cloudflare',...imageNames].includes(name))||!integrationNames.has(name)||!integrations[name]?.key)throw Error('Enable this integration in Settings first')
     const count=integrationCalls.get(params.turnId)||0
     if(count>=4)throw Error('Integration limit reached for this turn')
     integrationCalls.set(params.turnId,count+1)
     if(integrationCalls.size>512)integrationCalls.delete(integrationCalls.keys().next().value)
     const {key,account}=integrations[name]
+    if(params.tool==='opened_research_search'){
+      reply(true,JSON.stringify(await researchSearch(name,key,args.query)));return
+    }
     if(name==='exa'){
       const result=await (await integrationFetch('https://api.exa.ai/search',key,{query:prompt,numResults:5,contents:{text:{maxCharacters:2500}}},{'x-api-key':key})).json()
       reply(true,JSON.stringify((result.results||[]).slice(0,5).map(r=>({title:r.title,url:r.url,text:String(r.text||'').slice(0,2500)}))));return
     }
     const ext=name==='juice'?'.html':name==='cloudflare'?'.jpg':'.png'
+    if(params.tool==='opened_generate_image'&&typeof args.hide!=='boolean')throw Error('Invalid hide value')
     const target=assetTarget(turn.folder,args.path,ext)
     // Fail before spending if the parent is missing or output already exists.
-    try{statSync(target);throw Error('Output already exists')}catch(e){if(e.code!=='ENOENT')throw e}
+    try{lstatSync(target);throw Error('Output already exists')}catch(e){if(e.code!=='ENOENT')throw e}
     let bytes
-    if(name==='openai'){
+    if(imageNames.includes(name)){
+      bytes=await newImage(name,key,prompt)
+    }else if(name==='openai'){
       const result=await (await integrationFetch('https://api.openai.com/v1/images/generations',key,{model:'gpt-image-2.6-sunburst',prompt,n:1,output_format:'png',quality:'medium',size:'1024x1024'})).json()
       bytes=Buffer.from(result.data?.[0]?.b64_json||'','base64')
       if(bytes[0]!==0x89||bytes[1]!==0x50)throw Error('Invalid PNG response')
@@ -675,7 +744,7 @@ async function dispatch(method, params) {
     params = { ...params, cwd:folder }
     if (method !== 'turn/start') {
       params = { ...params, sandbox:'workspace-write', approvalPolicy:'never',
-        developerInstructions:'For an iOS app build requested by the user, use xtool_build in the current project, release unless debug was requested. Produce an unsigned IPA. Opened Chat handles Feather transfer when enabled. Never request signing credentials. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
+        developerInstructions:'For an explicit iOS installation request, respond with [[xtool-setup]] on its own line. For an explicit iOS build request, finish project edits, then respond with [[xtool-build: release]] on its own line (debug only if requested). The owner gets a confirmation card in the chat. Do not run the installer, xtool build, or equivalent compilation commands yourself, including in older chats. If you call xtool_build, it only returns the confirmation marker; no build runs. Respect read-only mode. Do not invent successful results or request signing credentials.'}
       if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools]
     } else {
       const result = await route.rpc(method,params)

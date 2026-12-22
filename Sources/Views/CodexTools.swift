@@ -1,171 +1,52 @@
 import SwiftUI
 import UIKit
 
-private struct CodexFileExport: Identifiable {
-    let url: URL
-    var id: URL { url }
-}
-
 struct CodexFiles: View {
     @EnvironmentObject private var api: CodexGateway
     let path: String
-    @State private var entries: [CodexJSON] = []
-    @State private var preview = ""
-    @State private var previewPath = ""
-    @State private var modifiedAt: Double?
-    @State private var showing = false
-    @State private var loading = false
-    @State private var problem: String?
-    @State private var name = ""
-    @State private var createFolder = false
-    @State private var createFile = false
-    @State private var export: CodexFileExport?
+
+    private func absolute(_ relative: String) throws -> String {
+        guard path.hasPrefix("/"), !relative.hasPrefix("/"),
+              !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              !relative.contains("\0") else { throw WorkspaceError.invalidPath }
+        return relative.isEmpty ? path : (path as NSString).appendingPathComponent(relative)
+    }
 
     var body: some View {
-        List {
-            Section { Label(path, systemImage: "folder").font(.caption).textSelection(.enabled) }
-            if loading && entries.isEmpty { ProgressView("Читаем файлы…") }
-            if let problem {
-                Section {
-                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                    Button("Повторить") { Task { await load() } }
-                }
-            } else if !loading && entries.isEmpty {
-                Text("Папка пустая").foregroundStyle(.secondary)
-            }
-            ForEach(entries.indices, id: \.self) { i in
-                let entry = entries[i]
-                let name = entry["fileName"] as? String ?? entry["name"] as? String ?? ""
-                let child = (path as NSString).appendingPathComponent(name)
-                if entry["isDirectory"] as? Bool == true {
-                    NavigationLink { CodexFiles(path: child) } label: {
-                        Label(name, systemImage: "folder.fill")
-                    }
-                } else {
-                    Button { Task { await read(child, download: false) } } label: {
-                        HStack {
-                            Label(name, systemImage: "doc")
-                            Spacer()
-                            if let size = entry["size"] as? Int {
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }.contextMenu {
-                        Button { Task { await read(child, download: true) } } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
-                    }.disabled(loading)
-                }
-            }
-        }
-        .scrollContentBackground(.hidden).background(AppBackdrop())
-        .navigationTitle((path as NSString).lastPathComponent)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    Button { name = ""; createFolder = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
-                    Button { name = ""; createFile = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
-                    Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-                } label: { Image(systemName: "plus.circle") }
-            }
-        }
-        .alert("Новая папка", isPresented: $createFolder) {
-            TextField("Название", text: $name)
-            Button("Создать") { Task { await create(directory: true) } }
-            Button("Отмена", role: .cancel) {}
-        }
-        .alert("Новый файл", isPresented: $createFile) {
-            TextField("Имя файла", text: $name).textInputAutocapitalization(.never)
-            Button("Создать") { Task { await create(directory: false) } }
-            Button("Отмена", role: .cancel) {}
-        }
-        .sheet(isPresented: $showing) {
-            NavigationStack {
-                VStack {
-                    if let problem { Text(problem).foregroundStyle(.red).font(.caption).padding() }
-                    if modifiedAt != nil {
-                        TextEditor(text: $preview).font(.body.monospaced()).autocorrectionDisabled()
-                    } else {
-                        ScrollView { Text(preview).font(.body.monospaced()).textSelection(.enabled).padding() }
-                    }
-                }.navigationTitle((previewPath as NSString).lastPathComponent)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Закрыть") { showing = false }
-                        }
-                        ToolbarItemGroup(placement: .confirmationAction) {
-                            Button { Task { await read(previewPath, download: true) } } label: { Image(systemName: "square.and.arrow.up") }
-                            if modifiedAt != nil { Button("Сохранить") { Task { await save() } }.disabled(loading) }
-                        }
-                    }
-            }
-        }
-        .sheet(item: $export) { item in ActivityView(items: [item.url]) }
-        .refreshable { await load() }
-        .task(id: path) { await load() }
-    }
-
-    @MainActor private func load() async {
-        loading = true
-        problem = nil
-        defer { loading = false }
-        do {
-            let result = try await api.call("fs/readDirectory", ["path":path])
-            entries = result["entries"] as? [CodexJSON] ?? []
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-    }
-
-    @MainActor private func read(_ child: String, download: Bool) async {
-        guard !loading else { return }
-        loading = true
-        problem = nil
-        defer { loading = false }
-        do {
-            let result = try await api.call("fs/readFile", ["path":child])
-            guard let encoded = result["dataBase64"] as? String, let data = Data(base64Encoded: encoded)
-            else { throw GatewayError("Сервер не вернул файл") }
-            if !download, data.count <= 180_000, let text = String(data:data,encoding:.utf8), !text.contains("\0") {
-                preview = text
-                previewPath = child
-                modifiedAt = result["modifiedAt"] as? Double
-                showing = true
-            } else {
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-                let url = folder.appendingPathComponent((child as NSString).lastPathComponent)
-                try data.write(to:url,options:.atomic)
-                showing = false
-                export = CodexFileExport(url:url)
-            }
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-    }
-
-    @MainActor private func create(directory: Bool) async {
-        guard !loading else { return }
-        let title = name.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !title.isEmpty, title != ".", title != "..", !title.contains("/") else {
-            problem = "Введите имя без разделителей"; return
-        }
-        let child = (path as NSString).appendingPathComponent(title)
-        do {
-            if directory { _ = try await api.call("workspace/createDirectory", ["path":child]) }
-            else { _ = try await api.call("workspace/write", ["path":child,"dataBase64":"","create":true]) }
-            await load()
-        } catch { problem = error.localizedDescription }
-    }
-
-    @MainActor private func save() async {
-        guard let modifiedAt, !loading else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let data = Data(preview.utf8)
-            guard data.count <= 180_000 else { throw GatewayError("Файл превышает лимит редактирования 180 КБ") }
-            let result = try await api.call("workspace/write", ["path":previewPath,"dataBase64":data.base64EncodedString(),"modifiedAt":modifiedAt])
-            self.modifiedAt = result["modifiedAt"] as? Double
-            showing = false
-            problem = nil
-        } catch { problem = error.localizedDescription }
+        WorkspaceBrowser(root: path, title: (path as NSString).lastPathComponent,
+                         list: { relative in
+                             let result = try await api.call("workspace/list", ["path": try absolute(relative)])
+                             guard let entries = result["entries"] as? [CodexJSON] else { throw WorkspaceError.unavailable }
+                             return entries.compactMap { entry in
+                                 guard let name = (entry["fileName"] ?? entry["name"]) as? String,
+                                       !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return nil }
+                                 let child = relative.isEmpty ? name : (relative as NSString).appendingPathComponent(name)
+                                 return WorkspaceEntry(path: child, isDirectory: entry["isDirectory"] as? Bool == true,
+                                                       size: entry["size"] as? Int)
+                             }
+                         },
+                         read: { relative in
+                             let result = try await api.call("workspace/read", ["path": try absolute(relative)])
+                             guard let encoded = result["dataBase64"] as? String, let data = Data(base64Encoded: encoded)
+                             else { throw WorkspaceError.unavailable }
+                             return WorkspaceSnapshot(data: data, modifiedAt: result["modifiedAt"] as? Double)
+                         },
+                         write: { relative, original, data in
+                             guard let modifiedAt = original.modifiedAt else { throw WorkspaceError.unavailable }
+                             let result = try await api.call("workspace/write", ["path": try absolute(relative),
+                                                                                "dataBase64": data.base64EncodedString(),
+                                                                                "modifiedAt": modifiedAt])
+                             return WorkspaceSnapshot(data: data, modifiedAt: result["modifiedAt"] as? Double)
+                         },
+                         create: { relative, directory in
+                             let target = try absolute(relative)
+                             if directory {
+                                 _ = try await api.call("workspace/createDirectory", ["path": target])
+                             } else {
+                                 _ = try await api.call("workspace/write", ["path": target, "dataBase64": "", "create": true])
+                             }
+                         })
+        .id(path)
     }
 }
 
@@ -231,7 +112,7 @@ struct CodexConsole: View {
                 if requesting { ProgressView().controlSize(.small) }
             }.padding()
         }
-        .background(AppBackdrop()).navigationTitle("Терминал")
+        .background(AppBackdrop()).navigationTitle(Text("Терминал"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id:directory) { if !running { currentDirectory = directory } }
         .task(id:poll) { await monitor() }
@@ -322,9 +203,24 @@ struct CodexPlugins: View {
         return "Другие"
     }
 
+    private func pluginRow(_ item: CodexJSON) -> some View {
+        let info = item["interface"] as? CodexJSON ?? [:]
+        let name = (info["displayName"] as? String) ?? (item["name"] as? String) ?? "—"
+        let author = (info["author"] as? String) ?? (item["author"] as? String)
+            ?? ((item["author"] as? CodexJSON)?["name"] as? String)
+        let description = (info["description"] as? String) ?? (info["shortDescription"] as? String)
+            ?? (item["description"] as? String)
+            ?? CatalogLanguage.text("Описание отсутствует", "No description provided", "Опис відсутній")
+        let host = (item["_openedMarketplace"] as? String)
+        let status = L10n.text(item["enabled"] as? Bool == true ? "Включён" :
+                              (item["installed"] as? Bool == true ? "Установлен" : "Доступен"))
+        let tags = [author, host, L10n.text(category(item)), status].compactMap { $0 }
+        return IntegrationCatalogRow(title: name, detail: description, symbol: "puzzlepiece.extension.fill", tags: tags)
+    }
+
     private var groups: [String: [CodexJSON]] {
         Dictionary(grouping: plugins.filter {
-            search.isEmpty || (category($0) + " " + ($0["name"] as? String ?? "")).localizedCaseInsensitiveContains(search)
+            search.isEmpty || (L10n.text(category($0)) + " " + ($0["name"] as? String ?? "") + " " + (($0["interface"] as? CodexJSON)?["description"] as? String ?? "")).localizedCaseInsensitiveContains(search)
         }, by: category)
     }
 
@@ -333,28 +229,29 @@ struct CodexPlugins: View {
             if plugins.isEmpty { Text(status) }
             else if groups.isEmpty { Text("Ничего не найдено") }
             ForEach(groups.keys.sorted(), id: \.self) { key in
-                Section(key) {
+                Section(L10n.text(key)) {
                     let rows = groups[key] ?? []
                     ForEach(rows.indices, id: \.self) { i in
                         let item = rows[i]
-                        VStack(alignment: .leading) {
-                            Text(item["name"] as? String ?? "—")
-                            Text(item["enabled"] as? Bool == true ? "Включён" :
-                                 (item["installed"] as? Bool == true ? "Установлен" : "Доступен"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        pluginRow(item)
                     }
                 }
             }
         }
-        .scrollContentBackground(.hidden).background(AppBackdrop())
-        .searchable(text: $search, prompt: "Название или категория")
+        .settingsSurface()
+        .searchable(text: $search, prompt: Text(verbatim: L10n.text("Название или категория")))
         .task {
             do {
                 let response = try await api.call("plugin/list")
                 let markets = response["marketplaces"] as? [CodexJSON] ?? []
-                plugins = markets.flatMap { $0["plugins"] as? [CodexJSON] ?? [] }
-                status = "Сервер не вернул плагинов"
+                plugins = markets.flatMap { market in
+                    (market["plugins"] as? [CodexJSON] ?? []).map { plugin in
+                        var row = plugin
+                        if let name = market["name"] as? String { row["_openedMarketplace"] = name }
+                        return row
+                    }
+                }
+                status = L10n.text("Сервер не вернул плагинов")
             } catch { status = error.localizedDescription }
         }
     }

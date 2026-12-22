@@ -47,7 +47,7 @@ struct MegaLoginView: View {
                             if isSubmitting {
                                 ProgressView()
                             }
-                            Text(isSubmitting ? "Входим…" : "Войти")
+                            Text(LocalizedStringKey(isSubmitting ? "Входим…" : "Войти"))
                         }
                         .frame(maxWidth: .infinity)
                     }

@@ -160,7 +160,7 @@ struct GroqSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Проверяем…" : "Подключить Groq")
+                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Groq"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -184,7 +184,7 @@ struct GroqSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text(isConnected ? "Новый ключ" : "API-ключ Groq")
+            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Groq"))
         } footer: {
             Text("Ключ проверяется напрямую в Groq и остаётся в Keychain на iPhone — он нужен для записи и озвучки. Для текстовых моделей тот же ключ отправляется на ваш сервер OpenCode. В логи и репозиторий ключ не попадает.")
         }
@@ -385,7 +385,7 @@ struct GroqSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isTesting ? "Проверяем…" : "Проверить ключ и модели")
+                    Text(LocalizedStringKey(isTesting ? "Проверяем…" : "Проверить ключ и модели"))
                 }
             }
             .disabled(isTesting)

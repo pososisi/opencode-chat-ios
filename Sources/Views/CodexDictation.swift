@@ -21,7 +21,7 @@ final class CodexDictation: ObservableObject {
             DispatchQueue.main.async {
                 guard self.ticket == token else { return }
                 guard status == .authorized else {
-                    self.problem = "Разрешите распознавание речи в настройках iPhone"
+                    self.problem = L10n.text("Разрешите распознавание речи в настройках iPhone")
                     self.stop()
                     return
                 }
@@ -29,7 +29,7 @@ final class CodexDictation: ObservableObject {
                     DispatchQueue.main.async {
                         guard self.ticket == token else { return }
                         guard allowed else {
-                            self.problem = "Разрешите доступ к микрофону"
+                            self.problem = L10n.text("Разрешите доступ к микрофону")
                             self.stop()
                             return
                         }
@@ -41,9 +41,9 @@ final class CodexDictation: ObservableObject {
     }
 
     private func begin(_ token: UUID, _ update: @escaping (String) -> Void) {
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")),
+        guard let recognizer = SFSpeechRecognizer(locale: L10n.locale),
               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            problem = "Локальная диктовка на русском недоступна. Используйте микрофон клавиатуры."
+            problem = L10n.text("Локальная диктовка недоступна для выбранного языка. Используйте микрофон клавиатуры.")
             stop()
             return
         }
@@ -53,7 +53,7 @@ final class CodexDictation: ObservableObject {
             try session.setActive(true)
             let node = engine.inputNode
             let format = node.outputFormat(forBus: 0)
-            guard format.channelCount > 0 && format.sampleRate > 0 else { throw GatewayError("Микрофон недоступен") }
+            guard format.channelCount > 0 && format.sampleRate > 0 else { throw GatewayError(L10n.text("Микрофон недоступен")) }
             let stream = SFSpeechAudioBufferRecognitionRequest()
             stream.requiresOnDeviceRecognition = true
             stream.shouldReportPartialResults = true

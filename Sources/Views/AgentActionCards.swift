@@ -582,7 +582,7 @@ struct CodemagicStartBuildCard: View {
             } else {
                 Image(systemName: "play.fill")
             }
-            Text(isStarting ? "Запускаем…" : "Start build")
+            Text(LocalizedStringKey(isStarting ? "Запускаем…" : "Start build"))
         }
         .font(.caption.weight(.semibold))
         .padding(.horizontal, 12)
@@ -944,7 +944,7 @@ struct GitHubWorkflowSheet: View {
                                     ProgressView()
                                         .controlSize(.small)
                                 }
-                                Text(isStarting ? "Запускаем…" : "Run workflow")
+                                Text(LocalizedStringKey(isStarting ? "Запускаем…" : "Run workflow"))
                                     .font(.body.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)

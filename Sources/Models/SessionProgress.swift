@@ -330,7 +330,7 @@ struct SessionProgress: Identifiable, Equatable {
         }
         let minutes = seconds / 60
         let rest = seconds % 60
-        return rest == 0 ? L10n.format("%d мин", minutes) : "\(minutes) мин \(rest) с"
+        return rest == 0 ? L10n.format("%d мин", minutes) : L10n.format("%d мин %d с", minutes, rest)
     }
 
     private func date(from milliseconds: Double?) -> Date? {

@@ -4,18 +4,17 @@ import CryptoKit
 /// Uses the same bundled, checksum-verifying Linux installer as the Codex gateway.
 /// No unrestricted remote URL or OpenCode password is handed to Feather.
 enum OpenCodeXtool {
-    static let pathPrefix = #"export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$PATH"; "#
-    static let enabledFile = #"$HOME/.opened-chat/personal/ios-opencode-enabled"#
+    static let pathPrefix = #"export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; "#
     static let agentInstruction = """
-    Opened Chat xtool integration is enabled on this OpenCode connection.
-    When the user explicitly asks for an iOS build, work in the requested project and run:
-    \(pathPrefix)xtool dev build --ipa --configuration release
-    Use debug only if requested. Do not sign or request Apple signing credentials.
-    If the SDK is missing, report that the user must put Xcode.xip on the server.
-    Report the real build result and the path to the unsigned IPA inside the project.
-    On success only, include [[xtool-ipa: relative/path/to/app.ipa]] on its own line,
-    using the actual file path relative to the project directory; the iPhone provides a download card.
-    Do not create external download links or expose the OpenCode password.
+    Opened Chat provides owner-confirmed xtool installation and iOS builds directly in this chat.
+    When the owner requests installation, reply with [[xtool-setup]] on its own line.
+    When the owner requests an iOS build, finish the project edits, explain what will be built,
+    then reply with [[xtool-build: release]] on its own line (debug only if requested).
+    The owner will get a confirmation card scoped to this chat's project. Do not run the
+    installer, xtool build, or other equivalent build commands yourself, even if installed.
+    The card can install the tools first if needed. SwiftPM-compatible projects and the iOS SDK
+    are required. Do not sign or ask for Apple signing credentials. Never invent a build result,
+    artifact path, or external download link. Do not emit these markers for unrelated requests.
     """
     static func artifactPath(in message: String) -> String? {
         for line in message.split(whereSeparator: { $0.isNewline }) {
@@ -40,7 +39,7 @@ enum OpenCodeXtool {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 
-    static func setupCommand(enable: Bool) throws -> String {
+    static func setupCommand() throws -> String {
         guard let url = Bundle.main.url(forResource: "install", withExtension: "sh"),
               let source = try? String(contentsOf: url, encoding: .utf8),
               let start = source.range(of: "<<'OPENED_IOS_SCRIPT'\n"),
@@ -48,7 +47,6 @@ enum OpenCodeXtool {
         else { throw GatewayError("Не найден встроенный установщик xtool.") }
         let script = String(source[start.upperBound..<end.lowerBound])
         let prepare = #"umask 077; mkdir -p "$HOME/.opened-chat/personal"; "#
-        let mark = enable ? #"touch "$HOME/.opened-chat/personal/ios-opencode-enabled"; "# : ""
         let run = "bash -c " + quote(script) + " setup "
         let verify = """
         ; result=$?; case "$result" in
@@ -57,28 +55,23 @@ enum OpenCodeXtool {
           *) echo @failed; exit "$result" ;;
         esac
         """
-        return "bash -lc " + quote(prepare + mark + run + "install || exit $?; " + run + "check" + verify)
+        return "bash -lc " + quote(prepare + run + "install || exit $?; " + run + "check" + verify)
     }
 
-    /// Fixed archive locations; the phone never supplies a path or interpolates user data.
-    /// Two matching stamps on separate polls prevent starting an import while a file is growing.
-    static var archiveCheckCommand: String {
-        "bash -lc " + quote("""
-        for file in "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.xip; do
-            if [[ -s "$file" ]]; then
-                printf '@archive:%s:' "$file"
-                stat -c '%s:%Y' -- "$file"
-                exit 0
-            fi
-        done
-        echo @waiting
-        """)
-    }
-
-    static var disableCommand: String {
-        #"rm -f -- "$HOME/.opened-chat/personal/ios-opencode-enabled""#
-    }
     static func buildCommand(configuration: String) -> String {
-        "bash -lc " + quote(pathPrefix + "xtool dev build --ipa --configuration " + (configuration == "debug" ? "debug" : "release"))
+        let command = pathPrefix + """
+        if ! command -v swift >/dev/null || ! command -v xtool >/dev/null; then
+            echo @needsSetup
+            exit 2
+        fi
+        sdk=$(xtool sdk status 2>&1) || { printf '%s\n' "$sdk"; echo @needsSetup; exit 2; }
+        if [[ -z "$sdk" || "$sdk" == *"Not installed"* ]]; then
+            echo "$sdk"
+            echo @needsSetup
+            exit 3
+        fi
+        xtool dev build --ipa --configuration \(configuration == "debug" ? "debug" : "release") && echo @buildSuccess
+        """
+        return "bash -lc " + quote(command)
     }
 }

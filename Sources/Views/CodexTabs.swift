@@ -2,40 +2,31 @@ import SwiftUI
 
 struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
-    @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var phase
     @State private var projectFolder = ""
     @State private var selectedTab = 0
-    @State private var attemptedJob = ""
-    @State private var deferredURL: URL?
-    @State private var validUntil = Date.distantPast
+    @State private var previousTab = 0
     let disconnect: () -> Void
 
-    private var watchID: UUID? {
-        phase == .active && api.xtoolEnabled && api.featherAvailable ? api.buildWatch : nil
-    }
-
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: Binding(get: { selectedTab }, set: { next in
+            previousTab = selectedTab
+            selectedTab = next
+        })) {
             CodexDesk(folder: $projectFolder)
-                .modifier(TabContentNudge(index: 0, selection: selectedTab))
+                .modifier(TabContentNudge(index: 0, selection: selectedTab, previous: previousTab))
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
                 .tag(0)
-            NavigationStack { CodexModelsView() }
-                .modifier(TabContentNudge(index: 1, selection: selectedTab))
-                .tabItem { Label("Модели", systemImage: "cpu").symbolVariant(.fill) }
-                .tag(1)
             NavigationStack { CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentNudge(index: 2, selection: selectedTab))
+                .modifier(TabContentNudge(index: 2, selection: selectedTab, previous: previousTab))
                 .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
                 .tag(2)
             NavigationStack { CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentNudge(index: 3, selection: selectedTab))
+                .modifier(TabContentNudge(index: 3, selection: selectedTab, previous: previousTab))
                 .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
                 .tag(3)
             NavigationStack {
                 CodexSettings(directory: projectFolder.isEmpty ? api.cwd : projectFolder, disconnect: disconnect)
-            }.modifier(TabContentNudge(index: 4, selection: selectedTab))
+            }.modifier(TabContentNudge(index: 4, selection: selectedTab, previous: previousTab))
                 .tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
                 .tag(4)
         }
@@ -43,56 +34,7 @@ struct CodexTabs: View {
         .tint(AppTheme.accent)
         .foregroundStyle(AppTheme.primaryInk)
         .onAppear { RootView.applyTabBarAppearance() }
-        .task(id: watchID) {
-            guard watchID != nil else { return }
-            await checkForBuilds()
-        }
     }
-
-    private func presentFeather(_ url: URL) {
-        openURL(url) { accepted in
-            if !accepted { api.error = "Установите Feather или скачайте IPA в разделе сборок." }
-        }
-    }
-
-    // Keep the transfer alive across tabs, and stop polling when the server is idle.
-    @MainActor private func checkForBuilds() async {
-        if let url = deferredURL {
-            deferredURL = nil
-            if Date() < validUntil { presentFeather(url); return }
-            api.error = "Ссылка истекла. Откройте IPA в разделе сборок."
-        }
-        var failures = 0
-        while !Task.isCancelled && watchID != nil {
-            do {
-                let result = try await api.call("xtool/pending")
-                try Task.checkCancellation()
-                if let job = result["id"] as? String, let path = result["path"] as? String,
-                   job != attemptedJob, !job.isEmpty {
-                    let url = try await api.featherURL(job: job, path: path)
-                    guard api.ready, api.xtoolEnabled else { return }
-                    attemptedJob = job
-                    if phase != .active {
-                        deferredURL = url
-                        validUntil = Date().addingTimeInterval(110)
-                        return
-                    }
-                    presentFeather(url)
-                }
-                failures = 0
-                if result["watch"] as? Bool != true { return }
-            } catch {
-                if Task.isCancelled { return }
-                failures += 1
-                if failures >= 3 {
-                    api.error = "Не удалось проверить сборку. Результат доступен в меню xtool."
-                    return
-                }
-            }
-            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
-        }
-    }
-
 }
 
 struct CodexSettings: View {
@@ -112,8 +54,8 @@ struct CodexSettings: View {
             Section {
                 SettingsIdentityCard(name: "Codex", subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
                                      symbol: "terminal")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    .listRowBackground(AppTheme.cardBackground)
+                    .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {
                     SettingsConnectionStatus(quality: quality, latency: latency)
                 }.listRowBackground(AppTheme.cardBackground)
@@ -125,11 +67,6 @@ struct CodexSettings: View {
                 LanguageSettingsRow()
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
-                NavigationLink {
-                    CodexModelsView()
-                } label: {
-                    SettingsRow(title: "Модель и рассуждение", subtitle: api.model, symbol: "cpu")
-                }
                 NavigationLink { CodexLimitsView() } label: {
                     SettingsRow(title: "Лимиты Codex", subtitle: "Использование и время сброса", symbol: "gauge")
                 }
@@ -140,7 +77,7 @@ struct CodexSettings: View {
             Section { SettingsAbout() }
         }
         .settingsSurface()
-        .navigationTitle("Настройки")
+        .navigationTitle(Text("Настройки"))
         .task {
             while !Task.isCancelled {
                 await measureConnection()
@@ -190,7 +127,7 @@ struct CodexSettings: View {
             }
         }
         .settingsSurface()
-        .navigationTitle("Подключение")
+        .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Отключиться от сервера?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("Отключиться", role: .destructive) { disconnect() }

@@ -1,11 +1,18 @@
 import SwiftUI
 
 struct ModelsView: View {
+    var showsCloseButton = false
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
     @State private var search = ""
     @State private var showAddProvider = false
     @State private var showCustomProvider = false
     @State private var apiProvider: ProviderInfo?
+    @State private var editingProvider: CustomProviderInput?
+    @State private var showProviderEditor = false
+    @State private var deleteProvider: ProviderInfo?
+    @State private var editingBusy = false
+    @State private var providerError: String?
 
     private struct ProviderGroup: Identifiable {
         let provider: ProviderInfo
@@ -27,8 +34,13 @@ struct ModelsView: View {
 
     private var groups: [ProviderGroup] {
         let providerByID = Dictionary(uniqueKeysWithValues: store.providers.map { ($0.id, $0) })
-        let grouped = Dictionary(grouping: filteredModels, by: \.providerID)
+        var grouped = Dictionary(grouping: filteredModels, by: \.providerID)
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        for provider in store.providers where query.isEmpty || provider.name.localizedCaseInsensitiveContains(query) || provider.id.localizedCaseInsensitiveContains(query) {
+            if grouped[provider.id] == nil {
+                grouped[provider.id] = store.models.filter { $0.providerID == provider.id }
+            }
+        }
 
         return grouped.compactMap { providerID, items in
             let provider = providerByID[providerID]
@@ -39,7 +51,8 @@ struct ModelsView: View {
                        || model.id.localizedCaseInsensitiveContains(query)
                        || model.providerID.localizedCaseInsensitiveContains(query)
                }),
-               !provider.name.localizedCaseInsensitiveContains(query) {
+               !provider.name.localizedCaseInsensitiveContains(query),
+               !provider.id.localizedCaseInsensitiveContains(query) {
                 return nil
             }
             let sorted = items.sorted {
@@ -57,6 +70,9 @@ struct ModelsView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let providerError {
+                    Text(providerError).foregroundStyle(AppTheme.danger).font(.footnote)
+                }
                 if store.isLoading && store.providers.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -104,7 +120,7 @@ struct ModelsView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(AppBackdrop())
-            .navigationTitle("Модели")
+            .navigationTitle(Text("Модели"))
             .searchable(text: $search, prompt: "Поиск модели или провайдера")
             .refreshable {
                 await store.refreshAll()
@@ -115,6 +131,9 @@ struct ModelsView: View {
                 }
             }
             .toolbar {
+                if showsCloseButton {
+                    ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
@@ -135,6 +154,24 @@ struct ModelsView: View {
             }
             .sheet(isPresented: $showAddProvider) {
                 AddProviderView()
+            }
+            .sheet(isPresented: $showProviderEditor, onDismiss: { editingProvider = nil }) {
+                if let editingProvider { CustomProviderView(existing: editingProvider) }
+            }
+            .confirmationDialog("Удалить провайдера?", isPresented: Binding(
+                get: { deleteProvider != nil }, set: { if !$0 { deleteProvider = nil } }
+            ), titleVisibility: .visible, presenting: deleteProvider) { provider in
+                Button("Удалить", role: .destructive) {
+                    deleteProvider = nil
+                    editingBusy = true
+                    Task {
+                        let success = await store.removeProvider(provider)
+                        if !success { providerError = store.errorMessage; store.clearError() }
+                        editingBusy = false
+                    }
+                }
+            } message: { _ in
+                Text("Ключи будут удалены. Провайдер из встроенного каталога будет отключён, но его можно подключить заново.")
             }
             .sheet(isPresented: $showCustomProvider) {
                 CustomProviderView()
@@ -163,6 +200,38 @@ struct ModelsView: View {
             }
 
             Spacer()
+
+            Menu {
+                Button {
+                    editingBusy = true
+                    providerError = nil
+                    Task {
+                        defer { editingBusy = false }
+                        do {
+                            if let custom = try await store.customProviderInput(group.provider.id) {
+                                editingProvider = custom
+                                showProviderEditor = true
+                            } else { apiProvider = group.provider }
+                        } catch {
+                            providerError = L10n.text("Не удалось загрузить настройки провайдера.")
+                        }
+                    }
+                } label: {
+                    Label("Редактировать провайдера", systemImage: "pencil")
+                }
+                Button { apiProvider = group.provider } label: {
+                    Label("API-ключи", systemImage: "key.horizontal")
+                }
+                Button(role: .destructive) { deleteProvider = group.provider } label: {
+                    Label("Удалить провайдера", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+                    .foregroundStyle(AppTheme.accent)
+            }
+            .buttonStyle(.borderless)
+            .disabled(editingBusy)
+            .accessibilityLabel("Редактировать провайдера")
 
             Toggle("", isOn: providerBinding(group.provider))
                 .labelsHidden()
@@ -207,7 +276,7 @@ struct ModelsView: View {
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
 
-            Text(store.models.isEmpty ? "Моделей пока нет" : "Ничего не найдено")
+            Text(LocalizedStringKey(store.models.isEmpty ? "Моделей пока нет" : "Ничего не найдено"))
                 .font(.headline)
 
             Text(store.models.isEmpty

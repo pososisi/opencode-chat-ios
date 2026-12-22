@@ -89,7 +89,7 @@ struct OpenCodeImageToolsView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .settingsSurface().navigationTitle("OpenAI · изображения")
+        .settingsSurface().navigationTitle(Text("OpenAI · изображения"))
         .task { connected = await store.openCodeImageToolConnected() }
     }
 

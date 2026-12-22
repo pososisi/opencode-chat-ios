@@ -21,6 +21,9 @@ struct CodexModelsView: View {
     @State private var key = ""
     @State private var edit = false
     @State private var confirmDelete = false
+    @State private var saving = false
+    @State private var saveError: String?
+    @State private var originalURL: String?
 
     var body: some View {
         List {
@@ -36,10 +39,14 @@ struct CodexModelsView: View {
                     } label: {
                         providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom", provider: true)
                     }.disabled(api.busy)
-                    Button("Заменить API-провайдер") { edit = true }.disabled(api.busy)
-                    Button("Удалить API-ключ", role: .destructive) { confirmDelete = true }.disabled(api.busy)
+                    Menu {
+                        Button { openEditor(provider) } label: { Label("Редактировать провайдера", systemImage: "pencil") }
+                        Button(role: .destructive) { confirmDelete = true } label: { Label("Удалить провайдера", systemImage: "trash") }
+                    } label: {
+                        Label("Управление провайдером", systemImage: "ellipsis.circle")
+                    }.disabled(api.busy)
                 } else if api.providersSupported {
-                    Button { edit = true } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
+                    Button { openEditor(nil) } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
                 } else {
                     Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
                 }
@@ -83,8 +90,8 @@ struct CodexModelsView: View {
                 if api.visibleIDs.isEmpty { Text("Включите модель для отправки запросов.").foregroundStyle(.secondary) }
             }.listRowBackground(AppTheme.cardBackground)
         }
-        .settingsSurface().navigationTitle("Модели")
-        .sheet(isPresented: $edit, onDismiss: { key = "" }) {
+        .settingsSurface().navigationTitle(Text("Модели"))
+        .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             NavigationStack {
                 Form {
                     Section("API-провайдер") {
@@ -93,24 +100,59 @@ struct CodexModelsView: View {
                             .textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         TextField("ID модели", text: $model)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("API-ключ", text: $key)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField(originalURL == nil ? L10n.text("API-ключ") : L10n.text("Новый ключ (необязательно)"), text: $key)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
+                    } footer: {
+                        Text("Оставьте ключ пустым, чтобы сохранить текущий.")
                     }
+                    if let saveError { Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger) }
                     Section {
                         Text("Ключ хранится на сервере, не в приложении. Запросы к модели поступят только указанному HTTPS-провайдеру. Используйте посвящённый работе ключ и доверенный endpoint.")
-                        Button("Сохранить") {
-                            let secret = key
-                            key = ""
-                            edit = false
-                            api.run { try await api.saveProvider(name: name, model: model, baseURL: baseURL, key: secret) }
-                        }.disabled(name.isEmpty || model.isEmpty || key.isEmpty || baseURL.isEmpty)
+                            .font(.footnote)
                     }
-                }.navigationTitle("Новый провайдер")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { edit = false } } }
+                }.navigationTitle(L10n.text(originalURL == nil ? "Новый провайдер" : "Редактировать провайдера"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Отмена") { edit = false }.disabled(saving) }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Сохранить") { save() }
+                                .disabled(saving || name.isEmpty || model.isEmpty || baseURL.isEmpty || (key.isEmpty && originalURL != baseURL))
+                        }
+                    }
+                    .interactiveDismissDisabled(saving)
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
-        .confirmationDialog("Удалить ключ API с сервера?", isPresented: $confirmDelete) {
+        .confirmationDialog("Удалить провайдера?", isPresented: $confirmDelete) {
             Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider() } }
+        }
+    }
+
+    private func openEditor(_ provider: CodexJSON?) {
+        name = provider?["name"] as? String ?? ""
+        model = provider?["model"] as? String ?? ""
+        originalURL = provider?["baseURL"] as? String
+        baseURL = originalURL ?? "https://api.openai.com/v1"
+        key = ""
+        saveError = nil
+        edit = true
+    }
+
+    private func save() {
+        guard !saving else { return }
+        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        saving = true
+        saveError = nil
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                try await api.saveProvider(name: name, model: model, baseURL: baseURL, key: secret)
+                key = ""
+                edit = false
+            } catch {
+                saveError = L10n.text("Не удалось сохранить провайдера. Проверьте настройки и подключение.")
+            }
         }
     }
 

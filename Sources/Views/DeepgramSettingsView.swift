@@ -122,7 +122,7 @@ struct DeepgramSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Проверяем…" : "Подключить Deepgram")
+                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Deepgram"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -146,7 +146,7 @@ struct DeepgramSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(isConnected ? "Новый ключ" : "API-ключ Deepgram")
+            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Deepgram"))
         } footer: {
             Text("Ключ проверяется напрямую в Deepgram и хранится только в Keychain на iPhone. На сервер OpenCode и в репозиторий он не отправляется.")
         }
@@ -308,7 +308,7 @@ struct DeepgramSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isTesting ? "Проверяем…" : "Проверить ключ")
+                    Text(LocalizedStringKey(isTesting ? "Проверяем…" : "Проверить ключ"))
                 }
             }
             .disabled(isTesting)

@@ -8,12 +8,10 @@ enum BuildHost {
 private enum BuildProvider: String, CaseIterable {
     case actions = "GitHub Actions"
     case codemagic = "Codemagic"
-    case xtool = "xtool"
     var icon: String {
         switch self {
         case .actions: return "arrow.triangle.branch"
         case .codemagic: return "cloud"
-        case .xtool: return "terminal"
         }
     }
 }
@@ -34,7 +32,7 @@ struct BuildCenter: View {
         if let provider = BuildProvider(rawValue: saved), options.contains(provider) {
             return provider
         }
-        return magic.isConnected ? .codemagic : .xtool
+        return magic.isConnected || !github.isConfigured ? .codemagic : .actions
     }
 
     var body: some View {
@@ -55,12 +53,10 @@ struct BuildCenter: View {
             case .codemagic:
                 if magic.isConnected { MagicLauncher(busy: $busy) }
                 else { NavigationLink("Подключить Codemagic") { CodemagicSettingsView() } }
-            case .xtool:
-                XtoolLauncher(host: host, initialDirectory: initialDirectory, busy: $busy)
             }
         }
         .scrollContentBackground(.hidden).background(AppBackdrop())
-        .navigationTitle("Сборка приложений").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(Text("Сборка приложений")).navigationBarTitleDisplayMode(.inline)
     }
 }
 

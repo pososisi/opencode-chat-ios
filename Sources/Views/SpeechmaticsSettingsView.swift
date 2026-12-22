@@ -118,7 +118,7 @@ struct SpeechmaticsSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Проверяем…" : "Подключить Speechmatics")
+                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Speechmatics"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -142,7 +142,7 @@ struct SpeechmaticsSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(isConnected ? "Новый ключ" : "API-ключ Speechmatics")
+            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Speechmatics"))
         } footer: {
             Text("Ключ проверяется напрямую в Speechmatics и хранится только в Keychain на iPhone. На сервер OpenCode и в репозиторий он не отправляется.")
         }
@@ -327,7 +327,7 @@ struct SpeechmaticsSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isTesting ? "Проверяем…" : "Проверить ключ")
+                    Text(LocalizedStringKey(isTesting ? "Проверяем…" : "Проверить ключ"))
                 }
             }
             .disabled(isTesting)

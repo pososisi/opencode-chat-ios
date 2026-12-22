@@ -60,7 +60,7 @@ struct ExaSettingsView: View {
             infoSection
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Веб-поиск Exa")
+        .navigationTitle(Text("Веб-поиск Exa"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await store.reloadAPIProfiles()
@@ -149,7 +149,7 @@ struct ExaSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(isSaving ? "Подключаем…" : "Подключить Exa")
+                    Text(LocalizedStringKey(isSaving ? "Подключаем…" : "Подключить Exa"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -173,7 +173,7 @@ struct ExaSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text(isConnected ? "Новый ключ" : "API-ключ Exa")
+            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Exa"))
         } footer: {
             Text("Ключ отправляется на сервер OpenCode: он сохраняется в credential интеграции и в глобальном opencode.json, чтобы агент мог пользоваться Exa. На iPhone ключ не сохраняется.")
         }
@@ -233,7 +233,7 @@ struct ExaSettingsView: View {
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(store.exaMCPConnected ? "Инструменты Exa доступны" : "Инструменты Exa не подключены")
+                    Text(LocalizedStringKey(store.exaMCPConnected ? "Инструменты Exa доступны" : "Инструменты Exa не подключены"))
                         .font(.subheadline.weight(.medium))
 
                     Text(

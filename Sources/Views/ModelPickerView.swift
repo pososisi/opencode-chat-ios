@@ -103,7 +103,7 @@ struct ModelPickerView: View {
             }
             .listStyle(.insetGrouped)
             .searchable(text: $search, prompt: "Поиск модели")
-            .navigationTitle("Модель чата")
+            .navigationTitle(Text("Модель чата"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -135,7 +135,7 @@ struct ModelPickerView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(models.isEmpty ? "Для этой папки модели не найдены." : "Все модели скрыты.")
+            Text(LocalizedStringKey(models.isEmpty ? "Для этой папки модели не найдены." : "Все модели скрыты."))
                 .font(.subheadline.weight(.medium))
             Text(models.isEmpty
                  ? "Проверьте провайдеров в настройках OpenCode."

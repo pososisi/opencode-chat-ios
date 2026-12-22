@@ -111,7 +111,7 @@ struct CodemagicConnectSheet: View {
                                 ProgressView()
                                     .controlSize(.small)
                             }
-                            Text(isConnecting ? "Подключаем…" : "Подключить")
+                            Text(LocalizedStringKey(isConnecting ? "Подключаем…" : "Подключить"))
                                 .font(.body.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -130,7 +130,7 @@ struct CodemagicConnectSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Подключить Codemagic")
+            .navigationTitle(Text("Подключить Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -284,7 +284,7 @@ struct CodemagicBuildSheet: View {
                                     ProgressView()
                                         .controlSize(.small)
                                 }
-                                Text(isStarting ? "Запускаем…" : "Запустить сборку")
+                                Text(LocalizedStringKey(isStarting ? "Запускаем…" : "Запустить сборку"))
                                     .font(.body.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -301,7 +301,7 @@ struct CodemagicBuildSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Сборка Codemagic")
+            .navigationTitle(Text("Сборка Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

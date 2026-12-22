@@ -116,7 +116,7 @@ struct CodexLimitsView: View {
                 Link("Открыть лимиты в ChatGPT", destination: usagePage)
             }.padding(18)
         }
-        .background(AppBackdrop()).navigationTitle("Лимиты Codex").navigationBarTitleDisplayMode(.inline)
+        .background(AppBackdrop()).navigationTitle(Text("Лимиты Codex")).navigationBarTitleDisplayMode(.inline)
         .task { await api.loadLimits() }
         .refreshable { await api.loadLimits(force: true) }
     }

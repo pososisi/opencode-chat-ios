@@ -125,7 +125,7 @@ struct ProviderAPIRow: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(activeLabel == nil ? Color.secondary : Color.primary)
                         .lineLimit(1)
-                    Text(activeLabel == nil ? "Добавить ключ провайдера" : "API этого провайдера")
+                    Text(LocalizedStringKey(activeLabel == nil ? "Добавить ключ провайдера" : "API этого провайдера"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

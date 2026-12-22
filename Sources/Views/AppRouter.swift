@@ -11,7 +11,10 @@ final class AppRouter: ObservableObject {
         let attachment: PromptAttachment
     }
 
-    @Published var selectedTab = 0
+    private(set) var previousTab = 0
+    @Published var selectedTab = 0 {
+        didSet { if oldValue != selectedTab { previousTab = oldValue } }
+    }
     @Published var pendingChat: PendingChat?
     /// Kept here, not in `ChatsView`, so rebuilding the tab after an accent
     /// change does not throw the reader out of the open chat.

@@ -1,0 +1,462 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// Both server modes use the same project-scoped browser and editor. Paths
+/// passed to the backend are relative to the selected project, never to "/".
+struct WorkspaceEntry: Identifiable, Hashable {
+    let path: String
+    let isDirectory: Bool
+    let size: Int?
+
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var symbol: String {
+        if isDirectory { return "folder.fill" }
+        switch (name as NSString).pathExtension.lowercased() {
+        case "swift": return "swift"
+        case "js", "ts", "jsx", "tsx", "py", "rs", "go", "c", "cpp", "h", "sh": return "curlybraces"
+        case "json", "yaml", "yml", "toml", "plist": return "gearshape"
+        case "png", "jpg", "jpeg", "gif", "webp", "svg": return "photo"
+        case "zip", "gz", "tar", "ipa": return "archivebox"
+        default: return "doc.text"
+        }
+    }
+}
+
+struct WorkspaceSnapshot {
+    let data: Data
+    let modifiedAt: Double?
+}
+
+struct WorkspaceBrowser: View {
+    let root: String
+    let title: String
+    let list: (String) async throws -> [WorkspaceEntry]
+    let read: (String) async throws -> WorkspaceSnapshot
+    let write: (String, WorkspaceSnapshot, Data) async throws -> WorkspaceSnapshot
+    let create: (String, Bool) async throws -> Void
+    var ask: ((WorkspaceEntry, Data) -> Void)? = nil
+
+    @State private var history: [String] = [""]
+    @State private var entries: [WorkspaceEntry] = []
+    @State private var filter = ""
+    @State private var loading = false
+    @State private var problem: String?
+    @State private var opened: WorkspaceEntry?
+    @State private var export: FileSharePayload?
+    @State private var createKind = true
+    @State private var showingCreate = false
+    @State private var loadedPath: String?
+    @State private var newName = ""
+    @State private var busy = false
+
+    private var current: String { history.last ?? "" }
+    private var absolute: String { current.isEmpty ? root : (root as NSString).appendingPathComponent(current) }
+    private var filtered: [WorkspaceEntry] {
+        (loadedPath == current ? entries : []).filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    if history.count > 1 {
+                        Button {
+                            history.removeLast()
+                            filter = ""
+                        } label: { Image(systemName: "chevron.left.circle.fill").font(.title3) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.accent)
+                            .accessibilityLabel("Назад")
+                    }
+                    Image(systemName: "folder.fill").foregroundStyle(AppTheme.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(current.isEmpty ? title : (current as NSString).lastPathComponent)
+                            .font(.subheadline.weight(.semibold))
+                        Text(absolute).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
+                    }.lineLimit(1)
+                    Spacer()
+                    if loading || busy { ProgressView().controlSize(.mini) }
+                }
+            }
+            if let problem {
+                Section {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Повторить") { Task { await load() } }
+                }
+            }
+            if loadedPath != current || (loading && entries.isEmpty) {
+                ProgressView("Читаем файлы…")
+            } else if entries.isEmpty && problem == nil {
+                Text("Папка пустая").foregroundStyle(.secondary)
+            } else if filtered.isEmpty {
+                Text("Ничего не найдено").foregroundStyle(.secondary)
+            } else {
+                Section {
+                    ForEach(filtered) { entry in
+                        Button {
+                            if entry.isDirectory {
+                                history.append(entry.path)
+                                filter = ""
+                            } else {
+                                opened = entry
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: entry.symbol)
+                                    .foregroundStyle(entry.isDirectory ? AppTheme.accent : Color.secondary)
+                                    .frame(width: 23)
+                                Text(entry.name)
+                                    .font(entry.isDirectory ? .body : .system(.body, design: .monospaced))
+                                    .lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if let size = entry.size, !entry.isDirectory {
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .contextMenu {
+                                if !entry.isDirectory {
+                                    Button {
+                                        Task { await share(entry) }
+                                    } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
+                                    if ask != nil {
+                                        Button {
+                                            Task { await attach(entry) }
+                                        } label: { Label("Спросить агента с этим файлом", systemImage: "bubble.left.and.bubble.right") }
+                                    }
+                                }
+                            }
+                    }
+                } header: {
+                    Text(L10n.format("%lld папок · %lld файлов", Int64(entries.filter(\.isDirectory).count),
+                                     Int64(entries.filter { !$0.isDirectory }.count)))
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(AppBackdrop())
+        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always))
+        .navigationTitle(Text("Файлы"))
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button { newName = ""; createKind = true; showingCreate = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
+                    Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
+                    Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
+                } label: { Image(systemName: "plus.circle") }
+                    .disabled(busy || root.isEmpty)
+            }
+        }
+        .alert(createKind ? L10n.text("Новая папка") : L10n.text("Новый файл"), isPresented: $showingCreate) {
+            TextField("Название", text: $newName).textInputAutocapitalization(.never)
+            Button("Создать") {
+                let directory = createKind
+                Task { await addItem(directory: directory) }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+        .sheet(item: $opened) { entry in
+            WorkspaceFileEditor(entry: entry, read: { try await read(entry.path) },
+                                write: { original, data in try await write(entry.path, original, data) },
+                                ask: ask.map { callback in { data in callback(entry, data) } })
+        }
+        .sheet(item: $export) { item in ActivityView(items: [item.url]) }
+        .task(id: current) { await load() }
+        .refreshable { await load() }
+    }
+
+    @MainActor private func load() async {
+        let requested = current
+        loading = true
+        problem = nil
+        do {
+            let result = try await list(requested)
+            try Task.checkCancellation()
+            guard requested == current else { return }
+            entries = result.sorted { a, b in
+                if a.isDirectory != b.isDirectory { return a.isDirectory }
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+            loadedPath = requested
+            loading = false
+        } catch {
+            guard !Task.isCancelled, requested == current else { return }
+            problem = error.localizedDescription
+            entries = []
+            loadedPath = requested
+            loading = false
+        }
+    }
+
+    @MainActor private func addItem(directory: Bool) async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            problem = L10n.text("Введите имя без разделителей")
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let path = current.isEmpty ? name : (current as NSString).appendingPathComponent(name)
+            try await create(path, directory)
+            await load()
+        } catch { problem = error.localizedDescription }
+    }
+
+    @MainActor private func share(_ entry: WorkspaceEntry) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let snapshot = try await read(entry.path)
+            export = try workspaceExport(name: entry.name, data: snapshot.data)
+        } catch { problem = error.localizedDescription }
+    }
+
+    @MainActor private func attach(_ entry: WorkspaceEntry) async {
+        guard let ask else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let snapshot = try await read(entry.path)
+            guard snapshot.data.count <= 20 * 1024 * 1024 else { throw WorkspaceError.attachmentLimit }
+            ask(entry, snapshot.data)
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+enum WorkspaceError: LocalizedError {
+    case invalidPath, conflict, tooLarge, attachmentLimit, unavailable
+    var errorDescription: String? {
+        switch self {
+        case .invalidPath: return L10n.text("Выберите путь внутри рабочей папки")
+        case .conflict: return L10n.text("Файл изменён на сервере. Откройте его заново.")
+        case .tooLarge: return L10n.text("Файл превышает лимит редактирования 180 КБ")
+        case .attachmentLimit: return L10n.text("Файл больше 20 МБ — его нельзя прикрепить к сообщению.")
+        case .unavailable: return L10n.text("Сервер не вернул файл")
+        }
+    }
+}
+
+func workspaceExport(name: String, data: Data) throws -> FileSharePayload {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent((name as NSString).lastPathComponent)
+    try data.write(to: url, options: .atomic)
+    return FileSharePayload(url: url)
+}
+
+struct WorkspaceFileEditor: View {
+    let entry: WorkspaceEntry
+    let read: () async throws -> WorkspaceSnapshot
+    let write: (WorkspaceSnapshot, Data) async throws -> WorkspaceSnapshot
+    var ask: ((Data) -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: WorkspaceSnapshot?
+    @State private var original = ""
+    @State private var text = ""
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var query = ""
+    @State private var problem: String?
+    @State private var loading = true
+    @State private var saving = false
+    @State private var confirming = false
+    @State private var export: FileSharePayload?
+    @State private var editable = false
+    @State private var showingSearch = false
+
+    private var dirty: Bool { editable && original != text }
+    private var lineNumber: Int {
+        let ns = text as NSString
+        let offset = min(selection.location, ns.length)
+        return ns.substring(to: offset).reduce(1) { $1.isNewline ? $0 + 1 : $0 }
+    }
+    private var lines: Int { text.reduce(1) { $1.isNewline ? $0 + 1 : $0 } }
+    private var column: Int {
+        let ns = text as NSString
+        let prefix = ns.substring(to: min(selection.location, ns.length))
+        return (prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last?.count ?? 0) + 1
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let problem {
+                    Text(problem).font(.caption).foregroundStyle(.red).padding()
+                }
+                if loading {
+                    ProgressView("Читаем файлы…").frame(maxHeight: .infinity)
+                } else if editable {
+                    if showingSearch { searchBar }
+                    CodeDocumentTextView(text: $text, selection: $selection)
+                        .background(Color(uiColor: .systemBackground))
+                    HStack {
+                        Text(L10n.format("Стр. %lld/%lld · Столб. %lld", Int64(lineNumber), Int64(lines), Int64(column)))
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .file))
+                        if dirty { Image(systemName: "circle.fill").foregroundStyle(AppTheme.accent).font(.caption2) }
+                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(10)
+                        .background(.thinMaterial)
+                } else if let snapshot {
+                    VStack(spacing: 16) {
+                        if let image = UIImage(data: snapshot.data) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 250)
+                        } else {
+                            Image(systemName: entry.symbol).font(.system(size: 45)).foregroundStyle(AppTheme.accent)
+                        }
+                        Text(entry.name).font(.headline)
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(snapshot.data.count), countStyle: .file))
+                            .foregroundStyle(.secondary)
+                        Text("Файл доступен для скачивания, но не для текстового редактирования.")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button { share() } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
+                            .buttonStyle(.bordered)
+                    }.padding().frame(maxHeight: .infinity)
+                } else {
+                    Button("Повторить") { Task { await load() } }.frame(maxHeight: .infinity)
+                }
+            }
+            .navigationTitle(entry.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { if dirty { confirming = true } else { dismiss() } }.disabled(saving)
+                }
+                ToolbarItemGroup(placement: .confirmationAction) {
+                    if editable {
+                        Button { showingSearch.toggle() } label: { Image(systemName: "magnifyingglass") }
+                            .accessibilityLabel("Найти")
+                        Button("Сохранить") { Task { await save() } }
+                            .disabled(!dirty || loading || saving)
+                    }
+                    Menu {
+                        Button { share() } label: { Label("Скачать файл", systemImage: "square.and.arrow.up") }
+                        if let ask, let snapshot {
+                            Button {
+                                if snapshot.data.count <= 20 * 1024 * 1024 {
+                                    ask(snapshot.data)
+                                    dismiss()
+                                } else { problem = WorkspaceError.attachmentLimit.localizedDescription }
+                            } label: { Label("Спросить агента с этим файлом", systemImage: "bubble.left.and.bubble.right") }
+                                .disabled(dirty)
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }.disabled(snapshot == nil || loading || saving)
+                }
+            }
+            .confirmationDialog("Закрыть без сохранения?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Не сохранять", role: .destructive) { dismiss() }
+                Button("Отмена", role: .cancel) {}
+            }
+            .sheet(item: $export) { value in ActivityView(items: [value.url]) }
+            .interactiveDismissDisabled(dirty || loading || saving)
+            .task { await load() }
+        }
+    }
+
+    private var searchBar: some View {
+        HStack {
+            TextField("Найти", text: $query)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { findNext(backwards: false) }
+            Button { findNext(backwards: true) } label: { Image(systemName: "chevron.up") }
+                .disabled(query.isEmpty)
+            Button { findNext(backwards: false) } label: { Image(systemName: "chevron.down") }
+                .disabled(query.isEmpty)
+        }.padding(10)
+    }
+
+    private func findNext(backwards: Bool) {
+        let ns = text as NSString
+        guard !query.isEmpty, ns.length > 0 else { return }
+        let location = min(selection.location, ns.length)
+        let end = min(NSMaxRange(selection), ns.length)
+        let range = backwards ? NSRange(location: 0, length: location) : NSRange(location: end, length: ns.length - end)
+        let options: String.CompareOptions = backwards ? [.backwards, .caseInsensitive] : [.caseInsensitive]
+        var match = ns.range(of: query, options: options, range: range)
+        if match.location == NSNotFound {
+            match = ns.range(of: query, options: options, range: NSRange(location: 0, length: ns.length))
+        }
+        if match.location != NSNotFound { selection = match }
+    }
+
+    @MainActor private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let value = try await read()
+            snapshot = value
+            if value.data.count <= 180_000, let decoded = String(data: value.data, encoding: .utf8),
+               !decoded.contains("\0"), Data(decoded.utf8) == value.data {
+                text = decoded
+                original = decoded
+                editable = true
+            } else { editable = false }
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+
+    @MainActor private func save() async {
+        guard let snapshot, editable, !loading, !saving else { return }
+        let new = text
+        let data = Data(new.utf8)
+        guard data.count <= 180_000 else { problem = WorkspaceError.tooLarge.localizedDescription; return }
+        saving = true
+        defer { saving = false }
+        do {
+            self.snapshot = try await write(snapshot, data)
+            original = new
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func share() {
+        guard let snapshot else { return }
+        do { export = try workspaceExport(name: entry.name, data: snapshot.data) }
+        catch { problem = error.localizedDescription }
+    }
+}
+
+/// UITextView gives accurate selection offsets and scroll-to-match, unlike a
+/// SwiftUI TextEditor. Keep the text plain so typing/paste/undo stay lossless.
+private struct CodeDocumentTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var selection: NSRange
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        view.keyboardDismissMode = .interactive
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view.text = text
+        return view
+    }
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.owner = self
+        if uiView.text != text { uiView.text = text }
+        if uiView.selectedRange != selection, NSMaxRange(selection) <= (text as NSString).length {
+            uiView.selectedRange = selection
+            uiView.scrollRangeToVisible(selection)
+        }
+    }
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var owner: CodeDocumentTextView
+        init(_ owner: CodeDocumentTextView) { self.owner = owner }
+        func textViewDidChange(_ textView: UITextView) { owner.text = textView.text; owner.selection = textView.selectedRange }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            if owner.selection != textView.selectedRange { owner.selection = textView.selectedRange }
+        }
+    }
+}

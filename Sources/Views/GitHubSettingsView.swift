@@ -93,7 +93,7 @@ struct GitHubSettingsView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(github.isBusy ? "Проверяем…" : "Подключить GitHub")
+                    Text(LocalizedStringKey(github.isBusy ? "Проверяем…" : "Подключить GitHub"))
                         .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)

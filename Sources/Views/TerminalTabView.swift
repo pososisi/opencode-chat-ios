@@ -50,7 +50,7 @@ struct TerminalTabView: View {
                 inputBar
             }
             .background(AppTheme.chatBackground.ignoresSafeArea())
-            .navigationTitle("Терминал")
+            .navigationTitle(Text("Терминал"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {

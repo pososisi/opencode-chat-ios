@@ -4,8 +4,6 @@ struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @StateObject private var mega = MegaCloudController()
     @ObservedObject private var theme = ThemeStore.shared
-    @ObservedObject private var github = GitHubStore.shared
-    @ObservedObject private var codemagic = CodemagicStore.shared
 
     @State private var confirmDisconnect = false
     @State private var showMegaLogin = false
@@ -16,7 +14,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            general.navigationTitle("Настройки")
+            general.navigationTitle(Text("Настройки"))
         }
     }
 
@@ -25,8 +23,8 @@ struct SettingsView: View {
             Section {
                 SettingsIdentityCard(name: "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
                                      symbol: "chevron.left.forwardslash.chevron.right")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    .listRowBackground(AppTheme.cardBackground)
+                    .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
                     SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds)
                 }.listRowBackground(AppTheme.cardBackground)
@@ -39,7 +37,7 @@ struct SettingsView: View {
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 NavigationLink {
-                    integrations.navigationTitle("Интеграции")
+                    OpenCodeIntegrations()
                 } label: {
                     SettingsRow(title: "Интеграции", subtitle: "Сборка приложений, GitHub и инструменты агента",
                                 symbol: "square.grid.2x2")
@@ -59,7 +57,7 @@ struct SettingsView: View {
 
     private var memorySettings: some View {
         List { Section("MEGA") { megaSection } }
-            .settingsSurface().navigationTitle("Облачная память")
+            .settingsSurface().navigationTitle(Text("Облачная память"))
             .confirmationDialog("Загрузить память из MEGA?", isPresented: $confirmRestore, titleVisibility: .visible) {
                 Button("Импортировать чаты") { restore() }
                 Button("Отмена", role: .cancel) {}
@@ -103,118 +101,12 @@ struct SettingsView: View {
 
         }
         .settingsSurface()
-        .navigationTitle("Подключение")
+        .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Отключиться от OpenCode?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("Отключиться", role: .destructive) { store.disconnect() }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Ссылку можно будет ввести заново.") }
-    }
-
-    private var codemagicSubtitle: String {
-        if codemagic.isConnected {
-            return "Проектов: \(codemagic.connections.count)"
-        }
-        return "Сборки из чата"
-    }
-
-    private var exaSubtitle: String {
-        let profiles = store.apiProfiles(for: "exa")
-        if let active = profiles.first(where: \.isActive) ?? profiles.first {
-            return "Подключено · \(active.displayLabel)"
-        }
-        return "Ключ API · веб-поиск для агента"
-    }
-
-    private var cloudflareSubtitle: String {
-        if store.cloudflareConnected {
-            return "Подключено · \(store.cloudflareModel.title)"
-        }
-        return "Токен и Account ID · картинки в чате"
-    }
-
-    private var juiceSubtitle: String {
-        if store.juiceConnected {
-            let name = store.juiceAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return name.isEmpty ? "Подключено · Juice-1" : "Подключено · \(name)"
-        }
-        return "Ключ API · дизайн экранов для агента"
-    }
-
-    private var connectionDetail: String {
-        if let latency = store.latencyMilliseconds, store.connectionQuality != .offline {
-            return "\(latency) мс · обновляется автоматически"
-        }
-        if store.connectionQuality == .offline {
-            return "Сервер не отвечает — нажмите для проверки"
-        }
-        return "Измеряем задержку…"
-    }
-
-    @State private var search = ""
-
-    private func matches(_ text: String) -> Bool {
-        search.isEmpty || text.localizedCaseInsensitiveContains(search)
-    }
-
-    private var integrations: some View {
-        List {
-            if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare OpenAI изображения генерация картинок Дизайн Juice tryjuice.ai Речь голос микрофон диктовка") {
-                Label("Ничего не найдено", systemImage: "magnifyingglass").foregroundStyle(.secondary)
-            }
-            if matches("Речь голос микрофон диктовка") {
-                Section("Речь и голос") {
-                NavigationLink { VoiceSettingsView() } label: {
-                    SettingsRow(title: "Речь и голос", subtitle: store.voiceSettingsSubtitle, symbol: "waveform")
-                }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Сборки GitHub Actions workflow Codemagic CI xtool IPA") {
-                Section("Сборка приложений") {
-                    NavigationLink { BuildCenter(host: .openCode) } label: { BuildSettingsLabel() }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Разработка GitHub git") {
-                Section("Разработка") {
-                    NavigationLink { GitHubSettingsView() } label: {
-                        SettingsRow(title: "GitHub", subtitle: github.isConnected ? (github.login ?? github.tokenLabel) : "Подключить", symbol: "chevron.left.forwardslash.chevron.right")
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Сборки Codemagic CI") {
-                Section("Сервисы сборки") {
-                    NavigationLink { CodemagicSettingsView() } label: {
-                        SettingsRow(title: "Codemagic", subtitle: codemagicSubtitle, symbol: "hammer.fill")
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Поиск Exa веб") {
-                Section("Поиск") {
-                    NavigationLink { ExaSettingsView() } label: {
-                        SettingsRow(title: "Веб-поиск Exa", subtitle: exaSubtitle, symbol: "globe")
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Фото Cloudflare OpenAI изображения генерация картинок") {
-                Section("Фото") {
-                    NavigationLink { CloudflareSettingsView() } label: {
-                        SettingsRow(title: "Изображения Cloudflare", subtitle: cloudflareSubtitle, symbol: "photo.stack")
-                    }
-                    NavigationLink { OpenCodeImageToolsView() } label: {
-                        SettingsRow(title: "Изображения OpenAI", subtitle: "Генерация изображений", symbol: "photo.badge.plus")
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if matches("Дизайн Juice tryjuice.ai") {
-                Section("Дизайн") {
-                    NavigationLink { JuiceSettingsView() } label: {
-                        SettingsRow(title: "Дизайн tryjuice.ai", subtitle: juiceSubtitle, symbol: "paintbrush")
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-        }
-        .settingsSurface()
-        .searchable(text: $search, prompt: "Название или категория")
     }
 
     @ViewBuilder
@@ -285,13 +177,13 @@ struct SettingsView: View {
                 .foregroundStyle(AppTheme.accent)
             }
         } else if let cloudStatus {
-            Text(cloudStatus)
+            Text(LocalizedStringKey(cloudStatus))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
 
         if let cloudError {
-            Text(cloudError)
+            Text(LocalizedStringKey(cloudError))
                 .font(.footnote)
                 .foregroundStyle(.red)
         }
@@ -358,6 +250,7 @@ struct SettingsView: View {
 
 // Shared presentation for the OpenCode and Codex settings hierarchy.
 struct SettingsRow: View {
+    @Environment(\.locale) private var locale
     let title: String
     let subtitle: String
     let symbol: String
@@ -371,9 +264,9 @@ struct SettingsRow: View {
                 .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: L10n.text(title)).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
+                Text(verbatim: L10n.text(title, locale: locale)).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
                 if !subtitle.isEmpty {
-                    Text(verbatim: L10n.text(subtitle)).font(.subheadline).foregroundStyle(.secondary)
+                    Text(verbatim: L10n.text(subtitle, locale: locale)).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -384,6 +277,7 @@ struct SettingsRow: View {
 }
 
 struct SettingsIdentityCard: View {
+    @Environment(\.locale) private var locale
     let name: String
     let subtitle: String
     let symbol: String
@@ -398,13 +292,13 @@ struct SettingsIdentityCard: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(name).font(.title2.weight(.semibold)).foregroundStyle(AppTheme.primaryInk).accessibilityAddTraits(.isHeader)
-                Text(verbatim: L10n.text(subtitle)).font(.subheadline).foregroundStyle(.secondary)
+                Text(verbatim: L10n.text(subtitle, locale: locale)).font(.subheadline).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
-        .background(JuiceCardBackground(cornerRadius: 22))
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -429,6 +323,7 @@ extension View {
 
 // Same inline connection indicator on the front page in both modes.
 struct SettingsConnectionStatus: View {
+    @Environment(\.locale) private var locale
     let quality: ConnectionQuality
     let latency: Int?
 
@@ -438,7 +333,7 @@ struct SettingsConnectionStatus: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Подключение").font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
-                Text(verbatim: L10n.text(quality.title) + (latency.map { " · " + L10n.format("%d мс", $0) } ?? ""))
+                Text(verbatim: L10n.text(quality.title, locale: locale) + (latency.map { " · " + L10n.format("%d мс", $0) } ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)

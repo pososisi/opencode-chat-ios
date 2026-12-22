@@ -34,9 +34,9 @@ OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/ope
 
 3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
-**Build for iPhone.** In Codex, open **App builds → xtool** and enable it once. The server downloads Swift and xtool. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` for automatic SDK import. Ask Codex to build an unsigned IPA. With trusted HTTPS, Opened Chat opens the result in Feather for signing.
+**Build for iPhone.** In either Codex or OpenCode, ask the agent to install xtool or build an unsigned IPA. Confirm installation and each build on the project-scoped chat card. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` on the server and repeat installation to import the SDK.
 
-**OpenCode builds.** Enable xtool in **Settings → Integrations → App builds** on the connected Linux server. The app shows setup progress. Ask the OpenCode agent for an unsigned IPA or start a build from the settings screen. Export the downloaded file to Feather from the share sheet.
+**Build results.** The chat card shows build status, logs and downloads. Export the downloaded IPA to Feather for signing; with trusted HTTPS, Codex also offers a direct Feather button.
 
 In Codex, open **Models** to add one custom public HTTPS Responses API endpoint, model ID and API key. The key stays on the server outside the project workspace; requests are billed by that provider. ChatGPT sign-in is still required to connect to the gateway. Custom-provider history is separate. Model reasoning and fast options are shown when the server catalogue advertises them.
 
@@ -47,7 +47,7 @@ In Codex, open **Models** to add one custom public HTTPS Responses API endpoint,
 
 - **Chats** · Pin recent Codex conversations, dictate a prompt and check remaining usage when reported by the server.
 - **Projects** · Pick a working directory, review files and run tests in the terminal.
-- **Integrations** · Browse installed plugins and choose GitHub Actions, Codemagic or xtool for builds. Each requires its own setup.
+- **Integrations** · Browse plugins and configure GitHub Actions or Codemagic. xtool installation and builds are confirmed in the chat.
 - **Appearance** · Choose system, light or dark mode and customize both accent colors across OpenCode and Codex.
 
 **Workspace and voice.** Both modes share light/dark appearance, language (English, Ukrainian, Russian), model visibility and per-chat model settings. Codex includes project file editing, downloads and a project terminal; direct owner-shell mode requires explicit confirmation. Voice recording and spoken replies are turn-based, with OpenAI, existing speech integrations or local iOS fallback.

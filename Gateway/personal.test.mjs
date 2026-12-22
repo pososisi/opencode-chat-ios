@@ -177,9 +177,12 @@ echo @missing
     }
     assert.equal(answer.success,type==='workspaceWrite')
     if(type==='readOnly') assert.equal((await call('xtool/status',{})).id,built.id)
-    else assert.ok(answer.contentItems[0].text.includes(path+'/Sample.ipa'))
+    else assert.ok(answer.contentItems[0].text.includes('[[xtool-build: release]]'))
+    assert.equal((await call('xtool/status',{})).id,built.id)
   }
-  const current=await call('xtool/status',{})
+  // Only a separately signed owner action starts compilation.
+  assert.equal((await call('xtool/start',{cwd:path,configuration:'release',threadId:'agent-thread'})).state,'running')
+  const current=await waitBuild()
   assert.equal((await call('thread/read',{threadId:'agent-thread'})).openedIPA.id,current.id)
   assert.equal((await call('thread/read',{threadId:'other'})).openedIPA,undefined)
   assert.equal((await call('xtool/pending',{})).id,current.id)

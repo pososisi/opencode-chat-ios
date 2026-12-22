@@ -67,7 +67,7 @@ struct VoiceSettingsView: View {
             }
         }
         .settingsSurface()
-        .navigationTitle("Речь и голос")
+        .navigationTitle(Text("Речь и голос"))
         .navigationBarTitleDisplayMode(.inline)
     }
 

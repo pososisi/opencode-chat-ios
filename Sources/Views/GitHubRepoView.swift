@@ -32,7 +32,7 @@ struct GitStatusBar: View {
                             .foregroundStyle(AppTheme.warning)
                             .lineLimit(1)
                     } else {
-                        Text(isLoading ? "Загружаем git…" : "git")
+                        Text(LocalizedStringKey(isLoading ? "Загружаем git…" : "git"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

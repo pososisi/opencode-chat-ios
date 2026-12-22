@@ -226,7 +226,7 @@ struct VoiceView: View {
                     startListening()
                 }
             } label: {
-                Text(autoLoop ? "Авто" : "Вручную")
+                Text(LocalizedStringKey(autoLoop ? "Авто" : "Вручную"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(autoLoop ? AppTheme.accent : Color.secondary)
                     .padding(.horizontal, 12)
@@ -257,7 +257,7 @@ struct VoiceView: View {
                 Text(store.voiceSpeechModelTitle)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(store.voiceSpeechProviderTitle)
+                Text(LocalizedStringKey(store.voiceSpeechProviderTitle))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -383,11 +383,11 @@ struct VoiceView: View {
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(statusTitle)
+                Text(LocalizedStringKey(statusTitle))
                     .font(.footnote.weight(.medium))
 
                 if let detail = statusDetail {
-                    Text(detail)
+                    Text(LocalizedStringKey(detail))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1277,7 +1277,7 @@ private struct TranscriptOverlay: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(isUser ? AppTheme.accent : .secondary)
 
-                    Text(isUser ? "Ваша речь" : "Ответ агента")
+                    Text(LocalizedStringKey(isUser ? "Ваша речь" : "Ответ агента"))
                         .font(.headline)
 
                     Spacer()

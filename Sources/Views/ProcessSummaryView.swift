@@ -24,7 +24,7 @@ struct ProcessSummaryView: View {
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Сводка процессов")
+            .navigationTitle(Text("Сводка процессов"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -87,7 +87,7 @@ struct ProcessSummaryView: View {
 
                 Spacer(minLength: 4)
 
-                Text(statusTitle(progress))
+                Text(LocalizedStringKey(statusTitle(progress)))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(statusColor(progress))
                     .padding(.horizontal, 8)
@@ -103,7 +103,7 @@ struct ProcessSummaryView: View {
                     Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
                         .font(.system(.title3, design: .rounded).weight(.semibold))
                         .monospacedDigit()
-                    Text(progress.isRunning ? "выполняется" : "затрачено")
+                    Text(LocalizedStringKey(progress.isRunning ? "выполняется" : "затрачено"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -398,14 +398,14 @@ struct ProcessStepDetailView: View {
                         Text(step.title)
                             .font(.headline)
                             .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
-                        Text(kindTitle)
+                        Text(LocalizedStringKey(kindTitle))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
                     Spacer(minLength: 8)
 
-                    Text(statusTitle)
+                    Text(LocalizedStringKey(statusTitle))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(statusColor)
                         .padding(.horizontal, 8)

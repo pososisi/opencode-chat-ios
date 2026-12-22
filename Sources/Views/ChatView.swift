@@ -881,9 +881,9 @@ struct ChatView: View {
         // Read it once per row instead of once per check: on a long answer the
         // repeated joins show up as a hitch whenever a row is created.
         let displayText = message.displayText
-        let text = message.isUser || !AgentActionMarker.containsAny(in: displayText)
-            ? displayText
-            : AgentActionMarker.stripping(from: displayText)
+        let text = message.isUser ? displayText
+            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: displayText)
+                ? AgentActionMarker.stripping(from: displayText) : displayText)
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -957,9 +957,15 @@ struct ChatView: View {
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
+            if !message.isUser, message.isFinished, let project,
+               let request = XtoolChatRequest.in(text: displayText) {
+                XtoolChatCard(host: .openCode, directory: project.canonical,
+                              request: request, messageID: message.id)
+                    .environmentObject(store)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
+
             if !message.isUser,
-               let server = store.connection?.baseURL,
-               UserDefaults.standard.bool(forKey: OpenCodeXtool.key(server, "enabled")),
                let project,
                let path = OpenCodeXtool.artifactPath(in: displayText) {
                 OpenCodeXtoolArtifactCard(directory: project.canonical, path: path)
@@ -1079,77 +1085,16 @@ struct ChatView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 38, height: 38)
-                    .background(ChromeCircleBackground(diameter: 38))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Назад")
-
-            Spacer(minLength: 4)
-
-            VStack(spacing: 1) {
-                Text(currentSession.displayTitle)
-                    .font(.system(size: 16, weight: .semibold))
-                    .tracking(-0.2)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(AppTheme.mint)
-                        .frame(width: 5, height: 5)
-                        .shadow(color: AppTheme.mint.opacity(0.8), radius: 3)
-
-                    if sessionModelInfo?.experimental?.speed?.faster == true {
-                        Image(systemName: "bolt.fill")
-                            .font(AppFont.micro(9.5))
-                            .foregroundStyle(AppTheme.accent)
-                            .accessibilityLabel("Быстрый режим")
-                    }
-                    Text([modelName, selectedVariantName].compactMap { $0 }.joined(separator: " · "))
-                        .font(AppFont.micro(9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .allowsHitTesting(false)
-
-            Spacer(minLength: 4)
-
-            Menu {
-                chatMenu
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 38, height: 38)
-                    .background(ChromeCircleBackground(diameter: 38))
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("Ещё")
+        ChatHeaderChrome(
+            title: currentSession.displayTitle,
+            subtitle: [modelName, selectedVariantName].compactMap { $0 }.joined(separator: " · "),
+            connected: store.connection != nil,
+            fast: sessionModelInfo?.experimental?.speed?.faster == true,
+            onBack: { dismiss() }
+        ) {
+            Menu { chatMenu } label: { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+                .accessibilityLabel(Text(verbatim: L10n.text("Ещё")))
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 7)
-        .background {
-            GlassPillBackground()
-        }
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 0.7)
-        )
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
     }
 
     private var bottomInset: some View {
@@ -1616,42 +1561,7 @@ struct ChatView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(AppTheme.actionGradient)
-                    .frame(width: 64, height: 64)
-                    .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
-
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
-                    .frame(width: 64, height: 64)
-
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-
-            Text(currentSession.displayTitle)
-                .font(.title3.weight(.semibold))
-                .multilineTextAlignment(.center)
-
-            VStack(spacing: 3) {
-                Text("Модель: \(modelName)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Провайдер: \(providerName)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            Text("Напишите сообщение, чтобы начать диалог.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 54)
+        ChatEmptyState(title: currentSession.displayTitle, model: modelName, provider: providerName)
     }
 
     private var composer: some View {
@@ -1775,19 +1685,7 @@ struct ChatView: View {
                             Label("Команды", systemImage: "command")
                         }
                     } label: {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color.primary.opacity(0.66))
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(controlCircleFill))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50),
-                                        lineWidth: 0.7
-                                    )
-                            )
-                            .contentShape(Circle())
+                        ChatComposerGlyph(symbol: "paperclip")
                     }
                     .menuIndicator(.hidden)
                     .buttonStyle(.plain)
@@ -3498,7 +3396,7 @@ private struct AgentPromptCard: View {
                 HStack(spacing: 7) {
                     Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
                         .font(.footnote)
-                    Text(acknowledged ? "Ознакомился" : "Отметить, что ознакомился")
+                    Text(LocalizedStringKey(acknowledged ? "Ознакомился" : "Отметить, что ознакомился"))
                         .font(.caption.weight(.medium))
                     Spacer(minLength: 0)
                 }
@@ -3722,7 +3620,7 @@ private struct RevealedMarkdown: View {
 /// Owns its own subscription to the scroll state so flipping
 /// `isFollowingBottom` re-renders only this small overlay instead of the whole
 /// chat with every visible text view.
-private struct ChatScrollToBottomButton: View {
+struct ChatScrollToBottomButton: View {
     @ObservedObject var state: ChatScrollState
     let onTap: () -> Void
 
@@ -3755,11 +3653,30 @@ private struct ChatScrollToBottomButton: View {
     }
 }
 
-private struct MessageBubble: View {
-    let message: OpenCodeMessage
+struct MessageBubble: View {
+    let isUser: Bool
+    let isError: Bool
+    let modelLabel: String?
+    let files: [String]
     /// Display text with agent markers already stripped by the parent row.
     let text: String
     var typing: Bool = false
+
+    init(message: OpenCodeMessage, text: String, typing: Bool = false) {
+        self.init(isUser: message.isUser, isError: message.isError,
+                  modelLabel: message.model.map { "opencode / " + $0.id },
+                  files: (message.files ?? []).map(\.displayName), text: text, typing: typing)
+    }
+
+    init(isUser: Bool, isError: Bool = false, modelLabel: String? = nil,
+         files: [String] = [], text: String, typing: Bool = false) {
+        self.isUser = isUser
+        self.isError = isError
+        self.modelLabel = modelLabel
+        self.files = files
+        self.text = text
+        self.typing = typing
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var expanded = false
@@ -3768,7 +3685,7 @@ private struct MessageBubble: View {
     /// view with thousands of characters, laid out again on every scroll.
     /// The first screenful is shown by default; the rest opens on demand.
     private var isCollapsible: Bool {
-        message.isUser && !typing && text.count > 1200
+        isUser && !typing && text.count > 1200
     }
 
     private var visibleText: String {
@@ -3783,12 +3700,12 @@ private struct MessageBubble: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            if message.isUser {
+            if isUser {
                 Spacer(minLength: 50)
             }
 
             HStack(alignment: .top, spacing: 6) {
-                if message.isError {
+                if isError {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -3796,9 +3713,9 @@ private struct MessageBubble: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if !message.isUser, !text.isEmpty,
-                       let model = message.model?.id, !model.isEmpty {
-                        Text("opencode / " + model)
+                    if !isUser, !text.isEmpty,
+                       let model = modelLabel, !model.isEmpty {
+                        Text(verbatim: model)
                             .font(AppFont.micro(10))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
@@ -3806,7 +3723,7 @@ private struct MessageBubble: View {
                     }
 
                     if !text.isEmpty {
-                        if message.isUser {
+                        if isUser {
                             SelectableText(
                                 text: NSAttributedString(
                                     string: visibleText,
@@ -3831,7 +3748,7 @@ private struct MessageBubble: View {
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                Text(expanded ? "Свернуть" : "Показать полностью")
+                                Text(verbatim: L10n.text(expanded ? "Свернуть" : "Показать полностью"))
                                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                                     .font(.system(size: 9, weight: .bold))
                             }
@@ -3841,42 +3758,42 @@ private struct MessageBubble: View {
                         .buttonStyle(.plain)
                     }
 
-                    if let files = message.files, !files.isEmpty {
+                    if !files.isEmpty {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                                 HStack(spacing: 5) {
                                     Image(systemName: "paperclip")
                                         .font(.system(size: 9, weight: .semibold))
-                                    Text(file.displayName)
+                                    Text(verbatim: file)
                                         .font(.caption2)
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(message.isUser ? Color.white.opacity(0.8) : Color.secondary)
+                                .foregroundStyle(isUser ? Color.white.opacity(0.8) : Color.secondary)
                             }
                         }
                     }
 
                 }
             }
-            .padding(.horizontal, message.isUser || message.isError ? 14 : 2)
-            .padding(.vertical, message.isUser || message.isError ? 10 : 2)
+            .padding(.horizontal, isUser || isError ? 14 : 2)
+            .padding(.vertical, isUser || isError ? 10 : 2)
             .background {
                 bubbleBackground
             }
             .overlay(
                 Group {
-                    if message.isError {
+                    if isError {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(bubbleStroke, lineWidth: 0.8)
                     } else {
-                        JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
+                        JuiceBubbleShape(corner: 20, tail: isUser ? 6 : 20)
                             .stroke(bubbleStroke, lineWidth: 0.8)
                     }
                 }
             )
-            .shadow(color: bubbleShadow, radius: message.isUser || message.isError ? 7 : 0, x: 0, y: 3)
+            .shadow(color: bubbleShadow, radius: isUser || isError ? 7 : 0, x: 0, y: 3)
 
-            if !message.isUser {
+            if !isUser {
                 Spacer(minLength: 30)
             }
         }
@@ -3884,7 +3801,7 @@ private struct MessageBubble: View {
 
     @ViewBuilder
     private var bubbleBackground: some View {
-        let shape = JuiceBubbleShape(corner: 20, tail: message.isUser ? 6 : 20)
+        let shape = JuiceBubbleShape(corner: 20, tail: isUser ? 6 : 20)
 
         // Message bubbles live in the scrolling content, and Apple's own
         // guidance is to keep Liquid Glass out of that layer: every glass
@@ -3896,14 +3813,14 @@ private struct MessageBubble: View {
         //
         // The Juice direction gives the user one warm gradient bubble and leaves
         // the assistant on the bare backdrop, like a printed answer.
-        if message.isError {
+        if isError {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(bubbleTint)
                 )
-        } else if message.isUser {
+        } else if isUser {
             shape
                 .fill(.ultraThinMaterial)
                 .overlay(shape.fill(bubbleTint))
@@ -3913,7 +3830,7 @@ private struct MessageBubble: View {
     }
 
     private var bubbleTint: LinearGradient {
-        if message.isError {
+        if isError {
             return LinearGradient(
                 colors: [
                     Color.orange.opacity(0.30),
@@ -3924,7 +3841,7 @@ private struct MessageBubble: View {
             )
         }
 
-        if message.isUser {
+        if isUser {
             return LinearGradient(
                 colors: [
                     AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.34 : 0.94),
@@ -3947,20 +3864,20 @@ private struct MessageBubble: View {
     }
 
     private var bubbleStroke: Color {
-        if message.isError {
+        if isError {
             return Color.orange.opacity(0.36)
         }
-        if message.isUser {
+        if isUser {
             return AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.42 : 0.55)
         }
         return .clear
     }
 
     private var bubbleShadow: Color {
-        if message.isError {
+        if isError {
             return Color.orange.opacity(0.18)
         }
-        if message.isUser {
+        if isUser {
             return AppTheme.accent.opacity(colorScheme == .dark ? 0.26 : 0.20)
         }
         return .clear
@@ -4001,5 +3918,126 @@ struct JuiceBubbleShape: Shape {
         )
         path.closeSubpath()
         return path
+    }
+}
+
+
+// The same chat chrome is used by both backends. Only the optional
+// trailing controls (e.g. Codex quota) and the data source differ.
+struct ChatHeaderButtonGlyph: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(AppTheme.primaryInk)
+            .frame(width: 44, height: 44)
+            .background(ChromeCircleBackground(diameter: 44))
+            .contentShape(Circle())
+    }
+}
+
+struct ChatHeaderChrome<Trailing: View>: View {
+    let title: String
+    let subtitle: String
+    let connected: Bool
+    let fast: Bool
+    let onBack: () -> Void
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button(action: onBack) {
+                    ChatHeaderButtonGlyph(symbol: "chevron.left")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: L10n.text("Назад")))
+
+                VStack(spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.system(size: 16, weight: .semibold)).tracking(-0.2)
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 4) {
+                        Circle().fill(connected ? AppTheme.mint : Color.secondary)
+                            .frame(width: 5, height: 5)
+                            .shadow(color: connected ? AppTheme.mint.opacity(0.8) : .clear, radius: 3)
+                            .accessibilityHidden(true)
+                        if fast {
+                            Image(systemName: "bolt.fill")
+                                .font(AppFont.micro(9.5))
+                                .foregroundStyle(AppTheme.accent)
+                                .accessibilityLabel(Text(verbatim: L10n.text("Быстрый режим")))
+                        }
+                        Text(verbatim: subtitle)
+                            .font(AppFont.micro(9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 10)
+                .background(GlassPillBackground())
+                .overlay(Capsule().strokeBorder(AppTheme.glassStroke, lineWidth: 0.7))
+                trailing()
+            }
+            .padding(.horizontal, 16)
+            Rectangle().fill(AppTheme.glassStroke).frame(height: 0.7)
+                .accessibilityHidden(true)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+}
+
+struct ChatEmptyState: View {
+    let title: String
+    let model: String
+    let provider: String
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle().fill(AppTheme.actionGradient).frame(width: 64, height: 64)
+                    .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
+                Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                    .frame(width: 64, height: 64)
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            Text(verbatim: title)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            VStack(spacing: 3) {
+                Text(verbatim: L10n.text("Модель") + ": " + model)
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: L10n.text("Провайдер") + ": " + provider)
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            Text(verbatim: L10n.text("Напишите сообщение, чтобы начать диалог."))
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 54)
+    }
+}
+
+struct ChatComposerGlyph: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let symbol: String
+    var tint: Color = Color.primary.opacity(0.66)
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 40, height: 40)
+            .background(Circle().fill(AppTheme.controlFill))
+            .overlay(Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50), lineWidth: 0.7))
+            .contentShape(Circle())
     }
 }

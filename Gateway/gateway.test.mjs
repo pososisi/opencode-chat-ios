@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -110,6 +110,16 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.ok(!(await select.text()).includes(options.key))
   const models=await (await call('model/list')).json()
   assert.equal(models.data[0].model,options.model)
+  const update=await call('provider/save',{...options,name:'Renamed',baseURL:'https://public.example/v1',key:''})
+  assert.equal(update.status,200)
+  assert.equal((await update.json()).active,'custom')
+  assert.equal(JSON.parse(readFileSync(stored)).key,options.key)
+  assert.equal((await call('provider/save',{...options,baseURL:'https://other.example/v1',key:''})).status,400)
+  const rotate=await call('provider/save',{...options,baseURL:'https://public.example/v1',key:'replacement_test_only'})
+  assert.equal(rotate.status,200)
+  assert.ok(!(await rotate.text()).includes('replacement_test_only'))
+  assert.equal(JSON.parse(readFileSync(stored)).key,'replacement_test_only')
+
   await call('provider/select',{id:'chatgpt'})
   assert.equal((await call('provider/delete')).status,200)
   const project=dir+'/workspace'
@@ -123,6 +133,24 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal((await call('workspace/read',{path:stored})).status,400)
   assert.equal((await call('workspace/write',{path:dir+'/escaped.txt',dataBase64:'',create:true})).status,400)
   assert.equal((await call('workspace/createDirectory',{path:project+'/newfolder'})).status,200)
+  const nested=project+'/newfolder'
+  const hidden=nested+'/.profile'
+  const binary=nested+'/картинка.bin'
+  const binaryData=Buffer.from([0,255,128,10,42])
+  assert.equal((await call('workspace/write',{path:hidden,dataBase64:'',create:true})).status,200)
+  assert.equal((await call('workspace/write',{path:binary,dataBase64:binaryData.toString('base64'),create:true})).status,200)
+  writeFileSync(dir+'/outside-secret.txt','do not expose')
+  symlinkSync(dir+'/outside-secret.txt',nested+'/escape')
+  const nestedList=await(await call('workspace/list',{path:nested})).json()
+  assert.deepEqual(nestedList.entries.map(e=>e.fileName).sort(),['.profile','картинка.bin'].sort())
+  assert.ok(nestedList.entries.every(e=>e.isFile&&!e.isDirectory))
+  const nestedRead=await(await call('workspace/read',{path:binary})).json()
+  assert.deepEqual(Buffer.from(nestedRead.dataBase64,'base64'),binaryData)
+  assert.equal((await call('workspace/read',{path:nested+'/escape'})).status,400)
+  assert.equal((await call('workspace/write',{path:binary,dataBase64:'',modifiedAt:nestedRead.modifiedAt-100})).status,400)
+  assert.equal((await call('workspace/write',{path:binary,dataBase64:'',create:true})).status,400)
+  assert.equal((await call('workspace/write',{path:nested+'/escape',dataBase64:'',create:true})).status,400)
+
   assert.equal((await call('terminal/start',{command:'pwd',cwd:dir,direct:true})).status,400)
   const started=await(await call('terminal/start',{command:'pwd; printf hello',cwd:project,direct:true})).json()
   assert.equal(started.direct,true)
@@ -143,4 +171,13 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.ok(!configuredText.includes(integrationKey))
   assert.equal((await call('integration/delete',{name:'openai'})).status,200)
   assert.equal((await (await call('integration/status')).json()).openai,false)
+  for(const provider of ['brave','tavily','perplexity','firecrawl','stability','recraft','gemini','openrouter-images']){
+    const result=await call('integration/save',{name:provider,key:integrationKey})
+    assert.equal(result.status,200)
+    const body=await result.text()
+    assert.equal(JSON.parse(body)[provider],true)
+    assert.ok(!body.includes(integrationKey))
+    assert.equal((await call('integration/delete',{name:provider})).status,200)
+    assert.equal((await (await call('integration/status')).json())[provider],false)
+  }
 })

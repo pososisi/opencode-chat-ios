@@ -12,6 +12,7 @@ struct ProviderAPIsView: View {
     @State private var errorText: String?
     @State private var renameProfile: APIProfile?
     @State private var renameText = ""
+    @State private var replacementKey = ""
     @State private var isRenaming = false
     @State private var deleteProfile: APIProfile?
 
@@ -92,7 +93,7 @@ struct ProviderAPIsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Выбрать API")
+        .navigationTitle(Text("Выбрать API"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if showsCloseButton {
@@ -115,16 +116,36 @@ struct ProviderAPIsView: View {
                     .environmentObject(store)
             }
         }
-        .alert("Название API", isPresented: $isRenaming) {
-            TextField("Название", text: $renameText)
-            Button("Отмена", role: .cancel) {
-                renameProfile = nil
+        .sheet(isPresented: $isRenaming, onDismiss: {
+            renameProfile = nil
+            replacementKey = ""
+        }) {
+            NavigationStack {
+                Form {
+                    TextField("Название API", text: $renameText)
+                    if renameProfile?.kind == "key" {
+                        SecureField("Новый ключ (необязательно)", text: $replacementKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textContentType(.password)
+                    }
+                    Text("Оставьте ключ пустым, чтобы сохранить текущий.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .navigationTitle(Text("Редактировать API"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Отмена") { isRenaming = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") { saveRename() }
+                            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
-            Button("Сохранить") {
-                saveRename()
-            }
-        } message: {
-            Text("Название видно в списке моделей и настройках.")
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
         }
         .confirmationDialog(
             "Удалить API?",
@@ -151,47 +172,66 @@ struct ProviderAPIsView: View {
 
     @ViewBuilder
     private func apiRow(_ profile: APIProfile) -> some View {
-        Button {
-            activate(profile)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: profile.isActive ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(profile.isActive ? AppTheme.accent : Color.secondary.opacity(0.35))
+        HStack(spacing: 12) {
+            Button {
+                activate(profile)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: profile.isActive ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(profile.isActive ? AppTheme.accent : Color.secondary.opacity(0.35))
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(profile.displayLabel)
-                        .font(.body.weight(profile.isActive ? .semibold : .regular))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(profile.displayLabel)
+                            .font(.body.weight(profile.isActive ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
 
-                    HStack(spacing: 6) {
-                        Text(profile.kindTitle)
-                        if profile.isActive {
-                            Text("активен")
-                                .foregroundStyle(AppTheme.accent)
+                        HStack(spacing: 6) {
+                            Text(profile.kindTitle)
+                            if profile.isActive {
+                                Text("активен")
+                                    .foregroundStyle(AppTheme.accent)
+                            }
                         }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
 
-                Spacer(minLength: 6)
+                    Spacer(minLength: 6)
 
-                if profile.isActive, let timeout = store.timeout(for: profile.integrationID) {
-                    APITimeoutBadge(until: timeout, compact: true)
-                }
+                    if profile.isActive, let timeout = store.timeout(for: profile.integrationID) {
+                        APITimeoutBadge(until: timeout, compact: true)
+                    }
 
-                if busyID == profile.id {
-                    ProgressView()
-                        .controlSize(.small)
+                    if busyID == profile.id {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                 }
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(busyID != nil)
+            Menu {
+                Button {
+                    renameProfile = profile
+                    renameText = profile.displayLabel
+                    replacementKey = ""
+                    isRenaming = true
+                } label: { Label("Редактировать API", systemImage: "pencil") }
+                Button(role: .destructive) { deleteProfile = profile } label: {
+                    Label("Удалить", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+                    .foregroundStyle(AppTheme.accent)
+            }
+            .buttonStyle(.borderless)
+            .disabled(busyID != nil)
+            .accessibilityLabel("Редактировать API")
         }
-        .buttonStyle(.plain)
-        .disabled(busyID != nil)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
                 deleteProfile = profile
@@ -202,9 +242,10 @@ struct ProviderAPIsView: View {
             Button {
                 renameProfile = profile
                 renameText = profile.displayLabel
+                replacementKey = ""
                 isRenaming = true
             } label: {
-                Label("Название", systemImage: "pencil")
+                Label("Редактировать API", systemImage: "pencil")
             }
             .tint(AppTheme.accent)
         }
@@ -227,10 +268,13 @@ struct ProviderAPIsView: View {
 
     private func saveRename() {
         guard let profile = renameProfile else { return }
-        renameProfile = nil
+        let label = renameText
+        let key = replacementKey
+        replacementKey = ""
+        isRenaming = false
 
         Task { @MainActor in
-            let success = await store.renameAPI(profile, label: renameText)
+            let success = await store.editAPI(profile, label: label, key: key)
             if !success {
                 errorText = store.errorMessage
                 store.clearError()
@@ -295,7 +339,7 @@ struct AddAPIKeyView: View {
                         if isSaving {
                             ProgressView()
                         }
-                        Text(isSaving ? "Сохраняем…" : "Добавить API")
+                        Text(LocalizedStringKey(isSaving ? "Сохраняем…" : "Добавить API"))
                             .font(.body.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -305,7 +349,7 @@ struct AddAPIKeyView: View {
                 Text("Новый API станет активным для этого провайдера. Старые ключи останутся в списке.")
             }
         }
-        .navigationTitle("Новый API")
+        .navigationTitle(Text("Новый API"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

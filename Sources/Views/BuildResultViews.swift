@@ -207,7 +207,7 @@ struct CodemagicBuildBubble: View {
             }
 
             if let savedNotice {
-                Text(savedNotice)
+                Text(LocalizedStringKey(savedNotice))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -471,7 +471,7 @@ struct GitHubRunBubble: View {
             }
 
             if let savedNotice {
-                Text(savedNotice)
+                Text(LocalizedStringKey(savedNotice))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
