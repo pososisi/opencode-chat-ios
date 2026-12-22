@@ -31,16 +31,37 @@ workflows:
 
       - name: Build unsigned app
         script: |
-          xcodebuild \
+          mkdir -p build
+          set +e
+          xcodebuild -quiet \
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/dd \
+            -resultBundlePath build/OpenedChat.xcresult \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build > build/xcodebuild.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "=== Xcode compiler diagnostics ==="
+            grep -nEi 'error:|fatal error|failed with|signal [0-9]+|killed|segmentation fault|unable to type-check' build/xcodebuild.log | cut -c1-600 || true
+            if [ -d build/OpenedChat.xcresult ]; then
+              echo "=== Xcode result bundle ==="
+              xcrun xcresulttool get build-results --path build/OpenedChat.xcresult > build/build-results.json 2>/dev/null || true
+              if [ -s build/build-results.json ]; then cat build/build-results.json; fi
+              ditto -c -k --keepParent build/OpenedChat.xcresult build/OpenedChat.xcresult.zip || true
+            fi
+            echo "=== End of full log ==="
+            tail -n 60 build/xcodebuild.log | cut -c1-600
+            echo "=== Actual errors (copy this block) ==="
+            grep -nEi 'error:|fatal error|failed with|signal [0-9]+|killed|segmentation fault|unable to type-check' build/xcodebuild.log | cut -c1-600 | tail -n 50 || true
+            exit "$status"
+          fi
+          tail -n 30 build/xcodebuild.log | cut -c1-600
 
       - name: Check bundled Codex installer
         script: |
@@ -60,3 +81,6 @@ workflows:
 
     artifacts:
       - build/ipa/*.ipa.zip
+      - build/xcodebuild.log
+      - build/build-results.json
+      - build/OpenedChat.xcresult.zip
