@@ -27,105 +27,156 @@ struct CodexModelsView: View {
 
     var body: some View {
         List {
-            Section("Провайдер") {
-                Button {
-                    api.run { try await api.chooseProvider("chatgpt") }
-                } label: {
-                    providerRow("ChatGPT", "Модели подписки OpenAI", active: api.providerID == "chatgpt", provider: true)
-                }.disabled(api.busy || !api.providersSupported)
-                if let provider = api.customProvider {
-                    Button {
-                        api.run { try await api.chooseProvider("custom") }
-                    } label: {
-                        providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom", provider: true)
-                    }.disabled(api.busy)
-                    Menu {
-                        Button { openEditor(provider) } label: { Label("Редактировать провайдера", systemImage: "pencil") }
-                        Button(role: .destructive) { confirmDelete = true } label: { Label("Удалить провайдера", systemImage: "trash") }
-                    } label: {
-                        Label("Управление провайдером", systemImage: "ellipsis.circle")
-                    }.disabled(api.busy)
-                } else if api.providersSupported {
-                    Button { openEditor(nil) } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
-                } else {
-                    Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
-                }
-                if !api.visibleIDs.isEmpty {
-                    DisclosureGroup("Параметры по умолчанию · новые чаты") {
-                        Picker("Модель", selection: Binding(get: { api.providerDefaults.model }, set: {
-                            api.setDefaults(CodexModelChoice(model: $0))
-                        })) {
-                            ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
-                        }
-                        if !api.defaultLevels.isEmpty {
-                            Picker("Уровень рассуждения", selection: Binding(get: { api.providerDefaults.effort }, set: {
-                                var value = api.providerDefaults; value.effort = $0; api.setDefaults(value)
-                            })) {
-                                ForEach(api.defaultLevels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
-                            }
-                        }
-                        if api.defaultSupportsFast {
-                            Toggle(isOn: Binding(get: { api.providerDefaults.fast }, set: {
-                                var value = api.providerDefaults; value.fast = $0; api.setDefaults(value)
-                            })) { Label("Быстрый режим", systemImage: "bolt.fill") }
-                        }
-                        Text("Эти параметры применяются к новым чатам. Параметры отдельного чата меняются в меню внутри чата.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.listRowBackground(AppTheme.cardBackground)
-            Section("Доступные модели") {
-                ForEach(Array(Set(api.models.compactMap { $0["model"] as? String })).sorted(), id: \.self) { id in
-                    let visible = !api.hiddenModelIDs.contains(id)
-                    Button { api.setModelVisible(id, !visible) } label: {
-                        providerRow(id, "", active: visible)
-                    }.disabled(api.busy)
-                    .accessibilityValue(visible ? "Показана" : "Скрыта")
-                }
-                Button("Обновить модели") { api.run { try await api.loadModels() } }.disabled(api.busy)
-                Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if api.visibleIDs.isEmpty { Text("Включите модель для отправки запросов.").foregroundStyle(.secondary) }
-            }.listRowBackground(AppTheme.cardBackground)
+            providerSection
+            availableModelsSection
         }
-        .settingsSurface().navigationTitle(Text("Модели"))
+        .settingsSurface()
+        .navigationTitle(Text("Модели"))
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
-            NavigationStack {
-                Form {
-                    Section("API-провайдер") {
-                        TextField("Название", text: $name)
-                        TextField("https://api.example.com/v1", text: $baseURL)
-                            .textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        TextField("ID модели", text: $model)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField(originalURL == nil ? L10n.text("API-ключ") : L10n.text("Новый ключ (необязательно)"), text: $key)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
-                    } footer: {
-                        Text("Оставьте ключ пустым, чтобы сохранить текущий.")
-                    }
-                    if let saveError { Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger) }
-                    Section {
-                        Text("Ключ хранится на сервере, не в приложении. Запросы к модели поступят только указанному HTTPS-провайдеру. Используйте посвящённый работе ключ и доверенный endpoint.")
-                            .font(.footnote)
-                    }
-                }.navigationTitle(L10n.text(originalURL == nil ? "Новый провайдер" : "Редактировать провайдера"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Отмена") { edit = false }.disabled(saving) }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Сохранить") { save() }
-                                .disabled(saving || name.isEmpty || model.isEmpty || baseURL.isEmpty || (key.isEmpty && originalURL != baseURL))
-                        }
-                    }
-                    .interactiveDismissDisabled(saving)
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            editorSheet
         }
         .confirmationDialog("Удалить провайдера?", isPresented: $confirmDelete) {
             Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider() } }
+        }
+    }
+
+    private var providerSection: some View {
+        Section("Провайдер") {
+            Button {
+                api.run { try await api.chooseProvider("chatgpt") }
+            } label: {
+                providerRow("ChatGPT", L10n.text("Модели подписки OpenAI"), active: api.providerID == "chatgpt", provider: true)
+            }.disabled(api.busy || !api.providersSupported)
+            customProviderRows
+            if !api.visibleIDs.isEmpty { defaultOptions }
+            Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    @ViewBuilder private var customProviderRows: some View {
+        if let provider = api.customProvider {
+            Button {
+                api.run { try await api.chooseProvider("custom") }
+            } label: {
+                providerRow(provider["name"] as? String ?? "API", provider["model"] as? String ?? "", active: api.providerID == "custom", provider: true)
+            }.disabled(api.busy)
+            Menu {
+                Button { openEditor(provider) } label: { Label("Редактировать провайдера", systemImage: "pencil") }
+                Button(role: .destructive) { confirmDelete = true } label: { Label("Удалить провайдера", systemImage: "trash") }
+            } label: {
+                Label("Управление провайдером", systemImage: "ellipsis.circle")
+            }.disabled(api.busy)
+        } else if api.providersSupported {
+            Button { openEditor(nil) } label: { Label("Добавить API-провайдер", systemImage: "plus.circle") }
+        } else {
+            Text("Обновите сервер для подключения собственного API.").foregroundStyle(.secondary)
+        }
+    }
+
+    private var defaultModel: Binding<String> {
+        Binding(get: { api.providerDefaults.model }, set: { api.setDefaults(CodexModelChoice(model: $0)) })
+    }
+
+    private var defaultEffort: Binding<String> {
+        Binding(get: { api.providerDefaults.effort }, set: {
+            var value = api.providerDefaults
+            value.effort = $0
+            api.setDefaults(value)
+        })
+    }
+
+    private var defaultFast: Binding<Bool> {
+        Binding(get: { api.providerDefaults.fast }, set: {
+            var value = api.providerDefaults
+            value.fast = $0
+            api.setDefaults(value)
+        })
+    }
+
+    private var defaultOptions: some View {
+        DisclosureGroup("Параметры по умолчанию · новые чаты") {
+            Picker("Модель", selection: defaultModel) {
+                ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
+            }
+            if !api.defaultLevels.isEmpty {
+                Picker("Уровень рассуждения", selection: defaultEffort) {
+                    ForEach(api.defaultLevels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
+                }
+            }
+            if api.defaultSupportsFast {
+                Toggle(isOn: defaultFast) { Label("Быстрый режим", systemImage: "bolt.fill") }
+            }
+            Text("Эти параметры применяются к новым чатам. Параметры отдельного чата меняются в меню внутри чата.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private var modelIDs: [String] {
+        Array(Set(api.models.compactMap { $0["model"] as? String })).sorted()
+    }
+
+    private var availableModelsSection: some View {
+        Section("Доступные модели") {
+            ForEach(modelIDs, id: \.self) { id in
+                modelRow(id)
+            }
+            Button("Обновить модели") { api.run { try await api.loadModels() } }.disabled(api.busy)
+            Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if api.visibleIDs.isEmpty { Text("Включите модель для отправки запросов.").foregroundStyle(.secondary) }
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private func modelRow(_ id: String) -> some View {
+        let visible = !api.hiddenModelIDs.contains(id)
+        return Button { api.setModelVisible(id, !visible) } label: {
+            providerRow(id, "", active: visible)
+        }.disabled(api.busy)
+        .accessibilityValue(Text(verbatim: L10n.text(visible ? "Показана" : "Скрыта")))
+    }
+
+    private var editorSheet: some View {
+        NavigationStack {
+            editorForm
+                .navigationTitle(L10n.text(originalURL == nil ? "Новый провайдер" : "Редактировать провайдера"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Отмена") { edit = false }.disabled(saving) }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Сохранить") { save() }.disabled(!canSave)
+                    }
+                }
+                .interactiveDismissDisabled(saving)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var canSave: Bool {
+        !saving && !name.isEmpty && !model.isEmpty && !baseURL.isEmpty && (!key.isEmpty || originalURL == baseURL)
+    }
+
+    private var editorForm: some View {
+        Form {
+            Section {
+                TextField("Название", text: $name)
+                TextField("https://api.example.com/v1", text: $baseURL)
+                    .textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("ID модели", text: $model)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField(L10n.text(originalURL == nil ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
+            } header: {
+                Text("API-провайдер")
+            } footer: {
+                Text("Оставьте ключ пустым, чтобы сохранить текущий.")
+            }
+            if let saveError { Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger) }
+            Section {
+                Text("Ключ хранится на сервере, не в приложении. Запросы к модели поступят только указанному HTTPS-провайдеру. Используйте посвящённый работе ключ и доверенный endpoint.")
+                    .font(.footnote)
+            }
         }
     }
 
