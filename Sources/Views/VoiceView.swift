@@ -42,7 +42,7 @@ struct VoiceView: View {
     private var modelName: String {
         guard let ref = modelRef else { return "Модель не выбрана" }
         if let match = store.models.first(where: {
-            $0.providerID == ref.providerID && $0.modelID == ref.id
+            $0.providerID == ref.providerID && $0.id == ref.id
         }) {
             return match.name
         }

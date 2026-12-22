@@ -4,6 +4,7 @@ struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
+    @State private var projectFolder = ""
     @State private var attemptedJob = ""
     @State private var deferredURL: URL?
     @State private var validUntil = Date.distantPast
@@ -15,16 +16,19 @@ struct CodexTabs: View {
 
     var body: some View {
         TabView {
-            CodexDesk(disconnect: disconnect)
+            CodexDesk(folder: $projectFolder)
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
-            NavigationStack { CodexFiles(path: api.cwd) }
+            NavigationStack { CodexModelsView() }
+                .tabItem { Label("Модели", systemImage: "cpu").symbolVariant(.fill) }
+            NavigationStack { CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder) }
                 .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
-            NavigationStack { CodexConsole() }
+            NavigationStack { CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder) }
                 .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
             NavigationStack {
-                CodexSettings(directory: api.cwd, disconnect: disconnect)
+                CodexSettings(directory: projectFolder.isEmpty ? api.cwd : projectFolder, disconnect: disconnect)
             }.tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
         }
+        .background(AppBackdrop())
         .tint(AppTheme.accent)
         .task(id: watchID) {
             guard watchID != nil else { return }
@@ -84,16 +88,22 @@ struct CodexSettings: View {
     let disconnect: () -> Void
 
     @ObservedObject private var theme = ThemeStore.shared
+    @State private var latency: Int?
+    @State private var quality: ConnectionQuality = .unknown
+    @State private var checking = false
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
 
     var body: some View {
         List {
             Section {
-                SettingsIdentityCard(name: "Codex", subtitle: api.email.isEmpty ? "Собственный сервер" : api.email,
+                SettingsIdentityCard(name: "Codex", subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
                                      symbol: "terminal")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                SettingsConnectionStatus(quality: quality, latency: latency) {
+                    Task { await measureConnection() }
+                }.disabled(checking)
             }
             Section("Основные") {
                 NavigationLink {
@@ -107,8 +117,7 @@ struct CodexSettings: View {
             }
             Section("Рабочее пространство") {
                 NavigationLink {
-                    Form { CodexModelControls() }
-                        .settingsSurface().navigationTitle("Модель и рассуждение")
+                    CodexModelsView()
                 } label: {
                     SettingsRow(title: "Модель и рассуждение", subtitle: api.model, symbol: "cpu")
                 }
@@ -123,7 +132,34 @@ struct CodexSettings: View {
         }
         .settingsSurface()
         .navigationTitle("Настройки")
+        .task {
+            while !Task.isCancelled {
+                await measureConnection()
+                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            }
+        }
 
+    }
+
+    private func measureConnection() async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            let measured = try await api.measureLatency()
+            guard !Task.isCancelled else { return }
+            latency = measured
+            switch measured {
+            case ..<300: quality = .excellent
+            case ..<700: quality = .good
+            case ..<1400: quality = .fair
+            default: quality = .poor
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            latency = nil
+            quality = .offline
+        }
     }
 
     private var connectionSettings: some View {
@@ -159,18 +195,4 @@ struct CodexSettings: View {
         }
     }
 
-}
-
-struct CodexModelControls: View {
-    @EnvironmentObject private var api: CodexGateway
-    var body: some View {
-        Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
-            ForEach(api.models.compactMap { $0["model"] as? String }, id: \.self) { Text($0).tag($0) }
-        }
-        if !api.levels.isEmpty {
-            Picker("Уровень рассуждения", selection: $api.effort) {
-                ForEach(api.levels, id: \.self) { Text($0).tag($0) }
-            }
-        }
-    }
 }

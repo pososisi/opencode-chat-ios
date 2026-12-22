@@ -21,6 +21,8 @@ Ask your agent to fix a layout, inspect the edits in the project files, then run
 | **OpenCode** | Connect by address and password or a pairing link. Switch projects, providers and models. |
 | **Codex** | Resume chats, choose a GPT model and reasoning effort, inspect files and use the terminal. |
 
+Use the same five tabs in both modes: Chats, Models, Files, Terminal and Settings. Codex projects are directories inside the server workspace.
+
 ## Connect your own Codex server
 
 1. Use a dedicated **non-root Linux account**. Allow TCP **8787** only from your device or VPN.
@@ -35,6 +37,8 @@ OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/ope
 **Build for iPhone.** In Codex, open **App builds → xtool** and enable it once. The server downloads Swift and xtool. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` for automatic SDK import. Ask Codex to build an unsigned IPA. With trusted HTTPS, Opened Chat opens the result in Feather for signing.
 
 **OpenCode builds.** Enable xtool in **Settings → Integrations → App builds** on the connected Linux server. The app shows setup progress. Ask the OpenCode agent for an unsigned IPA or start a build from the settings screen. Export the downloaded file to Feather from the share sheet.
+
+In Codex, open **Models** to add one custom public HTTPS Responses API endpoint, model ID and API key. The key stays on the server outside the project workspace; requests are billed by that provider. ChatGPT sign-in is still required to connect to the gateway. Custom-provider history is separate. Model reasoning and fast options are shown when the server catalogue advertises them.
 
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.

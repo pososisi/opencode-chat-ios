@@ -76,6 +76,17 @@ final class CodexGateway: ObservableObject {
     @Published var models: [CodexJSON] = []
     @Published var model = ""
     @Published var effort = ""
+    @Published var fast = false
+    @Published private(set) var providerID = "chatgpt"
+    @Published private(set) var customProvider: CodexJSON?
+    @Published private(set) var providersSupported = false
+    var serverAddress: String { base?.absoluteString ?? "" }
+
+    func measureLatency() async throws -> Int {
+        let start = Date()
+        _ = try await call("account/read")
+        return max(0, Int(Date().timeIntervalSince(start) * 1000))
+    }
     private(set) var email = ""
     private(set) var plan = ""
     private(set) var supportsXtool = false
@@ -126,6 +137,8 @@ final class CodexGateway: ObservableObject {
     }
 
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
+        var params = params
+        if method == "turn/start", supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
         while signing { try await Task.sleep(nanoseconds: 50_000_000) }
         signing = true
         defer { signing = false }
@@ -240,17 +253,56 @@ final class CodexGateway: ObservableObject {
         supportsToolSetup = status["toolSetup"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         cwd = status["cwd"] as? String ?? ""
-        let result = try await call("model/list", ["limit": 100])
-        models = (result["data"] as? [CodexJSON] ?? []).filter {
-            ($0["model"] as? String)?.lowercased().hasPrefix("gpt-") == true
-        }
-        guard let first = models.first, let id = first["model"] as? String else {
-            throw GatewayError("Сервер не вернул доступных GPT-моделей")
-        }
-        select(id)
+        providersSupported = status["modelProviders"] as? Bool == true
+        if providersSupported { applyProvider(try await call("provider/status")) }
+        else { providerID = "chatgpt"; customProvider = nil }
+        try await loadModels()
         code = ""
         ready = true
         return true
+    }
+
+    private func applyProvider(_ data: CodexJSON) {
+        customProvider = data["custom"] as? CodexJSON
+        providerID = data["active"] as? String ?? "chatgpt"
+    }
+    func saveProvider(name: String, model: String, baseURL: String, key: String) async throws {
+        applyProvider(try await call("provider/save", ["name":name,"model":model,"baseURL":baseURL,"key":key]))
+        try await loadModels()
+    }
+    func deleteProvider() async throws {
+        applyProvider(try await call("provider/delete"))
+        try await loadModels()
+    }
+    func chooseProvider(_ id: String) async throws {
+        applyProvider(try await call("provider/select", ["id":id]))
+        try await loadModels()
+    }
+    func loadModels() async throws {
+        var catalog: [CodexJSON] = []
+        var cursor: String?
+        for _ in 0..<10 {
+            var params: CodexJSON = ["limit":100]
+            if let cursor { params["cursor"] = cursor }
+            let result = try await call("model/list", params)
+            catalog += result["data"] as? [CodexJSON] ?? []
+            guard let next = result["nextCursor"] as? String, next != cursor else { break }
+            cursor = next
+        }
+        models = catalog.filter { item in
+            guard let name = item["model"] as? String else { return false }
+            return providerID == "custom" || name.lowercased().hasPrefix("gpt-")
+        }
+        guard let first = models.first, let id = first["model"] as? String else {
+            model = ""; effort = ""; fast = false
+            throw GatewayError("Сервер не вернул доступных моделей")
+        }
+        select(models.contains { $0["model"] as? String == model } ? model : id)
+    }
+    var supportsFast: Bool {
+        guard providerID == "chatgpt" else { return false }
+        return (selected["additionalSpeedTiers"] as? [String] ?? []).contains("fast")
+            || (selected["serviceTiers"] as? [CodexJSON] ?? []).contains { ($0["id"] as? String) == "fast" }
     }
 
     var selected: CodexJSON { models.first { $0["model"] as? String == model } ?? [:] }
@@ -259,7 +311,9 @@ final class CodexGateway: ObservableObject {
     }
     func select(_ id: String) {
         model = id
-        effort = selected["defaultReasoningEffort"] as? String ?? levels.first ?? ""
+        let preferred = selected["defaultReasoningEffort"] as? String ?? ""
+        effort = levels.contains(preferred) ? preferred : levels.first ?? ""
+        if !supportsFast { fast = false }
     }
 
     func run(_ action: @escaping @MainActor () async throws -> Void) {

@@ -27,6 +27,9 @@ struct SettingsView: View {
                                      symbol: "chevron.left.forwardslash.chevron.right")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds) {
+                    Task { await store.ping() }
+                }
             }
             Section("Основные") {
                 NavigationLink { serverSettings } label: {
@@ -90,36 +93,6 @@ struct SettingsView: View {
                     Text("Не подключено")
                         .foregroundStyle(.secondary)
                 }
-
-                Button {
-                    Task { await store.ping() }
-                } label: {
-                    HStack(spacing: 12) {
-                        ConnectionPulse(
-                            quality: store.connectionQuality,
-                            latency: store.latencyMilliseconds,
-                            compact: true
-                        )
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(store.connectionQuality.title)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text(connectionDetail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Image(systemName: "hand.tap")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
 
                 Button(role: .destructive) {
                     confirmDisconnect = true
@@ -416,7 +389,7 @@ struct SettingsIdentityCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                    .lineLimit(2).truncationMode(.middle)
+                    .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 0)
         }
@@ -439,5 +412,30 @@ extension View {
         self.listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(AppBackdrop())
+    }
+}
+
+
+// Same inline connection indicator on the front page in both modes.
+struct SettingsConnectionStatus: View {
+    let quality: ConnectionQuality
+    let latency: Int?
+    let refresh: () -> Void
+
+    var body: some View {
+        Button(action: refresh) {
+            HStack(spacing: 12) {
+                ConnectionPulse(quality: quality, latency: latency, compact: true)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(quality.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    Text(latency.map { "\($0) мс" } ?? "Нажмите для проверки")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.clockwise").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("Обновить качество подключения")
     }
 }

@@ -36,6 +36,7 @@ struct ModelPickerView: View {
 
         return availableModels.filter { model in
             model.name.localizedCaseInsensitiveContains(query)
+                || model.id.localizedCaseInsensitiveContains(query)
                 || model.modelID.localizedCaseInsensitiveContains(query)
                 || model.providerID.localizedCaseInsensitiveContains(query)
         }
@@ -154,7 +155,7 @@ struct ModelPickerView: View {
 
     private func isCurrent(_ model: ModelInfo) -> Bool {
         guard let current else { return false }
-        return current.id == model.modelID && current.providerID == model.providerID
+        return current.id == model.id && current.providerID == model.providerID
     }
 
     private func choose(_ model: ModelInfo) {
@@ -187,7 +188,7 @@ private struct ModelChoiceRow: View {
                 Text(model.name)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
-                Text("\(model.providerID) · \(model.modelID)")
+                Text("\(model.providerID) · \(model.id)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

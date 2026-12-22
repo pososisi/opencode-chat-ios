@@ -2,11 +2,13 @@ import { openSync, closeSync, constants, fstatSync, readSync, createReadStream }
 import https from 'node:https'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
 import http from 'node:http'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual, createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
-import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync, chmodSync, unlinkSync } from 'node:fs'
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 const personal = process.env.OPENED_MODE === 'personal'
@@ -34,48 +36,136 @@ delete env.OPENED_SETUP
 delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
-const child = spawn('codex', ['app-server'], { cwd, env, stdio: ['pipe','pipe','inherit'] })
-child.on('exit', () => process.exit(1))
-let next = 0
-const pending = new Map()
-const writableTurns = new Map()
+const writableTurns = new Map(), activeTurns = new Set(), completedTurns = new Set()
 const buildTool = {
   type:'function', name:'xtool_build',
   description:'Build the current iOS project into an IPA with xtool when the user requests a build. Returns the build log. Requires workspace write access.',
-  inputSchema:{type:'object',properties:{configuration:{type:'string',enum:['debug','release']}},
-    required:['configuration'],additionalProperties:false}
+  inputSchema:{type:'object',properties:{configuration:{type:'string',enum:['debug','release']}},required:['configuration'],additionalProperties:false}
 }
-const send = msg => child.stdin.write(JSON.stringify(msg) + '\n')
-function rpc(method, params, timeout = 45000) {
-  return new Promise((ok, fail) => {
-    const id = ++next
-    const timer = setTimeout(() => { pending.delete(id); fail(Error('Codex timeout')) }, timeout)
-    pending.set(id, msg => {
-      clearTimeout(timer)
-      if (msg.error) fail(Error(msg.error.message))
-      else ok(msg.result)
+async function startWorker(args,workerEnv,primary=false) {
+  const child=spawn('codex',args,{cwd,env:workerEnv,stdio:['pipe','pipe',primary?'inherit':'ignore']})
+  const pending=new Map(); let next=0
+  const worker={child,send(msg){child.stdin.write(JSON.stringify(msg)+'\n')},rpc(method,params,timeout=45000){
+    return new Promise((ok,fail)=>{
+      const id=++next
+      const timer=setTimeout(()=>{pending.delete(id);fail(Error('Codex timeout'))},timeout)
+      pending.set(id,msg=>{clearTimeout(timer);if(msg.error)fail(Error(primary?msg.error.message:'Ошибка совместимости Responses API или модели'));else ok(msg.result)})
+      worker.send({id,method,params})
     })
-    send({ id, method, params })
+  }}
+  child.on('exit',()=>{for(const fn of pending.values())fn({error:{message:'Codex stopped'}});pending.clear();if(primary)process.exit(1)})
+  child.on('error',()=>child.kill())
+  createInterface({input:child.stdout}).on('line',line=>{
+    let msg;try{msg=JSON.parse(line)}catch{return}
+    if(msg.method==='turn/completed'){
+      const id=msg.params?.turn?.id
+      if(id&&!activeTurns.delete(id)){completedTurns.add(id);if(completedTurns.size>256)completedTurns.delete(completedTurns.values().next().value)}
+      writableTurns.delete(id)
+    }
+    if(msg.id==null)return
+    if(msg.method==='item/tool/call'&&msg.params?.tool==='xtool_build'){handleBuild(msg,worker);return}
+    if(msg.method){worker.send({id:msg.id,error:{code:-32601,message:'Interactive approval unavailable'}});return}
+    pending.get(msg.id)?.(msg);pending.delete(msg.id)
   })
+  await worker.rpc('initialize',{clientInfo:{name:'opened_chat',title:'Opened Chat',version:'1.0'},capabilities:{experimentalApi:true}})
+  worker.send({method:'initialized'})
+  return worker
 }
-createInterface({input:child.stdout}).on('line', line => {
-  const msg = JSON.parse(line)
-  if (msg.method === 'turn/completed') writableTurns.delete(msg.params?.turn?.id)
-  if (msg.id == null) return
-  if (msg.method === 'item/tool/call' && msg.params?.tool === 'xtool_build') {
-    handleBuild(msg)
-    return
-  }
-  if (msg.method) {
-    // Never grant unattended approvals.
-    send({ id:msg.id, error:{ code:-32601, message:'Interactive approval unavailable' } })
-    return
-  }
-  pending.get(msg.id)?.(msg)
-  pending.delete(msg.id)
-})
-await rpc('initialize', {clientInfo:{name:'opened_chat',title:'Opened Chat',version:'1.0'},capabilities:{experimentalApi:true}})
-send({ method:'initialized' })
+const primaryWorker=await startWorker(['app-server'],env,true)
+const rpc=(...args)=>primaryWorker.rpc(...args)
+
+// User-approved provider, fixed HTTPS endpoint. No redirects, no forwarded
+// credentials or headers. Pin a checked public IPv4 address per request.
+const profileDir=resolve(homedir(),'.opened-chat','custom-provider')
+const profileFile=resolve(profileDir,'provider.json')
+let provider
+try{provider=JSON.parse(readFileSync(profileFile,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
+let customWorker,proxy,providerID='chatgpt'
+const profilePublic=()=>provider?{name:provider.name,model:provider.model,baseURL:provider.baseURL,keyConfigured:true}:null
+function parsedProvider(input){
+  const name=input?.name,model=input?.model,key=input?.key
+  if(typeof name!=='string'||!name.trim()||name.length>80||typeof model!=='string'||!model.trim()||model.length>128||
+     !/^[a-zA-Z0-9._:/-]+$/.test(model)||typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))
+    throw Error('Проверьте имя, ID модели и API-ключ')
+  let url;try{url=new URL(input.baseURL)}catch{throw Error('Введите HTTPS URL Responses API')}
+  if(url.protocol!=='https:'||url.port||url.username||url.password||url.search||url.hash||isIP(url.hostname)||
+    !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname)||url.hostname.endsWith('.local')||
+    !/^\/[A-Za-z0-9._/-]*$/.test(url.pathname))throw Error('Нужен публичный HTTPS URL без ключа, порта или параметров')
+  return{name:name.trim(),model,key,baseURL:url.origin+url.pathname.replace(/\/$/,'')}
+}
+function publicIPv4(address){
+  if(isIP(address)!==4)return false
+  const[a,b,c]=address.split('.').map(Number)
+  return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||
+    a===192&&(b===168||b===0||b===88&&c===99)||a===100&&b>=64&&b<=127||
+    a===198&&(b===18||b===19||b===51&&c===100)||a===203&&b===0&&c===113)
+}
+async function stopCustom(){
+  if(customWorker)customWorker.child.kill()
+  customWorker=undefined
+  if(proxy){proxy.closeAllConnections();proxy.close();proxy=undefined}
+}
+async function startCustom(){
+  if(!provider)throw Error('Добавьте API-провайдера')
+  const root=realpathSync(cwd),storage=realpathSync(profileDir)
+  if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
+  if(customWorker&&customWorker.child.exitCode===null)return customWorker
+  await stopCustom()
+  const selected=provider,token=randomBytes(32).toString('hex'),url=new URL(selected.baseURL+'/responses')
+  proxy=http.createServer(async(req,res)=>{
+    const reject=code=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'Responses API request failed'}}))}
+    if(req.method!=='POST'||req.url!=='/responses'||req.headers.authorization!=='Bearer '+token)return reject(403)
+    try{
+      const records=await lookup(url.hostname,{family:4,all:true})
+      if(!records.length||records.some(r=>!publicIPv4(r.address)))return reject(403)
+      const address=records[0].address
+      const upstream=https.request(url,{method:'POST',headers:{Authorization:'Bearer '+selected.key,'Content-Type':'application/json',Accept:'text/event-stream'},
+        family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address,family:4}]):cb(null,address,4),timeout:300000},response=>{
+        if(response.statusCode<200||response.statusCode>=300){response.resume();return reject(response.statusCode>=400?response.statusCode:502)}
+        res.writeHead(response.statusCode,{'Content-Type':response.headers['content-type']||'text/event-stream','Cache-Control':'no-store'});response.pipe(res)
+      })
+      upstream.on('timeout',()=>upstream.destroy());upstream.on('error',()=>{if(!res.headersSent)reject(502);else res.destroy()})
+      res.on('close',()=>upstream.destroy());req.pipe(upstream)
+    }catch{if(!res.headersSent)reject(502);else res.destroy()}
+  })
+  await new Promise((ok,fail)=>{proxy.once('error',fail);proxy.listen(0,'127.0.0.1',ok)})
+  const home=resolve(profileDir,'codex-'+createHash('sha256').update(selected.baseURL+'\n'+selected.model).digest('hex'))
+  mkdirSync(home,{recursive:true,mode:0o700});chmodSync(home,0o700)
+  const workerEnv={PATH:env.PATH,HOME:homedir(),CODEX_HOME:home,LANG:env.LANG||'C.UTF-8',OPENED_PROXY_TOKEN:token}
+  const cfg=['model_provider="opened_custom"','model='+JSON.stringify(selected.model),
+    'model_providers.opened_custom.name="Opened Chat API"',
+    'model_providers.opened_custom.base_url='+JSON.stringify('http://127.0.0.1:'+proxy.address().port),
+    'model_providers.opened_custom.env_key="OPENED_PROXY_TOKEN"','model_providers.opened_custom.requires_openai_auth=false',
+    'model_providers.opened_custom.wire_api="responses"','model_providers.opened_custom.supports_websockets=false',
+    'shell_environment_policy.inherit="none"','shell_environment_policy.exclude=["OPENED_PROXY_TOKEN"]']
+  try{customWorker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv)}
+  catch{await stopCustom();throw Error('Не удалось инициализировать API-провайдера')}
+  return customWorker
+}
+async function providerCommand(method,params){
+  if(method==='provider/status')return{active:providerID,custom:profilePublic()}
+  if(activeTurns.size||writableTurns.size||build?.state==='running')throw Error('Дождитесь завершения текущей задачи')
+  if(method==='provider/save'){
+    const next=parsedProvider(params),records=await lookup(new URL(next.baseURL).hostname,{family:4,all:true})
+    if(!records.length||records.some(r=>!publicIPv4(r.address)))throw Error('Нужен публичный HTTPS адрес')
+    mkdirSync(profileDir,{recursive:true,mode:0o700});chmodSync(profileDir,0o700)
+    const root=realpathSync(cwd),storage=realpathSync(profileDir)
+    if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
+    await stopCustom()
+    const tmp=profileFile+'.'+randomBytes(8).toString('hex')+'.tmp'
+    const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600)
+    try{writeFileSync(fd,JSON.stringify(next))}finally{closeSync(fd)}
+    renameSync(tmp,profileFile);provider=next;providerID='chatgpt'
+  }else if(method==='provider/delete'){
+    await stopCustom();providerID='chatgpt';provider=undefined
+    try{unlinkSync(profileFile)}catch(e){if(e.code!=='ENOENT')throw e}
+  }else if(method==='provider/select'){
+    if(params?.id==='custom'){await startCustom();providerID='custom'}
+    else if(params?.id==='chatgpt'){await stopCustom();providerID='chatgpt'}
+    else throw Error('Неизвестный провайдер')
+  }else throw Error('Неизвестная операция')
+  return{active:providerID,custom:profilePublic()}
+}
 
 const allowed = new Set(['model/list','thread/list','thread/read','thread/start','thread/resume',
   'turn/start','turn/interrupt','account/logout','plugin/list','command/exec','fs/readDirectory','fs/readFile'])
@@ -114,8 +204,8 @@ function beginBuild(folder, configuration) {
   return build
 }
 
-async function handleBuild({id,params}) {
-  const reply = (success,text) => send({id,result:{success,contentItems:[{type:'inputText',text}]}})
+async function handleBuild({id,params},worker=primaryWorker) {
+  const reply = (success,text) => worker.send({id,result:{success,contentItems:[{type:'inputText',text}]}})
   let job
   try {
     const turn = writableTurns.get(params.turnId)
@@ -134,7 +224,7 @@ async function handleBuild({id,params}) {
     }
     job = beginBuild(folder,params.arguments?.configuration)
     job.threadId = turn.threadId
-    const result = await rpc('command/exec',{
+    const result = await worker.rpc('command/exec',{
       cwd:folder,command:['xtool','dev','build','--ipa','--configuration',job.configuration],
       sandboxPolicy:{type:'workspaceWrite',writableRoots:[folder],networkAccess:false},
       env:{PATH:env.PATH},timeoutMs:3600000,outputBytesCap:60000
@@ -277,7 +367,7 @@ async function dispatch(method, params) {
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
   const { account } = await rpc('account/read', {refreshToken:false})
   const loggedIn = account?.type === 'chatgpt'
-  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled() }
+  if (method === 'status') return { loggedIn, cwd, email:account?.email, plan:account?.planType, projects:true, quotas:true, xtool:true, toolSetup:!!setupScript, automaticXtool:!!setupScript, xtoolEnabled:automationEnabled(), modelProviders:true }
   if (method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
     save({...device,autoXtool:false})
@@ -305,6 +395,8 @@ async function dispatch(method, params) {
   if (loggedIn && method === 'xtool/feather') return featherTicket(params)
   if (loggedIn && method === 'xtool/start') return startXtool(params)
   if (loggedIn && method === 'xtool/status') return buildState()
+  if (loggedIn && method === 'account/read') return {loggedIn:true}
+  if (loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
   if (loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))
   if (loggedIn && method === 'project/create') {
@@ -314,8 +406,19 @@ async function dispatch(method, params) {
     mkdirSync(path,{mode:0o700})
     return {path}
   }
-  if (method === 'account/logout') { revokeTicket(); if (build) build.auto = false }
+  if (method === 'account/logout') { revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
   if (!loggedIn || !allowed.has(method)) throw Error('Требуется вход через ChatGPT')
+  const useCustom=providerID==='custom' && ['thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt','model/list'].includes(method)
+  if(useCustom && method==='model/list') return {data:[{model:provider.model,displayName:provider.model,supportedReasoningEfforts:[]}],nextCursor:null}
+  const route=useCustom ? await startCustom() : primaryWorker
+  if(useCustom && ['thread/start','thread/resume','turn/start'].includes(method)) {
+    const {threadId,input,sandboxPolicy}=params
+    const directory=params.cwd||cwd,root=realpathSync(directory)
+    const policy=sandboxPolicy?.type==='workspaceWrite'
+      ?{type:'workspaceWrite',writableRoots:[root],networkAccess:false,readOnlyAccess:{type:'restricted',readableRoots:[root],includePlatformDefaults:true}}
+      :{type:'readOnly',access:{type:'restricted',readableRoots:[root],includePlatformDefaults:true}}
+    params=method==='turn/start'?{threadId,cwd:directory,input,sandboxPolicy:policy,model:provider.model}:{...(threadId?{threadId}:{}),cwd:directory,model:provider.model}
+  }
   if (['thread/start','thread/resume','turn/start'].includes(method)) {
     const folder = realpathSync(params.cwd || cwd)
     const root = realpathSync(cwd)
@@ -327,20 +430,30 @@ async function dispatch(method, params) {
         developerInstructions:'For an iOS app build requested by the user, use xtool_build in the current project, release unless debug was requested. Produce an unsigned IPA. Opened Chat handles Feather transfer when enabled. Never request signing credentials. In older threads where this tool is absent, run xtool dev build --ipa --configuration release (or debug) in the project shell. Respect read-only mode. Report the output path or actual error.' }
       if (method === 'thread/start') params.dynamicTools = [buildTool]
     } else {
-      const result = await rpc(method,params)
+      const result = await route.rpc(method,params)
       const turnId = result.turn?.id
-      if (turnId && params.threadId && params.sandboxPolicy?.type === 'workspaceWrite')
+      if (turnId && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) activeTurns.add(turnId)
+      if (activeTurns.has(turnId) && params.threadId && params.sandboxPolicy?.type === 'workspaceWrite')
         writableTurns.set(turnId,{folder,threadId:params.threadId})
       return result
     }
   }
-  if (method === 'command/exec') params = { command:params.command, cwd, timeoutMs:30000 }
-  const response = await rpc(method, params)
+  if (method === 'command/exec') {
+    const folder=realpathSync(params.cwd||cwd), root=realpathSync(cwd)
+    if ((folder!==root&&!folder.startsWith(root+'/'))||!statSync(folder).isDirectory()) throw Error('Выберите папку рабочего пространства')
+    params={command:params.command,cwd:folder,timeoutMs:30000}
+  }
+  if (['fs/readDirectory','fs/readFile'].includes(method)) {
+    const path=realpathSync(params.path),root=realpathSync(cwd)
+    if (path!==root&&!path.startsWith(root+'/')) throw Error('Выберите путь внутри рабочей папки')
+    params={path}
+  }
+  const response = await route.rpc(method, params)
   if (method === 'thread/read' && build?.threadId && build.threadId === params.threadId &&
       build.state === 'finished' && artifactPath().endsWith('.ipa')) {
     return {...response,openedIPA:{id:build.id,path:artifactPath()}}
   }
-  return response
+  return useCustom && provider?.key ? JSON.parse(JSON.stringify(response).split(provider.key).join('[REDACTED]')) : response
 }
 
 const nonces = new Map()

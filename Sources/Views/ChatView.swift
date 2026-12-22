@@ -47,6 +47,8 @@ struct ChatView: View {
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var showModelPicker = false
+    @State private var sessionModels: [ModelInfo] = []
+    @State private var switchingVariant = false
     @State private var showProcess = false
     @State private var showGit = false
     @State private var showCodemagicConnect = false
@@ -389,10 +391,65 @@ struct ChatView: View {
 
     private var modelName: String {
         guard let ref = currentSession.model else { return "Модель не выбрана" }
-        if let match = store.models.first(where: { $0.providerID == ref.providerID && $0.modelID == ref.id }) {
+        if let match = sessionModelInfo ?? store.models.first(where: { $0.providerID == ref.providerID && $0.id == ref.id }) {
             return match.name
         }
         return ref.id
+    }
+
+    private var sessionModelInfo: ModelInfo? {
+        guard let ref = currentSession.model else { return nil }
+        return sessionModels.first { $0.id == ref.id && $0.providerID == ref.providerID }
+    }
+
+    private var availableModelVariants: [ModelVariant] {
+        var seen = Set<String>()
+        return (sessionModelInfo?.variants ?? []).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+    }
+
+    private var selectedVariantName: String? {
+        guard let id = currentSession.model?.variant, !id.isEmpty else {
+            return availableModelVariants.isEmpty ? nil : "Авто"
+        }
+        return availableModelVariants.first(where: { $0.id == id })?.title ?? ModelVariant.title(for: id)
+    }
+
+    private var speedModels: [ModelInfo] {
+        guard let current = sessionModelInfo else { return [] }
+        let base = current.experimental?.speed?.base ?? current.id
+        let eligible = sessionModels.filter {
+            $0.providerID == current.providerID && ($0.enabled ?? true)
+            && store.isModelEnabled($0)
+            && ($0.id == base || ($0.experimental?.speed?.base == base && $0.experimental?.speed?.faster == true))
+        }
+        return eligible.contains(where: { $0.experimental?.speed?.faster == true }) ? eligible : []
+    }
+
+    private func selectSpeed(_ model: ModelInfo) {
+        guard !switchingVariant, speedModels.contains(model), let ref = currentSession.model else { return }
+        let variant = ref.variant.flatMap { value in
+            model.variants?.contains(where: { $0.id == value }) == true ? value : nil
+        }
+        applyModelSelection(ModelRef(id: model.id, providerID: model.providerID, variant: variant))
+    }
+
+    private func selectVariant(_ variant: String?) {
+        guard !switchingVariant, let ref = currentSession.model,
+              variant == nil || availableModelVariants.contains(where: { $0.id == variant })
+        else { return }
+        applyModelSelection(ModelRef(id: ref.id, providerID: ref.providerID, variant: variant))
+    }
+
+    private func applyModelSelection(_ selection: ModelRef) {
+        if isDraft {
+            draftSession = draftSession.withModel(selection)
+            return
+        }
+        switchingVariant = true
+        Task { @MainActor in
+            _ = await store.switchModel(sessionID: activeID, to: selection)
+            switchingVariant = false
+        }
     }
 
     private var providerName: String {
@@ -445,6 +502,12 @@ struct ChatView: View {
                 if !loaded.isEmpty {
                     commands = loaded
                 }
+            }
+            .task(id: sessionDirectory) {
+                sessionModels = []
+                let models = await store.modelsForSession(currentSession)
+                guard !Task.isCancelled else { return }
+                sessionModels = models
             }
             .onChange(of: draft) { _ in
                 refreshFileSuggestions()
@@ -547,7 +610,11 @@ struct ChatView: View {
                     rename()
                 }
             }
-            .sheet(isPresented: $showModelPicker) {
+            .sheet(isPresented: $showModelPicker, onDismiss: {
+                Task { @MainActor in
+                    sessionModels = await store.modelsForSession(currentSession)
+                }
+            }) {
                 ModelPickerView(
                     session: currentSession,
                     onPick: isDraft ? { model in draftPick(model) } : nil
@@ -1042,7 +1109,13 @@ struct ChatView: View {
                         .frame(width: 5, height: 5)
                         .shadow(color: AppTheme.mint.opacity(0.8), radius: 3)
 
-                    Text(modelName)
+                    if sessionModelInfo?.experimental?.speed?.faster == true {
+                        Image(systemName: "bolt.fill")
+                            .font(AppFont.micro(9.5))
+                            .foregroundStyle(AppTheme.accent)
+                            .accessibilityLabel("Быстрый режим")
+                    }
+                    Text([modelName, selectedVariantName].compactMap { $0 }.joined(separator: " · "))
                         .font(AppFont.micro(9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1469,6 +1542,37 @@ struct ChatView: View {
             showModelPicker = true
         } label: {
             Label("\(providerName) | \(modelName)", systemImage: "cpu")
+        }
+
+        if !speedModels.isEmpty {
+            Menu {
+                ForEach(speedModels, id: \.uniqueKey) { model in
+                    Button { selectSpeed(model) } label: {
+                        Label(model.experimental?.speed?.faster == true ? model.name : "Обычная скорость",
+                              systemImage: currentSession.model?.id == model.id ? "checkmark" :
+                                (model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer"))
+                    }
+                }
+            } label: {
+                Label("Скорость", systemImage: "bolt")
+            }
+            .disabled(switchingVariant || isBusy)
+        }
+
+        if !availableModelVariants.isEmpty {
+            Menu {
+                Button { selectVariant(nil) } label: {
+                    Label("Авто", systemImage: currentSession.model?.variant == nil ? "checkmark" : "slider.horizontal.3")
+                }
+                ForEach(availableModelVariants) { variant in
+                    Button { selectVariant(variant.id) } label: {
+                        Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : (variant.isFast ? "bolt.fill" : "brain"))
+                    }
+                }
+            } label: {
+                Label(selectedVariantName ?? "Режим модели", systemImage: "brain")
+            }
+            .disabled(switchingVariant || isBusy)
         }
 
         Button {
@@ -2194,7 +2298,7 @@ struct ChatView: View {
 
     private func draftPick(_ model: ModelInfo) {
         draftSession = draftSession.withModel(
-            ModelRef(id: model.modelID, providerID: model.providerID)
+            ModelRef(id: model.id, providerID: model.providerID)
         )
     }
 

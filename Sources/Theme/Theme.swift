@@ -12,8 +12,23 @@ struct AccentPreset: Identifiable, Hashable {
 final class ThemeStore: ObservableObject {
     static let shared = ThemeStore()
     static let customID = "custom"
+    static let defaultID = "indigo-teal"
 
     static let presets: [AccentPreset] = [
+        AccentPreset(
+            id: defaultID,
+            name: "Индиго и морская волна",
+            base: Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.64, green: 0.66, blue: 0.96, alpha: 1)
+                    : UIColor(red: 0.33, green: 0.34, blue: 0.69, alpha: 1)
+            }),
+            bright: Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.39, green: 0.72, blue: 0.69, alpha: 1)
+                    : UIColor(red: 0.18, green: 0.53, blue: 0.50, alpha: 1)
+            })
+        ),
         AccentPreset(
             id: "amber",
             name: "Янтарь",
@@ -74,7 +89,7 @@ final class ThemeStore: ObservableObject {
 
     private init() {
         let savedCustom = UserDefaults.standard.string(forKey: customKey)
-        let stored = UserDefaults.standard.string(forKey: storageKey) ?? "amber"
+        let stored = UserDefaults.standard.string(forKey: storageKey) ?? Self.defaultID
         customHex = savedCustom
         secondaryHex = UserDefaults.standard.string(forKey: secondaryKey)
         if UserDefaults.standard.object(forKey: secondaryEnabledKey) == nil {
@@ -83,7 +98,7 @@ final class ThemeStore: ObservableObject {
             secondaryEnabled = UserDefaults.standard.bool(forKey: secondaryEnabledKey)
         }
         if stored == Self.customID && savedCustom == nil {
-            accentID = "amber"
+            accentID = Self.defaultID
         } else {
             accentID = stored
         }
@@ -195,7 +210,7 @@ final class ThemeStore: ObservableObject {
         let resolvedEnabled = secondaryEnabled ?? true
         self.secondaryEnabled = resolvedEnabled
         UserDefaults.standard.set(resolvedEnabled, forKey: secondaryEnabledKey)
-        let resolved = (accentID == Self.customID && self.customHex == nil) ? "amber" : accentID
+        let resolved = (accentID == Self.customID && self.customHex == nil) ? Self.defaultID : accentID
         if resolved == Self.customID || Self.presets.contains(where: { $0.id == resolved }) {
             self.accentID = resolved
             UserDefaults.standard.set(resolved, forKey: storageKey)
@@ -207,8 +222,8 @@ final class ThemeStore: ObservableObject {
         customHex = nil
         UserDefaults.standard.removeObject(forKey: customKey)
         if accentID == Self.customID {
-            accentID = "amber"
-            UserDefaults.standard.set("amber", forKey: storageKey)
+            accentID = Self.defaultID
+            UserDefaults.standard.set(Self.defaultID, forKey: storageKey)
             secondaryHex = nil
             UserDefaults.standard.removeObject(forKey: secondaryKey)
         }

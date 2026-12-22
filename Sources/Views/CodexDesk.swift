@@ -16,8 +16,6 @@ private struct DeskLibrary: Codable {
 }
 
 struct CodexDesk: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let disconnect: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var ipaJob = ""
     @State private var ipaPath = ""
@@ -27,11 +25,13 @@ struct CodexDesk: View {
     @State private var library = DeskLibrary()
     @State private var folders: [String] = []
     @State private var recent: [DeskEntry] = []
-    @State private var folder = ""
-    @State private var showingMenu = false
+    @Binding var folder: String
+    @State private var showingThread = false
+    @State private var showingBuilds = false
+    @State private var draftFolder = ""
+    @State private var listLoading = false
     @State private var search = ""
     @State private var pinnedOnly = false
-    @State private var onlyFolder = false
     @State private var ascending = false
     @State private var creating = false
     @State private var name = ""
@@ -65,7 +65,7 @@ struct CodexDesk: View {
     }
     private var filtered: [DeskEntry] {
         let result = entries.filter {
-            (!onlyFolder || $0.folder == currentFolder) && (!pinnedOnly || library.pins.contains($0.id))
+            ($0.folder == currentFolder) && (!pinnedOnly || library.pins.contains($0.id))
             && (search.isEmpty || ($0.title + " " + $0.body).localizedCaseInsensitiveContains(search))
         }
         let sorted = ascending ? Array(result.reversed()) : result
@@ -83,22 +83,60 @@ struct CodexDesk: View {
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            AppBackdrop()
+        NavigationStack {
             VStack(spacing: 0) {
-                header
-                transcript
-                composer
+                projectSelector
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
+                chatsList
             }
-            .allowsHitTesting(!showingMenu)
-            .accessibilityHidden(showingMenu)
-            if showingMenu {
-                Color.black.opacity(0.4).ignoresSafeArea().onTapGesture { menu(false) }
-                sidebar.frame(maxWidth: 345).transition(.move(edge: .leading))
-                    .padding(.trailing, 30)
-                    .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { value in
-                        if value.translation.width < -65 { menu(false) }
-                    })
+            .background(AppBackdrop())
+            .navigationTitle("Opened chat")
+            .searchable(text: $search, prompt: "Поиск чатов")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { open(nil, at: currentFolder) } label: {
+                        Image(systemName: "plus.bubble")
+                    }.disabled(api.busy).accessibilityLabel("Новый чат")
+                }
+                ToolbarItem(placement: .navigationBarTrailing) { mainMenu }
+            }
+            .navigationDestination(isPresented: $showingThread) {
+                VStack(spacing: 0) {
+                    header
+                    transcript
+                    composer
+                }
+                .background(AppBackdrop())
+                .navigationTitle("Codex")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .tabBar)
+            }
+            .alert("Новый проект", isPresented: $creating) {
+                TextField("Название", text: $name)
+                Button("Создать") { createProject() }
+                Button("Отмена", role: .cancel) { name = "" }
+            } message: { Text("Папка будет создана на сервере") }
+        }
+        .onChange(of: showingThread) { visible in
+            if !visible {
+                focus = false
+                voice.stop()
+                Task { await refresh() }
+            }
+        }
+        .onChange(of: api.providerID) { _ in
+            resetThread(at: currentFolder)
+            showingThread = false
+            Task { await refresh() }
+        }
+        .sheet(isPresented: $showingBuilds) {
+            NavigationStack {
+                BuildCenter(host: .codex(api), initialDirectory: currentFolder)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Закрыть") { showingBuilds = false }
+                        }
+                    }
             }
         }
         .photosPicker(isPresented: $choosePhoto, selection: $photo, matching: .images)
@@ -138,144 +176,123 @@ struct CodexDesk: View {
         }
     }
 
-    private func menu(_ open: Bool) {
-        focus = false
-        voice.stop()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { showingMenu = open }
-        if open { Task { await refresh() } }
+    private var mainMenu: some View {
+        Menu {
+            Button { Task { await refresh() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
+            Button { creating = true } label: { Label("Новый проект", systemImage: "folder.badge.plus") }
+                .disabled(!api.projectsEnabled)
+            Toggle("Закреплённые", isOn: $pinnedOnly)
+            Toggle("Сначала старые", isOn: $ascending)
+            Divider()
+            Button { showingBuilds = true } label: {
+                Label("Сборка приложений", systemImage: "hammer")
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
+        }.accessibilityLabel("Ещё")
+    }
+
+    private var projectSelector: some View {
+        Menu {
+            ForEach([home] + projects.filter { $0 != home }, id: \.self) { path in
+                Button { folder = path } label: {
+                    if path == currentFolder { Label(projectName(path), systemImage: "checkmark") }
+                    else { Text(projectName(path)) }
+                }
+            }
+            Divider()
+            Button { creating = true } label: { Label("Новый проект", systemImage: "folder.badge.plus") }
+                .disabled(!api.projectsEnabled)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AppTheme.actionInk)
+                    .frame(width: 38, height: 38)
+                    .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
+                    Text(projectName(currentFolder)).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(currentFolder).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(JuiceCardBackground(cornerRadius: 18))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("Выбрать проект")
+    }
+
+    private func projectName(_ path: String) -> String {
+        path == home ? "Среда по умолчанию" : (path as NSString).lastPathComponent
+    }
+
+    private var chatsList: some View {
+        List {
+            Section {
+                if listLoading && filtered.isEmpty {
+                    HStack { ProgressView(); Text("Загружаем чаты…").foregroundStyle(.secondary) }
+                } else if filtered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "bubble.left.and.bubble.right").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("В этом проекте пока нет чатов").font(.headline)
+                        Text("Напишите первое сообщение — чат создастся сам.").font(.footnote)
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button { open(nil, at: currentFolder) } label: {
+                            Label("Новый чат", systemImage: "plus.bubble")
+                        }.buttonStyle(.bordered).tint(AppTheme.accent)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 32).listRowBackground(Color.clear)
+                } else {
+                    ForEach(filtered) { entry in
+                        Button { open(entry, at: entry.folder) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: library.pins.contains(entry.id) ? "pin.fill" : "bubble.left")
+                                    .foregroundStyle(AppTheme.accent)
+                                    .frame(width: 34, height: 34)
+                                    .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                Text(entry.title).font(.body.weight(.medium)).lineLimit(2)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
+                        .contextMenu {
+                            Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
+                                if library.pins.contains(entry.id) { library.pins.removeAll { $0 == entry.id } }
+                                else { library.pins.append(entry.id) }
+                                persist()
+                            }
+                            Button("Скопировать название") { UIPasteboard.general.string = entry.title }
+                        }
+                    }
+                }
+            } header: {
+                Text("ЧАТЫ").font(AppFont.micro(10)).tracking(0.6).foregroundStyle(.secondary)
+            }
+        }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
+            .listRowSeparatorTint(AppTheme.glassStroke)
+            .refreshable { await refresh() }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Button { menu(true) } label: {
-                Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle())
-                    .background(ChromeCircleBackground(diameter: 44))
-            }.accessibilityLabel("Меню")
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Codex").font(.title2.bold())
-                Text(api.model)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(recent.first(where: { $0.id == id })?.title ?? (id.isEmpty ? "Новый чат" : folderTitle))
+                    .font(.headline).lineLimit(1)
+                HStack(spacing: 4) {
+                    if api.fast && api.supportsFast {
+                        Image(systemName: "bolt.fill").foregroundStyle(AppTheme.accent)
+                    }
+                    Text([api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .lineLimit(1).truncationMode(.tail)
+                }.font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(GlassPillBackground())
             CodexQuotaButton()
-            Button { open(nil, at: currentFolder) } label: {
-                Image(systemName: "square.and.pencil").frame(width: 44, height: 44).contentShape(Rectangle())
-                    .background(ChromeCircleBackground(diameter: 44))
-            }.disabled(api.busy).accessibilityLabel("Новый чат")
-        }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 9)
-    }
-
-    private var sidebar: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                HStack {
-                    Text("Codex").font(.title.bold())
-                    Spacer()
-                    Button { menu(false) } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Закрыть меню")
-                }
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Поиск", text: $search)
-                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }.accessibilityLabel("Очистить поиск") }
-                }.padding(12).background(GlassRoundedBackground(cornerRadius: 15))
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        shortcuts
-                        projectRows
-                        historyRows
-                    }.padding(.vertical, 8).disabled(api.busy)
-                }.refreshable { await refresh() }
-                Divider()
-                HStack {
-                    Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(AppTheme.accent)
-                    VStack(alignment: .leading) {
-                        Text((api.email.isEmpty ? "Свой сервер" : api.email)).font(.subheadline.bold()).lineLimit(1)
-                        Text(api.plan.capitalized).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button { disconnect() } label: { Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 44, height: 44).contentShape(Rectangle()) }
-                        .accessibilityLabel("К выбору сервиса").disabled(api.busy)
-                }
-            }
-            .padding(.horizontal, 18).padding(.vertical, 10).background(AppBackdrop())
-            .navigationBarHidden(true)
-            .alert("Новый проект", isPresented: $creating) {
-                TextField("Название", text: $name)
-                Button("Создать") { createProject() }
-                Button("Отмена", role: .cancel) { name = "" }
-            } message: { Text("Папка в рабочей среде сервера") }
-        }
-    }
-
-    @ViewBuilder
-    private var shortcuts: some View {
-        Button { open(nil, at: home) } label: {
-            Label("Новый чат", systemImage: "square.and.pencil")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(13).background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
-        }
-        Button { creating = true } label: {
-            Label("Новая папка проекта", systemImage: "folder.badge.plus")
-        }.disabled(!api.projectsEnabled)
-        NavigationLink {
-            BuildCenter(host: .codex(api), initialDirectory: currentFolder)
-                .navigationBarHidden(false)
-        } label: { Label("Сборка приложений", systemImage: "hammer") }
-        NavigationLink {
-            CodexSettings(directory: currentFolder, disconnect: disconnect)
-                .navigationBarHidden(false)
-        } label: { Label("Настройки", systemImage: "gearshape") }
-    }
-
-    @ViewBuilder
-    private var projectRows: some View {
-        HStack {
-            Text("Проекты").font(.headline)
-            Spacer()
-            Button { creating = true } label: { Image(systemName: "plus") }
-                .disabled(!api.projectsEnabled)
-        }.padding(.top, 10)
-        if projects.isEmpty {
-            Text((api.projectsEnabled ? "Нет папок в рабочей среде" : "Обновите сервер для работы с проектами"))
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        ForEach(projects, id: \.self) { path in
-            Button {
-                open(nil, at: path)
-            } label: {
-                Label((path as NSString).lastPathComponent, systemImage: path == currentFolder ? "folder.fill" : "folder")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var historyRows: some View {
-        HStack {
-            Text("Недавние").font(.headline)
-            Spacer()
-            Menu {
-                Toggle("Закреплённые", isOn: $pinnedOnly)
-                Toggle("Текущий проект", isOn: $onlyFolder)
-                Toggle("Сначала старые", isOn: $ascending)
-            } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Фильтры чатов")
-        }.padding(.top, 10)
-        if filtered.isEmpty { Text("Нет записей").foregroundStyle(.secondary) }
-        ForEach(filtered) { entry in
-            HStack {
-                Button { open(entry, at: entry.folder) } label: {
-                    Text(entry.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if library.pins.contains(entry.id) { Image(systemName: "pin.fill").font(.caption).foregroundStyle(AppTheme.accent) }
-                Menu {
-                    Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
-                        if library.pins.contains(entry.id) { library.pins.removeAll { $0 == entry.id } }
-                        else { library.pins.append(entry.id) }
-                        persist()
-                    }
-                    Button("Скопировать") { UIPasteboard.general.string = entry.title }
-                } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("Действия с чатом")
-            }
-        }
+            CodexModelMenu()
+        }.padding(.horizontal, 16).padding(.vertical, 8)
     }
 
     private var transcript: some View {
@@ -344,19 +361,15 @@ struct CodexDesk: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Menu {
-                    Button("Среда по умолчанию") { folder = home }
+                    Button("Среда по умолчанию") { folder = home; draftFolder = home }
                     ForEach(projects, id: \.self) { path in
-                        Button((path as NSString).lastPathComponent) { folder = path }
+                        Button((path as NSString).lastPathComponent) { folder = path; draftFolder = path }
                     }
                 } label: {
                     Label(folderTitle, systemImage: "server.rack")
                         .lineLimit(1).font(.footnote.weight(.medium))
                 }.disabled(!id.isEmpty)
                 Spacer()
-                Menu { CodexModelControls() } label: {
-                    Label(api.effort.isEmpty ? "Модель" : api.effort, systemImage: "brain")
-                        .font(.footnote.weight(.semibold))
-                }
             }
             if !filename.isEmpty {
                 HStack {
@@ -453,9 +466,15 @@ struct CodexDesk: View {
     }
 
     private func open(_ entry: DeskEntry?, at path: String) {
+        resetThread(at: path, entry: entry)
+        showingThread = true
+    }
+
+    private func resetThread(at path: String, entry: DeskEntry? = nil) {
         voice.stop()
-        unsent[id.isEmpty ? "new." + currentFolder : id] = draft
+        unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
         folder = path
+        draftFolder = path
         id = entry?.id ?? ""
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
@@ -467,23 +486,25 @@ struct CodexDesk: View {
         resumed = false
         retry = false
         loading = entry != nil
-        menu(false)
     }
 
     private func createProject() {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         name = ""
-        guard !value.isEmpty, !value.contains("/"), !projects.contains(value) else { return }
+        guard !value.isEmpty, !value.contains("/"), !projects.contains((home as NSString).appendingPathComponent(value)) else { return }
         api.run {
             let result = try await api.call("project/create", ["name":value])
             if let path = result["path"] as? String {
                 folders.append(path)
-                open(nil, at: path)
+                folder = path
+                Task { await refresh() }
             }
         }
     }
 
     private func refresh() async {
+        listLoading = true
+        defer { listLoading = false }
         do {
             let result = try await api.call("thread/list", ["limit": 100])
             recent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in
@@ -500,6 +521,10 @@ struct CodexDesk: View {
                     return (home as NSString).appendingPathComponent(name)
                 }.sorted()
             }
+            if folder.isEmpty { folder = home }
+            let known = Set(folders + recent.map(\.folder).filter { $0 == home || $0.hasPrefix(home + "/") })
+            folders = known.filter { $0 != home }.sorted()
+            if folder != home && !folders.contains(folder) { folder = home }
         } catch { if !Task.isCancelled { api.error = error.localizedDescription } }
     }
 

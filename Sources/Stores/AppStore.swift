@@ -915,7 +915,7 @@ final class AppStore: ObservableObject {
     func modelsForSession(_ session: SessionInfo) async -> [ModelInfo] {
         guard let client else { return [] }
         do {
-            return try await client.fetchModels(directory: session.location?.directory)
+            return try await client.fetchModels(directory: session.location?.directory ?? project(for: session)?.canonical)
         } catch {
             reportError(error)
             return []
@@ -923,11 +923,15 @@ final class AppStore: ObservableObject {
     }
 
     func switchModel(sessionID: String, to model: ModelInfo) async -> Bool {
+        await switchModel(sessionID: sessionID, to: modelRef(model))
+    }
+
+    func switchModel(sessionID: String, to ref: ModelRef) async -> Bool {
         guard let client else { return false }
         errorMessage = nil
 
         do {
-            try await client.switchModel(sessionID: sessionID, model: modelRef(model))
+            try await client.switchModel(sessionID: sessionID, model: ref)
             if let projectID = projectID(containing: sessionID) {
                 await loadSessions(projectID: projectID)
             }
@@ -2574,11 +2578,11 @@ final class AppStore: ObservableObject {
 
     func isModelEnabled(_ model: ModelInfo) -> Bool {
         isProviderEnabled(model.providerID)
-            && !disabledModelKeys.contains(modelKey(providerID: model.providerID, modelID: model.modelID))
+            && !disabledModelKeys.contains(modelKey(providerID: model.providerID, modelID: model.id))
     }
 
     func setModelEnabled(_ model: ModelInfo, enabled: Bool) {
-        let key = modelKey(providerID: model.providerID, modelID: model.modelID)
+        let key = modelKey(providerID: model.providerID, modelID: model.id)
         if enabled {
             disabledModelKeys.remove(key)
         } else {
@@ -3567,7 +3571,7 @@ final class AppStore: ObservableObject {
     }
 
     private func modelRef(_ model: ModelInfo) -> ModelRef {
-        ModelRef(id: model.modelID, providerID: model.providerID)
+        ModelRef(id: model.id, providerID: model.providerID)
     }
 
     private func removeSessionLocally(sessionID: String) {

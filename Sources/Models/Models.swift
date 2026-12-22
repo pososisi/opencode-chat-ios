@@ -35,6 +35,42 @@ struct DefaultModelResponse: Decodable {
     let data: ModelInfo?
 }
 
+/// The OpenCode V2 catalogue supplies named model variants; session Model.Ref
+/// selects the returned identifier rather than a client-invented effort value.
+struct ModelVariant: Decodable, Hashable, Identifiable {
+    let id: String
+    let settings: [String: JSONValue]?
+    let body: [String: JSONValue]?
+
+    var isFast: Bool {
+        // A server-defined named fast variant or explicit priority service tier.
+        // Never infer from the model's name, provider, or reasoning level alone.
+        if id.lowercased() == "fast" { return true }
+        let tier = body?["service_tier"]?.stringValue ?? settings?["serviceTier"]?.stringValue
+        return tier == "priority" || tier == "fast"
+    }
+
+    var title: String {
+        if isFast { return "Быстрый · " + id }
+        return Self.title(for: id)
+    }
+
+    static func title(for id: String) -> String {
+        switch id.lowercased() {
+        case "none": return "Без рассуждений"
+        case "minimal": return "Минимальный"
+        case "low": return "Лёгкий"
+        case "medium": return "Средний"
+        case "high": return "Высокий"
+        case "xhigh": return "Очень высокий"
+        case "max": return "Максимальный"
+        case "pro": return "Профессиональный"
+        case "fast": return "Быстрый"
+        default: return id
+        }
+    }
+}
+
 struct ModelInfo: Decodable, Identifiable, Hashable {
     let id: String
     let modelID: String
@@ -42,8 +78,22 @@ struct ModelInfo: Decodable, Identifiable, Hashable {
     let name: String
     let enabled: Bool?
     let status: String?
+    let variants: [ModelVariant]?
+    let experimental: Experimental?
 
-    var uniqueKey: String { "\(providerID)/\(modelID)" }
+    struct Experimental: Decodable, Hashable {
+        let speed: Speed?
+    }
+
+    struct Speed: Decodable, Hashable {
+        let base: String
+        let id: String
+        let faster: Bool
+    }
+
+    /// Model.Info.id is the catalogue selector (including fast aliases);
+    /// modelID is the underlying provider's wire name.
+    var uniqueKey: String { "\(providerID)/\(id)" }
 }
 
 struct ProvidersResponse: Decodable {
@@ -327,7 +377,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
             parentID: nil,
             projectID: projectID,
             title: "Новый чат",
-            model: model.map { ModelRef(id: $0.modelID, providerID: $0.providerID) },
+            model: model.map { ModelRef(id: $0.id, providerID: $0.providerID) },
             time: nil,
             location: Location(directory: directory)
         )

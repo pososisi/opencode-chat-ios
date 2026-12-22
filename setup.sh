@@ -10,7 +10,7 @@ for file in install.sh server.mjs; do
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
 695cb4cf8bf3278e7727eee01b7b957f3b3c13df85979fa84401c75a645c0e95  install.sh
-be38a2128a520b0e9a429aa7a22f1a0e3b3a40fbc4dbd31b1ff8eab9789ce680  server.mjs
+aac7ad40dba916c57816f5978271446bf26a6d078b83c4f9e5091b20289ed364  server.mjs
 HASHES
 )
 bash "$tmp/install.sh" </dev/null

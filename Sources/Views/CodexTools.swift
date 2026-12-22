@@ -33,7 +33,7 @@ struct CodexFiles: View {
         .sheet(isPresented: $showing) {
             ScrollView { Text(preview).font(.body.monospaced()).textSelection(.enabled).padding() }
         }
-        .task {
+        .task(id: path) {
             do {
                 let result = try await api.call("fs/readDirectory", ["path": path])
                 entries = result["entries"] as? [CodexJSON] ?? []
@@ -43,17 +43,18 @@ struct CodexFiles: View {
 }
 
 struct CodexConsole: View {
+    let directory: String
     @EnvironmentObject private var api: CodexGateway
     @State private var command = ""
     @State private var output = ""
     var body: some View {
         Form {
-            Section(api.cwd) {
+            Section(directory) {
                 TextField("Команда", text: $command).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Выполнить") {
                     let line = command
                     api.run {
-                        let result = try await api.call("command/exec", ["command": ["/bin/sh", "-c", line]])
+                        let result = try await api.call("command/exec", ["command": ["/bin/sh", "-c", line], "cwd": directory])
                         output = (result["stdout"] as? String ?? "") + (result["stderr"] as? String ?? "")
                         output += "\nКод выхода " + String(result["exitCode"] as? Int ?? -1)
                     }

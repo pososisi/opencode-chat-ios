@@ -6,7 +6,6 @@ struct RootView: View {
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var router = AppRouter.shared
 
-    @State private var tabDirection: CGFloat = 1
 
     init() {
         Self.applyTabBarAppearance()
@@ -19,12 +18,6 @@ struct RootView: View {
             } else {
                 TabView(selection: tabSelection) {
                     ChatsView()
-                        .modifier(
-                            TabScreenAppearance(
-                                isActive: router.selectedTab == 0,
-                                direction: tabDirection
-                            )
-                        )
                         .id(theme.revision)
                         .tabItem {
                             Label("Чаты", systemImage: "bubble.left.and.bubble.right")
@@ -33,12 +26,6 @@ struct RootView: View {
                         .tag(0)
 
                     ModelsView()
-                        .modifier(
-                            TabScreenAppearance(
-                                isActive: router.selectedTab == 1,
-                                direction: tabDirection
-                            )
-                        )
                         .id(theme.revision)
                         .tabItem {
                             Label("Модели", systemImage: "cpu")
@@ -47,12 +34,6 @@ struct RootView: View {
                         .tag(1)
 
                     FilesTabView()
-                        .modifier(
-                            TabScreenAppearance(
-                                isActive: router.selectedTab == 2,
-                                direction: tabDirection
-                            )
-                        )
                         .id(theme.revision)
                         .tabItem {
                             Label("Файлы", systemImage: "folder")
@@ -61,12 +42,6 @@ struct RootView: View {
                         .tag(2)
 
                     TerminalTabView()
-                        .modifier(
-                            TabScreenAppearance(
-                                isActive: router.selectedTab == 3,
-                                direction: tabDirection
-                            )
-                        )
                         .id(theme.revision)
                         .tabItem {
                             Label("Терминал", systemImage: "terminal")
@@ -75,12 +50,6 @@ struct RootView: View {
                         .tag(3)
 
                     SettingsView()
-                        .modifier(
-                            TabScreenAppearance(
-                                isActive: router.selectedTab == 4,
-                                direction: tabDirection
-                            )
-                        )
                         .tabItem {
                             Label("Настройки", systemImage: "gearshape")
                                 .symbolVariant(.fill)
@@ -106,6 +75,7 @@ struct RootView: View {
                 }
             }
         }
+        .background(AppBackdrop())
         .task {
             CodemagicStore.shared.startMonitoring()
             GitHubStore.shared.startMonitoring()
@@ -144,9 +114,6 @@ struct RootView: View {
         Binding(
             get: { router.selectedTab },
             set: { newValue in
-                let previous = router.selectedTab
-                guard newValue != previous else { return }
-                tabDirection = newValue > previous ? 1 : -1
                 router.selectedTab = newValue
             }
         )
@@ -164,48 +131,4 @@ struct RootView: View {
     }
 }
 
-/// A soft edge nudge for tab content. `TabView` switches instantly, which made
-/// the bar feel like it was moving separate screens. A short horizontal offset
-/// in the same direction as the tab order, combined with a quick fade, reads as
-/// one lateral movement. The offset stays small on purpose: a full-width slide
-/// has to composite the whole screen (including Liquid Glass) on every frame
-/// and felt sluggish on device. This is a render transform only, so it cannot
-/// disturb the chat's scroll offset.
-private struct TabScreenAppearance: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let isActive: Bool
-    let direction: CGFloat
-    @State private var shown = true
-
-    private let travel: CGFloat = 26
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .offset(x: shown ? 0 : travel * direction)
-            .onAppear {
-                guard isActive else { return }
-                replay()
-            }
-            .onChange(of: isActive) { active in
-                if active {
-                    replay()
-                } else {
-                    shown = false
-                }
-            }
-    }
-
-    private func replay() {
-        guard !reduceMotion else { shown = true; return }
-        // Commit the hidden state first, then animate on the next run loop.
-        // Resetting inside the same transaction SwiftUI would coalesce both
-        // values and the screen would appear without any movement.
-        shown = false
-        DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.2)) {
-                shown = true
-            }
-        }
-    }
-}
+// Native TabView switches content without hiding a frame or resetting opacity.
