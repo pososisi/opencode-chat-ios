@@ -44,6 +44,9 @@ struct WorkspaceBrowser: View {
     let create: (String, Bool) async throws -> Void
     var ask: ((WorkspaceEntry, Data) -> Void)? = nil
     var creationAvailable = true
+    // A parent may grant a broader browsing scope explicitly. Keeping this
+    // callback here means the same Up control also works at the initial folder.
+    var onRootBack: (() -> Void)? = nil
 
     @State private var history: [String] = [""]
     @State private var entries: [WorkspaceEntry] = []
@@ -68,15 +71,20 @@ struct WorkspaceBrowser: View {
         List {
             Section {
                 HStack(spacing: 12) {
-                    if history.count > 1 {
-                        Button {
-                            history.removeLast()
-                            filter = ""
-                        } label: { Image(systemName: "chevron.left.circle.fill").font(.title3) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AppTheme.accent)
-                            .accessibilityLabel("Назад")
+                    Button {
+                        filter = ""
+                        if history.count > 1 { history.removeLast() }
+                        else { onRootBack?() }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(AppTheme.accent.opacity(0.12)))
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(history.count <= 1 && onRootBack == nil)
+                    .accessibilityLabel("Назад")
                     Image(systemName: "folder.fill").foregroundStyle(AppTheme.accent)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(current.isEmpty ? title : (current as NSString).lastPathComponent)
@@ -121,10 +129,8 @@ struct WorkspaceBrowser: View {
                                 Image(systemName: entry.symbol)
                                     .foregroundStyle(entry.isDirectory ? AppTheme.accent : Color.secondary)
                                     .frame(width: 23)
-                                Text(entry.name)
-                                    .font(entry.isDirectory ? .body : .system(.body, design: .monospaced))
-                                    .lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
+                                workspaceName(entry)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 if let size = entry.size, !entry.isDirectory {
                                     Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
                                         .font(.caption2).foregroundStyle(.secondary)
@@ -153,6 +159,7 @@ struct WorkspaceBrowser: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .background(AppBackdrop())
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always))
         .navigationTitle(Text("Файлы"))
@@ -184,6 +191,33 @@ struct WorkspaceBrowser: View {
         .sheet(item: $export) { item in ActivityView(items: [item.url]) }
         .task(id: current) { await load() }
         .refreshable { await load() }
+    }
+
+    /// Draw suffix separately, so even very long names or large text sizes
+    /// never truncate away the extension. Dotfiles remain intact.
+    @ViewBuilder
+    private func workspaceName(_ entry: WorkspaceEntry) -> some View {
+        if !entry.isDirectory, !(entry.name as NSString).pathExtension.isEmpty {
+            HStack(spacing: 0) {
+                Text(verbatim: (entry.name as NSString).deletingPathExtension)
+                    .lineLimit(1).truncationMode(.middle)
+                // Cap pathological 255-character extensions so a remote
+                // filename cannot push the row's controls offscreen.
+                Text(verbatim: "." + (entry.name as NSString).pathExtension)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: (entry.name as NSString).pathExtension.count <= 10 ? nil : 104)
+                    .layoutPriority(1)
+            }
+            .font(.system(.body, design: .monospaced))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: entry.name))
+        } else {
+            Text(verbatim: entry.name)
+                .font(entry.isDirectory ? .body : .system(.body, design: .monospaced))
+                .lineLimit(1).truncationMode(.middle)
+        }
     }
 
     @MainActor private func load() async {
@@ -462,6 +496,8 @@ private struct CodeDocumentTextView: UIViewRepresentable {
         view.smartDashesType = .no
         view.smartInsertDeleteType = .no
         view.keyboardDismissMode = .interactive
+        view.showsVerticalScrollIndicator = false
+        view.showsHorizontalScrollIndicator = false
         view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         view.text = text
         return view

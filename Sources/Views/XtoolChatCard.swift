@@ -152,6 +152,7 @@ struct XtoolChatCard: View {
                         OpenCodeXtool.buildCommand(configuration: action.rawValue)
                     let result = try await store.createShell(command: command, directory: directory)
                     nextJob = result.id
+                    LiveWork.set("opencode.xtool." + scope, kind: action == .setup ? .setup : .build, count: 1)
                 case .codex(let api):
                     guard api.supportsXtool else { throw GatewayError(L10n.text("Обновите сервер Codex")) }
                     if action == .setup {
@@ -203,6 +204,7 @@ struct XtoolChatCard: View {
                 output = ""
                 while !Task.isCancelled {
                     let state = try await store.shellStatus(id: job, directory: directory)
+                    LiveWork.set("opencode.xtool." + scope, kind: action == .setup ? .setup : .build, count: state.isRunning ? 1 : 0)
                     repeat {
                         let page = try await store.shellOutput(id: job, directory: directory, cursor: cursor)
                         guard page.cursor > cursor else { break }

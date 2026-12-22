@@ -6,6 +6,16 @@ struct CodexFiles: View {
     let path: String
     @State private var chosenRoot: String?
     private var root: String { chosenRoot ?? path }
+    private var permittedRoot: String { (api.cwd as NSString).standardizingPath }
+    private var canGoUp: Bool {
+        let current = (root as NSString).standardizingPath
+        let prefix = permittedRoot.hasSuffix("/") ? permittedRoot : permittedRoot + "/"
+        return !permittedRoot.isEmpty && current != permittedRoot && current.hasPrefix(prefix)
+    }
+    private var rootBack: (() -> Void)? {
+        guard canGoUp else { return nil }
+        return { chosenRoot = (root as NSString).deletingLastPathComponent }
+    }
 
     private func absolute(_ relative: String) throws -> String {
         guard root.hasPrefix("/"), !relative.hasPrefix("/"),
@@ -49,18 +59,19 @@ struct CodexFiles: View {
                                  _ = try await api.call("workspace/write", ["path": target, "dataBase64": "", "create": true])
                              }
                          },
-                         creationAvailable: api.workspaceToolsSupported)
+                         creationAvailable: api.workspaceToolsSupported,
+                         onRootBack: rootBack)
         .id(root)
         .onChange(of: path) { _ in chosenRoot = nil }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Menu {
-                    Button { chosenRoot = nil } label: {
-                        Label("Проект", systemImage: "folder")
-                    }
-                    Button { chosenRoot = api.cwd } label: {
-                        Label("Рабочая папка", systemImage: "externaldrive")
-                    }
+                    // In Codex/Claude/Hermes the permitted workspace root is
+                    // also the directory where projects are created. Do not
+                    // offer `/` or duplicate two identical destinations.
+                    Button { chosenRoot = permittedRoot } label: {
+                        Label("Папка проектов", systemImage: root == permittedRoot ? "checkmark" : "folder")
+                    }.disabled(permittedRoot.isEmpty)
                 } label: { Image(systemName: "folder.badge.gearshape") }
                 .accessibilityLabel("Выбрать папку")
             }

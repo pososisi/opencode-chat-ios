@@ -3,17 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
 
-private struct ChatBottomScrollKey: EnvironmentKey {
-    static let defaultValue: () -> Void = {}
-}
-
-private extension EnvironmentValues {
-    var scrollChatToBottom: () -> Void {
-        get { self[ChatBottomScrollKey.self] }
-        set { self[ChatBottomScrollKey.self] = newValue }
-    }
-}
-
 private struct ChatContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -46,7 +35,6 @@ struct ChatView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var isRenaming = false
     @State private var newName = ""
-    @State private var showModelPicker = false
     @State private var sessionModels: [ModelInfo] = []
     @State private var switchingVariant = false
     @State private var showProcess = false
@@ -56,10 +44,7 @@ struct ChatView: View {
     @State private var archiveScope = ""
     @State private var showGit = false
     @State private var showCodemagicConnect = false
-    @State private var showBuildCenter = false
-    @State private var showCodemagicBuild = false
-    @State private var showGitHubWorkflow = false
-    @State private var lastAutoScroll = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTextSelected = false
     @State private var chatScroll = ChatScrollState()
     @State private var registeredInChat = false
@@ -394,7 +379,7 @@ struct ChatView: View {
     }
 
     private var modelName: String {
-        guard let ref = currentSession.model else { return "Модель не выбрана" }
+        guard let ref = currentSession.model else { return L10n.text("Модель не выбрана") }
         if let match = sessionModelInfo ?? store.models.first(where: { $0.providerID == ref.providerID && $0.id == ref.id }) {
             return match.name
         }
@@ -413,7 +398,7 @@ struct ChatView: View {
 
     private var selectedVariantName: String? {
         guard let id = currentSession.model?.variant, !id.isEmpty else {
-            return availableModelVariants.isEmpty ? nil : "Авто"
+            return availableModelVariants.isEmpty ? nil : L10n.text("Авто")
         }
         return availableModelVariants.first(where: { $0.id == id })?.title ?? ModelVariant.title(for: id)
     }
@@ -458,7 +443,7 @@ struct ChatView: View {
     }
 
     private var providerName: String {
-        guard let ref = currentSession.model else { return "Провайдер не выбран" }
+        guard let ref = currentSession.model else { return L10n.text("Провайдер не выбран") }
         return store.providers.first(where: { $0.id == ref.providerID })?.name ?? ref.providerID
     }
 
@@ -531,6 +516,7 @@ struct ChatView: View {
                 guard isTextSelected != active else { return }
                 DispatchQueue.main.async {
                     isTextSelected = active
+                    chatScroll.isTextSelectionActive = active
                 }
             }
             .onAppear {
@@ -618,17 +604,6 @@ struct ChatView: View {
                     rename()
                 }
             }
-            .sheet(isPresented: $showModelPicker, onDismiss: {
-                Task { @MainActor in
-                    sessionModels = await store.modelsForSession(currentSession)
-                }
-            }) {
-                ModelPickerView(
-                    session: currentSession,
-                    onPick: isDraft ? { model in draftPick(model) } : nil
-                )
-                .environmentObject(store)
-            }
             .sheet(isPresented: $showProcess) {
                 processSheet
                     .presentationDetents([.medium, .large])
@@ -642,28 +617,6 @@ struct ChatView: View {
             .sheet(isPresented: $showCodemagicConnect) {
                 if let project {
                     CodemagicConnectSheet(project: project, sessionID: activeID)
-                        .environmentObject(store)
-                }
-            }
-            .sheet(isPresented: $showBuildCenter) {
-                NavigationStack {
-                    BuildCenter(host: .openCode, initialDirectory: sessionDirectory ?? "")
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Закрыть") { showBuildCenter = false }
-                            }
-                        }
-                }.environmentObject(store)
-            }
-            .sheet(isPresented: $showCodemagicBuild) {
-                if let project {
-                    CodemagicBuildSheet(project: project, sessionID: activeID)
-                        .environmentObject(store)
-                }
-            }
-            .sheet(isPresented: $showGitHubWorkflow) {
-                if let project {
-                    GitHubWorkflowSheet(project: project, sessionID: activeID)
                         .environmentObject(store)
                 }
             }
@@ -688,9 +641,6 @@ struct ChatView: View {
     private var scrollingMessages: some View {
         ScrollViewReader { proxy in
             messageScroll
-                .environment(\.scrollChatToBottom) {
-                    scrollToBottom(proxy, animated: false, throttle: 0.05)
-                }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectHiddenIfAvailable()
                 .simultaneousGesture(
@@ -699,94 +649,33 @@ struct ChatView: View {
                     }
                 )
                 .onPreferenceChange(ChatContentHeightKey.self) { _ in
-                    scrollToBottom(proxy, animated: false, throttle: 0.08)
-                }
-                .onChange(of: messages.count) { _ in
                     scrollToBottom(proxy)
                 }
-                .onChange(of: messages.last?.displayText) { _ in
-                    scrollToBottom(proxy, animated: false, throttle: 0.15)
-                }
-                .onChange(of: outgoing.count) { _ in
-                    scrollToBottom(proxy, force: true)
-                }
-                .onChange(of: failures.count) { _ in
-                    scrollToBottom(proxy, force: true)
-                }
-                .onChange(of: runningShell) { value in
-                    if value != nil {
-                        scrollToBottom(proxy, force: true)
-                    }
-                }
-                .onChange(of: codemagic.builds(for: activeID).count) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: github.workflowRuns(for: activeID).count) { _ in
-                    scrollToBottom(proxy)
-                }
-                .onChange(of: isBusy) { busy in
-                    if busy {
-                        scrollToWorking(proxy)
-                    } else {
-                        scrollToBottom(proxy)
-                    }
-                }
-                .onChange(of: progress?.phase) { _ in
-                    if isBusy {
-                        scrollToWorking(proxy)
-                    }
-                }
+                .onChange(of: messages.count) { _ in scrollToBottom(proxy) }
+                .onChange(of: outgoing.count) { _ in scrollToBottom(proxy) }
+                .onChange(of: composerFocused) { _ in scrollToBottom(proxy) }
                 .onChange(of: store.messagesBySession[activeID]) { updated in
                     guard let updated else { return }
                     purgeOutgoing(with: updated)
                 }
-                .onAppear {
-                    // The delayed jumps exist because the list is still
-                    // measuring itself on the first frames. Never run them
-                    // while the reader has already grabbed the list: a forced
-                    // scroll under a moving finger reads as a hitch.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        guard !chatScroll.isUserInteracting else { return }
-                        if !chatScroll.scrollToBottom(animated: false) {
-                            scrollToBottom(proxy, animated: false, force: true)
-                        }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        guard !chatScroll.isUserInteracting else { return }
-                        if !chatScroll.scrollToBottom(animated: false) {
-                            scrollToBottom(proxy, animated: false, force: true)
-                        }
-                    }
-                }
+                .onAppear { scrollToBottom(proxy) }
                 .onChange(of: activeID) { _ in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        guard !chatScroll.isUserInteracting else { return }
-                        if !chatScroll.scrollToBottom(animated: false) {
-                            scrollToBottom(proxy, animated: false, force: true)
-                        }
-                    }
+                    // The reader may already be browsing while a draft is
+                    // promoted to its permanent ID. Never reset follow here.
+                    scrollToBottom(proxy)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     ChatScrollToBottomButton(state: chatScroll) {
-                        // A tap during inertia must win over the coasting
-                        // scroll view, otherwise the button looks dead. Stop
-                        // the deceleration right away, then scroll on the next
-                        // run loop: the touch that stops a fling is still being
-                        // processed in this cycle.
                         chatScroll.cancelInertia()
                         chatScroll.follow()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-                            if !chatScroll.scrollToBottom(animated: true) {
-                                scrollToBottom(proxy, animated: true, force: true)
-                            }
-                        }
+                        scrollToBottom(proxy, animated: !reduceMotion, force: true)
                     }
                 }
         }
     }
 
     private var messageScroll: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 ChatScrollObserver(state: chatScroll)
                     .frame(width: 1, height: 1)
@@ -926,14 +815,8 @@ struct ChatView: View {
             if hasContent {
                 MessageBubble(
                     message: message,
-                    text: text,
-                    typing: startsTypingMessage(message)
+                    text: text
                 )
-                .onAppear {
-                    if startsTypingMessage(message) {
-                        TypingHistory.mark(message.id)
-                    }
-                }
             }
 
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
@@ -1052,12 +935,6 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func startsTypingMessage(_ message: OpenCodeMessage) -> Bool {
-        guard isBusy, message.isAssistant else { return false }
-        guard message.id == messages.last(where: { $0.isAssistant })?.id else { return false }
-        return TypingHistory.shouldType(message.id)
-    }
-
     private func failedRow(_ item: FailedMessage) -> some View {
         FailedBubble(message: item) {
             retry(item)
@@ -1159,7 +1036,7 @@ struct ChatView: View {
 
             composer
         }
-        .animation(.easeInOut(duration: 0.2), value: activeAgentForm?.id)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: activeAgentForm?.id)
         .onChange(of: activeAgentForm?.id) { _ in
             syncAgentDraft()
         }
@@ -1498,25 +1375,30 @@ struct ChatView: View {
 
     @ViewBuilder
     private var chatMenu: some View {
-        Button {
-            reloadProcessHistory()
-            showProcessHistory = true
-            showProcess = true
-        } label: {
-            Label("История процессов", systemImage: "clock.arrow.circlepath")
-        }
+        OpenCodeInlineModelMenu(
+            models: sessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) },
+            providers: store.providers,
+            current: currentSession.model,
+            title: "\(providerName) | \(modelName)",
+            onPick: { model in
+                let current = currentSession.model
+                guard current?.id != model.id || current?.providerID != model.providerID else { return }
+                applyModelSelection(store.modelRef(model))
+            },
+            refresh: {
+                Task { @MainActor in
+                    sessionModels = await store.modelsForSession(currentSession)
+                }
+            }
+        )
+        .disabled(switchingVariant || isBusy)
 
-        Button {
-            showModelPicker = true
-        } label: {
-            Label("\(providerName) | \(modelName)", systemImage: "cpu")
-        }
 
         if !speedModels.isEmpty {
             Menu {
                 ForEach(speedModels, id: \.uniqueKey) { model in
                     Button { selectSpeed(model) } label: {
-                        Label(model.experimental?.speed?.faster == true ? model.name : "Обычная скорость",
+                        Label(model.experimental?.speed?.faster == true ? model.name : L10n.text("Обычная скорость"),
                               systemImage: currentSession.model?.id == model.id ? "checkmark" :
                                 (model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer"))
                     }
@@ -1538,31 +1420,9 @@ struct ChatView: View {
                     }
                 }
             } label: {
-                Label(selectedVariantName ?? "Режим модели", systemImage: "brain")
+                Label(selectedVariantName ?? L10n.text("Режим модели"), systemImage: "brain")
             }
             .disabled(switchingVariant || isBusy)
-        }
-
-        Button {
-            showBuildCenter = true
-        } label: {
-            Label("Сборка приложений", systemImage: "hammer.fill")
-        }
-
-        if codemagic.isAvailable, codemagic.isProjectConnected(project) {
-            Button {
-                showCodemagicBuild = true
-            } label: {
-                Label("Собрать в Codemagic", systemImage: "hammer")
-            }
-        }
-
-        if gitRepo != nil, github.isConfigured {
-            Button {
-                showGitHubWorkflow = true
-            } label: {
-                Label("Запустить GitHub workflow", systemImage: "play.circle")
-            }
         }
 
         Divider()
@@ -1786,7 +1646,7 @@ struct ChatView: View {
                         composerFocused ? AppTheme.accent.opacity(0.45) : Color.clear,
                         lineWidth: 1.1
                     )
-                    .animation(.easeInOut(duration: 0.2), value: composerFocused)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: composerFocused)
             )
             .overlay(alignment: .trailing) {
                 if isLoadingAttachments {
@@ -1801,12 +1661,12 @@ struct ChatView: View {
             ) { providers in
                 handleDrop(providers)
             }
-            .animation(.easeInOut(duration: 0.18), value: isDropTargeted)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isDropTargeted)
         }
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 2)
-        .animation(.easeOut(duration: 0.28), value: activeComposerKind)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: activeComposerKind)
         .alert("Не удалось прикрепить файл", isPresented: attachmentErrorBinding) {
             Button("OK") {
                 attachmentError = nil
@@ -2141,6 +2001,7 @@ struct ChatView: View {
     }
 
     private func performSend(text: String, files: [PromptAttachment]) {
+        chatScroll.follow()
         let kind = submission(for: text)
         let echo = OutgoingMessage(text: text, files: files)
 
@@ -2200,9 +2061,6 @@ struct ChatView: View {
                 switch outcome {
                 case .sent:
                     purgeOutgoing(with: store.messagesBySession[session.id])
-                    let seed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let titleSeed = seed.isEmpty ? (files.first?.name ?? "") : seed
-                    await store.autoTitleSession(session, firstMessage: titleSeed)
                 case .failed(let message):
                     outgoing.removeAll { $0.id == echo.id }
                     failures.append(FailedMessage(text: text, attachments: files, message: message))
@@ -2214,10 +2072,7 @@ struct ChatView: View {
 
                 switch outcome {
                 case .sent:
-                    let seed = invocation.text.isEmpty
-                        ? invocation.name
-                        : invocation.text
-                    await store.autoTitleSession(session, firstMessage: seed)
+                    break
                 case .failed(let message):
                     failures.append(FailedMessage(text: text, attachments: [], message: message))
                 }
@@ -2250,15 +2105,6 @@ struct ChatView: View {
         }
     }
 
-    private func draftPick(_ model: ModelInfo) {
-        let current = draftSession.model
-        let selection = current.flatMap {
-            $0.id == model.id && $0.providerID == model.providerID ? $0 : nil
-        } ?? store.modelRef(model)
-        draftSession = draftSession.withModel(selection)
-        store.rememberModel(selection)
-    }
-
     private func stop() {
         AppHaptics.medium()
         Task { @MainActor in
@@ -2284,54 +2130,15 @@ struct ChatView: View {
     private func scrollToBottom(
         _ proxy: ScrollViewProxy,
         animated: Bool = false,
-        throttle: TimeInterval = 0,
         force: Bool = false
     ) {
-        // Never move the viewport out from under a selection: UIKit closes the
-        // edit menu as soon as the selected text leaves the screen.
         guard !isTextSelected else { return }
-
-        // While the reader is higher up, new text is added without pulling the
-        // viewport down. Reading wins over the agent's progress.
-        if !force {
-            guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
-        }
-
-        if throttle > 0 {
-            let now = Date()
-            guard now.timeIntervalSince(lastAutoScroll) >= throttle else { return }
-            lastAutoScroll = now
-        }
-
-        // Scroll to the real bottom-anchor view so UIKit never overshoots past
-        // the content. The proxy stays as a fallback for the first frames,
-        // before the observer finds the scroll view.
-        if chatScroll.scrollToBottom(animated: animated) {
-            return
-        }
-
-        func scroll(to id: AnyHashable) {
-            if animated {
-                // 0.2 s covered a long history in a dozen frames and read as a
-                // jump. A slower ease gives the eye something to follow.
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    proxy.scrollTo(id, anchor: .bottom)
-                }
+        chatScroll.requestBottom(animated: animated && !reduceMotion, explicit: force) { animate in
+            if animate {
+                withAnimation(.easeInOut(duration: 0.28)) { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             } else {
-                proxy.scrollTo(id, anchor: .bottom)
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
             }
-        }
-
-        scroll(to: "chat-bottom")
-    }
-
-    private func scrollToWorking(_ proxy: ScrollViewProxy) {
-        guard !isTextSelected,
-              chatScroll.isFollowingBottom,
-              !chatScroll.isUserInteracting
-        else { return }
-        withAnimation(.easeOut(duration: 0.25)) {
-            proxy.scrollTo("working", anchor: .bottom)
         }
     }
 
@@ -2897,6 +2704,7 @@ private struct RunningShellBubble: View {
 }
 
 private struct WorkingBubble: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let progress: SessionProgress?
     let onTap: () -> Void
 
@@ -2969,6 +2777,7 @@ private struct WorkingBubble: View {
         }
         .buttonStyle(.plain)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
                 pulse = true
             }
@@ -3048,7 +2857,7 @@ private struct AgentPromptCard: View {
                 cardContent
                     .fixedSize(horizontal: false, vertical: true)
 
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     cardContent
                 }
             }
@@ -3580,109 +3389,12 @@ private struct PermissionCard: View {
     }
 }
 
-private enum TypingHistory {
-    static var messageIDs: Set<String> = []
-
-    static func shouldType(_ id: String) -> Bool {
-        !messageIDs.contains(id)
-    }
-
-    static func mark(_ id: String) {
-        messageIDs.insert(id)
-    }
-}
-
-private struct RevealedMarkdown: View {
-    let text: String
-    let typing: Bool
-
-    @Environment(\.scrollChatToBottom) private var scrollChatToBottom
-    @State private var visible: String
-    @State private var task: Task<Void, Never>?
-
-    init(text: String, typing: Bool) {
-        self.text = text
-        self.typing = typing
-        // A brand-new streaming bubble starts at one character so its very
-        // first chunk is typed too, not pasted in one piece. Long text means
-        // the chat was opened in the middle of generation: show it as is.
-        let animate = typing && !text.isEmpty && text.count <= 3_000
-        _visible = State(initialValue: animate ? String(text.prefix(1)) : text)
-    }
-
-    var body: some View {
-        MarkdownText(text: visible)
-            .onAppear {
-                if visible.count < text.count {
-                    startReveal(to: text)
-                }
-            }
-            .onChange(of: text) { newValue in
-                update(to: newValue)
-            }
-            .onDisappear {
-                task?.cancel()
-            }
-    }
-
-    private func update(to newValue: String) {
-        guard newValue != visible else { return }
-
-        // The server sends text in 700 ms chunks. Reveal only the appended
-        // part, a few characters at a time, so the bubble grows smoothly
-        // instead of jumping a whole paragraph at once. This stays active
-        // after the answer completes: the tail keeps typing at the same pace
-        // instead of snapping to the end.
-        guard newValue.hasPrefix(visible), visible.count < newValue.count else {
-            finish(with: newValue)
-            return
-        }
-
-        startReveal(to: newValue)
-    }
-
-    private func startReveal(to target: String) {
-        task?.cancel()
-        task = Task { @MainActor in
-            // Spread only the newly appended text over many small frames so
-            // the answer types calmly, like a person writing. The step is
-            // derived from the backlog, so a very long answer still finishes
-            // in a bounded time.
-            var stepsLeft = min(32, max(1, (target.count - visible.count + 2) / 3))
-
-            while !Task.isCancelled, visible.count < target.count {
-                let remaining = target.count - visible.count
-                let step = min(
-                    remaining,
-                    max(1, Int(ceil(Double(remaining) / Double(max(1, stepsLeft)))))
-                )
-                let end = target.index(target.startIndex, offsetBy: visible.count + step)
-                visible = String(target[..<end])
-                scrollChatToBottom()
-                stepsLeft = max(1, stepsLeft - 1)
-                try? await Task.sleep(nanoseconds: 45_000_000)
-            }
-
-            if !Task.isCancelled, visible != target {
-                visible = target
-                scrollChatToBottom()
-            }
-        }
-    }
-
-    private func finish(with newValue: String) {
-        task?.cancel()
-        if visible != newValue {
-            visible = newValue
-        }
-    }
-}
-
 /// Owns its own subscription to the scroll state so flipping
 /// `isFollowingBottom` re-renders only this small overlay instead of the whole
 /// chat with every visible text view.
 struct ChatScrollToBottomButton: View {
     @ObservedObject var state: ChatScrollState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onTap: () -> Void
 
     var body: some View {
@@ -3694,7 +3406,7 @@ struct ChatScrollToBottomButton: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(Color.primary)
                 .frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
+                .background(AppTheme.cardBackground.opacity(0.94), in: Circle())
                 .overlay(
                     Circle()
                         .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
@@ -3710,11 +3422,12 @@ struct ChatScrollToBottomButton: View {
         .opacity(state.isFollowingBottom ? 0 : 1)
         .scaleEffect(state.isFollowingBottom ? 0.85 : 1)
         .allowsHitTesting(!state.isFollowingBottom)
-        .animation(.easeOut(duration: 0.15), value: state.isFollowingBottom)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state.isFollowingBottom)
     }
 }
 
 struct MessageBubble: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isUser: Bool
     let isError: Bool
     let modelLabel: String?
@@ -3797,14 +3510,14 @@ struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            RevealedMarkdown(text: text, typing: typing)
+                            MarkdownText(text: text)
                                 .tint(AppTheme.accent)
                         }
                     }
 
                     if isCollapsible {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                                 expanded.toggle()
                             }
                         } label: {

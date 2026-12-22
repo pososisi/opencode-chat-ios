@@ -51,21 +51,21 @@ struct ModelVariant: Decodable, Hashable, Identifiable {
     }
 
     var title: String {
-        if isFast { return "Быстрый · " + id }
+        if isFast { return L10n.text("Быстрый") + " · " + id }
         return Self.title(for: id)
     }
 
     static func title(for id: String) -> String {
         switch id.lowercased() {
-        case "none": return "Без рассуждений"
-        case "minimal": return "Минимальный"
-        case "low": return "Лёгкий"
-        case "medium": return "Средний"
-        case "high": return "Высокий"
-        case "xhigh": return "Очень высокий"
-        case "max": return "Максимальный"
-        case "pro": return "Профессиональный"
-        case "fast": return "Быстрый"
+        case "none": return L10n.text("Без рассуждений")
+        case "minimal": return L10n.text("Минимальный")
+        case "low": return L10n.text("Лёгкий")
+        case "medium": return L10n.text("Средний")
+        case "high": return L10n.text("Высокий")
+        case "xhigh": return L10n.text("Очень высокий")
+        case "max": return L10n.text("Максимальный")
+        case "pro": return L10n.text("Профессиональный")
+        case "fast": return L10n.text("Быстрый")
         default: return id
         }
     }
@@ -361,6 +361,11 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     }
 
     var isDraft: Bool { id.hasPrefix("draft-") }
+
+    var createdAt: Date? {
+        guard let milliseconds = time?.created else { return nil }
+        return Date(timeIntervalSince1970: milliseconds / 1000)
+    }
 
     var updatedAt: Date? {
         guard let milliseconds = time?.updated ?? time?.created else { return nil }
@@ -939,12 +944,46 @@ enum SendOutcome {
     case failed(String)
 }
 
+/// OpenCode V2 supports two native OpenAI-compatible wire protocols.
+/// Existing provider packages are kept on edit unless explicitly changed.
+enum CustomProviderRuntime: String, CaseIterable, Identifiable {
+    case preserve, chatCompletions, responses
+
+    var id: String { rawValue }
+    var package: String? {
+        switch self {
+        case .preserve: return nil
+        case .chatCompletions: return "@opencode/ai/providers/openai-compatible"
+        case .responses: return "@opencode/ai/providers/openai-compatible/responses"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .preserve: return L10n.text("Текущий протокол")
+        case .chatCompletions: return "Chat Completions"
+        case .responses: return "Responses API"
+        }
+    }
+
+    init(package: String?) {
+        if package == Self.chatCompletions.package { self = .chatCompletions }
+        else if package == Self.responses.package { self = .responses }
+        else { self = .preserve }
+    }
+}
+
 struct CustomProviderInput {
     var name: String
     var providerID: String
     var baseURL: String
     var modelIDs: [String]
     var apiKey: String
+    var runtime: CustomProviderRuntime = .chatCompletions
+
+    static func isBuiltin(_ id: String) -> Bool {
+        ["opencode", "openai", "chatgpt"].contains(id.lowercased())
+    }
 }
 
 struct ConfigDocumentInfo: Decodable {

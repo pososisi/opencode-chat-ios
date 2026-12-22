@@ -87,6 +87,7 @@ final class CodexGateway: ObservableObject {
         UserDefaults.standard.set(engine, forKey: Self.autoEngineKey)
     }
     func disconnectLocally() {
+        LiveWork.clear(prefix: "gateway.")
         UserDefaults.standard.removeObject(forKey: Self.autoEngineKey)
         warming?.cancel()
         warming = nil
@@ -349,7 +350,7 @@ final class CodexGateway: ObservableObject {
             reachable = false
             let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
                 "thread/list", "thread/read", "workspace/list", "workspace/read", "fs/readDirectory", "fs/readFile",
-                "terminal/status", "plugin/catalog", "plugin/actionStatus", "integration/status", "integration/actionStatus", "provider/status",
+                "terminal/status", "plugin/catalog", "plugin/actionStatus", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
             guard retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
@@ -388,7 +389,9 @@ final class CodexGateway: ObservableObject {
             proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
         }
         let submittedScope = loadedModelScope
+        let submittedConnection = connectionID
         let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60)
+        if submittedConnection == connectionID { observeLiveWork(method: method, parameters: params, result: result) }
         if method == "turn/start", submittedScope == loadedModelScope,
            let requestedModel = params["model"] as? String, let thread = params["threadId"] as? String {
             let submitted = CodexModelChoice(model: requestedModel,
@@ -403,6 +406,28 @@ final class CodexGateway: ObservableObject {
             buildWatch = UUID()
         }
         return result
+    }
+
+    private func observeLiveWork(method: String, parameters: CodexJSON, result: CodexJSON) {
+        if method == "turn/start", let threadID = parameters["threadId"] as? String,
+           let turn = result["turn"] as? CodexJSON {
+            let running = ["inProgress", "running", "pending", "queued"].contains(turn["status"] as? String ?? "")
+            LiveWork.set("gateway.chat." + threadID, kind: .chat, count: running ? 1 : 0)
+        } else if method == "thread/read", let threadID = parameters["threadId"] as? String,
+                  let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON] {
+            let running = ["inProgress", "running", "pending", "queued"].contains(turns.last?["status"] as? String ?? "")
+            LiveWork.set("gateway.chat." + threadID, kind: .chat, count: running ? 1 : 0)
+        } else if ["xtool/start", "xtool/status"].contains(method) {
+            if let state = result["state"] as? String {
+                LiveWork.set("gateway.build", kind: .build, count: state == "running" ? 1 : 0)
+            }
+        } else if ["xtool/enable", "xtool/setup", "xtool/setupStatus", "xtool/disable"].contains(method) {
+            if let state = result["state"] as? String {
+                LiveWork.set("gateway.setup", kind: .setup, count: ["running", "checking"].contains(state) ? 1 : 0)
+            }
+        } else if method == "provider/select" || method == "account/logout" {
+            LiveWork.clear(prefix: "gateway.chat.")
+        }
     }
 
     /// Native Codex app-server schemas and the earliest Opened Chat gateways
@@ -529,6 +554,7 @@ final class CodexGateway: ObservableObject {
         supportsImages = status["images"] as? Bool ?? (actual == "codex")
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
         guard status["loggedIn"] as? Bool == true else { return false }
+        LiveWork.clear(prefix: "gateway.")
         connectionID = UUID()
         windows = []
         limitsLoading = false

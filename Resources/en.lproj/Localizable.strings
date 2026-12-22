@@ -17,6 +17,7 @@
 "%d ч %d мин" = "%d h %d min";
 "%lld из %lld" = "%lld of %lld";
 "%lld папок · %lld файлов" = "%lld folders · %lld files";
+"%lld файлов · %@" = "%lld files · %@";
 "/ — команды" = "/ — commands";
 "1. Разрешите порт 8787 для iPhone. Выполните на Linux без root." = "1. Allow port 8787 for iPhone. Run on Linux without root.";
 "2. Введите IP или HTTPS-адрес. Скопируйте ссылку и оставьте терминал открытым." = "2. Enter IP or HTTPS address. Copy the link and leave the terminal open.";
@@ -39,9 +40,15 @@
 "Codemagic компилирует приложение у себя на машине. Opened chat отправляет запросы к Codemagic с вашего устройства." = "Codemagic compiles the app on its own machine. Opened Chat sends requests from your device.";
 "Codemagic не отдал ссылку на артефакт." = "Codemagic did not return an artifact link.";
 "Codemagic не подключён к этому проекту." = "Codemagic is not connected to this project.";
+"Codex rejected the custom provider request. Check the Responses API compatibility and model." = "Codex rejected the custom provider request. Check the Responses API compatibility and model.";
 "Codex на вашем сервере" = "Codex on your server";
 "Codex не вернул данные о лимитах для этого аккаунта." = "Codex did not return limit data for this account.";
+"Configured HTTPS proxy is invalid or unsupported" = "Configured HTTPS proxy is invalid or unsupported";
+"Configured HTTPS proxy or upstream connection failed. Check server network/proxy policy." = "Configured HTTPS proxy or upstream connection failed. Check server network/proxy policy.";
+"Configured HTTPS proxy refused pinned public destination: HTTP %lld" = "Configured HTTPS proxy refused pinned public destination: HTTP %lld";
+"Connect the integration first" = "Connect the integration first";
 "Deepgram расшифровывает вашу речь и озвучивает ответы — в том числе по-русски. Текстовая модель текущего чата не меняется." = "Deepgram transcribes your speech and speaks replies, including Russian. The chat's text model stays unchanged.";
+"Enable this integration in Settings first" = "Enable this integration in Settings first";
 "Enhanced точнее, Standard быстрее. Аудио уходит на выбранный регион Speechmatics пакетным заданием; ответ обычно готов за 1–3 секунды." = "Enhanced is more accurate, Standard is faster. Audio is sent to your selected Speechmatics region as a batch job; results usually take 1–3 seconds.";
 "Feather не установлен на этом iPhone." = "Feather is not installed on this iPhone.";
 "Flux TTS читает русский текст русским голосом, английский — английским. Это единственный сервис в приложении с русской озвучкой. Если Deepgram не ответит, остаток фразы прочитает системный голос." = "Flux TTS reads Russian in a Russian voice and English in an English voice. If Deepgram fails, the system voice reads the rest.";
@@ -51,12 +58,14 @@
 "GitHub не подключён" = "GitHub not connected";
 "Groq дополнительно подключается к вашему серверу OpenCode — только чтобы текстовые модели появились в каталоге. Аудио, Speechmatics и Deepgram работают напрямую с телефона, сервер OpenCode его не получает." = "Groq also connects to your OpenCode server to add text models to its catalog. Audio, Speechmatics and Deepgram work directly from the phone. OpenCode does not receive the audio.";
 "Groq расшифровывает речь в диалоге и отвечает выбранной ниже текстовой моделью. Speechmatics и Deepgram, если подключены, остаются готовыми к переключению." = "Groq transcribes speech and responds using the text model selected below. Connected Speechmatics and Deepgram remain available.";
+"HTTPS connection to Responses API failed. Check server network/TLS." = "HTTPS connection to Responses API failed. Check server network/TLS.";
 "Hermes использует собственные разрешения сервера и не предоставляет изоляцию проекта Codex. Доступ может выходить за пределы выбранной папки. Разрешение действует только на этот запрос." = "Hermes uses its own server permissions, not Codex project isolation. Access can extend outside the selected folder. Permission applies to this request only.";
 "ID workflow из codemagic.yaml" = "Workflow ID from codemagic.yaml";
 "ID используется в opencode.json и в выборе модели. Разрешены латинские буквы, цифры, точка, дефис и подчёркивание." = "The ID is used in opencode.json and the model picker. Use Latin letters, digits, periods, hyphens or underscores.";
 "ID модели" = "Model ID";
 "ID провайдера, например my-server" = "Provider ID, e.g. my-server";
 "IPA не найден в журнале сборки." = "IPA not found in build log.";
+"Invalid local Responses API request" = "Invalid local Responses API request";
 "Juice-1 создаёт дизайн экранов и страниц" = "Juice-1 designs screens and pages";
 "MEGA не ответила вовремя. Проверьте сеть и попробуйте снова." = "MEGA did not respond in time. Check the network and retry.";
 "MEGA-модуль недоступен в этой сборке." = "The MEGA module is unavailable in this build.";
@@ -73,6 +82,12 @@
 "OpenCode просит разрешение" = "OpenCode requests permission";
 "OpenCode работает над ответом" = "OpenCode is working on a response";
 "OpenCode работает. %@. Открыть сводку процессов." = "OpenCode is working. %@. Open process summary.";
+"Plugin activation unavailable" = "Plugin activation unavailable";
+"Responses API DNS did not resolve to an allowed public IPv4 address" = "Responses API DNS did not resolve to an allowed public IPv4 address";
+"Responses API DNS or HTTPS connection failed" = "Responses API DNS or HTTPS connection failed";
+"Responses API TLS verification failed through configured HTTPS proxy" = "Responses API TLS verification failed through configured HTTPS proxy";
+"Responses API upstream did not respond before the network timeout" = "Responses API upstream did not respond before the network timeout";
+"Responses API upstream returned HTTP %lld" = "Responses API upstream returned HTTP %lld";
 "Speechmatics озвучивает только английские ответы — голоса пока английские. Русский текст читает системный голос iOS, поэтому ответы всегда звучат. Распознавание при этом работает и по-русски." = "Speechmatics currently speaks English responses only. Other languages use the iOS voice; speech recognition still supports Russian.";
 "Speechmatics расшифровывает вашу речь. Отвечает текстовая модель текущего чата — она не меняется. Groq и Deepgram, если подключены, остаются готовыми к переключению." = "Speechmatics transcribes speech. The current chat's text model responds unchanged. Connected Groq and Deepgram remain available.";
 "Swift и xtool готовы" = "Swift and xtool are ready";
@@ -106,6 +121,7 @@
 "Агент предлагает подключить сборки к %@." = "The agent suggests connecting builds to %@.";
 "Агент просит запустить сборку в Codemagic." = "The agent requests a build in Codemagic.";
 "Агент просит собрать приложение, но Codemagic ещё не подключён к проекту." = "The agent requests an app build, but Codemagic is not connected to this project.";
+"Агент работает" = "Agent working";
 "Агент сохраняет результат как файл проекта. Скрытый предпросмотр не скрывает статус и расходы." = "The agent saves the result as a project file. Hidden previews do not hide status or costs.";
 "Агент спрашивает" = "Agent asks";
 "Адрес" = "Address";
@@ -203,6 +219,7 @@
 "Выберите да или нет" = "Select yes or no";
 "Выберите изображение меньшего размера" = "Select a smaller image";
 "Выберите провайдера, чтобы увидеть модели" = "Select the provider to view models";
+"Выберите протокол, который поддерживает ваш провайдер." = "Choose the protocol your provider supports.";
 "Выберите путь внутри рабочей папки" = "Choose a path inside the workspace";
 "Выберите файл UTF-8 до 48 КБ" = "Select a UTF-8 file up to 48 KB";
 "Выберите, с чем работать" = "Choose how to work";
@@ -434,6 +451,7 @@
 "Код 2FA (если включён)" = "2FA code (if enabled)";
 "Команд не найдено" = "No commands found";
 "Команда" = "Command";
+"Команда ниже предложит запустить локальный Hermes вместе с Opened Chat или подключиться к уже работающему API. Для инструментов потребуется ваше подтверждение." = "The command below offers to start a local Hermes gateway with Opened Chat or connect to an existing API. Tools require your confirmation.";
 "Команды" = "Commands";
 "Команды OpenCode" = "OpenCode commands";
 "Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере." = "Commands run manually with the VPS user's privileges and can change files outside the project and access the network. Use only on your trusted server.";
@@ -657,6 +675,7 @@
 "Отключиться от сервера?" = "Disconnect from server?";
 "Открепить" = "Unpin";
 "Откроется в браузере" = "Opens in browser";
+"Откройте приложение для обновления" = "Open the app for an update";
 "Откройте сервис и включите «Использовать в диалоге», чтобы он расшифровывал вашу речь и озвучивал ответы. Галочка отмечает активный сервис, остальные остаются подключёнными и готовыми к переключению." = "Open a service and enable Use in conversation to transcribe speech and speak replies. The checkmark indicates the active service; the others remain connected.";
 "Открыть" = "Open";
 "Открыть в Feather" = "Open in Feather";
@@ -851,6 +870,7 @@
 "Пропустить" = "Skip";
 "Прослушать пример голоса" = "Preview voice";
 "Прослушать русский голос" = "Preview Russian voice";
+"Протокол API" = "API protocol";
 "Профессиональный" = "Professional";
 "Процесс" = "Process";
 "Процесс · ошибка" = "Process · error";
@@ -1025,6 +1045,7 @@
 "Также рекомендуем создать отдельный аккаунт для агента." = "We also recommend creating a separate account for the agent.";
 "Текстовые модели Groq, Whisper и Orpheus перестанут работать, пока вы не подключите ключ снова. Speechmatics, если он подключён, продолжит распознавать речь." = "Groq text models, Whisper and Orpheus will stop until the key is reconnected. Connected Speechmatics will continue transcribing.";
 "Текстовый файл" = "Text file";
+"Текущий протокол" = "Current protocol";
 "Тема" = "Theme";
 "Терминал" = "Terminal";
 "Терминал проекта" = "Project terminal";
@@ -1035,6 +1056,7 @@
 "Токен хранится только в Keychain на iPhone. Account ID нужен, чтобы приложение обращалось к вашему аккаунту Cloudflare; на сервер OpenCode они не отправляются." = "The token stays in iPhone Keychain. Account ID allows the app to access Cloudflare; neither is sent to OpenCode.";
 "Только основной цвет" = "Primary color only";
 "Только чтение" = "Read only";
+"Только что" = "Just now";
 "Точное распознавание речи для голосового диалога" = "Accurate speech recognition for voice conversation";
 "Тут вы можете создать ключ GitHub:" = "You can create a GitHub key here:";
 "Тёмная" = "Dark";
@@ -1065,12 +1087,15 @@
 "Установите Claude Code на сервере и войдите в аккаунт." = "Install Claude Code on the server and sign in.";
 "Установите Feather или скачайте IPA в разделе сборок." = "Install Feather or download the IPA in Builds.";
 "Установите Feather или скачайте IPA вручную." = "Install Feather or download the IPA manually.";
+"Установите Hermes Agent на сервере и настройте провайдера модели." = "Install Hermes Agent on your server and configure a model provider.";
 "Установите Swift 6.4+ вручную для ubuntu." = "Install Swift 6.4+ manually for Ubuntu.";
 "Установить / проверить xtool" = "Install / check xtool";
 "Установить Swift и xtool" = "Install Swift and xtool";
 "Установить xtool?" = "Install xtool?";
+"Установка Hermes Agent" = "Install Hermes Agent";
 "Установка xtool" = "Installing xtool";
 "Установка выполняется на сервере. Можно закрыть экран." = "Installing on the server. You can close this screen.";
+"Установка инструментов" = "Installing tools";
 "Установка…" = "Installing…";
 "Установлен" = "Installed";
 "Установленные плагины GPT" = "Installed GPT plugins";

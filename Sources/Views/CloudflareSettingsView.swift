@@ -47,7 +47,7 @@ struct CloudflareSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle(Text("Изображения"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить Cloudflare?", isPresented: $showDeleteConfirm) {
@@ -70,23 +70,7 @@ struct CloudflareSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.98, green: 0.64, blue: 0.12),
-                                Color(red: 0.92, green: 0.30, blue: 0.08)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "photo.stack.fill")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Cloudflare", symbol: "cloud")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Cloudflare Workers AI")

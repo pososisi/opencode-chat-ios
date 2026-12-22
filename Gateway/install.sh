@@ -15,6 +15,7 @@ case "$engine" in
   *) die "Выберите OPENED_ENGINE=codex, claude или hermes." ;;
 esac
 export OPENED_ENGINE="$engine"
+[[ "$engine" == hermes ]] || unset OPENED_HERMES_MANAGE_GATEWAY
 mkdir -p "$dir" "$HOME/work"
 chmod 700 "$dir"
 exec 9>"$dir/start.lock"
@@ -140,6 +141,14 @@ if [[ "$engine" == claude ]] && ! command -v claude >/dev/null; then
   die "Установите Claude Code и войдите в свой аккаунт: https://code.claude.com/docs/en/setup"
 fi
 if [[ "$engine" == hermes ]]; then
+  OPENED_HERMES_MANAGE_GATEWAY="${OPENED_HERMES_MANAGE_GATEWAY:-$(cat "$dir/hermes-manage" 2>/dev/null || true)}"
+  [[ -z "$OPENED_HERMES_MANAGE_GATEWAY" || "$OPENED_HERMES_MANAGE_GATEWAY" == 0 || "$OPENED_HERMES_MANAGE_GATEWAY" == 1 ]] || die "Invalid Hermes gateway management option."
+  if [[ -z "$OPENED_HERMES_MANAGE_GATEWAY" && ${OPENED_HERMES_ONE_COMMAND:-0} == 1 ]] &&
+     command -v hermes >/dev/null && (true </dev/tty) 2>/dev/null; then
+    read -r -p "Start and stop your configured Hermes gateway with Opened Chat? Existing Hermes messaging and scheduled jobs may also run. [y/N]: " manage </dev/tty
+    case "$manage" in y|Y|д|Д) OPENED_HERMES_MANAGE_GATEWAY=1 ;; *) OPENED_HERMES_MANAGE_GATEWAY=0 ;; esac
+  fi
+  OPENED_HERMES_MANAGE_GATEWAY="${OPENED_HERMES_MANAGE_GATEWAY:-0}"
   if [[ -z ${OPENED_HERMES_API_KEY:-} && -n ${API_SERVER_KEY:-} ]]; then
     OPENED_HERMES_API_KEY="$API_SERVER_KEY"
   fi
@@ -155,8 +164,6 @@ if [[ "$engine" == hermes ]]; then
     fi
   fi
   [[ -n "$OPENED_HERMES_API_KEY" && ${#OPENED_HERMES_API_KEY} -le 4096 ]] || die "Invalid Hermes API key."
-  printf '%s' "$OPENED_HERMES_API_KEY" > "$dir/hermes-api-key"
-  chmod 600 "$dir/hermes-api-key"
   if [[ -z ${OPENED_HERMES_ALLOW_NATIVE_TOOLS:-} && -s "$dir/hermes-native" ]]; then
     OPENED_HERMES_ALLOW_NATIVE_TOOLS="$(cat "$dir/hermes-native")"
   fi
@@ -173,7 +180,95 @@ if [[ "$engine" == hermes ]]; then
   OPENED_HERMES_API_URL="${OPENED_HERMES_API_URL:-http://127.0.0.1:8642}"
   [[ "$OPENED_HERMES_API_URL" =~ ^http://(127[.]0[.]0[.]1|\[::1\])(:[0-9]{1,5})?/?$ ]] || die "Hermes must be local loopback."
   printf '%s' "$OPENED_HERMES_API_URL" > "$dir/hermes-url"
-  export OPENED_HERMES_API_KEY OPENED_HERMES_ALLOW_NATIVE_TOOLS OPENED_HERMES_API_URL
+  # Keep the loopback-only Hermes bearer token away from outbound proxies.
+  export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost,[::1]"
+  export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost,[::1]"
+  export OPENED_HERMES_API_KEY OPENED_HERMES_ALLOW_NATIVE_TOOLS OPENED_HERMES_API_URL OPENED_HERMES_MANAGE_GATEWAY
+  # Probe the native API before printing a pairing URL. No model calls are made.
+  cat > "$dir/hermes-probe.mjs" <<'HERMES_PROBE'
+const url=new URL('/v1/capabilities',process.env.OPENED_HERMES_API_URL)
+if(url.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(url.hostname))process.exit(3)
+try{
+  const r=await fetch(url,{headers:{Authorization:'Bearer '+process.env.OPENED_HERMES_API_KEY},signal:AbortSignal.timeout(2500),redirect:'error'})
+  if(!r.ok)process.exit(3)
+  const c=await r.json()
+  process.exit(c.platform==='hermes-agent'&&c.features?.run_submission&&c.features?.run_status&&c.features?.run_stop?0:3)
+}catch(e){process.exit(e.cause?.code==='ECONNREFUSED'?2:3)}
+HERMES_PROBE
+  probe=0
+  node "$dir/hermes-probe.mjs" || probe=$?
+  case "$probe" in
+    0)
+      echo "Hermes API is ready. Existing gateway will not be managed or stopped."
+      # A separate, already running Hermes instance belongs to its owner.
+      OPENED_HERMES_MANAGE_GATEWAY=0
+      ;;
+    2)
+      [[ "$OPENED_HERMES_MANAGE_GATEWAY" == 1 ]] || die "Hermes API is not running. Configure Hermes (https://hermes-agent.nousresearch.com/), start its local gateway, or run with OPENED_HERMES_MANAGE_GATEWAY=1."
+      command -v hermes >/dev/null || die "Install and configure the official Hermes Agent CLI first: https://hermes-agent.nousresearch.com/"
+      command -v timeout >/dev/null || die "Managed Hermes requires the coreutils timeout command."
+      # Managed mode only supports a numeric loopback port. Existing API mode
+      # additionally supports IPv6 and a custom loopback origin.
+      [[ "$OPENED_HERMES_API_URL" =~ ^http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/?$ ]] && [[ "${BASH_REMATCH[1]}" -le 65535 ]] || die "Managed Hermes requires http://127.0.0.1:PORT."
+      OPENED_HERMES_MANAGED_PORT="${BASH_REMATCH[1]}"
+      [[ "$OPENED_HERMES_MANAGED_PORT" != "$GATEWAY_PORT" ]] || die "Hermes API and Opened Chat ports must differ."
+      export OPENED_HERMES_MANAGED_PORT
+      # Upstream Hermes loads .env and administrator-managed overlays before
+      # application startup. Shell values alone cannot force the API to loopback;
+      # check the CLI's resolved configuration read-only, then launch unchanged.
+      # Require explicit local API settings and use the owner's existing key.
+      cat > "$dir/hermes-config-check.sh" <<'HERMES_CONFIG_CHECK'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+unset PAIR_SECRET DEVICE_FILE
+tmp_check=$(mktemp -d)
+trap 'rm -rf -- "$tmp_check"' EXIT
+expected_port="$OPENED_HERMES_MANAGED_PORT"
+# Do not print even redacted credentials or configuration/errors from the CLI.
+# Use JSON output from official config get, not shell-source or parse YAML.
+config_matches() {
+  local field="$1" expected_name="$2"
+  shift 2
+  if ! timeout 30 hermes config get "$field" --json "$@" >"$tmp_check/value" 2>"$tmp_check/err"; then return 1; fi
+  # A stale top-level YAML value is not the effective environment.
+  if grep -Fq 'stale top-level config.yaml copy' "$tmp_check/err"; then return 1; fi
+  FIELD="$expected_name" node -e 'try{const v=JSON.parse(require("node:fs").readFileSync(0,"utf8"));const expected=process.env[process.env.FIELD];process.exit(String(v)===expected?0:1)}catch{process.exit(1)}' <"$tmp_check/value"
+}
+export EXPECTED_HERMES_HOST=127.0.0.1 EXPECTED_HERMES_PORT="$expected_port" EXPECTED_HERMES_ENABLED=true
+# The selected secret is already supplied to the bridge; equality is necessary
+# because an unusable key would skip the upstream env overrides entirely.
+[[ ${#OPENED_HERMES_API_KEY} -ge 16 ]] || exit 1
+config_matches API_SERVER_HOST EXPECTED_HERMES_HOST
+config_matches API_SERVER_PORT EXPECTED_HERMES_PORT
+config_matches API_SERVER_ENABLED EXPECTED_HERMES_ENABLED
+config_matches API_SERVER_KEY OPENED_HERMES_API_KEY --raw
+# Known YAML layers cannot silently select a different bind even on versions
+# where their precedence differs. Missing values are normal; a successful read
+# that resolves to any other host/port fails closed.
+for base in gateway.platforms.api_server platforms.api_server gateway.api_server; do
+  for suffix in host extra.host port extra.port; do
+    case "$suffix" in host|extra.host) expected=EXPECTED_HERMES_HOST ;; *) expected=EXPECTED_HERMES_PORT ;; esac
+    if timeout 30 hermes config get "$base.$suffix" --json >"$tmp_check/value" 2>"$tmp_check/err"; then
+      FIELD="$expected" node -e 'try{const v=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.exit(v==null||String(v)===process.env[process.env.FIELD]?0:1)}catch{process.exit(1)}' <"$tmp_check/value" || exit 1
+    elif ! grep -Fq 'Config key not set:' "$tmp_check/err"; then
+      exit 1
+    fi
+  done
+done
+HERMES_CONFIG_CHECK
+      chmod 700 "$dir/hermes-config-check.sh"
+      # Validate before installing the supervisor, while the owner can see the
+      # actionable diagnostic. Never change their Hermes config or .env.
+      bash "$dir/hermes-config-check.sh" ||
+        die "Managed Hermes requires API_SERVER_ENABLED=true, API_SERVER_HOST=127.0.0.1, API_SERVER_PORT=$OPENED_HERMES_MANAGED_PORT and your existing API_SERVER_KEY in the resolved Hermes configuration. Set these in Hermes first (no config was changed), or start a local API yourself and use external mode."
+      ;;
+    *) die "Local Hermes API responded incorrectly or timed out. Check the API key, port and Hermes version; run submission/status/stop are required." ;;
+  esac
+  # Don't overwrite a remembered key with a failed preflight credential.
+  printf '%s' "$OPENED_HERMES_API_KEY" > "$dir/hermes-api-key"
+  chmod 600 "$dir/hermes-api-key"
+  printf '%s' "$OPENED_HERMES_MANAGE_GATEWAY" > "$dir/hermes-manage"
 fi
 # Use the same fixed installer from the terminal and the paired phone.
 ios="$HOME/.opened-chat/personal/ios"
@@ -186,6 +281,8 @@ umask 077
 die() { echo "$*" >&2; exit 1; }
 ios="$HOME/.opened-chat/personal/ios"
 export PATH="$ios/bin:$ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+# Only installer/build commands get the private, verified runtime libraries.
+export LD_LIBRARY_PATH="$ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 for cmd in flock; do command -v "$cmd" >/dev/null || die "Missing command: $cmd. Install util-linux on the server."; done
 mkdir -p "$HOME/.opened-chat/personal"
 exec 8>"$HOME/.opened-chat/personal/ios.lock"
@@ -209,35 +306,154 @@ case "$(uname -m)" in
   aarch64|arm64) cpu=aarch64; suffix=-aarch64; digest=81075219339d1dc766dee6f1317bfd2713db6c2ea1642bf6e26943491a0f7616 ;;
   *) die "Для автоматической установки нужен x86_64 или ARM64." ;;
 esac
-if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; then
+# Pin the Swift tarball to the actual distro release and CPU. Do not use a
+# different distro's binary or substitute a library symlink from another ABI.
+platform_for_host() {
   . /etc/os-release
   case "$ID-$VERSION_ID" in
     ubuntu-22.04|ubuntu-24.04|ubuntu-26.04) platform="ubuntu$VERSION_ID" ;;
-    debian-12|debian-13) platform=debian12 ;;
+    debian-12|debian-13) platform="debian$VERSION_ID" ;;
     *) die "Unsupported Swift installation target: ${ID:-unknown} ${VERSION_ID:-unknown} ($(uname -m)). Install Swift 6.4 or later using https://www.swift.org/install/linux/ and make it available in PATH, then retry." ;;
   esac
-  command -v gpg >/dev/null || die "Установите gnupg для проверки Swift."
-  [[ $(df -Pk . | awk 'END{print $4}') -ge 5242880 ]] || die "Освободите 5 ГиБ для Swift."
-  echo @swift
-  echo "Устанавливаю Swift 6.4.4 в домашний каталог…"
-  release=swift-6.4.4-RELEASE
-  url="https://download.swift.org/swift-6.4.4-release/${platform//./}$suffix/$release/$release-$platform$suffix.tar.gz"
-  mkdir -m 700 gpg
-  download https://www.swift.org/keys/release-key-swift-6.x.asc key
-  if gzip -t key 2>/dev/null; then gzip -dc key >key.asc; mv key.asc key; fi
-  gpg --homedir "$tmp/gpg" --batch --dearmor -o gpg/release.gpg key
-  download "$url.sig" sig
-  echo @swiftDownload
-  download "$url" swift.tar.gz
-  echo @verify
-  gpg --homedir "$tmp/gpg" --batch --no-default-keyring --keyring "$tmp/gpg/release.gpg" --status-fd 1 --verify sig swift.tar.gz |
-    grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' >/dev/null
-  echo @extract
-  mkdir swift
-  tar -xzf swift.tar.gz --strip-components=1 -C swift
-  swift/usr/bin/swift --version || die "Swift was downloaded but cannot run. Check system dependencies at https://www.swift.org/install/linux/."
+}
+swift_ready() { "$1" --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; }
+
+# A missing shared library is not a failed signature/download. The official
+# libncurses-dev prerequisite pulls in these runtime packages. For an owner-
+# confirmed installation we can acquire only the ncurses runtime files into
+# this user's private directory, using APT's signed release/package index.
+# No sudo, no dpkg install, no maintainer scripts or system configuration.
+install_ncurses_runtime() (
+  set -euo pipefail
+  echo @dependencies
+  echo "Swift: missing ncurses runtime; downloading signed distribution packages (no root)."
+  for cmd in apt-get dpkg dpkg-deb; do command -v "$cmd" >/dev/null || exit 1; done
+  platform_for_host
+  arch=$(dpkg --print-architecture) || exit 1
+  case "$cpu:$arch" in x86_64:amd64|aarch64:arm64) ;; *) exit 1 ;; esac
+  case "$ID-$VERSION_ID" in
+    ubuntu-22.04) suite=jammy ;;
+    ubuntu-24.04) suite=noble ;;
+    ubuntu-26.04) suite=resolute ;;
+    debian-12) suite=bookworm ;;
+    debian-13) suite=trixie ;;
+    *) exit 1 ;;
+  esac
+  apt="$tmp/dependency-apt"
+  mkdir -p "$apt"/{parts,sourceparts,lists/partial,cache/archives/partial,packages,extract,libs} || exit 1
+  case "$ID" in
+    ubuntu)
+      keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+      if [[ "$arch" == amd64 ]]; then
+        mirror=https://archive.ubuntu.com/ubuntu; security=https://security.ubuntu.com/ubuntu
+      else
+        mirror=https://ports.ubuntu.com/ubuntu-ports; security="$mirror"
+      fi ;;
+    debian)
+      keyring=/usr/share/keyrings/debian-archive-keyring.gpg
+      mirror=https://deb.debian.org/debian; security=https://deb.debian.org/debian-security ;;
+  esac
+  [[ -s "$keyring" ]] || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s main\n' "$arch" "$keyring" "$mirror" "$suite" > "$apt/sources.list" || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s-updates main\n' "$arch" "$keyring" "$mirror" "$suite" >> "$apt/sources.list" || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s-security main\n' "$arch" "$keyring" "$security" "$suite" >> "$apt/sources.list" || exit 1
+  # A private list/cache and config avoid system APT hooks, modifications and
+  # user-selected third-party repositories. Signature/hash checks remain on.
+  cat > "$apt/config" <<APT_CONFIG || exit 1
+Dir::Etc::Parts "$apt/parts";
+Dir::Etc::Main "/dev/null";
+Dir::Etc::SourceList "$apt/sources.list";
+Dir::Etc::SourceParts "$apt/sourceparts";
+Dir::State::Lists "$apt/lists";
+Dir::Cache "$apt/cache";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
+APT::Get::AllowUnauthenticated "false";
+APT::Update::Error-Mode "any";
+Acquire::https::Timeout "30";
+Acquire::Retries "1";
+APT_CONFIG
+  export APT_CONFIG="$apt/config"
+  # Bound both operations; blocked repositories should produce a clear next
+  # step, not leave the owner waiting forever or disable repository security.
+  command -v timeout >/dev/null || exit 1
+  timeout 180 apt-get update || exit 1
+  cd "$apt/packages" || exit 1
+  timeout 90 apt-get download "libtinfo6:$arch" "libncurses6:$arch" "libncursesw6:$arch" || exit 1
+  shopt -s nullglob
+  debs=(*.deb)
+  [[ ${#debs[@]} == 3 ]] || exit 1
+  for package in "${debs[@]}"; do
+    [[ $(dpkg-deb -f "$package" Architecture) == "$arch" ]] || exit 1
+    name=$(dpkg-deb -f "$package" Package) || exit 1
+    case "$name" in libtinfo6|libncurses6|libncursesw6) ;; *) exit 1 ;; esac
+    dpkg-deb -x "$package" "$apt/extract" || exit 1
+  done
+  # Copy only the three required SONAME files (not executables or package
+  # scripts) and verify symlinks stay inside the signed extraction tree.
+  for library in libtinfo.so.6 libncurses.so.6 libncursesw.so.6; do
+    path=$(find "$apt/extract" -name "$library" -print -quit) || exit 1
+    real=$(realpath -e "$path") || exit 1
+    [[ "$real" == "$apt/extract/"* && -f "$real" ]] || exit 1
+    cp "$real" "$apt/libs/$library" || exit 1
+  done
+  mkdir -m 700 -p "$ios/runtime-libs" || exit 1
+  for library in libtinfo.so.6 libncurses.so.6 libncursesw.so.6; do
+    mv -fT "$apt/libs/$library" "$ios/runtime-libs/$library" || exit 1
+  done
+)
+repair_swift() {
+  local compiler="$1" output
+  if swift_ready "$compiler"; then return 0; fi
+  output=$("$compiler" --version 2>&1) || true
+  if grep -Eq 'error while loading shared libraries: lib(ncursesw?|tinfo)[.]so[.]6:' <<< "$output"; then
+    if ! install_ncurses_runtime; then
+      die "Missing Swift runtime (libncurses.so.6/libtinfo.so.6): local package download failed. Ask the server administrator to install libncurses6, libncursesw6 and libtinfo6 from the distribution repositories, then retry. No system changes were made."
+    fi
+    if swift_ready "$compiler"; then return 0; fi
+    output=$("$compiler" --version 2>&1) || true
+  fi
+  # Include exact loader diagnostic; extra dependencies or glibc mismatches
+  # cannot be repaired safely by guessing or linking to unrelated libraries.
+  printf '%s\n' "$output" >&2
+  die "Swift was downloaded but cannot run. Check system dependencies at https://www.swift.org/install/linux/tarball/."
+}
+# A prior verified installation may need ncurses without any new Swift download.
+if [[ -x "$ios/swift/usr/bin/swift" ]] && ! swift_ready "$ios/swift/usr/bin/swift"; then
+  current=$("$ios/swift/usr/bin/swift" --version 2>&1) || true
+  if grep -q 'error while loading shared libraries:' <<< "$current"; then repair_swift "$ios/swift/usr/bin/swift"; fi
+fi
+if ! swift_ready swift; then
+  platform_for_host
+  # Keep the verified toolchain on a failed library check so retry doesn't
+  # download multiple gigabytes again. Never publish it to PATH before ready.
+  pending="$ios/swift-pending-$platform-$cpu-6.4.4"
+  if [[ ! -x "$pending/usr/bin/swift" ]]; then
+    [[ ! -e "$pending" ]] || die "Invalid cached Swift toolchain. Remove the incomplete directory $pending manually, then retry."
+    command -v gpg >/dev/null || die "Установите gnupg для проверки Swift."
+    [[ $(df -Pk . | awk 'END{print $4}') -ge 5242880 ]] || die "Освободите 5 ГиБ для Swift."
+    echo @swift
+    echo "Устанавливаю Swift 6.4.4 в домашний каталог…"
+    release=swift-6.4.4-RELEASE
+    url="https://download.swift.org/swift-6.4.4-release/${platform//./}$suffix/$release/$release-$platform$suffix.tar.gz"
+    mkdir -m 700 gpg
+    download https://www.swift.org/keys/release-key-swift-6.x.asc key
+    if gzip -t key 2>/dev/null; then gzip -dc key >key.asc; mv key.asc key; fi
+    gpg --homedir "$tmp/gpg" --batch --dearmor -o gpg/release.gpg key
+    download "$url.sig" sig
+    echo @swiftDownload
+    download "$url" swift.tar.gz
+    echo @verify
+    gpg --homedir "$tmp/gpg" --batch --no-default-keyring --keyring "$tmp/gpg/release.gpg" --status-fd 1 --verify sig swift.tar.gz |
+      grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' >/dev/null
+    echo @extract
+    mkdir swift
+    tar -xzf swift.tar.gz --strip-components=1 -C swift
+    mv swift "$pending"
+  fi
+  repair_swift "$pending/usr/bin/swift"
   if [[ -d "$ios/swift" ]]; then mv "$ios/swift" old-swift; fi
-  mv swift "$ios/swift"
+  mv "$pending" "$ios/swift"
 fi
 if ! xtool --version >/dev/null 2>&1; then
   echo "Устанавливаю xtool 1.26.0…"
@@ -287,7 +503,7 @@ if [[ -n ${OPENED_TLS:-} ]]; then
   pin=$(openssl x509 -in "$dir/cert.pem" -fingerprint -sha256 -noout | cut -d= -f2 | tr -d : | tr A-F a-f)
 fi
 printf '%s#oc1.%s.%s\n' "$OPENED_URL" "$pin" "$PAIR_SECRET" > "$dir/pair-link"
-if [[ ${OPENED_FOREGROUND:-0} == 1 ]]; then
+if [[ ${OPENED_FOREGROUND:-0} == 1 && ${OPENED_HERMES_MANAGE_GATEWAY:-0} != 1 ]]; then
   echo "Opened Chat → $engine (foreground)."
   exec node server.mjs
 fi
@@ -296,9 +512,11 @@ cat > "$dir/supervisor.sh" <<'SUPERVISOR'
 #!/usr/bin/env bash
 set -uo pipefail
 child=
+hermes_child=
 stop() {
   trap '' TERM INT HUP
   if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; fi
+  if [[ -n "$hermes_child" ]]; then kill -TERM "$hermes_child" 2>/dev/null || true; wait "$hermes_child" || true; fi
   rm -f supervisor.pid
   exit 0
 }
@@ -306,10 +524,44 @@ trap stop TERM INT HUP
 started=$(sed 's/^.*) //' "/proc/$$/stat" | awk '{print $20}')
 printf '%s %s\n' "$$" "$started" > supervisor.pid
 delay=1
+if [[ ${OPENED_ENGINE:-} == hermes && ${OPENED_HERMES_MANAGE_GATEWAY:-0} == 1 ]]; then
+  # Revalidate right before launch (the owner's config may have changed after
+  # the installer preflight). Do not override any upstream Hermes setting.
+  if ! bash hermes-config-check.sh; then
+    echo "Managed Hermes API did not become ready: resolved API config is no longer loopback-only."
+    stop
+  fi
+  (
+    unset PAIR_SECRET DEVICE_FILE OPENED_HERMES_API_KEY
+    exec 9>&-
+    exec hermes gateway run
+  ) >>hermes-gateway.log 2>&1 &
+  hermes_child=$!
+  ready=0
+  for ((i=0;i<60;i++)); do
+    if node hermes-probe.mjs; then ready=1; break; fi
+    kill -0 "$hermes_child" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ "$ready" != 1 ]]; then
+    echo "Managed Hermes API did not become ready. Check hermes-gateway.log."
+    stop
+  fi
+fi
 while true; do
+  # A managed Hermes process exiting is terminal: don't advertise a dead API or
+  # automatically restart potentially scheduled tasks outside user intent.
+  if [[ -n "$hermes_child" ]] && ! kill -0 "$hermes_child" 2>/dev/null; then
+    echo "Managed Hermes gateway stopped; rerun the setup command."
+    stop
+  fi
   begin=$SECONDS
-  node server.mjs &
+  node server.mjs 9>&- &
   child=$!
+  if [[ -n "$hermes_child" ]]; then
+    while kill -0 "$child" 2>/dev/null && kill -0 "$hermes_child" 2>/dev/null; do sleep 1; done
+    if ! kill -0 "$hermes_child" 2>/dev/null; then echo "Managed Hermes gateway stopped; rerun the setup command."; stop; fi
+  fi
   wait "$child"; result=$?
   child=
   echo "Gateway exited ($result); restarting in ${delay}s"
@@ -319,16 +571,22 @@ while true; do
 done
 SUPERVISOR
 chmod 700 "$dir/supervisor.sh"
+if [[ ${OPENED_FOREGROUND:-0} == 1 ]]; then exec bash "$dir/supervisor.sh"; fi
 : > "$dir/gateway.log"
 nohup setsid bash "$dir/supervisor.sh" </dev/null >>"$dir/gateway.log" 2>&1 &
 # The detached supervisor owns start.lock now; only return the connection
 # link after the actual gateway binds.
-for ((i=0;i<100;i++)); do
+launch_checks=100
+[[ ${OPENED_HERMES_MANAGE_GATEWAY:-0} != 1 ]] || launch_checks=2400
+for ((i=0;i<launch_checks;i++)); do
   if grep -q '^Opened Chat listening on ' "$dir/gateway.log"; then
     grep -m1 '^Opened Chat listening on ' "$dir/gateway.log"
     echo "Opened Chat → $engine. Сервер продолжит работу после закрытия терминала."
     cat "$dir/pair-link"
     exit 0
+  fi
+  if grep -q '^Managed Hermes API did not become ready' "$dir/gateway.log"; then
+    die "Managed Hermes failed to start. Check private log: $dir/hermes-gateway.log"
   fi
   sleep .1
 done

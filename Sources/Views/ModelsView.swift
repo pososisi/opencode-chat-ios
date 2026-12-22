@@ -66,7 +66,7 @@ struct ModelsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ModelCatalogSurface(search: $search, refresh: { await store.refreshAll() }) {
                 if let providerError {
                     Text(providerError).foregroundStyle(AppTheme.danger).font(.footnote)
                 }
@@ -80,9 +80,12 @@ struct ModelsView: View {
                     emptyState
                 } else {
                     ForEach(groups) { group in
-                        Section {
+                        ModelProviderSection(
+                            footer: store.isProviderEnabled(group.provider.id)
+                                ? nil : L10n.text("Провайдер выключен — его модели скрыты в выборе модели в чате.")
+                        ) {
                             providerHeader(group)
-
+                        } rows: {
                             ForEach(group.models, id: \.uniqueKey) { model in
                                 ModelToggleRow(
                                     title: model.name,
@@ -92,11 +95,7 @@ struct ModelsView: View {
                                     onToggle: { store.setModelEnabled(model, enabled: !store.isModelEnabled(model)) }
                                 )
                             }
-                        } footer: {
-                            if !store.isProviderEnabled(group.provider.id) {
-                                Text("Провайдер выключен — его модели скрыты в выборе модели в чате.")
-                            }
-                        }.listRowBackground(AppTheme.cardBackground)
+                        }
                     }
 
                     Section {
@@ -105,12 +104,6 @@ struct ModelsView: View {
                             .foregroundStyle(.secondary)
                     }.listRowBackground(AppTheme.cardBackground)
                 }
-            }
-            .settingsSurface()
-            .navigationTitle(Text("Модели"))
-            .searchable(text: $search, prompt: "Поиск модели или провайдера")
-            .refreshable {
-                await store.refreshAll()
             }
             .task {
                 if store.models.isEmpty {
@@ -190,37 +183,52 @@ struct ModelsView: View {
             if let timeout = store.timeout(for: group.provider) {
                 APITimeoutBadge(until: timeout, compact: true)
             }
-            Menu {
-                Button {
-                    editingBusy = true
-                    providerError = nil
-                    Task {
-                        defer { editingBusy = false }
-                        do {
-                            if let custom = try await store.customProviderInput(group.provider.id) {
-                                editingProvider = custom
-                                showProviderEditor = true
-                            } else { apiProvider = group.provider }
-                        } catch {
-                            providerError = L10n.text("Не удалось загрузить настройки провайдера.")
-                        }
-                    }
-                } label: {
-                    Label("Редактировать провайдера", systemImage: "pencil")
-                }
+            if CustomProviderInput.isBuiltin(group.provider.id) {
                 Button { apiProvider = group.provider } label: {
-                    Label("API-ключи", systemImage: "key.horizontal")
+                    Image(systemName: "key.horizontal")
+                        .font(.title3)
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(minWidth: 28, minHeight: 44)
                 }
-                Button(role: .destructive) { deleteProvider = group.provider } label: {
-                    Label("Удалить провайдера", systemImage: "trash")
+                .buttonStyle(.borderless)
+                .accessibilityLabel("API-ключи")
+            } else {
+                providerActions(group)
+            }
+        }
+    }
+
+    private func providerActions(_ group: ProviderGroup) -> some View {
+        Menu {
+            Button {
+                editingBusy = true
+                providerError = nil
+                Task {
+                    defer { editingBusy = false }
+                    do {
+                        if let custom = try await store.customProviderInput(group.provider.id) {
+                            editingProvider = custom
+                            showProviderEditor = true
+                        } else { apiProvider = group.provider }
+                    } catch {
+                        providerError = L10n.text("Не удалось загрузить настройки провайдера.")
+                    }
                 }
             } label: {
-                ModelProviderMenuIcon()
+                Label("Редактировать провайдера", systemImage: "pencil")
             }
-            .buttonStyle(.borderless)
-            .disabled(editingBusy)
-            .accessibilityLabel("Редактировать провайдера")
+            Button { apiProvider = group.provider } label: {
+                Label("API-ключи", systemImage: "key.horizontal")
+            }
+            Button(role: .destructive) { deleteProvider = group.provider } label: {
+                Label("Удалить провайдера", systemImage: "trash")
+            }
+        } label: {
+            ModelProviderMenuIcon()
         }
+        .buttonStyle(.borderless)
+        .disabled(editingBusy)
+        .accessibilityLabel("Редактировать провайдера")
     }
 
     private var emptyState: some View {
@@ -354,5 +362,63 @@ struct ModelToggleRow: View {
         .disabled(!isAvailable)
         .accessibilityValue(Text(verbatim: L10n.text(isEnabled ? "Показана" : "Скрыта")))
         .opacity(isAvailable ? (isEnabled ? 1 : 0.55) : 0.4)
+    }
+}
+
+/// A single catalog surface (including scrolling, refresh, search and backdrop)
+/// is used for OpenCode and the signed gateway's engines.
+struct ModelCatalogSurface<Content: View>: View {
+    @Binding var search: String
+    let refresh: @MainActor () async -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        List { content() }
+            .settingsSurface()
+            .scrollIndicators(.hidden)
+            .navigationTitle(Text("Модели"))
+            .searchable(text: $search, prompt: "Поиск модели или провайдера")
+            .refreshable { await refresh() }
+    }
+}
+
+struct ModelProviderSection<Heading: View, Rows: View>: View {
+    var footer: String? = nil
+    @ViewBuilder let heading: () -> Heading
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        Section {
+            heading()
+            rows()
+        } footer: {
+            if let footer, !footer.isEmpty {
+                Text(verbatim: footer)
+            }
+        }
+        .listRowBackground(AppTheme.cardBackground)
+    }
+}
+
+struct ModelProviderEditorHeading: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "key.horizontal.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(AppTheme.actionInk)
+                .frame(width: 44, height: 44)
+                .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: title).font(.headline)
+                Text(verbatim: detail).font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

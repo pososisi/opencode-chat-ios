@@ -10,9 +10,12 @@ struct FilesTabView: View {
         store.visibleProjects.first(where: { $0.id == selectedProjectID }) ?? store.visibleProjects.first
     }
 
-    private enum Scope: Equatable { case project, projects, parent, server }
+    // Broad browsing never attaches files to the agent. Crossing from the
+    // project/projects directory to the wider server requires confirmation.
+    private enum Scope: Equatable { case project, projects, server(String) }
     @State private var scope: Scope = .project
     @State private var projectsRoot: String?
+    @State private var requestedServerRoot = "/"
     @State private var showServerConfirmation = false
     @State private var failure: String?
 
@@ -20,8 +23,25 @@ struct FilesTabView: View {
         switch scope {
         case .project: return project?.canonical ?? projectsRoot
         case .projects: return projectsRoot
-        case .parent: return project.map { ($0.canonical as NSString).deletingLastPathComponent }
-        case .server: return "/"
+        case .server(let path): return path
+        }
+    }
+
+    private var canGoUp: Bool {
+        guard let root else { return false }
+        return root != "/" && !(root as NSString).deletingLastPathComponent.isEmpty
+    }
+
+    private var rootBack: (() -> Void)? {
+        guard canGoUp else { return nil }
+        return goUp
+    }
+
+    private var rootTitle: String {
+        switch scope {
+        case .projects: return L10n.text("Папка проектов")
+        case .server(let path): return path == "/" ? L10n.text("Корень сервера") : (path as NSString).lastPathComponent
+        case .project: return project?.displayName ?? L10n.text("Папка проектов")
         }
     }
 
@@ -30,11 +50,11 @@ struct FilesTabView: View {
             Group {
                 if let root {
                     if scope == .project, let project {
-                        ProjectFilesView(project: project) { attachment in
+                        ProjectFilesView(project: project, onRootBack: rootBack) { attachment in
                             router.openChat(project: project, attachment: attachment)
                         }.id(project.id + ":" + project.canonical)
                     } else {
-                        WorkspaceBrowser(root: root, title: scope == .server ? L10n.text("Корень сервера") : L10n.text("Папка проектов"),
+                        WorkspaceBrowser(root: root, title: rootTitle,
                             list: { relative in
                                 try await store.listWorkspaceFiles(directory: root, path: relative).map {
                                     WorkspaceEntry(path: $0.path, isDirectory: $0.isDirectory, size: nil)
@@ -49,7 +69,7 @@ struct FilesTabView: View {
                             },
                             create: { relative, isDirectory in
                                 try await store.createWorkspaceItem(directory: root, path: relative, isDirectory: isDirectory)
-                            }).id(root + String(describing: scope))
+                            }, onRootBack: rootBack).id(root + String(describing: scope))
                     }
                 } else if let failure {
                     VStack(spacing: 12) {
@@ -66,37 +86,75 @@ struct FilesTabView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
-                        if let project {
-                            Button { scope = .project } label: { Label(project.displayName, systemImage: "folder.fill") }
-                            if (project.canonical as NSString).deletingLastPathComponent != "/" {
-                                Button { scope = .parent } label: { Label("Родительская папка", systemImage: "folder.badge.gearshape") }
-                            }
+                        Button {
+                            scope = .projects
+                            Task { await loadRoot() }
+                        } label: {
+                            Label("Папка проектов", systemImage: scope == .projects ? "checkmark" : "folder")
                         }
-                        Button { scope = .projects; Task { await loadRoot() } } label: { Label("Папка проектов", systemImage: "folder.badge.gearshape") }
-                        Button { showServerConfirmation = true } label: { Label("Корень сервера", systemImage: "server.rack") }
+                        Button { openServerRoot() } label: {
+                            Label("Корень сервера", systemImage: scope == .server("/") ? "checkmark" : "server.rack")
+                        }
                     } label: { Image(systemName: "folder") }
                     .accessibilityLabel("Выбрать папку")
                 }
             }
             .confirmationDialog("Полный доступ к файлам сервера?", isPresented: $showServerConfirmation, titleVisibility: .visible) {
-                Button("Открыть") { scope = .server }
+                Button("Открыть") { scope = .server(requestedServerRoot) }
                 Button("Отмена", role: .cancel) {}
             } message: {
                 Text("Вне проекта могут находиться конфиденциальные файлы. Режим полного доступа не передаёт файлы агенту.")
             }
             .task { await loadRoot() }
             .onChange(of: selectedProjectID) { _ in scope = .project }
-            .onChange(of: store.connection) { _ in scope = .project; projectsRoot = nil; Task { await loadRoot() } }
+            .onChange(of: store.connection) { _ in
+                scope = .project
+                projectsRoot = nil
+                failure = nil
+                Task { await loadRoot() }
+            }
             .onDisappear { scope = .project }
+        }
+    }
+
+    private func openServerRoot() {
+        if case .server = scope { scope = .server("/") }
+        else { requestServerAccess("/") }
+    }
+
+    private func requestServerAccess(_ path: String) {
+        requestedServerRoot = path
+        showServerConfirmation = true
+    }
+
+    private func goUp() {
+        guard let root, canGoUp else { return }
+        let parent = (root as NSString).deletingLastPathComponent
+        // Most projects are direct children of the dedicated projects directory.
+        // For legacy projects in other locations the same Back action can open
+        // their actual parent, but only after the owner confirms broader access.
+        if scope == .project, parent == projectsRoot {
+            scope = .projects
+        } else if case .server = scope {
+            scope = .server(parent)
+        } else {
+            requestServerAccess(parent)
         }
     }
 
     private func loadRoot() async {
         guard projectsRoot == nil else { return }
-        do { projectsRoot = try await store.openCodeProjectsRoot(); failure = nil }
-        catch { failure = L10n.error(error) }
+        let connection = store.connection
+        do {
+            let discovered = try await store.openCodeProjectsRoot()
+            guard !Task.isCancelled, store.connection == connection else { return }
+            projectsRoot = discovered
+            failure = nil
+        } catch {
+            guard !Task.isCancelled, store.connection == connection else { return }
+            failure = L10n.error(error)
+        }
     }
-
 }
 
 struct FileSharePayload: Identifiable {

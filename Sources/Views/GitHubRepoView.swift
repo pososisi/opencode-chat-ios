@@ -69,7 +69,7 @@ struct GitStatusBar: View {
     }
 
     private func summaryLine(_ summary: GitHubRepoSummary) -> String {
-        "\(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
+        L10n.format("%lld файлов · %@", Int64(summary.fileCount), summary.repo.defaultBranch)
     }
 
     private func load() async {
@@ -146,6 +146,7 @@ struct GitHubRepoView: View {
                     historyList
                 }
             }
+            .background(AppBackdrop())
             .navigationTitle(repo)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -181,13 +182,15 @@ struct GitHubRepoView: View {
             }
 
             if let summary {
-                Text("Ветка \(summary.repo.defaultBranch) · \(summary.fileCount) файлов")
+                Text(verbatim: L10n.format("Ветка %@ · %lld файлов", summary.repo.defaultBranch, Int64(summary.fileCount)))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(12)
+        .background(JuiceCardBackground())
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
     private var filesList: some View {
@@ -208,10 +211,12 @@ struct GitHubRepoView: View {
                             .truncationMode(.middle)
                     }
                     .padding(.leading, CGFloat(min(entry.depth, 7)) * 8)
+                    .listRowBackground(AppTheme.cardBackground)
                 }
             }
         }
-        .listStyle(.plain)
+        .settingsSurface()
+        .scrollIndicators(.hidden)
     }
 
     private var historyList: some View {
@@ -240,10 +245,12 @@ struct GitHubRepoView: View {
                         .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
+                    .listRowBackground(AppTheme.cardBackground)
                 }
             }
         }
-        .listStyle(.plain)
+        .settingsSurface()
+        .scrollIndicators(.hidden)
     }
 
     private func icon(for entry: GitHubTreeEntry) -> String {
@@ -265,7 +272,7 @@ struct GitHubRepoView: View {
     }
 
     private func summaryLine(_ summary: GitHubRepoSummary) -> String {
-        "\(summary.fileCount) файлов · \(summary.repo.defaultBranch)"
+        L10n.format("%lld файлов · %@", Int64(summary.fileCount), summary.repo.defaultBranch)
     }
 
     private func load() async {

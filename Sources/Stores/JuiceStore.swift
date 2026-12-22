@@ -122,6 +122,8 @@ final class JuiceStore: ObservableObject {
     private func advance(id: String) async {
         guard !running.contains(id) else { return }
         guard let job = jobs[id], job.isActive else { return }
+        // A paused integration must not start new billable design requests.
+        guard job.generationID != nil || UserDefaults.standard.object(forKey: "integration.juice.enabled") as? Bool != false else { return }
 
         guard let key = KeychainStore.read(JuiceCredentials.keychainKey), !key.isEmpty else {
             fail(id: id, message: JuiceError.missingKey.localizedDescription)

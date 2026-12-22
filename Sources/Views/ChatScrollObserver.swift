@@ -10,6 +10,10 @@ final class ChatScrollState: ObservableObject {
     private weak var scrollView: UIScrollView?
     private weak var bottomAnchor: UIView?
     private var updateScheduled = false
+    private var pendingBottom: DispatchWorkItem?
+    private var pendingAnimated = false
+    private var fallbackScroll: ((Bool) -> Void)?
+    var isTextSelectionActive = false
 
     var isUserInteracting: Bool {
         guard let scrollView else { return false }
@@ -18,11 +22,9 @@ final class ChatScrollState: ObservableObject {
 
     func track(_ scrollView: UIScrollView) {
         self.scrollView = scrollView
-        if !isFollowingBottom {
-            DispatchQueue.main.async { [weak self] in
-                self?.isFollowingBottom = true
-            }
-        }
+        // Keep the reader's intent when SwiftUI rebuilds the backing scroll
+        // view; a refresh isn't a new conversation.
+        scrollView.showsVerticalScrollIndicator = false
     }
 
     func attachBottomAnchor(_ view: UIView, in scrollView: UIScrollView) {
@@ -40,6 +42,44 @@ final class ChatScrollState: ObservableObject {
             self.updateScheduled = false
             self.updateFollowing()
         }
+    }
+
+
+    /// One trailing layout pass at most, even when many messages, tool
+    /// cards and the composer update on the same stream tick.
+    func requestBottom(animated: Bool = false, explicit: Bool = false,
+                       fallback: ((Bool) -> Void)? = nil) {
+        guard !isTextSelectionActive, isFollowingBottom, !isUserInteracting else { return }
+        if let fallback { fallbackScroll = fallback }
+        pendingAnimated = pendingAnimated || (explicit && animated)
+        if pendingBottom != nil { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingBottom = nil
+            let animate = self.pendingAnimated
+            self.pendingAnimated = false
+            let fallback = self.fallbackScroll
+            self.fallbackScroll = nil
+            guard self.isFollowingBottom, !self.isUserInteracting,
+                  !self.isTextSelectionActive else { return }
+            if !self.scrollToBottom(animated: animate) { fallback?(animate) }
+        }
+        pendingBottom = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+    }
+
+    /// Keyboard/composer resizing may change only the viewport, not message
+    /// text. The stored follow callback uses the same guard and coalescer.
+    func layoutChanged() {
+        guard bottomAnchor != nil else { return }
+        requestBottom()
+    }
+
+    private func cancelPendingBottom() {
+        pendingBottom?.cancel()
+        pendingBottom = nil
+        pendingAnimated = false
+        fallbackScroll = nil
     }
 
     func follow() {
@@ -104,9 +144,12 @@ final class ChatScrollState: ObservableObject {
 
         let distance = scrollView.contentSize.height
             - (scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom)
-        let nearBottom = distance <= 100
+        // A little hysteresis prevents the jump button from flickering while
+        // a reader springs at the lower edge or keyboard insets change.
+        let nearBottom = distance <= (isFollowingBottom ? 132 : 60)
         if nearBottom != isFollowingBottom {
             isFollowingBottom = nearBottom
+            if !nearBottom { cancelPendingBottom() }
         }
     }
 }
@@ -161,7 +204,14 @@ struct ChatScrollObserver: UIViewRepresentable {
                     self?.state.scheduleUpdate()
                 },
                 scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-                    self?.state.scheduleUpdate()
+                    DispatchQueue.main.async { self?.state.layoutChanged() }
+                },
+                scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
+                    // Bounds origin changes on every scroll; only viewport
+                    // dimensions affect the target after a keyboard resize.
+                    guard let old = change.oldValue, let new = change.newValue,
+                          old.size != new.size else { return }
+                    DispatchQueue.main.async { self?.state.layoutChanged() }
                 }
             ]
         }

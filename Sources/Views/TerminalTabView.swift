@@ -6,6 +6,7 @@ import Foundation
 /// output file, so the screen polls the page cursor while the command runs.
 struct TerminalTabView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let codex: CodexGateway?
     let projectDirectory: String
     let embedsNavigation: Bool
@@ -91,7 +92,7 @@ struct TerminalTabView: View {
                 log
                 inputBar
             }
-            .background(AppTheme.chatBackground.ignoresSafeArea())
+            .background(AppBackdrop())
             .navigationTitle(Text("Терминал"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -192,10 +193,12 @@ struct TerminalTabView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "folder.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.actionInk)
+                        .frame(width: 38, height: 38)
+                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(directoryTitle)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
@@ -206,20 +209,22 @@ struct TerminalTabView: View {
                             .truncationMode(.middle)
                     }
 
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 8)
+                    if isChangingDirectory || isRunning {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(JuiceCardBackground(cornerRadius: 18))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isRunning || isChangingDirectory)
-
-            Spacer(minLength: 8)
-
-            if isChangingDirectory || isRunning {
-                ProgressView()
-                    .controlSize(.mini)
-            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -248,9 +253,10 @@ struct TerminalTabView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
+            .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: logRevision) { _ in
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     proxy.scrollTo("terminal-bottom", anchor: .bottom)
                 }
             }

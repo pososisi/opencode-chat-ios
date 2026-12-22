@@ -129,7 +129,8 @@ struct CodemagicConnectSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle(Text("Подключить Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -300,7 +301,8 @@ struct CodemagicBuildSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle(Text("Сборка Codemagic"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

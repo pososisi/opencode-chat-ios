@@ -41,6 +41,9 @@ struct GitHubWorkflowRunRecord: Codable, Identifiable, Hashable {
 final class GitHubStore: ObservableObject {
     static let shared = GitHubStore()
 
+    @Published var integrationEnabled = UserDefaults.standard.object(forKey: "integration.github.enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(integrationEnabled, forKey: "integration.github.enabled") }
+    }
     @Published private(set) var token: String?
     @Published private(set) var tokenLabel: String
     @Published private(set) var login: String?
@@ -84,7 +87,7 @@ final class GitHubStore: ObservableObject {
     }
 
     var isConfigured: Bool {
-        guard let token else { return false }
+        guard integrationEnabled, let token else { return false }
         return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -93,7 +96,7 @@ final class GitHubStore: ObservableObject {
     }
 
     private var client: GitHubClient? {
-        guard let token else { return nil }
+        guard integrationEnabled, let token else { return nil }
         return GitHubClient(token: token)
     }
 
@@ -116,6 +119,7 @@ final class GitHubStore: ObservableObject {
             let user = try await candidate.user()
             let loadedRepos = try await candidate.repos()
             token = trimmed
+            integrationEnabled = true
             tokenLabel = resolvedLabel
             login = user.login
             repos = loadedRepos

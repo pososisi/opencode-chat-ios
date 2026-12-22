@@ -10,6 +10,7 @@ struct AccentColorView: View {
 
     @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var target: AccentColorTarget = .primary
     @State private var showCustomColor = false
 
@@ -212,7 +213,7 @@ struct AccentColorView: View {
         let selected = target == value
 
         return Button {
-            withAnimation(.easeInOut(duration: 0.18)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 target = value
             }
         } label: {
@@ -397,7 +398,7 @@ private struct CustomColorSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ColorPicker(title, selection: $draft, supportsOpacity: false)
+                    ColorPicker(L10n.text(title), selection: $draft, supportsOpacity: false)
 
                     HStack {
                         Text("HEX")
@@ -432,6 +433,8 @@ private struct CustomColorSheet: View {
                     }
                 }
             }
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle(Text("Свой цвет"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

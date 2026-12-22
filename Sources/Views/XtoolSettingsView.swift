@@ -1,0 +1,279 @@
+import SwiftUI
+
+/// Setup-only surface. No path, command, project compilation or download URL
+/// can be supplied by a message or model. OpenCode uses the same fixed setup
+/// command as its chat card; the gateway uses its authenticated setup RPC.
+struct XtoolSettingsView: View {
+    let host: BuildHost
+    let directory: String
+    @EnvironmentObject private var store: AppStore
+    @State private var watch = UUID()
+    private enum Confirmation { case install, reset }
+    @State private var confirmation: Confirmation?
+    @State private var working = false
+    @State private var checking = false
+    @State private var installing = false
+    @State private var status = ""
+    @State private var output = ""
+    @State private var issue: String?
+    @State private var percentage: Int?
+    @State private var lostJob = false
+
+    private var busy: Bool { working || checking || installing }
+    private var scope: String {
+        let address: String
+        switch host {
+        case .openCode: address = store.connection?.baseURL ?? ""
+        case .codex(let api): address = api.serverAddress
+        }
+        return OpenCodeXtool.key(address, "settings.setup")
+    }
+    private var availability: Bool {
+        switch host {
+        case .openCode: return store.connection != nil
+        case .codex(let api): return api.supportsXtool && api.supportsToolSetup
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                IntegrationCatalogRow(title: "xtool",
+                    detail: CatalogLanguage.text("Инструменты для сборки IPA на сервере. Поддерживает SwiftPM и требует iOS SDK.",
+                                                "Server tools for IPA builds. Supports SwiftPM and requires the iOS SDK.",
+                                                "Інструменти для збірки IPA на сервері. Підтримує SwiftPM та потребує iOS SDK."),
+                    symbol: "terminal", tags: ["Swift", CatalogLanguage.text("Сервер", "Server", "Сервер")])
+            }
+            Section {
+                statusRow
+                if let issue {
+                    Text(verbatim: L10n.diagnostic(issue))
+                        .font(.footnote).foregroundStyle(.red).textSelection(.enabled)
+                }
+                Button { confirmation = .install } label: {
+                    Label("Установить / проверить xtool", systemImage: "arrow.down.circle")
+                }.disabled(busy || !availability || lostJob)
+                Button { watch = UUID() } label: {
+                    Label("Проверить состояние", systemImage: "arrow.clockwise")
+                }.disabled(working || !availability)
+                if lostJob {
+                    Button(role: .destructive) { confirmation = .reset } label: {
+                        Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
+                    }
+                }
+                if !availability {
+                    Text(verbatim: CatalogLanguage.text("Обновите сервер или проверьте подключение.",
+                                                        "Update the server or check the connection.",
+                                                        "Оновіть сервер або перевірте підключення."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: { Text(verbatim: CatalogLanguage.text("На сервере", "On server", "На сервері")) }
+            if !output.isEmpty {
+                Section {
+                    DisclosureGroup("Журнал") {
+                        ScrollView {
+                            Text(verbatim: output)
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 220)
+                    }
+                }
+            }
+            Section {
+                Text(verbatim: CatalogLanguage.text("Сборки запускаются из чатов, с отдельным подтверждением для выбранного проекта.",
+                                                    "Builds are started from chats, with separate confirmation for the selected project.",
+                                                    "Збірки запускаються з чатів із окремим підтвердженням для вибраного проєкту."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                Link(destination: URL(string: "https://www.swift.org/install/linux/")!) {
+                    Label("Swift", systemImage: "book")
+                }
+                Link(destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!) {
+                    Label("Xcode", systemImage: "arrow.up.right")
+                }
+            }
+        }
+        .settingsSurface()
+        .navigationTitle("xtool")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: watch) { await observe() }
+        .confirmationDialog(
+            confirmation == .reset ? CatalogLanguage.text("Сбросить локальный статус?", "Reset local status?", "Скинути локальний стан?") : L10n.text("Установить xtool?"),
+            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            titleVisibility: .visible
+        ) {
+            if confirmation == .reset {
+                Button(CatalogLanguage.text("Сбросить статус", "Reset status", "Скинути стан"), role: .destructive) {
+                    clearOpenCodeJob()
+                    lostJob = false
+                    LiveWork.set("opencode.xtool." + scope, kind: .setup, count: 0)
+                    watch = UUID()
+                }
+            } else {
+                Button("Подтвердить установку") { install() }
+            }
+            Button("Отмена", role: .cancel) { confirmation = nil }
+        } message: {
+            if confirmation == .reset {
+                Text(verbatim: CatalogLanguage.text("Не останавливает установку на сервере. Перед повторной установкой убедитесь, что прежняя завершилась.",
+                                                    "Does not stop the server installation. Before reinstalling, make sure the previous installation finished.",
+                                                    "Не зупиняє встановлення на сервері. Перед повторним встановленням переконайтеся, що попереднє завершилося."))
+            } else {
+                Text("На сервер будут скачаны Swift и xtool. Понадобится не менее 5 ГиБ и архив Xcode.xip для SDK.")
+            }
+        }
+    }
+
+    private var statusRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Text(verbatim: status.isEmpty ? L10n.text("Проверка инструментов") : status)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let percentage { Text("\(percentage)%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            if let percentage { ProgressView(value: Double(percentage), total: 100).tint(AppTheme.accent) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func install() {
+        guard !busy && availability && !lostJob else { return }
+        working = true; issue = nil; percentage = nil; output = ""
+        status = L10n.text("Запуск…")
+        Task { @MainActor in
+            defer { working = false }
+            do {
+                switch host {
+                case .openCode:
+                    let path = try await resolvedDirectory()
+                    let command = try OpenCodeXtool.setupCommand()
+                    let result = try await store.createShell(command: command, directory: path)
+                    // Only remember a server-issued identifier, never a model or user command.
+                    UserDefaults.standard.set(result.id, forKey: scope + ".job")
+                    UserDefaults.standard.set(path, forKey: scope + ".directory")
+                    LiveWork.set("opencode.xtool." + scope, kind: .setup, count: result.isRunning ? 1 : 0)
+                case .codex(let api):
+                    _ = try await api.call("xtool/setup")
+                }
+                installing = true; watch = UUID()
+            } catch {
+                issue = error.localizedDescription; status = L10n.text("Не удалось запустить")
+            }
+        }
+    }
+
+    private func resolvedDirectory() async throws -> String {
+        // Setup does not compile anything. Prefer server-reported projects root,
+        // never switch to wider server root or an arbitrary path to execute it.
+        if !directory.isEmpty && directory != "/" { return directory }
+        let root = try await store.openCodeProjectsRoot()
+        guard root.hasPrefix("/"), root != "/" else {
+            throw GatewayError(CatalogLanguage.text("Не удалось определить папку проектов.", "Couldn't determine the projects directory.", "Не вдалося визначити папку проєктів."))
+        }
+        return root
+    }
+
+    private func clearOpenCodeJob() {
+        UserDefaults.standard.removeObject(forKey: scope + ".job")
+        UserDefaults.standard.removeObject(forKey: scope + ".directory")
+    }
+
+    @MainActor private func observe() async {
+        guard availability else { status = L10n.text("Не удалось проверить состояние"); return }
+        checking = true; issue = nil; percentage = nil; lostJob = false
+        defer { if !Task.isCancelled { checking = false; installing = false } }
+        do {
+            switch host {
+            case .codex(let api):
+                while !Task.isCancelled {
+                    let result = try await api.call("xtool/setupStatus")
+                    try Task.checkCancellation()
+                    let state = result["state"] as? String ?? "failed"
+                    output = result["diagnostic"] as? String ?? ""
+                    issue = result["message"] as? String
+                    percentage = result["percent"] as? Int
+                    installing = state == "running"
+                    checking = state == "checking"
+                    if installing { status = L10n.text("Установка…") }
+                    else if checking { status = L10n.text("Проверка инструментов") }
+                    else { applyResult(state); break }
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+            case .openCode:
+                let savedID = UserDefaults.standard.string(forKey: scope + ".job")
+                let savedPath = UserDefaults.standard.string(forKey: scope + ".directory")
+                if let savedID, let savedPath, !savedPath.isEmpty {
+                    // Resuming an active installation never launches a duplicate.
+                    installing = true; checking = false
+                    status = L10n.text("Установка…")
+                    try await observeShell(id: savedID, path: savedPath, install: true)
+                } else {
+                    installing = false
+                    status = L10n.text("Проверка инструментов")
+                    let path = try await resolvedDirectory()
+                    let result = try await store.createShell(command: OpenCodeXtool.checkCommand(), directory: path)
+                    try await observeShell(id: result.id, path: path, install: false)
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            status = L10n.text("Не удалось проверить состояние")
+            issue = error.localizedDescription
+            // Unknown remote result is not a failed install. Keep saved ID to permit retrying observation.
+            if case .openCode = host, UserDefaults.standard.string(forKey: scope + ".job") != nil {
+                lostJob = true
+            }
+        }
+    }
+
+    @MainActor private func observeShell(id: String, path: String, install: Bool) async throws {
+        var cursor = 0
+        output = ""
+        while !Task.isCancelled {
+            let state = try await store.shellStatus(id: id, directory: path)
+            try Task.checkCancellation()
+            if install { LiveWork.set("opencode.xtool." + scope, kind: .setup, count: state.isRunning ? 1 : 0) }
+            repeat {
+                let page = try await store.shellOutput(id: id, directory: path, cursor: cursor)
+                try Task.checkCancellation()
+                guard page.cursor > cursor else { break }
+                cursor = page.cursor
+                output = String((output + page.output).suffix(60000))
+            } while !state.isRunning && !Task.isCancelled
+            if !state.isRunning {
+                if install { clearOpenCodeJob() }
+                let lines = output.components(separatedBy: .newlines)
+                if !state.failed && lines.contains("@ready") { applyResult("ready") }
+                else if !state.failed && lines.contains("@missing") { applyResult("missing") }
+                else if !state.failed && lines.contains("@notReady") { applyResult("idle") }
+                else { applyResult("failed") }
+                return
+            }
+            if install {
+                let lines = output.components(separatedBy: .newlines)
+                let stage = lines.lastIndex(where: { $0.hasPrefix("@") })
+                if let stage, ["@swiftDownload", "@xtoolDownload"].contains(lines[stage]) {
+                    let last = lines.suffix(from: stage).reversed().first { $0.hasSuffix("%") }
+                    let value = last?.split(separator: " ").last?.dropLast().description
+                    percentage = value.flatMap { Double($0) }.flatMap { $0.isFinite ? Int(min(100, max(0, $0))) : nil }
+                } else { percentage = nil }
+            }
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+    }
+
+    private func applyResult(_ state: String) {
+        percentage = nil
+        switch state {
+        case "ready": status = L10n.text("Swift, xtool и iOS SDK готовы")
+        case "missing":
+            status = L10n.text("Ожидание архива Xcode")
+            issue = L10n.text("Загрузите Xcode.xip на сервер и повторите установку.")
+        case "idle": status = CatalogLanguage.text("Требуется установка", "Installation required", "Потрібне встановлення")
+        default: status = L10n.text("Ошибка установки")
+        }
+    }
+}

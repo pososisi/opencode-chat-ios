@@ -11,6 +11,7 @@ struct CustomProviderView: View {
     @State private var baseURL = ""
     @State private var models = ""
     @State private var apiKey = ""
+    @State private var runtime: CustomProviderRuntime = .chatCompletions
     @State private var isSaving = false
     @State private var errorText: String?
     @State private var didEditID = false
@@ -21,6 +22,7 @@ struct CustomProviderView: View {
         _providerID = State(initialValue: existing?.providerID ?? "")
         _baseURL = State(initialValue: existing?.baseURL ?? "")
         _models = State(initialValue: existing?.modelIDs.joined(separator: ", ") ?? "")
+        _runtime = State(initialValue: existing?.runtime ?? .chatCompletions)
         _didEditID = State(initialValue: existing != nil)
     }
 
@@ -28,33 +30,11 @@ struct CustomProviderView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [AppTheme.accentSecondary, AppTheme.accent],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Image(systemName: "key.horizontal.fill")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 44, height: 44)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Custom key")
-                                .font(.headline)
-                            Text("Свой OpenAI-совместимый провайдер: название, адрес API и ключ.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+                    ModelProviderEditorHeading(
+                        title: existing == nil ? L10n.text("Custom key") : L10n.text("Редактировать провайдера"),
+                        detail: L10n.text("Свой OpenAI-совместимый провайдер: название, адрес API и ключ.")
+                    )
+                }.listRowBackground(AppTheme.cardBackground)
 
                 Section {
                     TextField("Название, например «Мой сервер»", text: $name)
@@ -64,34 +44,40 @@ struct CustomProviderView: View {
                             providerID = Self.slug(from: value)
                         }
 
-                    TextField("ID провайдера, например my-server", text: $providerID)
-                        .disabled(existing != nil)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onChange(of: providerID) { value in
-                            let filtered = value
-                                .lowercased()
-                                .filter { character in
-                                    character.isASCII
-                                        && (character.isLetter || character.isNumber
-                                            || character == "-" || character == "_" || character == ".")
-                                }
-                            if filtered != value {
-                                providerID = filtered
+                    TextField("ID провайдера, например my-server", text: Binding(
+                        get: { providerID },
+                        set: { value in
+                            didEditID = true
+                            providerID = value.lowercased().filter { character in
+                                character.isASCII && (character.isLetter || character.isNumber
+                                    || character == "-" || character == "_" || character == ".")
                             }
-                            didEditID = !providerID.isEmpty
                         }
+                    ))
+                    .disabled(existing != nil)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 } header: {
                     Text("Провайдер")
                 } footer: {
                     Text("ID используется в opencode.json и в выборе модели. Разрешены латинские буквы, цифры, точка, дефис и подчёркивание.")
-                }
+                }.listRowBackground(AppTheme.cardBackground)
 
                 Section {
                     TextField("https://api.example.com/v1", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+
+                    Picker("Протокол API", selection: $runtime) {
+                        if existing?.runtime == .preserve {
+                            Text(verbatim: CustomProviderRuntime.preserve.title).tag(CustomProviderRuntime.preserve)
+                        }
+                        Text(CustomProviderRuntime.chatCompletions.title).tag(CustomProviderRuntime.chatCompletions)
+                        Text(CustomProviderRuntime.responses.title).tag(CustomProviderRuntime.responses)
+                    }
+                    .pickerStyle(.menu)
+                    .tint(AppTheme.accent)
 
                     SecureField(existing == nil ? L10n.text("API-ключ") : L10n.text("Новый ключ (необязательно)"), text: $apiKey)
                         .textInputAutocapitalization(.never)
@@ -101,14 +87,15 @@ struct CustomProviderView: View {
                     Text("API")
                 } footer: {
                     Text("Адрес должен быть OpenAI-совместимым и обычно заканчивается на /v1.")
+                    Text("Выберите протокол, который поддерживает ваш провайдер.")
                     if existing != nil {
                         Text("Перед сменой адреса удалите прежние сохранённые ключи.")
                     }
-                }
+                }.listRowBackground(AppTheme.cardBackground)
 
                 Section {
                     TextField(
-                        "model-a, model-b",
+                        "model-1.0, model-4.5",
                         text: $models,
                         axis: .vertical
                     )
@@ -119,7 +106,7 @@ struct CustomProviderView: View {
                     Text("Модели")
                 } footer: {
                     Text("Перечислите ID моделей через запятую или с новой строки. Они появятся во вкладке «Модели» и в выборе модели в чате.")
-                }
+                }.listRowBackground(AppTheme.cardBackground)
 
                 if let errorText {
                     Section {
@@ -130,43 +117,39 @@ struct CustomProviderView: View {
                 }
 
                 Section {
-                    Button {
-                        save()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isSaving {
-                                ProgressView()
-                            }
-                            Text(L10n.text(isSaving ? "Сохраняем…" : (existing == nil ? "Создать провайдера" : "Сохранить")))
-                                .font(.body.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .foregroundStyle(isSaving || !canSave ? Color.secondary : AppTheme.accent)
-                    }
-                    .disabled(!canSave)
-                } footer: {
                     Text("Провайдер будет записан в opencode.json на сервере OpenCode и сразу станет доступен в приложении.")
-                }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }.listRowBackground(AppTheme.cardBackground)
             }
-            .listStyle(.insetGrouped)
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(L10n.text(existing == nil ? "Custom key" : "Редактировать провайдера"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
-                        dismiss()
+                    Button("Отмена") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Сохранить") { save() }.disabled(!canSave)
                     }
-                    .disabled(isSaving)
                 }
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(isSaving)
     }
 
     private var canSave: Bool {
         !isSaving
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !providerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !CustomProviderInput.isBuiltin(providerID)
             && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || existing?.baseURL == baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
             && !modelList.isEmpty
@@ -189,7 +172,8 @@ struct CustomProviderView: View {
             providerID: providerID.trimmingCharacters(in: .whitespacesAndNewlines),
             baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
             modelIDs: modelList,
-            apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            runtime: runtime
         )
 
         Task { @MainActor in

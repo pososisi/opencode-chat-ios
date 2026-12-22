@@ -72,6 +72,12 @@ enum L10n {
         // Foundation's errors may follow the device language rather than the
         // language selected in Opened Chat. Normalize exact known phrases.
         let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Responses API upstream returned HTTP ", "Configured HTTPS proxy refused pinned public destination: HTTP "] {
+            if normalized.hasPrefix(prefix),
+               let code = Int64(normalized.dropFirst(prefix.count)), (100...599).contains(code) {
+                return format(prefix + "%lld", code)
+            }
+        }
         switch normalized {
         case "Превышен лимит времени на запрос.", "The request timed out.", "Перевищено час очікування запиту.":
             return text("Время ожидания ответа истекло.")

@@ -14,7 +14,7 @@ struct PluginBadge: View {
         name.utf8.reduce(0) { ($0 * 31 + Int($1)) % 65521 }
     }
 
-    private var color: Color {
+    var color: Color {
         let hex = brandColor.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         if hex.count == 6, let n = UInt32(hex, radix: 16) {
             return Color(red: Double((n >> 16) & 255) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
@@ -22,7 +22,7 @@ struct PluginBadge: View {
         return Color(hue: Double(seed % 360) / 360, saturation: 0.72, brightness: 0.76)
     }
 
-    private var symbol: String {
+    var symbol: String {
         let value = (name + " " + category).lowercased()
         let mapping: [([String], String)] = [
             (["git", "code", "developer"], "chevron.left.forwardslash.chevron.right"),
@@ -44,22 +44,7 @@ struct PluginBadge: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: size * 0.27)
-                .fill(LinearGradient(colors: [color, color.opacity(0.66)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: symbol).font(.system(size: size * 0.39, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .offset(x: -size * 0.04, y: -size * 0.08)
-            Text(verbatim: initials)
-                .font(.system(size: size * 0.19, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(3)
-                .background(Color.black.opacity(0.38), in: Capsule())
-                .padding(3)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        IntegrationBrandBadge(name: name, symbol: symbol, colorOverride: color, size: size)
     }
 }
 
@@ -82,6 +67,7 @@ private struct CatalogPlugin: Identifiable {
     let available: Bool
     let canInstall: Bool
     let canUninstall: Bool
+    let canToggle: Bool
     let requiresInterstitial: Bool
     let authPolicy: String
     let disabledReason: String
@@ -117,6 +103,7 @@ private struct CatalogPlugin: Identifiable {
         available = raw["available"] as? Bool == true
         canInstall = raw["canInstall"] as? Bool == true
         canUninstall = raw["canUninstall"] as? Bool == true
+        canToggle = raw["canToggle"] as? Bool == true
         requiresInterstitial = raw["requiresInterstitial"] as? Bool == true
         authPolicy = string("authPolicy")
         disabledReason = string("disabledReason")
@@ -135,6 +122,7 @@ struct CodexPlugins: View {
     @State private var search = ""
     @State private var reloadToken = UUID()
     @State private var forceReload = false
+    @State private var changing: String?
 
     private var entries: [CatalogPlugin] {
         var unique: [String: CatalogPlugin] = [:]
@@ -190,17 +178,39 @@ struct CodexPlugins: View {
     }
 
     private func row(_ plugin: CatalogPlugin) -> some View {
-        NavigationLink {
-            CodexPluginDetail(plugin: plugin) { reloadToken = UUID() }
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: plugin.title).font(.body.weight(.semibold))
-                    Text(verbatim: plugin.about).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                    Text(verbatim: plugin.tags.joined(separator: " · ")).font(.caption2.weight(.medium)).foregroundStyle(AppTheme.accent).lineLimit(2)
+        let badge = PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor)
+        return IntegrationServiceRow(title: plugin.title, detail: plugin.about,
+            symbol: badge.symbol, tags: plugin.tags,
+            activation: Binding(get: { plugin.enabled && plugin.installed },
+                                set: { enabled in change(plugin, enabled: enabled) }),
+            canToggle: plugin.canToggle && changing == nil, busy: changing == plugin.key,
+            colorOverride: IntegrationBrand.fallback(plugin.title) ?? badge.color,
+            onClose: { reloadToken = UUID() }) {
+                CodexPluginDetail(plugin: plugin) { reloadToken = UUID() }
+            }
+    }
+
+    private func change(_ plugin: CatalogPlugin, enabled: Bool) {
+        guard plugin.canToggle, changing == nil else { return }
+        changing = plugin.key
+        failure = nil
+        Task {
+            defer { changing = nil }
+            do {
+                var result = try await api.call("plugin/action", ["key": plugin.key, "confirmed": true, "action": enabled ? "enable" : "disable"])
+                guard let id = result["id"] as? String else { throw GatewayError("Invalid plugin operation") }
+                for _ in 0..<100 {
+                    let state = result["state"] as? String ?? "failed"
+                    if state != "loading" {
+                        if state == "ready" { await refresh(force: false) }
+                        else { failure = pluginStateText(state) }
+                        return
+                    }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    result = try await api.call("plugin/actionStatus", ["job": id])
                 }
-            }.padding(.vertical, 4)
+                failure = pluginStateText("timeout")
+            } catch { failure = L10n.error(error) }
         }
     }
 

@@ -67,6 +67,9 @@ workflows:
         script: |
           APP="build/dd/Build/Products/Release-iphoneos/$APP_NAME.app"
           test -s "$APP/install.sh" && test -s "$APP/server.mjs" || exit 1
+          test -s "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" || exit 1
+          /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP/Info.plist" | grep -q true
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" | grep -q com.apple.widgetkit-extension
           bash -n "$APP/install.sh"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"

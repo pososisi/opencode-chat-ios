@@ -55,6 +55,9 @@ enum CodemagicConnectMarker {
 final class CodemagicStore: ObservableObject {
     static let shared = CodemagicStore()
 
+    @Published var integrationEnabled = UserDefaults.standard.object(forKey: "integration.codemagic.enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(integrationEnabled, forKey: "integration.codemagic.enabled") }
+    }
     @Published private(set) var token: String?
     @Published private(set) var connections: [String: CodemagicProjectConnection] = [:]
     @Published private(set) var buildsBySession: [String: [CodemagicBuildRecord]] = [:]
@@ -90,11 +93,11 @@ final class CodemagicStore: ObservableObject {
     }
 
     var isAvailable: Bool {
-        isConnected && GitHubStore.shared.isConfigured
+        integrationEnabled && isConnected && GitHubStore.shared.isConfigured
     }
 
     private var client: CodemagicClient? {
-        guard let token else { return nil }
+        guard integrationEnabled, let token else { return nil }
         return CodemagicClient(token: token)
     }
 
@@ -127,6 +130,7 @@ final class CodemagicStore: ObservableObject {
                 persistConnections()
             }
             token = trimmed
+            integrationEnabled = true
             KeychainStore.save(trimmed, for: tokenKey)
             return true
         } catch {

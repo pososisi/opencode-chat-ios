@@ -43,7 +43,7 @@ struct DeepgramSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Deepgram")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Удалить ключ Deepgram?", isPresented: $showDeleteConfirm) {
@@ -58,23 +58,7 @@ struct DeepgramSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.18, green: 0.82, blue: 0.60),
-                                Color(red: 0.04, green: 0.48, blue: 0.42)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Deepgram", symbol: "waveform")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Deepgram")

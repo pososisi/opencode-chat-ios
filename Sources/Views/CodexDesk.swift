@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import PhotosUI
+import CryptoKit
 
 private struct DeskEntry: Codable, Identifiable {
     let id: String
@@ -8,12 +9,15 @@ private struct DeskEntry: Codable, Identifiable {
     var folder: String
     var body: String = ""
     var updated: Date? = nil
+    var created: Date? = nil
 }
 
 private struct DeskLibrary: Codable {
     var entries: [DeskEntry] = []
     var projects: [String] = []
     var pins: [String] = []
+    /// Optional for decoding libraries written before contextual titles.
+    var contextualTitles: [String: String]? = nil
 }
 
 private struct DeskMessage: Identifiable, Equatable {
@@ -23,10 +27,13 @@ private struct DeskMessage: Identifiable, Equatable {
     let text: String
     var model: String? = nil
     var complete = true
+    var toolSymbol: String? = nil
+    var toolStatus: ChatIntegrationStatus? = nil
 }
 
 struct CodexDesk: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ipaJob = ""
     @State private var ipaPath = ""
     @EnvironmentObject private var api: CodexGateway
@@ -43,6 +50,7 @@ struct CodexDesk: View {
     @State private var showingBuilds = false
     @State private var showModels = false
     @State private var projectsExpanded = false
+    @State private var pendingProjectCreation = false
     @State private var draftFolder = ""
     @State private var listLoading = false
     @State private var listRefreshID = UUID()
@@ -226,9 +234,6 @@ struct CodexDesk: View {
 
     private var mainMenu: some View {
         Menu {
-            Button { Task { await refresh() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-            Button { creating = true } label: { Label("Новый проект", systemImage: "folder.badge.plus") }
-                .disabled(!api.projectsEnabled)
             Toggle("Закреплённые", isOn: $pinnedOnly)
             Toggle("Сначала старые", isOn: $ascending)
             Divider()
@@ -241,10 +246,11 @@ struct CodexDesk: View {
     }
 
     private var projectSelector: some View {
-        VStack(spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded.toggle() }
-            } label: {
+        ProjectPickerAnchor(expanded: $projectsExpanded, onDismiss: {
+            guard pendingProjectCreation else { return }
+            pendingProjectCreation = false
+            DispatchQueue.main.async { creating = true }
+        }) {
                 HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.system(size: 15, weight: .semibold))
@@ -257,28 +263,27 @@ struct CodexDesk: View {
                         Text(currentFolder).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 8)
-                    Image(systemName: projectsExpanded ? "chevron.up" : "chevron.up.chevron.down")
+                    Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(JuiceCardBackground(cornerRadius: 18))
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Выбрать проект")
-            if projectsExpanded {
-                ProjectPickerPanel(canCreate: api.projectsEnabled, create: {
+        } content: {
+            let paths = [home] + projects.filter { $0 != home }
+            ProjectPickerPanel(canCreate: api.projectsEnabled, rowCount: paths.count, create: {
+                    pendingProjectCreation = true
                     projectsExpanded = false
-                    creating = true
                 }) {
-                    ForEach([home] + projects.filter { $0 != home }, id: \.self) { path in
+                    ForEach(paths, id: \.self) { path in
                         Button {
                             folder = path
-                            withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                            projectsExpanded = false
                         } label: {
                             ProjectPickerRow(name: projectName(path), path: path, selected: path == currentFolder)
                         }.buttonStyle(.plain)
                     }
-                }.transition(.opacity)
-            }
+                }
         }
     }
 
@@ -311,7 +316,7 @@ struct CodexDesk: View {
                     ForEach(filtered) { entry in
                         Button { open(entry, at: entry.folder) } label: {
                             WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
-                                             updated: entry.updated, pinned: library.pins.contains(entry.id))
+                                             updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
                         }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
                         .contextMenu {
                             Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
@@ -327,6 +332,7 @@ struct CodexDesk: View {
                 Text("ЧАТЫ").font(AppFont.micro(10)).tracking(0.6).foregroundStyle(.secondary)
             }
         }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск чатов")
             .refreshable { await refresh() }
@@ -361,16 +367,13 @@ struct CodexDesk: View {
             onBack: { showingThread = false }
         ) {
             if api.supportsLimits { CodexQuotaButton() }
-            CodexModelMenu(onHistory: {
-                showProcessHistory = true
-                showProcess = true
-            })
+            CodexModelMenu()
         }
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
                     ChatScrollObserver(state: chatScroll)
                         .frame(width: 1, height: 1)
@@ -439,26 +442,32 @@ struct CodexDesk: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectHiddenIfAvailable()
+            .environment(\.selectionStateAction) { selected in
+                chatScroll.isTextSelectionActive = selected
+            }
             .simultaneousGesture(TapGesture().onEnded { focus = false })
-            .onChange(of: messages) { _ in followIfNeeded(proxy) }
+            .onChange(of: messages.count) { _ in followIfNeeded(proxy) }
             .onChange(of: active) { _ in followIfNeeded(proxy) }
+            .onChange(of: focus) { _ in followIfNeeded(proxy) }
             .onChange(of: ipaPath) { _ in followIfNeeded(proxy) }
             .onAppear { followIfNeeded(proxy) }
             .overlay(alignment: .bottomTrailing) {
                 ChatScrollToBottomButton(state: chatScroll) {
                     chatScroll.cancelInertia()
                     chatScroll.follow()
-                    followIfNeeded(proxy)
+                    followIfNeeded(proxy, explicit: true)
                 }
             }
         }
     }
 
-    private func followIfNeeded(_ proxy: ScrollViewProxy) {
-        guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
-        DispatchQueue.main.async {
-            guard chatScroll.isFollowingBottom, !chatScroll.isUserInteracting else { return }
-            if !chatScroll.scrollToBottom(animated: false) { proxy.scrollTo("end", anchor: .bottom) }
+    private func followIfNeeded(_ proxy: ScrollViewProxy, explicit: Bool = false) {
+        chatScroll.requestBottom(animated: explicit && !reduceMotion, explicit: explicit) { animate in
+            if animate {
+                withAnimation(.easeInOut(duration: 0.28)) { proxy.scrollTo("end", anchor: .bottom) }
+            } else {
+                proxy.scrollTo("end", anchor: .bottom)
+            }
         }
     }
 
@@ -500,9 +509,12 @@ struct CodexDesk: View {
                 }
             }
         case .tool:
-            Label(item.text, systemImage: "sparkles").font(.caption)
-                .foregroundStyle(.secondary).padding(12)
+            ChatIntegrationHeader(title: item.text, symbol: item.toolSymbol ?? "sparkles",
+                                  status: item.toolStatus ?? .checking)
+                .padding(12)
                 .background(JuiceCardBackground(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.accent.opacity(0.12), lineWidth: 1))
+                .frame(maxWidth: 320, alignment: .leading)
         case .command:
             Label(item.text, systemImage: "terminal").font(.footnote.monospaced())
                 .textSelection(.enabled).padding(12)
@@ -673,6 +685,7 @@ struct CodexDesk: View {
         ipaJob = ""
         ipaPath = ""
         messages = []
+        chatScroll.isTextSelectionActive = false
         chatScroll.follow()
         active = ""
         resumed = false
@@ -694,6 +707,67 @@ struct CodexDesk: View {
         }
     }
 
+    private func titleKey(_ threadID: String) -> String {
+        let scope = [api.serverAddress, api.engineID, api.providerID, threadID].joined(separator: "\u{1f}")
+        return SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func displayTitle(for key: String, serverName: String) -> String {
+        if let title = library.contextualTitles?[titleKey(key)] {
+            return title.isEmpty ? L10n.text("Новый чат") : title
+        }
+        return serverName.isEmpty ? L10n.text("Новый чат") : serverName
+    }
+
+    private func markNewTitle(_ key: String) {
+        var titles = library.contextualTitles ?? [:]
+        if titles[titleKey(key)] == nil {
+            titles[titleKey(key)] = ""
+            library.contextualTitles = titles
+            persist()
+        }
+    }
+
+    private func updateContextualTitle(for key: String, turns: [CodexJSON], thread: CodexJSON) {
+        let index = titleKey(key)
+        guard var titles = library.contextualTitles, let current = titles[index] else {
+            // Don't replace an existing or externally named conversation.
+            let name = thread["name"] as? String ?? ""
+            let preview = thread["preview"] as? String ?? ""
+            if !name.isEmpty { threadTitle = name }
+            else if threadTitle.isEmpty && !preview.isEmpty { threadTitle = preview }
+            return
+        }
+        if !current.isEmpty {
+            threadTitle = current
+            return
+        }
+        guard let first = turns.first, first["status"] as? String == "completed",
+              let items = first["items"] as? [CodexJSON],
+              let user = items.first(where: { $0["type"] as? String == "userMessage" }),
+              let parts = user["content"] as? [CodexJSON],
+              let assistant = items.first(where: {
+                  $0["type"] as? String == "agentMessage" &&
+                  !(($0["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)).isEmpty
+              }),
+              let reply = assistant["text"] as? String else {
+            threadTitle = L10n.text("Новый чат")
+            return
+        }
+        let question = parts.compactMap { part in
+            part["text"] as? String ?? (part["type"] as? String == "image" ? L10n.text("Фото") : nil)
+        }.joined(separator: "\n")
+        let answer = ConfirmedToolRequest.stripping(XtoolChatRequest.stripping(from: reply))
+        guard let title = ChatContextTitle.make(question: question, answer: answer) else { return }
+        titles[index] = title
+        library.contextualTitles = titles
+        threadTitle = title
+        if let entryIndex = recent.firstIndex(where: { $0.id == key }) {
+            recent[entryIndex].title = title
+        }
+        persist()
+    }
+
     private func refresh() async {
         guard !listLoading else { return }
         let provider = api.providerID
@@ -705,13 +779,18 @@ struct CodexDesk: View {
             let result = try await api.call("thread/list", ["limit": 100])
             let newRecent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in
                 guard let key = item["id"] as? String else { return nil }
-                let title = item["name"] as? String ?? item["preview"] as? String ?? ""
+                let serverName = item["name"] as? String ?? ""
+                let title = serverName.isEmpty ? (item["preview"] as? String ?? "") : serverName
                 let path = item["cwd"] as? String ?? home
                 let updated = (item["updatedAt"] as? NSNumber).map { timestamp -> Date in
                     let value = timestamp.doubleValue
                     return Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value)
                 }
-                return DeskEntry(id: key, title: title.isEmpty ? L10n.text("Без названия") : title, folder: path, updated: updated)
+                let created = (item["createdAt"] as? NSNumber).map { timestamp -> Date in
+                    let value = timestamp.doubleValue
+                    return Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value)
+                }
+                return DeskEntry(id: key, title: displayTitle(for: key, serverName: title), folder: path, updated: updated, created: created)
             }
             guard !Task.isCancelled, provider == api.providerID, listRefreshID == request else { return }
             var nextFolders = folders
@@ -776,6 +855,7 @@ struct CodexDesk: View {
                 else { throw GatewayError("Не удалось открыть чат") }
                 resumed = true
                 id = key
+                if wasNew { markNewTitle(key) }
                 api.bindThread(key)
             }
             var input: [CodexJSON] = []
@@ -810,10 +890,7 @@ struct CodexDesk: View {
         guard expected == id else { return }
         guard let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
-        if let name = thread["name"] as? String, !name.isEmpty { threadTitle = name }
-        else if threadTitle.isEmpty, let preview = thread["preview"] as? String, !preview.isEmpty {
-            threadTitle = preview
-        }
+        updateContextualTitle(for: expected, turns: turns, thread: thread)
         var history: [DeskMessage] = []
         for (turnIndex, turn) in turns.enumerated() {
             let turnKey = turn["id"] as? String ?? String(turnIndex)
@@ -833,20 +910,23 @@ struct CodexDesk: View {
                 case "dynamicToolCall":
                     let tool = item["tool"] as? String ?? ""
                     let label: String
+                    let symbol: String
                     switch tool {
-                    case "opened_generate_image": label = L10n.text("Генерация изображения")
-                    case "opened_web_search", "opened_research_search": label = L10n.text("Поиск в интернете")
-                    case "opened_design": label = L10n.text("Генерация дизайна")
-                    case "xtool_build": label = L10n.text("Сборка приложений")
+                    case "opened_generate_image": label = L10n.text("Генерация изображения"); symbol = "photo.badge.plus"
+                    case "opened_web_search", "opened_research_search": label = L10n.text("Поиск в интернете"); symbol = "magnifyingglass"
+                    case "opened_design": label = L10n.text("Генерация дизайна"); symbol = "paintbrush.pointed"
+                    case "xtool_build": label = L10n.text("Сборка приложений"); symbol = "hammer"
                     default: continue
                     }
-                    let status: String
+                    let status: ChatIntegrationStatus
                     switch item["status"] as? String {
-                    case "completed": status = L10n.text("Готово")
-                    case "failed": status = L10n.text("Ошибка")
-                    default: status = L10n.text("В процессе")
+                    case "completed": status = .complete
+                    case "failed": status = .failed
+                    case "inProgress", "running": status = .running
+                    default: status = .checking
                     }
-                    history.append(DeskMessage(id: messageKey, kind: .tool, text: label + " · " + status))
+                    history.append(DeskMessage(id: messageKey, kind: .tool, text: label,
+                                               toolSymbol: symbol, toolStatus: status))
                 default: break
                 }
             }
@@ -862,9 +942,11 @@ struct CodexDesk: View {
             ProcessHistory.save(merged, backend: "codex", server: api.serverAddress, sessionID: expected)
         }
         let ipa = result["openedIPA"] as? CodexJSON
-        ipaJob = ipa?["id"] as? String ?? ""
-        ipaPath = ipa?["path"] as? String ?? ""
-        messages = history
+        let nextJob = ipa?["id"] as? String ?? ""
+        let nextPath = ipa?["path"] as? String ?? ""
+        if ipaJob != nextJob { ipaJob = nextJob }
+        if ipaPath != nextPath { ipaPath = nextPath }
+        if messages != history { messages = history }
         let wasRunning = !active.isEmpty
         active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""
         if wasRunning && active.isEmpty {

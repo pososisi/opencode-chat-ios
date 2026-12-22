@@ -13,6 +13,17 @@ struct GitHubSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                IntegrationCatalogRow(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", tags: ["api.github.com", "API"])
+                if github.isConnected {
+                    Toggle(CatalogLanguage.text("Использовать интеграцию", "Use integration", "Використовувати інтеграцію"), isOn: $github.integrationEnabled)
+                        .tint(AppTheme.accent)
+                    NavigationLink { ServiceBuildLauncher(useActions: true) } label: {
+                        Label(CatalogLanguage.text("Запустить сборку", "Run a build", "Запустити збірку"), systemImage: "hammer.fill")
+                    }
+                    .disabled(!github.integrationEnabled)
+                }
+            }
             if github.isConnected {
                 accountSection
             } else {
@@ -37,7 +48,7 @@ struct GitHubSettingsView: View {
                 .padding(.vertical, 2)
             }
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Connect GitHub")
         .navigationBarTitleDisplayMode(.inline)
         .task {

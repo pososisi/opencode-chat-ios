@@ -113,3 +113,30 @@ test('refresh failure preserves previously loaded remote metadata but disables s
   assert.equal(failed.entries[0].canInstall,false)
   assert.throws(()=>command('plugin/action',{key:cached.key,confirmed:true,action:'install'}),/catalog/)
 })
+
+test('plugin enablement writes only the catalog plugin config and rejects uninstalled/injected paths',async()=>{
+  let enabled=true
+  const calls=[]
+  const command=setup(async(method,params)=>{
+    if(method==='plugin/list')return params.marketplaceKinds[0]==='local'?marketplace('local','/fixture/marketplace.json',[
+      {...fixture('good',true),enabled},fixture('not-installed'),{...fixture('bad',true),id:'bad.path@fixture'},
+      {...fixture('admin',true),availability:'DISABLED_BY_ADMIN'}]):marketplace('remote',null,[])
+    if(method==='config/value/write'){ calls.push(params);enabled=params.value.enabled;return {} }
+    throw Error('Unexpected')
+  })
+  command('plugin/catalog',{})
+  await sleep(5)
+  const entries=command('plugin/catalog',{}).local.entries
+  for(const x of entries.filter(e=>e.name!=='good')){
+    assert.equal(x.canToggle,false)
+    assert.throws(()=>command('plugin/action',{key:x.key,confirmed:true,action:'disable'}),/unavailable/)
+  }
+  const good=entries.find(e=>e.name==='good')
+  assert.equal(good.canToggle,true)
+  const job=command('plugin/action',{key:good.key,confirmed:true,action:'disable',keyPath:'attacker'})
+  await sleep(5)
+  assert.equal(command('plugin/actionStatus',{job:job.id}).state,'ready')
+  assert.equal(calls[0].keyPath,'plugins.good@fixture')
+  assert.equal(calls[0].value.enabled,false)
+  assert.equal(command('plugin/catalog',{}).local.entries.find(e=>e.name==='good').enabled,false)
+})

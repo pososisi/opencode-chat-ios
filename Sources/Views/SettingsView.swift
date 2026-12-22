@@ -314,6 +314,7 @@ struct SettingsAbout: View {
 extension View {
     func settingsSurface() -> some View {
         self.listStyle(.insetGrouped)
+            .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
             .background(AppBackdrop())
             .foregroundStyle(AppTheme.primaryInk)

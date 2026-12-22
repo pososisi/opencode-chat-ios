@@ -80,7 +80,7 @@ struct CodexLimitsView: View {
                 if !api.supportsLimits {
                     Text("Для счётчика перезапустите сервер через установщик из билда 64 или новее. Сохраните папку привязки.")
                 } else if let error = api.limitsError {
-                    Text(error).font(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: L10n.diagnostic(error)).font(.callout).foregroundStyle(.secondary)
                 } else if api.windows.isEmpty && !api.limitsLoading {
                     Text("Codex не вернул данные о лимитах для этого аккаунта.")
                 }
@@ -116,6 +116,7 @@ struct CodexLimitsView: View {
                 Link("Открыть лимиты в ChatGPT", destination: usagePage)
             }.padding(18)
         }
+        .scrollIndicators(.hidden)
         .background(AppBackdrop()).navigationTitle(Text("Лимиты Codex")).navigationBarTitleDisplayMode(.inline)
         .task { await api.loadLimits() }
         .refreshable { await api.loadLimits(force: true) }

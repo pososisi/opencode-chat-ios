@@ -26,15 +26,17 @@ Use the same five tabs in both modes: Chats, Models, Files, Terminal and Setting
 ## Connect your own Codex server
 
 1. Use a dedicated **non-root Linux account**. Allow TCP **8787** only from your device or VPN.
-2. Review the [installer](setup.sh), then run this in the server terminal.
+2. Review the [installer](codex-setup.sh), then run this in the server terminal.
 
 ```bash
-OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)"
+bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)"
 ```
 
-3. Enter the server IP or domain. Keep the terminal open. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
+3. Enter the server IP or domain. The server runs in the background. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
-**Build for iPhone.** In either Codex or OpenCode, ask the agent to install xtool or build an unsigned IPA. Confirm installation and each build on the project-scoped chat card. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` on the server and repeat installation to import the SDK.
+**Other engines.** After installing and configuring the official Claude Code or Hermes Agent CLI, use its [one-command launcher and instructions](Gateway/README.md#одной-командой-для-каждого-движка).
+
+**Build for iPhone.** Open Settings → Integrations → Development & builds → xtool to check or confirm installation, or ask the agent in a chat. Confirm each build on the project-scoped chat card. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` on the server and repeat installation to import the SDK.
 
 **Build results.** The chat card shows build status, logs and downloads. Export the downloaded IPA to Feather for signing; with trusted HTTPS, Codex also offers a direct Feather button.
 
@@ -47,7 +49,7 @@ In Codex, open **Models** to add one custom public HTTPS Responses API endpoint,
 
 - **Chats** · Pin recent Codex conversations, dictate a prompt and check remaining usage when reported by the server.
 - **Projects** · Pick a working directory, review files and run tests in the terminal.
-- **Integrations** · Browse plugins and configure GitHub Actions or Codemagic. xtool installation and builds are confirmed in the chat.
+- **Integrations** · Browse plugins and configure GitHub Actions or Codemagic. Check and install xtool directly in settings; builds are confirmed in the chat.
 - **Appearance** · Choose system, light or dark mode and customize both accent colors across OpenCode and Codex.
 
 **Workspace and voice.** Both modes share light/dark appearance, language (English, Ukrainian, Russian), model visibility and per-chat model settings. Codex includes project file editing, downloads and a project terminal; direct owner-shell mode requires explicit confirmation. Voice recording and spoken replies are turn-based, with OpenAI, existing speech integrations or local iOS fallback.

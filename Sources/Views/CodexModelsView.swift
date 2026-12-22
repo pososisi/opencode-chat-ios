@@ -25,6 +25,7 @@ struct CodexModelsView: View {
     @State private var saving = false
     @State private var saveError: String?
     @State private var originalURL: String?
+    @State private var keyOnly = false
 
     private struct ProviderCard: Identifiable {
         let id: String
@@ -80,7 +81,7 @@ struct CodexModelsView: View {
     }
 
     var body: some View {
-        List {
+        ModelCatalogSurface(search: $search, refresh: refreshModels) {
             if api.busy && modelIDs.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -114,16 +115,6 @@ struct CodexModelsView: View {
                 }.listRowBackground(AppTheme.cardBackground)
             }
         }
-        .settingsSurface()
-        .navigationTitle(Text("Модели"))
-        .searchable(text: $search, prompt: "Поиск модели или провайдера")
-        .refreshable {
-            guard !api.busy else { return }
-            api.busy = true
-            defer { api.busy = false }
-            do { try await api.loadModels() }
-            catch { api.error = error.localizedDescription }
-        }
         .toolbar {
             if api.engineID == "codex" && api.providersSupported && api.customProvider == nil {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -142,8 +133,17 @@ struct CodexModelsView: View {
         }
     }
 
+    @MainActor
+    private func refreshModels() async {
+        guard !api.busy else { return }
+        api.busy = true
+        defer { api.busy = false }
+        do { try await api.loadModels() }
+        catch { api.error = error.localizedDescription }
+    }
+
     private func providerSection(_ provider: ProviderCard) -> some View {
-        Section {
+        ModelProviderSection {
             ModelProviderHeader(
                 title: provider.name,
                 subtitle: provider.active
@@ -159,7 +159,7 @@ struct CodexModelsView: View {
                         Button { openEditor(info) } label: {
                             Label("Редактировать провайдера", systemImage: "pencil")
                         }
-                        Button { openEditor(info) } label: {
+                        Button { openEditor(info, keyOnly: true) } label: {
                             Label("API-ключи", systemImage: "key.horizontal")
                         }
                         Button(role: .destructive) { confirmDelete = true } label: {
@@ -170,7 +170,7 @@ struct CodexModelsView: View {
                 }
             }
             .disabled(api.busy)
-
+        } rows: {
             ForEach(displayedIDs(provider), id: \.self) { id in
                 let title = titleForModel(id)
                 let enabled = !api.hiddenModelIDs.contains(id)
@@ -183,13 +183,12 @@ struct CodexModelsView: View {
                 )
             }
         }
-        .listRowBackground(AppTheme.cardBackground)
     }
 
     private var editorSheet: some View {
         NavigationStack {
             editorForm
-                .navigationTitle(L10n.text(originalURL == nil ? "Новый провайдер" : "Редактировать провайдера"))
+                .navigationTitle(L10n.text(keyOnly ? "API-ключи" : (originalURL == nil ? "Новый провайдер" : "Редактировать провайдера")))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Отмена") { edit = false }.disabled(saving) }
@@ -199,38 +198,80 @@ struct CodexModelsView: View {
                 }
                 .interactiveDismissDisabled(saving)
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(keyOnly ? [.medium] : [.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
     private var canSave: Bool {
-        !saving && !name.isEmpty && !model.isEmpty && !baseURL.isEmpty && (!key.isEmpty || originalURL == baseURL)
+        !saving
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (!key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!keyOnly && originalURL == baseURL))
     }
 
     private var editorForm: some View {
-        Form {
+        List {
             Section {
-                TextField("Название", text: $name)
-                TextField("https://api.example.com/v1", text: $baseURL)
-                    .textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("ID модели", text: $model)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField(L10n.text(originalURL == nil ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
-            } header: {
-                Text("API-провайдер")
-            } footer: {
-                Text("Оставьте ключ пустым, чтобы сохранить текущий.")
+                ModelProviderEditorHeading(
+                    title: name.isEmpty ? L10n.text("API-провайдер") : name,
+                    detail: keyOnly ? baseURL : L10n.text("Свой OpenAI-совместимый провайдер: название, адрес API и ключ.")
+                )
+            }.listRowBackground(AppTheme.cardBackground)
+
+            if !keyOnly {
+                Section {
+                    TextField("Название, например «Мой сервер»", text: $name)
+                        .textInputAutocapitalization(.words)
+                } header: {
+                    Text("Провайдер")
+                }.listRowBackground(AppTheme.cardBackground)
             }
-            if let saveError { Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger) }
+
+            Section {
+                if !keyOnly {
+                    TextField("https://api.example.com/v1", text: $baseURL)
+                        .textContentType(.URL).keyboardType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    LabeledContent(L10n.text("Протокол API"), value: "Responses API")
+                        .foregroundStyle(.secondary)
+                }
+                SecureField(L10n.text(originalURL == nil || keyOnly ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().textContentType(.password)
+            } header: {
+                Text("API")
+            } footer: {
+                if !keyOnly && originalURL != nil {
+                    Text("Оставьте ключ пустым, чтобы сохранить текущий.")
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+
+            if !keyOnly {
+                Section {
+                    TextField("gpt-6.3-astra", text: $model)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: {
+                    Text("ID модели")
+                }.listRowBackground(AppTheme.cardBackground)
+            }
+
+            if let saveError {
+                Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger)
+                    .listRowBackground(AppTheme.cardBackground)
+            }
             Section {
                 Text("Ключ хранится на сервере, не в приложении. Запросы к модели поступят только указанному HTTPS-провайдеру. Используйте посвящённый работе ключ и доверенный endpoint.")
-                    .font(.footnote)
-            }
+                    .font(.footnote).foregroundStyle(.secondary)
+            }.listRowBackground(AppTheme.cardBackground)
         }
+        .settingsSurface()
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
-    private func openEditor(_ provider: CodexJSON?) {
+    private func openEditor(_ provider: CodexJSON?, keyOnly: Bool = false) {
+        self.keyOnly = keyOnly
         name = provider?["name"] as? String ?? ""
         model = provider?["model"] as? String ?? ""
         originalURL = provider?["baseURL"] as? String
@@ -248,7 +289,12 @@ struct CodexModelsView: View {
         Task { @MainActor in
             defer { saving = false }
             do {
-                try await api.saveProvider(name: name, model: model, baseURL: baseURL, key: secret)
+                try await api.saveProvider(
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                    baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                    key: secret
+                )
                 key = ""
                 edit = false
             } catch {

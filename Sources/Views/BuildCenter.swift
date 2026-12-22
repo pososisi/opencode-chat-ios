@@ -60,6 +60,21 @@ struct BuildCenter: View {
     }
 }
 
+// Each service owns its launcher; no duplicate generic row in Integrations.
+struct ServiceBuildLauncher: View {
+    let useActions: Bool
+    @State private var busy = false
+    var body: some View {
+        List {
+            if useActions { ActionsLauncher(busy: $busy) }
+            else { MagicLauncher(busy: $busy) }
+        }
+        .settingsSurface()
+        .navigationTitle(useActions ? "GitHub Actions" : "Codemagic")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 private struct ActionsLauncher: View {
     @Binding var busy: Bool
     @ObservedObject private var github = GitHubStore.shared

@@ -4,7 +4,7 @@ import CryptoKit
 /// Uses the same bundled, checksum-verifying Linux installer as the Codex gateway.
 /// No unrestricted remote URL or OpenCode password is handed to Feather.
 enum OpenCodeXtool {
-    static let pathPrefix = #"export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; "#
+    static let pathPrefix = #"export LD_LIBRARY_PATH="$HOME/.opened-chat/personal/ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; "#
     static let agentInstruction = """
     Opened Chat provides owner-confirmed xtool installation and iOS builds directly in this chat.
     When the owner requests installation, reply with [[xtool-setup]] on its own line.
@@ -58,9 +58,24 @@ enum OpenCodeXtool {
         return "bash -lc " + quote(prepare + run + "install || exit $?; " + run + "check" + verify)
     }
 
+    /// An observation only: never invokes the installer or downloads dependencies.
+    static func checkCommand() -> String {
+        let command = pathPrefix + """
+        if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null ||
+           ! xtool --version >/dev/null 2>&1; then
+            echo @notReady
+            exit 0
+        fi
+        sdk=$(xtool sdk status 2>&1) || { printf '%s\\n' "$sdk"; echo @failed; exit 1; }
+        printf '%s\\n' "$sdk"
+        if [[ -z "$sdk" || "$sdk" == *"Not installed"* ]]; then echo @missing; else echo @ready; fi
+        """
+        return "bash -lc " + quote(command)
+    }
+
     static func buildCommand(configuration: String) -> String {
         let command = pathPrefix + """
-        if ! command -v swift >/dev/null || ! command -v xtool >/dev/null; then
+        if ! swift --version >/dev/null 2>&1 || ! xtool --version >/dev/null 2>&1; then
             echo @needsSetup
             exit 2
         fi

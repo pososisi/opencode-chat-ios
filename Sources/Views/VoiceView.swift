@@ -8,6 +8,7 @@ struct VoiceView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var audio = VoiceAudioEngine()
 
@@ -103,13 +104,7 @@ struct VoiceView: View {
 
     var body: some View {
         ZStack {
-            AppTheme.chatBackground.ignoresSafeArea()
-            RadialGradient(colors: [AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.23 : 0.18), .clear],
-                           center: .top, startRadius: 20, endRadius: 340)
-                .ignoresSafeArea().accessibilityHidden(true)
-            RadialGradient(colors: [AppTheme.accent.opacity(colorScheme == .dark ? 0.18 : 0.12), .clear],
-                           center: .bottomTrailing, startRadius: 10, endRadius: 280)
-                .ignoresSafeArea().accessibilityHidden(true)
+            AppBackdrop()
 
             VStack(spacing: 0) {
                 topBar
@@ -175,7 +170,7 @@ struct VoiceView: View {
         ) {
             Button("OK", role: .cancel) { exportError = nil }
         } message: {
-            Text(exportError ?? "")
+            Text(verbatim: L10n.diagnostic(exportError ?? ""))
         }
         .sheet(isPresented: $showVoiceSettings, onDismiss: {
             guard store.voiceProviderConfigured else { return }
@@ -202,7 +197,7 @@ struct VoiceView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(Color.primary.opacity(0.66))
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .background(GlassPillBackground())
                     .contentShape(Circle())
             }
@@ -241,9 +236,9 @@ struct VoiceView: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(autoLoop ? "Автоматический диалог включён" : "Автоматический диалог выключен")
+            .accessibilityLabel(Text(verbatim: L10n.text(autoLoop ? "Автоматический диалог включён" : "Автоматический диалог выключен")))
         }
-        .frame(height: 40)
+        .frame(height: 44)
     }
 
     private var answerBanner: some View {
@@ -266,10 +261,10 @@ struct VoiceView: View {
                 Text("с агентом")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(modelName)
+                Text(verbatim: modelRef == nil ? L10n.text(modelName) : modelName)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(providerName)
+                Text(verbatim: modelRef == nil ? L10n.text(providerName) : providerName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -281,31 +276,11 @@ struct VoiceView: View {
     }
 
     private var waveBlock: some View {
-        VStack(spacing: 8) {
-            VoiceWaveView(
-                agentLevel: audio.agentLevel,
-                userLevel: audio.userLevel,
-                phase: phase
-            )
-            .frame(height: 104)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
-            )
-
-            HStack {
-                Label("агент", systemImage: "waveform")
-                Spacer()
-                Label("вы", systemImage: "mic.fill")
-            }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-        }
+        VoiceWavePanel(
+            agentLevel: audio.agentLevel,
+            userLevel: audio.userLevel,
+            isAnimated: phase == .listening || phase == .speaking || phase.isBusy
+        )
     }
 
     private var conversationBlock: some View {
@@ -366,13 +341,13 @@ struct VoiceView: View {
 
     private func openTranscript(_ text: String, isUser: Bool) {
         AppHaptics.medium()
-        withAnimation(.easeOut(duration: 0.18)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             expandedTranscript = ExpandedTranscript(text: text, isUser: isUser)
         }
     }
 
     private func closeTranscript() {
-        withAnimation(.easeOut(duration: 0.18)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             expandedTranscript = nil
         }
     }
@@ -387,7 +362,7 @@ struct VoiceView: View {
                     .font(.footnote.weight(.medium))
 
                 if let detail = statusDetail {
-                    Text(LocalizedStringKey(detail))
+                    Text(verbatim: L10n.diagnostic(detail))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -397,7 +372,9 @@ struct VoiceView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
+        .padding(12)
+        .background(JuiceCardBackground(cornerRadius: 16))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: phase)
     }
 
     @ViewBuilder
@@ -475,7 +452,7 @@ struct VoiceView: View {
             }
             .buttonStyle(.plain)
             .disabled(phase == .preparing || phase == .transcribing || phase == .thinking)
-            .accessibilityLabel(primaryLabel)
+            .accessibilityLabel(Text(verbatim: L10n.text(primaryLabel)))
         }
     }
 
@@ -1106,16 +1083,41 @@ struct VoiceView: View {
     }
 }
 
+/// Shared waveform and label treatment for every voice panel.
+struct VoiceWavePanel: View {
+    let agentLevel: CGFloat
+    let userLevel: CGFloat
+    let isAnimated: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            VoiceWaveView(agentLevel: agentLevel, userLevel: userLevel, isAnimated: isAnimated)
+                .frame(height: 104)
+                .background(JuiceCardBackground(cornerRadius: 22))
+                .accessibilityHidden(true)
+            HStack {
+                Label("агент", systemImage: "waveform")
+                Spacer()
+                Label("вы", systemImage: "mic.fill")
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+        }
+    }
+}
+
 private struct VoiceWaveView: View {
     let agentLevel: CGFloat
     let userLevel: CGFloat
-    let phase: VoicePhase
+    let isAnimated: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let barCount = 26
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isAnimated)) { timeline in
+            let time = reduceMotion || !isAnimated ? 0 : timeline.date.timeIntervalSinceReferenceDate
 
             HStack(spacing: 0) {
                 waveHalf(
@@ -1217,6 +1219,7 @@ private struct TranscriptBubble: View {
     let onOpen: () -> Void
 
     @State private var pressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack {
@@ -1238,13 +1241,13 @@ private struct TranscriptBubble: View {
                 )
                 .foregroundStyle(.primary)
                 .opacity(pressed ? 0.82 : 1)
-                .scaleEffect(pressed ? 0.97 : 1)
+                .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
                 .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .onLongPressGesture(minimumDuration: 0.3) {
                     pressed = false
                     onOpen()
                 } onPressingChanged: { pressing in
-                    withAnimation(.easeOut(duration: 0.12)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
                         pressed = pressing
                     }
                 }
@@ -1262,12 +1265,12 @@ private struct TranscriptOverlay: View {
     let onDownload: (() -> Void)?
     let onClose: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(.ultraThinMaterial)
+                .fill(reduceTransparency ? AnyShapeStyle(AppTheme.chatBackground.opacity(0.96)) : AnyShapeStyle(.ultraThinMaterial))
                 .ignoresSafeArea()
                 .onTapGesture(perform: onClose)
 
@@ -1324,16 +1327,10 @@ private struct TranscriptOverlay: View {
                         .padding(.horizontal, 20)
                         .padding(.vertical, 18)
                 }
+                .scrollIndicators(.hidden)
                 .frame(maxHeight: 430)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.42))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-            )
+            .background(GlassRoundedBackground(cornerRadius: 26))
             .padding(.horizontal, 22)
         }
         .accessibilityElement(children: .contain)

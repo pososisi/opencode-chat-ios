@@ -68,7 +68,7 @@ struct GroqSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Groq")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -96,23 +96,7 @@ struct GroqSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.98, green: 0.45, blue: 0.12),
-                                Color(red: 0.90, green: 0.20, blue: 0.12)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Groq", symbol: "bolt.fill")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Groq")

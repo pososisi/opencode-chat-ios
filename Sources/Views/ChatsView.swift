@@ -16,6 +16,7 @@ struct ChatsView: View {
     @State private var showGitHubSettings = false
     @State private var showModels = false
     @State private var projectsExpanded = false
+    @State private var pendingProjectCreation = false
     @State private var refreshing = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
@@ -125,14 +126,6 @@ struct ChatsView: View {
 
     private var mainMenu: some View {
         Menu {
-            Button {
-                Task { await refresh() }
-            } label: {
-                Label("Обновить", systemImage: "arrow.clockwise")
-            }.disabled(refreshing)
-
-            Divider()
-
             Menu {
                 Button {
                     bindRepo(nil)
@@ -287,6 +280,7 @@ struct ChatsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .listRowSeparatorTint(AppTheme.glassStroke)
         .refreshable {
             await refresh()
@@ -294,10 +288,11 @@ struct ChatsView: View {
     }
 
     private var projectSelector: some View {
-        VStack(spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded.toggle() }
-            } label: {
+        ProjectPickerAnchor(expanded: $projectsExpanded, onDismiss: {
+            guard pendingProjectCreation else { return }
+            pendingProjectCreation = false
+            DispatchQueue.main.async { showNewProject = true }
+        }) {
                 HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.system(size: 15, weight: .semibold))
@@ -318,19 +313,18 @@ struct ChatsView: View {
                         Label("git", systemImage: "arrow.triangle.branch")
                             .font(.caption2.weight(.semibold)).foregroundStyle(AppTheme.accent)
                     }
-                    Image(systemName: projectsExpanded ? "chevron.up" : "chevron.up.chevron.down")
+                    Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(JuiceCardBackground(cornerRadius: 18))
                 .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Выбрать проект")
-            if projectsExpanded {
-                ProjectPickerPanel(create: {
+        } content: {
+            let closed = store.projects.filter { store.closedProjectIDs.contains($0.id) }
+            ProjectPickerPanel(rowCount: max(1, visibleProjects.count) + closed.count,
+                               sectionCount: closed.isEmpty ? 0 : 1, create: {
+                    pendingProjectCreation = true
                     projectsExpanded = false
-                    showNewProject = true
                 }) {
                     if visibleProjects.isEmpty {
                         Text("Нет открытых проектов")
@@ -339,22 +333,22 @@ struct ChatsView: View {
                     ForEach(visibleProjects) { project in
                         Button {
                             selectedProjectID = project.id
-                            withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                            projectsExpanded = false
                         } label: {
                             ProjectPickerRow(name: project.displayName, path: project.canonical,
                                              selected: project.id == selectedProject?.id)
                         }.buttonStyle(.plain)
                     }
-                    if !store.closedProjectIDs.isEmpty {
+                    if !closed.isEmpty {
                         Divider().padding(.horizontal, 12)
                         Text("Закрытые проекты").font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
-                        ForEach(store.projects.filter { store.closedProjectIDs.contains($0.id) }) { project in
+                        ForEach(closed) { project in
                             Button {
                                 store.reopenProject(project)
                                 selectedProjectID = project.id
-                                withAnimation(.easeInOut(duration: 0.23)) { projectsExpanded = false }
+                                projectsExpanded = false
                             } label: {
                                 ProjectPickerRow(name: project.displayName, path: project.canonical,
                                                  selected: false, symbol: "archivebox")
@@ -362,8 +356,6 @@ struct ChatsView: View {
                         }
                     }
                 }
-                .transition(.opacity)
-            }
         }
     }
 
@@ -514,7 +506,7 @@ private struct SessionRow: View {
 
     var body: some View {
         WorkspaceChatRow(title: session.displayTitle, reference: "ses_" + String(session.id.suffix(4)),
-                         updated: session.updatedAt, gitRepo: gitRepo)
+                         updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo)
     }
 }
 
@@ -544,9 +536,11 @@ struct WorkspaceChatRow: View {
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     if let updated {
-                        Text(updated, style: .relative)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        TimelineView(.periodic(from: .now, by: 60)) { clock in
+                            Text(verbatim: ChatAge.label(since: updated, now: clock.date))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Text(verbatim: reference).font(AppFont.mono(9)).foregroundStyle(.tertiary)
                     if let gitRepo {
@@ -566,5 +560,39 @@ struct WorkspaceChatRow: View {
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
         .padding(.vertical, 3)
+    }
+}
+
+
+// Chat age is a single quiet unit, not a continuously ticking stopwatch.
+private enum ChatAge {
+    static func label(since date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        guard seconds >= 60 else { return L10n.text("Только что") }
+        let unit: NSCalendar.Unit
+        let interval: TimeInterval
+        if seconds >= 31_536_000 { unit = .year; interval = 31_536_000 }
+        else if seconds >= 2_592_000 { unit = .month; interval = 2_592_000 }
+        else if seconds >= 86_400 { unit = .day; interval = 86_400 }
+        else if seconds >= 3_600 { unit = .hour; interval = 3_600 }
+        else { unit = .minute; interval = 60 }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = L10n.locale
+        let formatter = DateComponentsFormatter()
+        formatter.calendar = calendar
+        formatter.allowedUnits = [unit]
+        formatter.unitsStyle = .short
+        formatter.maximumUnitCount = 1
+        formatter.zeroFormattingBehavior = .dropAll
+        let units = Int(seconds / interval)
+        var components = DateComponents()
+        switch unit {
+        case .year: components.year = units
+        case .month: components.month = units
+        case .day: components.day = units
+        case .hour: components.hour = units
+        default: components.minute = units
+        }
+        return formatter.string(from: components) ?? L10n.text("Только что")
     }
 }

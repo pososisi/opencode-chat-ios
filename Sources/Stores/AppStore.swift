@@ -116,6 +116,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var deepgramKeyPresent = false
     @Published private(set) var deepgramError: String?
     @Published private(set) var cloudflareConnected = false
+    @Published var cloudflareIntegrationEnabled = UserDefaults.standard.object(forKey: "integration.cloudflare.enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(cloudflareIntegrationEnabled, forKey: "integration.cloudflare.enabled") }
+    }
     @Published private(set) var cloudflareAccountID = ""
     @Published private(set) var cloudflareError: String?
     @Published var cloudflareModel: CloudflareImageModel = .flux {
@@ -124,6 +127,9 @@ final class AppStore: ObservableObject {
         }
     }
     @Published private(set) var juiceConnected = false
+    @Published var juiceIntegrationEnabled = UserDefaults.standard.object(forKey: "integration.juice.enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(juiceIntegrationEnabled, forKey: "integration.juice.enabled") }
+    }
     @Published private(set) var juiceAccountName = ""
     @Published private(set) var juiceKeyPrefix = ""
     @Published private(set) var juiceMaxActiveJobs = 0
@@ -377,6 +383,93 @@ final class AppStore: ObservableObject {
     func openCodeMCPEntries() async throws -> [MCPServerInfo] {
         guard let client else { throw OpenCodeError.unreachable }
         return try await client.fetchMCPServers()
+    }
+
+    private func catalogMCPHasKey(_ definition: [String: Any], name: String) -> Bool {
+        if name == Self.exaMCPServerName {
+            return (definition["headers"] as? [String: String])?["x-api-key"]?.isEmpty == false
+        }
+        if name == "opened_images" || name.hasPrefix("opened_image_") || name.hasPrefix("opened_search_") {
+            let environment = definition["environment"] as? [String: String] ?? [:]
+            let key = name.hasPrefix("opened_search_") ? environment["OPENED_SEARCH_KEY"] : environment["OPENED_IMAGE_KEY"]
+            return key?.isEmpty == false
+        }
+        return false
+    }
+
+    /// Read only activation metadata, never expose any server credentials in the catalog.
+    func catalogMCPActivations() async throws -> [String: IntegrationActivation] {
+        guard let client else { throw OpenCodeError.unreachable }
+        let actual = try await client.fetchMCPServers()
+        let documents = try await client.fetchConfigDocuments()
+        var states: [String: IntegrationActivation] = [:]
+        for document in documents where document.type == "document" {
+            guard let text = try? await client.readTextFile(path: document.path),
+                  let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                  let mcp = root["mcp"] as? [String: Any] else { continue }
+            var entries = mcp["servers"] as? [String: Any] ?? [:]
+            // Recognize only our older Exa entry; unrelated V1 config stays untouched.
+            if entries[Self.exaMCPServerName] == nil, let old = mcp[Self.exaMCPServerName] {
+                entries[Self.exaMCPServerName] = old
+            }
+            for (name, raw) in entries {
+                guard let definition = raw as? [String: Any] else { continue }
+                let disabled = definition["disabled"] as? Bool == true || definition["enabled"] as? Bool == false
+                let connected = actual.contains { $0.name == name && $0.isConnected }
+                // A stopped but configured server can be restarted; otherwise a
+                // failed/unconfigured endpoint must be repaired in its settings.
+                let configured = connected || disabled || catalogMCPHasKey(definition, name: name)
+                states[name] = IntegrationActivation(configured: configured, enabled: configured && !disabled, connected: connected)
+            }
+        }
+        return states
+    }
+
+    func setCatalogMCPEnabled(_ name: String, enabled: Bool) async throws {
+        guard let client else { throw OpenCodeError.unreachable }
+        let actual = try await client.fetchMCPServers()
+        let documents = try await client.fetchConfigDocuments()
+        var edited = false
+        // Edit the highest-precedence existing definition only, preserving the
+        // complete document and all unrelated MCP servers/credentials.
+        for document in documents.reversed() where document.type == "document" {
+            guard let text = try? await client.readTextFile(path: document.path),
+                  var root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                  var mcp = root["mcp"] as? [String: Any] else { continue }
+            var entries = mcp["servers"] as? [String: Any] ?? [:]
+            let legacyExa = name == Self.exaMCPServerName ? mcp[name] as? [String: Any] : nil
+            guard var definition = (entries[name] as? [String: Any]) ?? legacyExa else { continue }
+            guard definition["disabled"] as? Bool == true || definition["enabled"] as? Bool == false
+                    || catalogMCPHasKey(definition, name: name) || actual.contains(where: { $0.name == name && $0.isConnected }) else {
+                throw GatewayError("Integration must be connected first")
+            }
+            definition["disabled"] = !enabled
+            definition.removeValue(forKey: "enabled")
+            entries[name] = definition
+            if name == Self.exaMCPServerName { mcp.removeValue(forKey: name) }
+            mcp["servers"] = entries
+            root["mcp"] = mcp
+            if name == Self.exaMCPServerName && !enabled,
+               let websearch = root["websearch"] as? [String: Any], websearch["provider"] as? String == "exa" {
+                root.removeValue(forKey: "websearch")
+            }
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            guard let updated = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
+            try await client.writeTextFile(path: document.path, text: updated)
+            edited = true
+            break
+        }
+        guard edited else { throw GatewayError("Integration must be connected first") }
+        try await client.reloadLocations()
+        for _ in 0..<8 {
+            let connected = try await client.fetchMCPServers().contains { $0.name == name && $0.isConnected }
+            if connected == enabled {
+                if name == Self.exaMCPServerName { exaMCPConnected = connected }
+                return
+            }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw GatewayError("Configuration saved; MCP status has not updated yet")
     }
 
     func openCodeResearchConnected(_ provider: String, image: Bool = false) async -> Bool {
@@ -811,11 +904,20 @@ final class AppStore: ObservableObject {
             }
 
             if hadError {
-                if let message = progressBySession[sessionID]?.errorText, !message.isEmpty {
-                    recordAPIError(providerID: providerID, message: message)
+                if var progress = progressBySession[sessionID] {
+                    let message = progress.errorText
+                    if let message, !message.isEmpty {
+                        recordAPIError(providerID: providerID, message: message)
+                    }
+                    progress.finish(state: .failed, errorText: message)
+                    progressBySession[sessionID] = progress
+                    archiveProcessHistory(sessionID: sessionID)
                 }
             } else {
                 recordAPISuccess(integrationID: integrationID)
+                if !Task.isCancelled, busySessions.contains(sessionID) {
+                    await autoTitleSession(session, firstMessage: outgoing)
+                }
             }
         } catch {
             recordAPIError(providerID: providerID, message: error.localizedDescription)
@@ -1249,7 +1351,7 @@ final class AppStore: ObservableObject {
             await syncInstruction(client: client, sessionID: sessionID, key: "project-image-tool", value: nil)
         }
 
-        if cloudflareConnected {
+        if cloudflareConnected && cloudflareIntegrationEnabled {
             let text = """
             Image generation is connected through Cloudflare Workers AI. The API token \
             and account ID stay on the iPhone and are never available to you.
@@ -1270,7 +1372,7 @@ final class AppStore: ObservableObject {
             await syncInstruction(client: client, sessionID: sessionID, key: "image-generation", value: nil)
         }
 
-        if juiceConnected {
+        if juiceConnected && juiceIntegrationEnabled {
             let text = """
             Design generation is connected through tryjuice.ai (the Juice-1 API). The API \
             key stays on the iPhone and is never available to you.
@@ -1345,7 +1447,7 @@ final class AppStore: ObservableObject {
             return
         }
 
-        if let repo = GitHubStore.shared.repo(for: project) {
+        if GitHubStore.shared.isConfigured, let repo = GitHubStore.shared.repo(for: project) {
             let url = "https://github.com/\(repo)"
             let folder = URL(fileURLWithPath: repo).lastPathComponent
             let text = """
@@ -2197,6 +2299,7 @@ final class AppStore: ObservableObject {
             self.cloudflareAccountID = accountID
             UserDefaults.standard.set(accountID, forKey: cloudflareAccountIDKey)
             cloudflareConnected = true
+            cloudflareIntegrationEnabled = true
             await syncCloudflareInstructions()
             return true
         } catch {
@@ -2246,6 +2349,7 @@ final class AppStore: ObservableObject {
             let account = try await JuiceClient().verify(apiKey: key)
             KeychainStore.save(key, for: juiceKeyKey)
             juiceConnected = true
+            juiceIntegrationEnabled = true
             applyJuiceAccount(account)
             await syncJuiceInstructions()
             return true
@@ -2296,7 +2400,7 @@ final class AppStore: ObservableObject {
     }
 
     func generateCloudflareImage(prompt: String) async throws -> CloudflareImageResult {
-        guard cloudflareConnected,
+        guard cloudflareConnected, cloudflareIntegrationEnabled,
               let token = KeychainStore.read(cloudflareTokenKey),
               !token.isEmpty,
               !cloudflareAccountID.isEmpty else {
@@ -2462,16 +2566,24 @@ final class AppStore: ObservableObject {
 
         if enabled {
             var mcp = root["mcp"] as? [String: Any] ?? [:]
-            mcp[Self.exaMCPServerName] = [
+            var servers = mcp["servers"] as? [String: Any] ?? [:]
+            servers[Self.exaMCPServerName] = [
                 "type": "remote",
                 "url": Self.exaMCPURL,
-                "headers": ["x-api-key": key]
+                "headers": ["x-api-key": key],
+                "oauth": false
             ]
+            mcp.removeValue(forKey: Self.exaMCPServerName)
+            mcp["servers"] = servers
             root["mcp"] = mcp
             root["websearch"] = ["provider": "exa"]
         } else {
             if var mcp = root["mcp"] as? [String: Any] {
                 mcp.removeValue(forKey: Self.exaMCPServerName)
+                if var servers = mcp["servers"] as? [String: Any] {
+                    servers.removeValue(forKey: Self.exaMCPServerName)
+                    mcp["servers"] = servers
+                }
                 if mcp.isEmpty {
                     root.removeValue(forKey: "mcp")
                 } else {
@@ -2538,6 +2650,7 @@ final class AppStore: ObservableObject {
     }
 
     func customProviderInput(_ providerID: String) async throws -> CustomProviderInput? {
+        guard !CustomProviderInput.isBuiltin(providerID) else { return nil }
         guard let client else { throw OpenCodeError.unreachable }
         let (_, root) = try await providerConfig(client: client)
         guard let providers = root["providers"] as? [String: Any],
@@ -2546,7 +2659,8 @@ final class AppStore: ObservableObject {
               let baseURL = settings["baseURL"] as? String else { return nil }
         return CustomProviderInput(name: entry["name"] as? String ?? providerID,
                                    providerID: providerID, baseURL: baseURL,
-                                   modelIDs: (entry["models"] as? [String: Any] ?? [:]).keys.sorted(), apiKey: "")
+                                   modelIDs: (entry["models"] as? [String: Any] ?? [:]).keys.sorted(), apiKey: "",
+                                   runtime: CustomProviderRuntime(package: entry["package"] as? String))
     }
 
     func createCustomProvider(_ input: CustomProviderInput, editing: Bool = false) async -> Bool {
@@ -2557,7 +2671,8 @@ final class AppStore: ObservableObject {
         let baseURL = input.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey = input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelIDs = input.modelIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !providerID.isEmpty, !name.isEmpty, !modelIDs.isEmpty,
+        guard !providerID.isEmpty, !CustomProviderInput.isBuiltin(providerID),
+              !name.isEmpty, !modelIDs.isEmpty,
               providerID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }),
               let url = URLComponents(string: baseURL),
               url.scheme?.lowercased() == "https", url.host != nil, url.user == nil,
@@ -2586,7 +2701,11 @@ final class AppStore: ObservableObject {
                 throw OpenCodeError.server(L10n.text("Для нового адреса введите новый API-ключ."))
             }
             entry["name"] = name
-            if entry["package"] == nil { entry["package"] = "aisdk:@ai-sdk/openai-compatible" }
+            if let package = input.runtime.package {
+                entry["package"] = package
+            } else if entry["package"] == nil && !editing {
+                entry["package"] = CustomProviderRuntime.chatCompletions.package
+            }
             settings["baseURL"] = baseURL
             if !apiKey.isEmpty { settings["apiKey"] = apiKey }
             entry["settings"] = settings
@@ -2620,7 +2739,7 @@ final class AppStore: ObservableObject {
     }
 
     func removeProvider(_ provider: ProviderInfo) async -> Bool {
-        guard let client else { return false }
+        guard !CustomProviderInput.isBuiltin(provider.id), let client else { return false }
         errorMessage = nil
         do {
             let (path, original) = try await providerConfig(client: client)
@@ -2937,18 +3056,21 @@ final class AppStore: ObservableObject {
         let existing = current.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard existing.isEmpty || existing == "Новый чат" else { return }
 
-        let seed = firstMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !seed.isEmpty else { return }
-
-        let firstLine = seed.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? seed
-        let cleaned = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
-
-        let limit = 52
-        var title = String(cleaned.prefix(limit))
-        if cleaned.count > limit {
-            title += "…"
-        }
+        // Only the first complete user exchange may generate a title. A
+        // rejected, interrupted or incomplete initial turn isn't a topic.
+        let messages = messagesBySession[session.id] ?? []
+        guard let first = messages.firstIndex(where: \.isUser) else { return }
+        let openingTurn = messages.dropFirst(first + 1).prefix { !$0.isUser }
+        let assistants = openingTurn.filter(\.isAssistant)
+        guard let last = assistants.last, last.isFinished, last.hasVisibleAnswer,
+              !last.isError, last.finish != "tool-calls",
+              !openingTurn.contains(where: { $0.isIdle && $0.outcome == "failed" }),
+              let answer = assistants.first(where: { $0.isFinished && !$0.isError && $0.hasVisibleAnswer }) else { return }
+        // Never name a failed first turn based on a later, successful request.
+        guard !messages.dropFirst(first + 1).contains(where: \.isUser) else { return }
+        let question = messages[first].displayText
+        let seed = question.isEmpty ? firstMessage : question
+        guard let title = ChatContextTitle.make(question: seed, answer: answer.displayText) else { return }
         await renameSession(current, title: title)
     }
 

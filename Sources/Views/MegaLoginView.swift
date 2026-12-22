@@ -56,6 +56,8 @@ struct MegaLoginView: View {
                     Text("Пароль не сохраняется в приложении. Для доступа к MEGA используется встроенный megajs (неофициальный JS SDK).")
                 }
             }
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle("MEGA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

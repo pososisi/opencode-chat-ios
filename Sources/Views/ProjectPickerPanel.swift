@@ -1,12 +1,69 @@
 import SwiftUI
 
+/// A native anchored picker keeps the chat list's row height, navigation title
+/// and scroll position unchanged. The popover uses the width of its source card
+/// on compact devices too, rather than expanding an animated row inside List.
+struct ProjectPickerAnchor<Label: View, Content: View>: View {
+    @Binding var expanded: Bool
+    let label: Label
+    let content: Content
+    let onDismiss: () -> Void
+    @State private var cardWidth: CGFloat = 0
+
+    init(expanded: Binding<Bool>, onDismiss: @escaping () -> Void = {},
+         @ViewBuilder label: () -> Label, @ViewBuilder content: () -> Content) {
+        _expanded = expanded
+        self.label = label()
+        self.content = content()
+        self.onDismiss = onDismiss
+    }
+
+    var body: some View {
+        Button { expanded.toggle() } label: { label }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Выбрать проект")
+            .accessibilityAddTraits(expanded ? .isSelected : [])
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: ProjectPickerWidth.self, value: geometry.size.width)
+                }
+            }
+            .onPreferenceChange(ProjectPickerWidth.self) { cardWidth = $0 }
+            .popover(isPresented: $expanded, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                if #available(iOS 16.4, *) {
+                    content
+                        .frame(width: cardWidth > 0 ? min(cardWidth, 420) : 300)
+                        .presentationCompactAdaptation(.popover)
+                        .onDisappear { onDismiss() }
+                } else {
+                    content.presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .onDisappear { onDismiss() }
+                }
+            }
+    }
+}
+
+private struct ProjectPickerWidth: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct ProjectPickerPanel<Content: View>: View {
     var canCreate: Bool = true
     let create: () -> Void
+    private let rowCount: Int
+    private let sectionCount: Int
     private let content: Content
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 56
 
-    init(canCreate: Bool = true, create: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+    init(canCreate: Bool = true, rowCount: Int, sectionCount: Int = 0,
+         create: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.canCreate = canCreate
+        self.rowCount = rowCount
+        self.sectionCount = sectionCount
         self.create = create
         self.content = content()
     }
@@ -21,14 +78,18 @@ struct ProjectPickerPanel<Content: View>: View {
                     .padding(12)
             }.buttonStyle(.plain).disabled(!canCreate)
             Divider().padding(.horizontal, 12)
-            ScrollView {
+            if rowCount <= 3 && sectionCount == 0 {
                 VStack(spacing: 0) { content }
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) { content }
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: min(260, CGFloat(max(rowCount, 1)) * rowHeight + CGFloat(sectionCount) * 34))
             }
-            .frame(maxHeight: 244)
-            .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
-        .background(JuiceCardBackground(cornerRadius: 18))
     }
 }
 
@@ -52,7 +113,10 @@ struct ProjectPickerRow: View {
                 Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(selected ? AppTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 4)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

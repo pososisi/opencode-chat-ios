@@ -21,12 +21,7 @@ struct IntegrationCatalogRow: View {
     let tags: [String]
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 42, height: 42)
-                .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
+            IntegrationBrandBadge(name: title, symbol: symbol)
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: title).font(.body.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
                 Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -154,9 +149,6 @@ private struct IntegrationCatalogView: View {
                 NavigationLink {
                     switch category {
                     case .voice: VoiceSettingsView()
-                    case .design:
-                        if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
-                        else { JuiceSettingsView() }
                     case .plugins:
                         if let api { CodexPlugins().environmentObject(api) }
                         else { OpenCodeMCPList() }
@@ -178,56 +170,144 @@ private struct IntegrationCategoryView: View {
     let api: CodexGateway?
     let directory: String
     @EnvironmentObject private var store: AppStore
+    @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var codemagic = CodemagicStore.shared
+    @State private var states: [String: IntegrationActivation] = [:]
+    @State private var working: String?
+    @State private var error: String?
+    @State private var loading = false
 
     var body: some View {
         List {
-            switch category {
-            case .voice, .design, .plugins: EmptyView()
-            case .search:
-                NavigationLink {
-                    if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
-                    else { ExaSettingsView() }
-                } label: {
-                    IntegrationCatalogRow(title: "Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", tags: ["Exa", "api.exa.ai", "API"])
-                }
-                ForEach(ResearchProvider.all) { provider in
-                    NavigationLink { ResearchSettings(provider: provider, api: api) } label: {
-                        IntegrationCatalogRow(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
+            if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+            Section {
+                switch category {
+                case .voice, .plugins: EmptyView()
+                case .search:
+                    service("Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", tags: ["Exa", "api.exa.ai", "API"], id: "exa") {
+                        if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
+                        else { ExaSettingsView() }
+                    }
+                    ForEach(ResearchProvider.all) { provider in
+                        service(provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"], id: provider.id) {
+                            ResearchSettings(provider: provider, api: api)
+                        }
+                    }
+                case .images:
+                    service("OpenAI", detail: tr("Генерация изображений в проекте; можно скрыть предпросмотр.", "Generate project images; preview can be hidden.", "Генерація зображень у проєкті; можна приховати перегляд."), symbol: "photo.badge.plus", tags: ["OpenAI", "api.openai.com", "API"], id: "openai") {
+                        if let api { CodexAgentIntegrationSettings(name: "openai", title: "OpenAI").environmentObject(api) }
+                        else { OpenCodeImageToolsView() }
+                    }
+                    service("Cloudflare", detail: tr("Генерация изображений Workers AI.", "Generate images with Workers AI.", "Генерація зображень Workers AI."), symbol: "cloud", tags: ["Cloudflare", "api.cloudflare.com", "API"], id: "cloudflare") {
+                        if let api { CodexAgentIntegrationSettings(name: "cloudflare", title: "Cloudflare").environmentObject(api) }
+                        else { CloudflareSettingsView() }
+                    }
+                    ForEach(ResearchProvider.images) { provider in
+                        service(provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"], id: provider.id) {
+                            ResearchSettings(provider: provider, api: api, image: true)
+                        }
+                    }
+                case .design:
+                    service("Juice", detail: tr("Генерация дизайна экранов и страниц.", "Generate UI and page designs.", "Генерація дизайну екранів і сторінок."), symbol: "paintpalette.fill", tags: ["Juice", "api.tryjuice.ai", "API"], id: "juice") {
+                        if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
+                        else { JuiceSettingsView() }
+                    }
+                case .development:
+                    service("GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", tags: ["GitHub", "api.github.com", "API"], id: "github") {
+                        GitHubSettingsView()
+                    }
+                    service("Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", tags: ["Codemagic", "api.codemagic.io", "API"], id: "codemagic") {
+                        CodemagicSettingsView()
+                    }
+                    // Installation is intentional here or through the chat card. Build actions stay in chat.
+                    NavigationLink {
+                        XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory)
+                    } label: {
+                        IntegrationCatalogRow(title: "xtool", detail: tr("Установка и проверка инструментов iOS на сервере.", "Install and check iOS tools on the server.", "Встановлення й перевірка інструментів iOS на сервері."), symbol: "terminal", tags: ["Swift", tr("Сервер", "Server", "Сервер")])
                     }
                 }
-            case .images:
-                NavigationLink {
-                    if let api { CodexAgentIntegrationSettings(name: "openai", title: "OpenAI").environmentObject(api) }
-                    else { OpenCodeImageToolsView() }
-                } label: {
-                    IntegrationCatalogRow(title: "OpenAI", detail: tr("Генерация изображений в проекте; можно скрыть предпросмотр.", "Generate project images; preview can be hidden.", "Генерація зображень у проєкті; можна приховати перегляд."), symbol: "photo.badge.plus", tags: ["OpenAI", "api.openai.com", "API"])
-                }
-                NavigationLink {
-                    if let api { CodexAgentIntegrationSettings(name: "cloudflare", title: "Cloudflare").environmentObject(api) }
-                    else { CloudflareSettingsView() }
-                } label: {
-                    IntegrationCatalogRow(title: "Cloudflare", detail: tr("Генерация изображений Workers AI.", "Generate images with Workers AI.", "Генерація зображень Workers AI."), symbol: "cloud", tags: ["Cloudflare", "api.cloudflare.com", "API"])
-                }
-                ForEach(ResearchProvider.images) { provider in
-                    NavigationLink { ResearchSettings(provider: provider, api: api, image: true) } label: {
-                        IntegrationCatalogRow(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
-                    }
-                }
-            case .development:
-                NavigationLink {
-                    if let api { BuildCenter(host: .codex(api), initialDirectory: directory) }
-                    else { BuildCenter(host: .openCode) }
-                } label: { BuildSettingsLabel() }
-                NavigationLink { GitHubSettingsView() } label: {
-                    IntegrationCatalogRow(title: "GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", tags: ["GitHub", "api.github.com", "API"])
-                }
-                NavigationLink { CodemagicSettingsView() } label: {
-                    IntegrationCatalogRow(title: "Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", tags: ["Codemagic", "api.codemagic.io", "API"])
-                }
-                IntegrationCatalogRow(title: "xtool", detail: tr("Попросите агента в чате установить инструмент или собрать проект.", "Ask the agent in chat to install the tool or build the project.", "Попросіть агента в чаті встановити інструмент або зібрати проєкт."), symbol: "terminal", tags: ["Swift", tr("Сервер", "Server", "Сервер"), tr("Из чата", "From chat", "З чату")])
             }
+            if loading { ProgressView().frame(maxWidth: .infinity) }
         }
         .settingsSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
+        .task { await reload() }
+        .refreshable { await reload() }
+    }
+
+    private func mcpName(_ id: String) -> String {
+        if id == "exa" { return "openedchat-exa" }
+        if id == "openai" { return "opened_images" }
+        return (category == .images ? "opened_image_" : "opened_search_") + id
+    }
+
+    private func state(_ id: String) -> IntegrationActivation {
+        switch id {
+        case "github": return .init(configured: github.isConnected, enabled: github.isConnected && github.integrationEnabled)
+        case "codemagic": return .init(configured: codemagic.isConnected, enabled: codemagic.isConnected && codemagic.integrationEnabled)
+        case "cloudflare" where api == nil: return .init(configured: store.cloudflareConnected, enabled: store.cloudflareConnected && store.cloudflareIntegrationEnabled)
+        case "juice" where api == nil: return .init(configured: store.juiceConnected, enabled: store.juiceConnected && store.juiceIntegrationEnabled)
+        default: return states[api == nil ? mcpName(id) : id] ?? .unavailable
+        }
+    }
+
+    private func service<Destination: View>(_ title: String, detail: String, symbol: String, tags: [String], id: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        let value = state(id)
+        let statusTag = value.configured && value.enabled && value.connected == false
+            ? [tr("Нет соединения", "Not connected", "Немає з’єднання")] : []
+        return IntegrationServiceRow(title: title, detail: detail, symbol: symbol, tags: tags + statusTag,
+            activation: Binding(get: { state(id).enabled }, set: { enabled in change(id, enabled: enabled) }),
+            canToggle: value.configured && working == nil && !loading, busy: working == id,
+            onClose: { Task { await reload() } }, destination: destination)
+    }
+
+    private func change(_ id: String, enabled: Bool) {
+        guard state(id).configured && working == nil else { return }
+        working = id
+        error = nil
+        Task {
+            defer { working = nil }
+            do {
+                switch id {
+                case "github": github.integrationEnabled = enabled
+                case "codemagic": codemagic.integrationEnabled = enabled
+                case "cloudflare" where api == nil:
+                    store.cloudflareIntegrationEnabled = enabled
+                    await store.syncCloudflareInstructions()
+                case "juice" where api == nil:
+                    store.juiceIntegrationEnabled = enabled
+                    await store.syncJuiceInstructions()
+                default:
+                    if let api { _ = try await api.call("integration/toggle", ["name": id, "enabled": enabled]) }
+                    else { try await store.setCatalogMCPEnabled(mcpName(id), enabled: enabled) }
+                }
+            } catch { self.error = L10n.error(error) }
+            await reload(clearError: false)
+        }
+    }
+
+    private func reload(clearError: Bool = true) async {
+        guard category != .development else { return }
+        if api == nil && category == .design { return }
+        guard !loading else { return }
+        loading = true
+        if clearError { error = nil }
+        defer { loading = false }
+        do {
+            if let api {
+                let result = try await api.call("integration/configuration")
+                states = result.reduce(into: [:]) { values, item in
+                    if let fields = item.value as? CodexJSON {
+                        values[item.key] = .init(configured: fields["configured"] as? Bool == true,
+                            enabled: fields["enabled"] as? Bool == true)
+                    }
+                }
+            } else {
+                states = try await store.catalogMCPActivations()
+            }
+        } catch {
+            states = [:]
+            if self.error == nil { self.error = L10n.error(error) }
+        }
     }
 }
 
@@ -279,8 +359,13 @@ private struct ResearchSettings: View {
         }.settingsSurface().navigationTitle(provider.title)
         .task {
             do {
-                if let api { connected = try await api.call("integration/status")[provider.id] as? Bool == true }
-                else { connected = await store.openCodeResearchConnected(provider.id, image: image) }
+                if let api {
+                    let state = try await api.call("integration/configuration")[provider.id] as? CodexJSON
+                    connected = state?["configured"] as? Bool == true
+                } else {
+                    let state = try await store.catalogMCPActivations()[(image ? "opened_image_" : "opened_search_") + provider.id]
+                    connected = state?.configured == true
+                }
             } catch { failure = L10n.error(error) }
         }
     }
@@ -306,24 +391,28 @@ private struct ResearchSettings: View {
 private struct OpenCodeMCPList: View {
     @EnvironmentObject private var store: AppStore
     @State private var entries: [MCPServerInfo] = []
+    @State private var activations: [String: IntegrationActivation] = [:]
+    @State private var changing: String?
     @State private var status = ""
 
     var body: some View {
         List {
-            if entries.isEmpty { Text(verbatim: status).foregroundStyle(.secondary) }
+            if entries.isEmpty || changing == nil && !status.isEmpty && status != tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.") {
+                Text(verbatim: status).foregroundStyle(.secondary)
+            }
             ForEach(entries) { entry in
-                NavigationLink {
-                    OpenCodeMCPDetail(entry: entry)
-                } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        PluginBadge(name: entry.title ?? entry.name, category: "MCP")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: entry.title ?? entry.name).font(.body.weight(.semibold))
-                            Text(verbatim: entry.isConnected ? tr("Инструмент подключён", "Tool connected", "Інструмент підключено") : tr("Инструмент не подключён", "Tool disconnected", "Інструмент не підключено")).font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: ["MCP", "OpenCode", entry.integrationID ?? entry.name].joined(separator: " · ")).font(.caption2).foregroundStyle(AppTheme.accent)
-                        }
+                let activation = activations[entry.name]
+                IntegrationServiceRow(title: entry.title ?? entry.name,
+                    detail: entry.isConnected ? tr("Инструмент подключён", "Tool connected", "Інструмент підключено") : tr("Инструмент не подключён", "Tool disconnected", "Інструмент не підключено"),
+                    symbol: PluginBadge(name: entry.title ?? entry.name, category: "MCP").symbol,
+                    tags: ["MCP", "OpenCode", entry.integrationID ?? entry.name],
+                    activation: Binding(get: { activation?.enabled ?? entry.isConnected },
+                        set: { enabled in change(entry, enabled: enabled) }),
+                    canToggle: activation?.configured == true && changing == nil, busy: changing == entry.name,
+                    colorOverride: IntegrationBrand.fallback(entry.title ?? entry.name) ?? PluginBadge(name: entry.title ?? entry.name, category: "MCP").color,
+                    onClose: { Task { await reload() } }) {
+                        OpenCodeMCPDetail(entry: entry)
                     }
-                }
             }
         }.settingsSurface().navigationTitle(tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти"))
             .navigationBarTitleDisplayMode(.inline)
@@ -331,10 +420,36 @@ private struct OpenCodeMCPList: View {
             .refreshable { await reload() }
     }
 
+    private func isCatalogIntegration(_ name: String) -> Bool {
+        let value = name.lowercased()
+        return value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
+            value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
+    }
+
+    private func change(_ entry: MCPServerInfo, enabled: Bool) {
+        guard changing == nil else { return }
+        changing = entry.name
+        Task {
+            defer { changing = nil }
+            do {
+                try await store.setCatalogMCPEnabled(entry.name, enabled: enabled)
+                await reload()
+            } catch { status = L10n.error(error) }
+        }
+    }
+
     private func reload() async {
         status = tr("Загрузка…", "Loading…", "Завантаження…")
         do {
-            entries = try await store.openCodeMCPEntries()
+            entries = try await store.openCodeMCPEntries().filter {
+                !isCatalogIntegration($0.name) && !($0.integrationID.map(isCatalogIntegration) ?? false)
+            }
+            activations = (try? await store.catalogMCPActivations()) ?? [:]
+            let missing = activations.filter { $0.value.configured }
+            // A disabled MCP server may no longer be returned by the runtime.
+            for (name, state) in missing where !isCatalogIntegration(name) && !entries.contains(where: { $0.name == name }) {
+                entries.append(MCPServerInfo(name: name, status: MCPServerStatus(status: state.enabled ? "disconnected" : "disabled", error: nil), title: nil, integrationID: nil))
+            }
             status = tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.")
         } catch { status = L10n.error(error) }
     }

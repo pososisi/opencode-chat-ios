@@ -1,0 +1,9 @@
+Third-party icon attribution only (not a license notice for Opened Chat):
+The 20 source paths in Assets.xcassets/brand-atlas.imageset were taken from
+Simple Icons at commit 8bfa5320cbdd23ae5160ec5bb74e8464d1f48480:
+https://github.com/simple-icons/simple-icons/tree/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480/icons
+Upstream's copyright terms are documented in its own LICENSE:
+https://github.com/simple-icons/simple-icons/blob/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480/LICENSE.md
+This notice does not change or grant any rights in Opened Chat, its code,
+or other assets. The logos remain trademarks of their respective owners;
+their appearance identifies available integrations, not sponsorship or endorsement.

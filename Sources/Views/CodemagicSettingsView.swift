@@ -14,6 +14,17 @@ struct CodemagicSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                IntegrationCatalogRow(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", tags: ["api.codemagic.io", "API"])
+                if codemagic.isConnected {
+                    Toggle(CatalogLanguage.text("Использовать интеграцию", "Use integration", "Використовувати інтеграцію"), isOn: $codemagic.integrationEnabled)
+                        .tint(AppTheme.accent)
+                    NavigationLink { ServiceBuildLauncher(useActions: false) } label: {
+                        Label(CatalogLanguage.text("Запустить сборку", "Run a build", "Запустити збірку"), systemImage: "hammer.fill")
+                    }
+                    .disabled(!codemagic.integrationEnabled)
+                }
+            }
             if !github.isConfigured {
                 githubRequiredSection
             }
@@ -30,7 +41,7 @@ struct CodemagicSettingsView: View {
 
             howItWorksSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Codemagic")
         .navigationBarTitleDisplayMode(.inline)
     }

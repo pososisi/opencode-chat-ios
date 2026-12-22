@@ -3,67 +3,32 @@ import SwiftUI
 struct VoiceSettingsView: View {
     @EnvironmentObject private var store: AppStore
 
+    private func t(_ ru: String, _ en: String, _ uk: String) -> String {
+        CatalogLanguage.text(ru, en, uk)
+    }
+
     var body: some View {
         List {
             Section {
-                NavigationLink { OpenAIVoiceSettings() } label: {
-                    serviceRow(provider: .openAI, subtitle: store.openAIVoiceKeyPresent ? "Ключ подключён" : "Локальная речь iOS · без ключа")
-                }
-                NavigationLink {
-                    GroqSettingsView()
-                } label: {
-                    serviceRow(
-                        provider: .groq,
-                        subtitle: store.groqKeyPresent
-                            ? "Whisper · ключ подключён"
-                            : "Whisper · ключ не добавлен"
-                    )
-                }
-
-                NavigationLink {
-                    SpeechmaticsSettingsView()
-                } label: {
-                    serviceRow(
-                        provider: .speechmatics,
-                        subtitle: store.speechmaticsKeyPresent
-                            ? "\(store.speechmaticsLanguageTitle) · ключ подключён"
-                            : "Ключ не добавлен"
-                    )
-                }
-
-                NavigationLink {
-                    DeepgramSettingsView()
-                } label: {
-                    serviceRow(
-                        provider: .deepgram,
-                        subtitle: store.deepgramSubtitle
-                    )
-                }
-            } header: {
-                Text("Сервисы")
+                serviceRow(.openAI, detail: store.openAIVoiceKeyPresent
+                           ? t("Распознавание и синтез речи OpenAI", "OpenAI transcription and speech", "Розпізнавання та синтез мовлення OpenAI")
+                           : t("Локальная речь iOS · без ключа", "Local iOS speech · no key needed", "Локальне мовлення iOS · без ключа"),
+                           host: "api.openai.com", configured: true) { OpenAIVoiceSettings() }
+                serviceRow(.groq, detail: t("Whisper и синтез речи", "Whisper transcription and speech", "Whisper та синтез мовлення"),
+                           host: "api.groq.com", configured: store.groqKeyPresent) { GroqSettingsView() }
+                serviceRow(.speechmatics, detail: t("Многоязычное распознавание речи", "Multilingual transcription", "Багатомовне розпізнавання мовлення"),
+                           host: "speechmatics.com", configured: store.speechmaticsKeyPresent) { SpeechmaticsSettingsView() }
+                serviceRow(.deepgram, detail: t("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
+                           host: "api.deepgram.com", configured: store.deepgramKeyPresent) { DeepgramSettingsView() }
             } footer: {
-                Text("Откройте сервис и включите «Использовать в диалоге», чтобы он расшифровывал вашу речь и озвучивал ответы. Галочка отмечает активный сервис, остальные остаются подключёнными и готовыми к переключению.")
+                Text(verbatim: t("Активен только один сервис речи. При отключении другого сервиса используется OpenAI или локальная речь iOS. Ключи сохраняются.", "One speech service is active at a time. Turning another service off returns to OpenAI or local iOS speech. Keys are retained.", "Активний лише один сервіс мовлення. Вимкнення іншого сервісу повертає OpenAI або локальне мовлення iOS. Ключі зберігаються."))
+                    .font(.caption)
             }
-
             Section {
                 Label("Ключи хранятся в Keychain на iPhone", systemImage: "lock.shield")
                     .font(.footnote.weight(.semibold))
-                Text("Groq дополнительно подключается к вашему серверу OpenCode — только чтобы текстовые модели появились в каталоге. Аудио, Speechmatics и Deepgram работают напрямую с телефона, сервер OpenCode его не получает.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Link(destination: URL(string: "https://developers.deepgram.com/")!) {
-                    Label("Документация Deepgram", systemImage: "book")
-                }
-                .font(.footnote)
-
-                Link(destination: URL(string: "https://docs.speechmatics.com/")!) {
-                    Label("Документация Speechmatics", systemImage: "book")
-                }
-                .font(.footnote)
-            } header: {
-                Text("Как это работает")
+                Text(verbatim: t("Аудио передаётся выбранному сервису с телефона. В локальном режиме речь обрабатывается iOS.", "Audio is sent from the iPhone to the selected service. In local mode, iOS handles speech.", "Аудіо надсилається з iPhone до вибраного сервісу. У локальному режимі мовлення обробляє iOS."))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
         .settingsSurface()
@@ -71,55 +36,15 @@ struct VoiceSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func serviceRow(provider: SpeechProvider, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(providerColor(provider).opacity(0.16))
-                Image(systemName: provider.icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(providerColor(provider))
-            }
-            .frame(width: 34, height: 34)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(provider.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-
-                    if store.speechProvider == provider {
-                        Text("в диалоге")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(AppTheme.accent.opacity(0.12))
-                            )
-                    }
-                }
-
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            Image(systemName: store.speechProvider == provider
-                    ? "checkmark.circle.fill"
-                    : "circle")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(
-                    store.speechProvider == provider
-                        ? AppTheme.accent
-                        : Color.secondary.opacity(0.35)
-                )
-        }
+    private func serviceRow<Destination: View>(_ provider: SpeechProvider, detail: String, host: String, configured: Bool, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        IntegrationServiceRow(title: provider.title, detail: detail, symbol: provider.icon,
+            tags: [host, configured ? (store.speechProvider == provider ? t("Активен", "Active", "Активний") : t("Подключён", "Connected", "Підключено")) : t("Нет ключа", "No key", "Немає ключа")],
+            activation: Binding(get: { store.speechProvider == provider && configured }, set: { enabled in
+                guard configured else { return }
+                if enabled { store.speechProvider = provider }
+                else if store.speechProvider == provider && provider != .openAI { store.speechProvider = .openAI }
+            }),
+            canToggle: configured && !(provider == .openAI && store.speechProvider == .openAI),
+            destination: destination)
     }
-
-    private func providerColor(_ provider: SpeechProvider) -> Color { AppTheme.accent }
 }

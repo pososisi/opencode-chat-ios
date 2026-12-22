@@ -59,7 +59,7 @@ struct ExaSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle(Text("Веб-поиск Exa"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -88,20 +88,7 @@ struct ExaSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [AppTheme.accent, AppTheme.accentSecondary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "globe.americas.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Exa", symbol: "globe")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Exa")

@@ -3,6 +3,7 @@ import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
 import https from 'node:https'
+import nodeTLS from 'node:tls'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
 import http from 'node:http'
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto'
@@ -79,7 +80,7 @@ async function getAlternateEngine(){
   finally{alternateStarting=undefined}
 }
 let primaryWorker, primaryStarting, primaryRetryAt=0, primaryFailures=0
-async function startWorker(args,workerEnv,primary=false) {
+async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
   const child=spawn('codex',args,{cwd,env:workerEnv,stdio:['pipe','pipe',primary?'inherit':'ignore']})
   const pending=new Map(); let next=0
   const worker={child,alive:true,send(msg){
@@ -88,9 +89,9 @@ async function startWorker(args,workerEnv,primary=false) {
   },rpc(method,params,timeout=45000){
     return new Promise((ok,fail)=>{
       if(!worker.alive)return fail(Error('Codex stopped; retry manually'))
-      const id=++next
-      const timer=setTimeout(()=>{pending.delete(id);fail(Error('Codex timeout'))},timeout)
-      pending.set(id,msg=>{clearTimeout(timer);if(msg.error){const error=Error(primary?msg.error.message:'Ошибка совместимости Responses API или модели');error.rpcCode=msg.error.code;fail(error)}else ok(msg.result)})
+      const id=++next, started=Date.now()
+      const timer=setTimeout(()=>{pending.delete(id);fail(Error(diagnostic(started)||'Codex timeout'))},timeout)
+      pending.set(id,msg=>{clearTimeout(timer);if(msg.error){const error=Error(primary?msg.error.message:diagnostic(started)||'Codex rejected the custom provider request. Check the Responses API compatibility and model.');error.rpcCode=msg.error.code;fail(error)}else ok(msg.result)})
       if(!worker.send({id,method,params}))stopped()
     })
   }}
@@ -187,6 +188,51 @@ function publicIPv4(address){
     a===192&&(b===168||b===0||b===88&&c===99)||a===100&&b>=64&&b<=127||
     a===198&&(b===18||b===19||b===51&&c===100)||a===203&&b===0&&c===113)
 }
+// Honor only the server owner's configured HTTP(S) proxy, not a per-provider
+// proxy. CONNECT targets the already validated public address and then verifies
+// the real hostname through TLS. Never fall back to an unpinned or direct route
+// after an explicit proxy refusal.
+function pinnedProxyAgent(value,target,address){
+  const parsed=new URL(value)
+  if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.pathname!=='/'||parsed.search||parsed.hash)
+    throw Error('Unsupported configured HTTPS proxy')
+  const transport=parsed.protocol==='https:'?https:http
+  const authorization=parsed.username||parsed.password
+    ?'Basic '+Buffer.from(decodeURIComponent(parsed.username)+':'+decodeURIComponent(parsed.password)).toString('base64')
+    :null
+  const destination=address+':'+(target.port||'443')
+  const agent=new https.Agent({keepAlive:false,maxSockets:1})
+  agent.createConnection=(_options,callback)=>{
+    let settled=false, tunnel, secure, req
+    const finish=(error,socket)=>{
+      if(settled)return
+      settled=true
+      clearTimeout(timer)
+      if(error){req?.destroy();tunnel?.destroy();secure?.destroy()}
+      callback(error,socket)
+    }
+    const unavailable=()=>Object.assign(Error('Configured HTTPS proxy connection failed'),{openedProxyKind:'transport'})
+    const timer=setTimeout(()=>finish(unavailable()),20000)
+    req=transport.request({hostname:parsed.hostname.replace(/^\[|\]$/g,''),port:parsed.port||(parsed.protocol==='https:'?443:80),
+      method:'CONNECT',path:destination,headers:{Host:destination,...(authorization?{'Proxy-Authorization':authorization}:{})},
+      agent:false})
+    req.on('connect',(response,socket,head)=>{
+      tunnel=socket
+      if(settled){socket.destroy();return}
+      if(response.statusCode!==200||head.length){
+        const error=Object.assign(Error('Configured HTTPS proxy refused the pinned address'),{openedProxyKind:'refused',openedProxyStatus:Number(response.statusCode)||502})
+        finish(error);return
+      }
+      // TLS authenticates the hostname, not the numeric CONNECT address.
+      secure=nodeTLS.connect({socket,host:target.hostname,servername:target.hostname,rejectUnauthorized:true})
+      secure.once('secureConnect',()=>finish(null,secure))
+      secure.once('error',()=>finish(Object.assign(Error('Responses API TLS failed through configured proxy'),{openedProxyKind:'tls'})))
+    })
+    req.once('error',()=>finish(unavailable()))
+    req.end()
+  }
+  return agent
+}
 async function stopCustom(){
   if(customWorker)customWorker.child.kill()
   customWorker=undefined
@@ -199,21 +245,53 @@ async function startCustom(){
   if(customWorker?.alive)return customWorker
   await stopCustom()
   const selected=provider,token=randomBytes(32).toString('hex'),url=new URL(selected.baseURL+'/responses')
+  let lastFailure=null
+  const diagnostic=since=>lastFailure&&lastFailure.at>=since?lastFailure.message:null
   proxy=http.createServer(async(req,res)=>{
-    const reject=code=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'Responses API request failed'}}))}
-    if(req.method!=='POST'||req.url!=='/responses'||req.headers.authorization!=='Bearer '+token)return reject(403)
+    // Only fixed messages/status numbers, no upstream body, URL, key, prompt or
+    // arbitrary exception text. Do not let the worker echo provider credentials.
+    const reject=(code,message,record=true)=>{
+      if(record)lastFailure={at:Date.now(),message}
+      if(!res.headersSent&&!res.destroyed){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:{message}}))}
+      else if(!res.destroyed)res.destroy()
+    }
+    if(req.method!=='POST'||req.url!=='/responses'||req.headers.authorization!=='Bearer '+token)
+      return reject(403,'Invalid local Responses API request',false)
     try{
       const records=await lookup(url.hostname,{family:4,all:true})
-      if(!records.length||records.some(r=>!publicIPv4(r.address)))return reject(403)
+      if(!records.length||records.some(r=>!publicIPv4(r.address)))return reject(403,'Responses API DNS did not resolve to an allowed public IPv4 address')
       const address=records[0].address
+      let timedOut=false, proxyAgent
+      const configuredProxy=process.env.HTTPS_PROXY||process.env.https_proxy
+      if(configuredProxy){
+        try{proxyAgent=pinnedProxyAgent(configuredProxy,url,address)}
+        catch{return reject(502,'Configured HTTPS proxy is invalid or unsupported')}
+      }
       const upstream=https.request(url,{method:'POST',headers:{Authorization:'Bearer '+selected.key,'Content-Type':'application/json',Accept:'text/event-stream'},
-        family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address,family:4}]):cb(null,address,4),timeout:300000},response=>{
-        if(response.statusCode<200||response.statusCode>=300){response.resume();return reject(response.statusCode>=400?response.statusCode:502)}
+        agent:proxyAgent||false,family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address,family:4}]):cb(null,address,4),timeout:300000},response=>{
+        if(response.statusCode<200||response.statusCode>=300){
+          response.resume()
+          const status=Number(response.statusCode)||502
+          return reject(status>=400&&status<=599?status:502,'Responses API upstream returned HTTP '+status)
+        }
         res.writeHead(response.statusCode,{'Content-Type':response.headers['content-type']||'text/event-stream','Cache-Control':'no-store'});response.pipe(res)
       })
-      upstream.on('timeout',()=>upstream.destroy());upstream.on('error',()=>{if(!res.headersSent)reject(502);else res.destroy()})
-      res.on('close',()=>upstream.destroy());req.pipe(upstream)
-    }catch{if(!res.headersSent)reject(502);else res.destroy()}
+      upstream.on('timeout',()=>{timedOut=true;upstream.destroy()})
+      upstream.on('error',error=>{
+        if(res.destroyed)return
+        if(timedOut){reject(504,'Responses API upstream did not respond before the network timeout');return}
+        if(error?.openedProxyKind==='refused'){
+          reject(502,'Configured HTTPS proxy refused pinned public destination: HTTP '+error.openedProxyStatus);return
+        }
+        if(error?.openedProxyKind==='tls'){
+          reject(502,'Responses API TLS verification failed through configured HTTPS proxy');return
+        }
+        reject(502,configuredProxy
+          ?'Configured HTTPS proxy or upstream connection failed. Check server network/proxy policy.'
+          :'HTTPS connection to Responses API failed. Check server network/TLS.')
+      })
+      res.on('close',()=>{upstream.destroy();proxyAgent?.destroy()});req.pipe(upstream)
+    }catch{if(!res.destroyed)reject(502,'Responses API DNS or HTTPS connection failed')}
   })
   await new Promise((ok,fail)=>{proxy.once('error',fail);proxy.listen(0,'127.0.0.1',ok)})
   const home=resolve(profileDir,'codex-'+createHash('sha256').update(selected.baseURL+'\n'+selected.model).digest('hex'))
@@ -225,7 +303,7 @@ async function startCustom(){
     'model_providers.opened_custom.env_key="OPENED_PROXY_TOKEN"','model_providers.opened_custom.requires_openai_auth=false',
     'model_providers.opened_custom.wire_api="responses"','model_providers.opened_custom.supports_websockets=false',
     'shell_environment_policy.inherit="none"','shell_environment_policy.exclude=["OPENED_PROXY_TOKEN"]']
-  try{customWorker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv)}
+  try{customWorker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv,false,diagnostic)}
   catch{await stopCustom();throw Error('Не удалось инициализировать API-провайдера')}
   return customWorker
 }
@@ -461,7 +539,7 @@ function startXtool(params) {
   // Build result belongs to the explicit chat card, not an unrelated recent chat.
   if (typeof params.threadId === 'string' && params.threadId.length <= 200) job.threadId = params.threadId
   const task = spawn('xtool',['dev','build','--ipa','--configuration',configuration],{
-    cwd:folder,env,stdio:['ignore','pipe','pipe'],timeout:3600000
+    cwd:folder,env:{...env,LD_LIBRARY_PATH:[resolve(homedir(),'.opened-chat/personal/ios/runtime-libs'),env.LD_LIBRARY_PATH].filter(Boolean).join(':')},stdio:['ignore','pipe','pipe'],timeout:3600000
   })
   for (const stream of [task.stdout,task.stderr]) {
     stream.setEncoding('utf8')
@@ -562,7 +640,7 @@ function setupTools(check = false) {
     if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
       job.percent = Math.min(100, Math.floor(Number(match[1])))
     if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
-    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Swift was downloaded/.test(line))
+    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Missing Swift runtime|^Swift was downloaded/.test(line))
       job.message = line.slice(0,400)
     if (line.trim() && !match) job.diagnostic = ((job.diagnostic || '')+'\n'+line).slice(-1600)
   })
@@ -648,7 +726,9 @@ function reloadIntegrationKeys(){
   try{integrations=JSON.parse(readFileSync(integrationFile,'utf8'))}
   catch(e){if(e.code==='ENOENT')integrations={};else throw e}
 }
-const publicIntegrations=()=>{reloadIntegrationKeys();return Object.fromEntries([...integrationNames].map(name=>[name,!!integrations[name]?.key]))}
+const integrationEnabled=name=>!!integrations[name]?.key&&integrations[name]?.enabled!==false
+const publicIntegrations=()=>{reloadIntegrationKeys();return Object.fromEntries([...integrationNames].map(name=>[name,integrationEnabled(name)]))}
+const integrationConfiguration=()=>{reloadIntegrationKeys();return Object.fromEntries([...integrationNames].map(name=>[name,{configured:!!integrations[name]?.key,enabled:integrationEnabled(name)}]))}
 function integrationStorage(){
   mkdirSync(integrationDir,{recursive:true,mode:0o700})
   const root=realpathSync(cwd), storage=realpathSync(integrationDir)
@@ -657,6 +737,7 @@ function integrationStorage(){
 }
 function integrationCommand(method,params){
   if(method==='integration/status')return publicIntegrations()
+  if(method==='integration/configuration')return integrationConfiguration()
   const name=params?.name
   if(!integrationNames.has(name))throw Error('Unknown integration')
   if(activeTurns.size||writableTurns.size)throw Error('Wait for the current task to finish')
@@ -664,6 +745,10 @@ function integrationCommand(method,params){
   reloadIntegrationKeys()
   const next={...integrations}
   if(method==='integration/delete') delete next[name]
+  else if(method==='integration/toggle'){
+    if(!next[name]?.key||typeof params?.enabled!=='boolean')throw Error('Connect the integration first')
+    next[name]={...next[name],enabled:params.enabled}
+  }
   else if(method==='integration/save'){
     const key=params?.key
     if(typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))throw Error('Invalid API key')
@@ -674,7 +759,7 @@ function integrationCommand(method,params){
   const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600)
   try{writeFileSync(fd,JSON.stringify(next))}finally{closeSync(fd)}
   renameSync(tmp,integrationFile); integrations=next
-  return publicIntegrations()
+  return method==='integration/toggle'?integrationConfiguration():publicIntegrations()
 }
 async function integrationFetch(url,key,body,extra={}){
   // Only hardcoded service endpoints are called. Never follow redirects, or expose headers.
@@ -707,7 +792,7 @@ async function handleIntegration({id,params},worker){
     const args=params.arguments||{}, prompt=args.prompt||args.query
     if(typeof prompt!=='string'||!prompt.trim()||prompt.length>12000)throw Error('Invalid prompt')
     const name=params.tool==='opened_web_search'?'exa':params.tool==='opened_design'?'juice':args.provider
-    if((params.tool==='opened_research_search'&&!researchNames.includes(name))||(params.tool==='opened_generate_image'&&!['openai','cloudflare',...imageNames].includes(name))||!integrationNames.has(name)||!integrations[name]?.key)throw Error('Enable this integration in Settings first')
+    if((params.tool==='opened_research_search'&&!researchNames.includes(name))||(params.tool==='opened_generate_image'&&!['openai','cloudflare',...imageNames].includes(name))||!integrationNames.has(name)||!integrationEnabled(name))throw Error('Enable this integration in Settings first')
     const count=integrationCalls.get(params.turnId)||0
     if(count>=4)throw Error('Integration limit reached for this turn')
     integrationCalls.set(params.turnId,count+1)
@@ -823,6 +908,10 @@ function pluginSourceType(source){
   if(type==='npm')return 'npm · '+safePluginString(source.package)
   return type
 }
+function pluginCanToggle(plugin){
+  // Only literal, canonical catalog IDs are allowed in the fixed config path.
+  return plugin.installed===true&&plugin.availability!=='DISABLED_BY_ADMIN'&&plugin.installPolicy!=='NOT_AVAILABLE'&&/^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$/.test(plugin.id)
+}
 function normalizePluginMarketplaces(result,scope){
   if(!Array.isArray(result?.marketplaces))throw Error('Invalid plugin catalog response')
   const list=[]
@@ -847,6 +936,7 @@ function normalizePluginMarketplaces(result,scope){
         available:plugin.availability!=='DISABLED_BY_ADMIN'&&plugin.installPolicy!=='NOT_AVAILABLE',
         canInstall:plugin.installed===false&&plugin.mustShowInstallationInterstitial!==true&&plugin.availability==='AVAILABLE'&&['AVAILABLE','INSTALLED_BY_DEFAULT'].includes(plugin.installPolicy),
         canUninstall:plugin.installed===true&&plugin.installPolicy!=='INSTALLED_BY_DEFAULT',
+        canToggle:pluginCanToggle(plugin),
         requiresInterstitial:plugin.mustShowInstallationInterstitial===true,
         authPolicy:safePluginString(plugin.authPolicy),disabledReason:safePluginString(plugin.disabledReason)
       })
@@ -860,7 +950,7 @@ function startPluginCatalog(force=false){
   const generation=++pluginCatalog.generation
   for(const [scope,kinds,timeout] of [['local',['local'],12000],['remote',['vertical'],75000]]){
     const oldEntries=pluginCatalog[scope].entries
-    const staleEntries=oldEntries.map(entry=>({...entry,canInstall:false,canUninstall:false}))
+    const staleEntries=oldEntries.map(entry=>({...entry,canInstall:false,canUninstall:false,canToggle:false}))
     pluginCatalog[scope]={state:'loading',entries:staleEntries}
     const request={marketplaceKinds:kinds,forceRefetch:force&&scope==='remote'}
     void (async()=>{
@@ -910,6 +1000,10 @@ function pluginCommand(method,params){
   }else if(action==='uninstall'){
     if(plugin.installed!==true||plugin.installPolicy==='INSTALLED_BY_DEFAULT')throw Error('Plugin removal unavailable')
     rpcMethod='plugin/uninstall';rpcParams={pluginId:plugin.id}
+  }else if(action==='enable'||action==='disable'){
+    if(!pluginCanToggle(plugin))throw Error('Plugin activation unavailable')
+    rpcMethod='config/value/write'
+    rpcParams={keyPath:'plugins.'+plugin.id,value:{enabled:action==='enable'},mergeStrategy:'upsert'}
   }else throw Error('Unsupported plugin action')
   const id=randomBytes(16).toString('hex'),job={id,state:'loading',action},epoch=pluginAccountEpoch
   pluginJobs.set(id,job)

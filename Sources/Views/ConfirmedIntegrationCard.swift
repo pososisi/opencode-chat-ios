@@ -61,21 +61,33 @@ struct ConfirmedIntegrationCard: View {
     @State private var busy = false
     @State private var state = ""
     @State private var result = ""
+    @State private var resultExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var storageKey: String {
         let value = [api.serverAddress, api.engineID, threadID, messageID, request.tool, request.encoded].joined(separator: "\u{1f}")
         return "opened.confirmed-tool." + SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    private var cardStatus: ChatIntegrationStatus {
+        if state == "ready" { return .complete }
+        if state == "failed" || state == "error" { return .failed }
+        if state == "loading" { return .running }
+        if busy { return .checking }
+        return requestID.isEmpty ? .confirmation : .checking
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(request.title, systemImage: request.symbol).font(.headline).foregroundStyle(AppTheme.accent)
-            Text("Инструмент ожидает подтверждения владельца.").font(.caption).foregroundStyle(.secondary)
+            ChatIntegrationHeader(title: request.title, symbol: request.symbol, status: cardStatus)
+            if requestID.isEmpty {
+                Text("Инструмент ожидает подтверждения владельца.").font(.caption).foregroundStyle(.secondary)
+            }
             if let prompt = (request.arguments["prompt"] ?? request.arguments["query"]) as? String {
-                Text(verbatim: prompt).font(.subheadline)
+                Text(verbatim: prompt).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             if let path = request.arguments["path"] as? String {
-                Label(path, systemImage: "doc").font(.caption.monospaced())
+                Label(path, systemImage: "doc").font(.caption.monospaced()).foregroundStyle(.secondary)
             }
             DisclosureGroup("Параметры") {
                 Text(verbatim: request.encoded).font(.caption.monospaced()).textSelection(.enabled)
@@ -84,18 +96,34 @@ struct ConfirmedIntegrationCard: View {
                 Button("Подтвердить вызов") { confirm = true }
                     .buttonStyle(.borderedProminent).disabled(busy || folder.isEmpty || threadID.isEmpty)
             } else {
-                if busy || state == "loading" { ProgressView().controlSize(.small) }
+                if busy || state == "loading" {
+                    ProgressView().controlSize(.small)
+                }
                 if !result.isEmpty {
-                    Text(verbatim: result).font(.caption).textSelection(.enabled).lineLimit(12)
+                    Text(verbatim: result).font(.caption).textSelection(.enabled)
+                        .lineLimit(resultExpanded ? nil : 6)
+                    if result.count > 240 {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                resultExpanded.toggle()
+                            }
+                        } label: {
+                            Label(L10n.text(resultExpanded ? "Свернуть" : "Показать полностью"),
+                                  systemImage: resultExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                        }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
+                    }
                 }
                 if state == "ready" {
                     Button("Передать результат агенту") { onUse(result) }.buttonStyle(.bordered)
                 } else if !busy {
-                    Button("Проверить состояние") { Task { await poll() } }
+                    Button("Проверить состояние") { Task { await poll() } }.buttonStyle(.bordered)
                 }
             }
         }
-        .padding(14).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .padding(14)
+        .background(JuiceCardBackground(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.accent.opacity(0.13), lineWidth: 1))
         .confirmationDialog("Выполнить вызов интеграции?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Выполнить") { Task { await start() } }
             Button("Отмена", role: .cancel) {}
@@ -147,5 +175,66 @@ struct ConfirmedIntegrationCard: View {
     private func apply(_ response: CodexJSON) {
         state = response["state"] as? String ?? "unknown"
         result = response["result"] as? String ?? ""
+    }
+}
+
+/// Compact, shared row for an agent tool. The badge represents the actual
+/// event or the submitted request, never a fabricated percentage.
+enum ChatIntegrationStatus: String {
+    case confirmation, running, complete, failed, checking
+
+    var title: String {
+        switch self {
+        case .confirmation: return L10n.text("Подтвердить вызов")
+        case .running: return L10n.text("В процессе")
+        case .complete: return L10n.text("Готово")
+        case .failed: return L10n.text("Ошибка")
+        case .checking: return L10n.text("Проверить состояние")
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .confirmation, .running: return AppTheme.accent
+        case .complete: return AppTheme.success
+        case .failed: return AppTheme.danger
+        case .checking: return .secondary
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .confirmation: return "hand.raised"
+        case .running: return "clock"
+        case .complete: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.circle.fill"
+        case .checking: return "arrow.clockwise"
+        }
+    }
+}
+
+struct ChatIntegrationHeader: View {
+    let title: String
+    let symbol: String
+    let status: ChatIntegrationStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(status.color)
+                .frame(width: 38, height: 38)
+                .background(status.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: title).font(.subheadline.weight(.semibold))
+                Label(status.title, systemImage: status.icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(status.color)
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: status)
     }
 }

@@ -220,7 +220,7 @@ struct ServicePicker: View {
     }
 
     private func quickStart(_ destination: Destination) -> String {
-        "OPENED_ENGINE=" + destination.rawValue + #" OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh)""#
+        #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/"# + destination.rawValue + #"-setup.sh)""#
     }
 
     private func server(_ destination: Destination) -> some View {
@@ -271,10 +271,12 @@ struct ServicePicker: View {
                 Text("Установите Claude Code на сервере и войдите в аккаунт.")
                 SetupCommand(display: "claude auth login", command: "claude auth login")
             } else if destination == .hermes {
-                Text("Настройте Hermes Agent и его API на локальном адресе (127.0.0.1). Для запуска с инструментами нужен явный доступ владельца.")
+                Text("Установите Hermes Agent на сервере и настройте провайдера модели.")
+                Link("Установка Hermes Agent", destination: URL(string: "https://hermes-agent.nousresearch.com/")!)
                 SetupCommand(display: "hermes setup", command: "hermes setup")
-                Text("Включите API_SERVER_ENABLED=true в настройках Hermes, задайте API_SERVER_KEY и запустите локальный gateway. При запуске Opened Chat введите тот же ключ.")
-                SetupCommand(display: "hermes gateway", command: "hermes gateway")
+                Text(verbatim: "API_SERVER_ENABLED=true · API_SERVER_HOST=127.0.0.1 · API_SERVER_PORT=8642")
+                    .font(.caption.monospaced())
+                Text("Команда ниже предложит запустить локальный Hermes вместе с Opened Chat или подключиться к уже работающему API. Для инструментов потребуется ваше подтверждение.")
             }
             SetupCommand(display: quickStart(destination), command: quickStart(destination))
             Text("Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне; повторный запуск покажет меню управления.")

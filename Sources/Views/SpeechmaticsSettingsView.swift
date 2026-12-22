@@ -39,7 +39,7 @@ struct SpeechmaticsSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle("Speechmatics")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Удалить ключ Speechmatics?", isPresented: $showDeleteConfirm) {
@@ -54,23 +54,7 @@ struct SpeechmaticsSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.20, green: 0.60, blue: 0.94),
-                                Color(red: 0.10, green: 0.36, blue: 0.74)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "waveform")
-                    .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Speechmatics", symbol: "waveform")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Speechmatics")

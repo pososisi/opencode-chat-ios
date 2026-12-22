@@ -5,7 +5,15 @@ import UniformTypeIdentifiers
 struct ProjectFilesView: View {
     let project: Project
     let onAskAgent: (PromptAttachment) -> Void
+    var onRootBack: (() -> Void)? = nil
     @EnvironmentObject private var store: AppStore
+
+    init(project: Project, onRootBack: (() -> Void)? = nil,
+         onAskAgent: @escaping (PromptAttachment) -> Void) {
+        self.project = project
+        self.onRootBack = onRootBack
+        self.onAskAgent = onAskAgent
+    }
 
     var body: some View {
         WorkspaceBrowser(root: project.canonical, title: project.displayName,
@@ -27,7 +35,7 @@ struct ProjectFilesView: View {
                          ask: { entry, data in
                              let type = UTType(filenameExtension: (entry.name as NSString).pathExtension)
                              onAskAgent(PromptAttachment(name: entry.name, mimeType: type?.preferredMIMEType ?? "application/octet-stream", data: data))
-                         })
+                         }, onRootBack: onRootBack)
     }
 }
 

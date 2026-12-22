@@ -34,7 +34,7 @@ struct JuiceSettingsView: View {
 
             infoSection
         }
-        .listStyle(.insetGrouped)
+        .settingsSurface()
         .navigationTitle(Text("Дизайн"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить tryjuice.ai?", isPresented: $showDeleteConfirm) {
@@ -51,23 +51,7 @@ struct JuiceSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.36, green: 0.30, blue: 0.92),
-                                Color(red: 0.86, green: 0.32, blue: 0.62)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Image(systemName: "paintpalette.fill")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
+            IntegrationBrandBadge(name: "Juice", symbol: "paintpalette.fill")
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("tryjuice.ai")

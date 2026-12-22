@@ -118,31 +118,122 @@ struct CodexVoicePanel: View {
         }
     }
     var body: some View {
-        VStack(spacing: 22) {
-            HStack {
-                Spacer()
-                Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44).background(GlassPillBackground()) }
-                    .accessibilityLabel("Закрыть")
+        VStack(spacing: 0) {
+            topBar
+            Spacer(minLength: 18)
+
+            VStack(spacing: 4) {
+                Text("ВАМ ОТВЕЧАЕТ")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(1.2)
+                    .foregroundStyle(.tertiary)
+                Text(model + " · " + provider)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Text("Синтезированный голос · по очереди")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity)
+
+            Spacer(minLength: 18)
+
+            VoiceWavePanel(
+                agentLevel: audio.agentLevel,
+                userLevel: audio.userLevel,
+                isAnimated: waiting || voice.busy
+            )
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    phaseIndicator
+                    Text(verbatim: L10n.text(title))
+                        .font(.footnote.weight(.medium))
+                    Spacer(minLength: 0)
+                }
+                if let problem = voice.problem {
+                    Text(verbatim: L10n.diagnostic(problem))
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(12)
+            .background(JuiceCardBackground(cornerRadius: 16))
+            .padding(.top, 14)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: voice.phase)
+
+            Spacer(minLength: 18)
+
+            Button {
+                AppHaptics.light()
+                record()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.actionGradient)
+                        .frame(width: 68, height: 68)
+                    if waiting || voice.phase == .preparing || voice.phase == .transcribing {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: voice.recording ? "stop.fill" : "mic.fill")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(waiting || (voice.busy && !voice.recording))
+            .opacity(voice.phase == .speaking ? 0.45 : 1)
+            .accessibilityLabel(Text(verbatim: L10n.text(voice.recording ? "Отправить запись" : "Начать запись")))
+
+            if voice.phase == .speaking {
+                Button("Остановить озвучивание") { voice.stop() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppBackdrop())
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.primary.opacity(0.66))
+                    .frame(width: 44, height: 44)
+                    .background(GlassPillBackground())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Закрыть голосовой диалог")
             Spacer()
-            ZStack {
-                Circle().fill(AppTheme.accent.opacity(0.10)).frame(width: 220, height: 220)
-                Circle().fill(AppTheme.accentSecondary.opacity(0.22)).frame(width: 164, height: 164)
-                    .scaleEffect(reduceMotion ? 1 : 1 + max(audio.userLevel, audio.agentLevel) * 0.20)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: max(audio.userLevel, audio.agentLevel))
-                Circle().fill(AppTheme.actionGradient).frame(width: 110, height: 110)
-                    .overlay(Image(systemName: "waveform").font(.system(size: 42, weight: .medium)).foregroundStyle(.white))
-            }.accessibilityHidden(true)
-            Text(verbatim: L10n.text(title)).font(.title2.weight(.semibold))
-            Text(model + " · " + provider).font(.footnote).foregroundStyle(.secondary)
-            if let problem = voice.problem { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
-            Text("Синтезированный голос · по очереди").font(.caption).foregroundStyle(.secondary)
+            Text("Голосовой диалог")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
             Spacer()
-            Button(action: record) {
-                Label(voice.recording ? "Отправить запись" : "Начать запись", systemImage: voice.recording ? "stop.fill" : "mic.fill")
-                    .frame(maxWidth: .infinity, minHeight: 52).background(GlassRoundedBackground(cornerRadius: 27))
-            }.disabled(waiting || (voice.busy && !voice.recording))
-            if voice.phase == .speaking { Button("Остановить озвучивание") { voice.stop() } }
-        }.padding(24).background(AppBackdrop())
+            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+        }
+        .frame(height: 44)
+    }
+
+    @ViewBuilder
+    private var phaseIndicator: some View {
+        if waiting || voice.phase == .preparing || voice.phase == .transcribing {
+            ProgressView().controlSize(.mini)
+        } else {
+            Image(systemName: voice.phase == .speaking ? "speaker.wave.2.fill"
+                  : (voice.recording ? "mic.fill" : "pause.circle.fill"))
+                .font(.caption2)
+                .foregroundStyle(voice.phase == .speaking ? AppTheme.accent
+                    : (voice.recording ? AppTheme.working : .secondary))
+        }
     }
 }

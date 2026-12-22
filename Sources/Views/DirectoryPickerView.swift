@@ -33,6 +33,7 @@ struct DirectoryPickerView: View {
     }
 
     private var folderTitle: String {
+        guard !current.isEmpty else { return "/" }
         let trimmed = current.hasSuffix("/") ? String(current.dropLast()) : current
         let name = URL(fileURLWithPath: trimmed).lastPathComponent
         return name.isEmpty ? "/" : name
@@ -43,18 +44,19 @@ struct DirectoryPickerView: View {
             List {
                 Section {
                     HStack(spacing: 8) {
-                        if history.count > 1 {
-                            Button {
-                                history.removeLast()
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(AppTheme.accent)
-                                    .frame(width: 28, height: 28)
-                                    .background(Circle().fill(AppTheme.accent.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
+                        Button {
+                            if history.count > 1 { history.removeLast() }
+                            else if !current.isEmpty { history = [(current as NSString).deletingLastPathComponent] }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(AppTheme.accent.opacity(0.12)))
                         }
+                        .buttonStyle(.plain)
+                        .disabled(current.isEmpty)
+                        .accessibilityLabel("Назад")
 
                         Image(systemName: "folder.fill")
                             .foregroundStyle(AppTheme.accent)
@@ -136,7 +138,8 @@ struct DirectoryPickerView: View {
                     Text("Папки")
                 }
             }
-            .listStyle(.insetGrouped)
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .task(id: current) {
@@ -171,12 +174,17 @@ struct DirectoryPickerView: View {
     }
 
     private func load() async {
+        let requested = current
         isLoading = true
         errorText = nil
+        entries = []
         do {
-            let all = try await store.listServerFiles(directory: "/", path: current)
+            let all = try await store.listServerFiles(directory: "/", path: requested)
+            try Task.checkCancellation()
+            guard current == requested else { return }
             entries = all.filter(\.isDirectory)
         } catch {
+            guard !Task.isCancelled, current == requested else { return }
             entries = []
             errorText = error.localizedDescription
         }
@@ -239,6 +247,8 @@ struct OpenCodeNewProjectView: View {
                     Section { Text(error).foregroundStyle(AppTheme.danger) }
                 }
             }
+            .settingsSurface()
+            .scrollIndicators(.hidden)
             .navigationTitle(Text("Новый проект"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
