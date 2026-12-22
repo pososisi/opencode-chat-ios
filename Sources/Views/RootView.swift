@@ -116,6 +116,7 @@ struct RootView: View {
     /// item, quiet gray for the rest. Called from `init` so the appearance is
     /// in place before the bar is built.
     private static func applyTabBarAppearance() {
+        if #available(iOS 26.0, *) { return }
         let accent = UIColor(AppTheme.accent)
         let normal = UIColor.secondaryLabel
 
@@ -171,6 +172,7 @@ struct RootView: View {
 /// and felt sluggish on device. This is a render transform only, so it cannot
 /// disturb the chat's scroll offset.
 private struct TabScreenAppearance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isActive: Bool
     let direction: CGFloat
     @State private var shown = true
@@ -195,6 +197,7 @@ private struct TabScreenAppearance: ViewModifier {
     }
 
     private func replay() {
+        guard !reduceMotion else { shown = true; return }
         // Commit the hidden state first, then animate on the next run loop.
         // Resetting inside the same transaction SwiftUI would coalesce both
         // values and the screen would appear without any movement.

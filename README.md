@@ -34,6 +34,8 @@ OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/ope
 
 **Build for iPhone.** In Codex, open **App builds → xtool** and enable it once. The server downloads Swift and xtool. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` for automatic SDK import. Ask Codex to build an unsigned IPA. With trusted HTTPS, Opened Chat opens the result in Feather for signing.
 
+**OpenCode builds.** Enable xtool in **Settings → Integrations → App builds** on the connected Linux server. The app shows setup progress. Ask the OpenCode agent for an unsigned IPA or start a build from the settings screen. Export the downloaded file to Feather from the share sheet.
+
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.
 
@@ -42,6 +44,7 @@ OPENED_IOS=0 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/ope
 - **Chats** · Pin recent Codex conversations, dictate a prompt and check remaining usage when reported by the server.
 - **Projects** · Pick a working directory, review files and run tests in the terminal.
 - **Integrations** · Browse installed plugins and choose GitHub Actions, Codemagic or xtool for builds. Each requires its own setup.
+- **Appearance** · Choose system, light or dark mode and customize both accent colors across OpenCode and Codex.
 
 ---
 

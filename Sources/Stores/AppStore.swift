@@ -1036,8 +1036,20 @@ final class AppStore: ObservableObject {
         UserDefaults.standard.set(Array(closedProjectIDs), forKey: closedProjectsKey)
     }
 
+    func refreshXtoolInstructions() async {
+        for project in visibleProjects {
+            await syncProjectInstructions(project: project)
+        }
+    }
+
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
+        if let server = connection?.baseURL,
+           UserDefaults.standard.bool(forKey: OpenCodeXtool.key(server, "enabled")) {
+            try? await client.putInstruction(sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
+        } else {
+            try? await client.deleteInstruction(sessionID: sessionID, key: "xtool")
+        }
 
         if cloudflareConnected {
             let text = """

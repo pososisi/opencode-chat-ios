@@ -33,6 +33,186 @@ struct XtoolLauncher: View {
     @State private var setupError: String?
     @State private var refreshSetup = UUID()
     @State private var requesting = false
+    @State private var openEnabled = false
+    @State private var openSetupTask = UUID()
+    @State private var openSetupID = ""
+    @State private var openSetupDirectory = ""
+    @State private var openSetupCursor = 0
+    @State private var openSetupLog = ""
+
+    private var server: String { store.connection?.baseURL ?? "" }
+    private var isOpenCode: Bool {
+        if case .openCode = host { return true }
+        return false
+    }
+    private func openKey(_ suffix: String) -> String { OpenCodeXtool.key(server, suffix) }
+    private func persistOpenSetup() {
+        let defaults = UserDefaults.standard
+        defaults.set(openEnabled, forKey: openKey("enabled"))
+        defaults.set(openSetupID, forKey: openKey("setupID"))
+        defaults.set(openSetupDirectory, forKey: openKey("setupDirectory"))
+    }
+
+    private var openSetupPanel: some View {
+        Section {
+            if openEnabled {
+                if installing {
+                    if let percent {
+                        ProgressView(value: Double(percent), total: 100) {
+                            HStack { Text(stageTitle); Spacer(); Text("\(percent)%").monospacedDigit() }
+                        }.tint(AppTheme.accent)
+                    } else { ProgressView(stageTitle + "…") }
+                    Text("Установка выполняется на сервере. Можно закрыть экран.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if let setupError {
+                    Text(setupError).foregroundStyle(.red)
+                    Button("Повторить установку") { beginOpenSetup() }
+                        .disabled(busy || running)
+                } else if setupState == "missing" {
+                    Label("Swift и xtool готовы", systemImage: "checkmark.circle.fill")
+                    Text("Ожидаем ~/Xcode.xip на сервере. Когда архив загрузится, SDK импортируется автоматически, пока открыт этот экран.")
+                        .font(.subheadline)
+                    Link("Скачать Xcode у Apple", destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!)
+                } else {
+                    Label("Swift, xtool и iOS SDK готовы", systemImage: "checkmark.circle.fill")
+                }
+                Button("Отключить xtool") {
+                    Task { @MainActor in
+                        guard !installing else { return }
+                        do {
+                            _ = try await store.createShell(command: OpenCodeXtool.disableCommand, directory: directory)
+                            openEnabled = false
+                            openSetupID = ""
+                            openSetupTask = UUID()
+                            persistOpenSetup()
+                            await store.refreshXtoolInstructions()
+                        } catch { setupError = error.localizedDescription }
+                    }
+                }.disabled(installing || running)
+            } else {
+                Label("На сервер будут скачаны файлы xtool и Swift. Нужно не менее 5 ГиБ и дополнительное место для SDK.", systemImage: "arrow.down.circle")
+                    .font(.subheadline)
+                if let setupError { Text(setupError).foregroundStyle(.red) }
+                WelcomeAction(title: "Включить xtool") { beginOpenSetup() }
+                    .disabled(busy || running || directory.isEmpty || server.isEmpty)
+            }
+            Text("Подписать и установить скачанный IPA можно в Feather через меню экспорта. Пароль OpenCode не передаётся сторонним приложениям.")
+                .font(.footnote).foregroundStyle(.secondary)
+        } header: { Text("На сервере") }
+        .task(id: openSetupTask) { await watchOpenSetup() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && openEnabled && setupState == "missing" && !requesting {
+                openSetupTask = UUID()
+            }
+        }
+    }
+
+    private func beginOpenSetup() {
+        guard !directory.isEmpty, !server.isEmpty, !requesting else { return }
+        requesting = true
+        setupError = nil
+        setupState = "running"
+        setupStage = "check"
+        percent = nil
+        openSetupCursor = 0
+        openSetupLog = ""
+        Task { @MainActor in
+            defer { requesting = false }
+            do {
+                let command = try OpenCodeXtool.setupCommand(enable: true)
+                let shell = try await store.createShell(command: command, directory: directory)
+                openEnabled = true
+                openSetupID = shell.id
+                openSetupDirectory = directory
+                persistOpenSetup()
+                openSetupTask = UUID()
+                await store.refreshXtoolInstructions()
+            } catch {
+                setupState = "failed"
+                setupError = error.localizedDescription
+            }
+        }
+    }
+
+    private func watchOpenSetup() async {
+        guard openEnabled, !openSetupID.isEmpty else { return }
+        do {
+            while !Task.isCancelled {
+                let state = try await store.shellStatus(id: openSetupID, directory: openSetupDirectory)
+                repeat {
+                    let page = try await store.shellOutput(id: openSetupID, directory: openSetupDirectory, cursor: openSetupCursor)
+                    guard page.cursor > openSetupCursor else { break }
+                    openSetupCursor = page.cursor
+                    openSetupLog = String((openSetupLog + page.output).suffix(120000))
+                } while !state.isRunning && !Task.isCancelled
+                let lines = openSetupLog.split(whereSeparator: { $0.isNewline }).map(String.init)
+                if let marker = lines.last(where: { $0.range(of: "^@[a-zA-Z]+$", options: .regularExpression) != nil }) {
+                    let nextStage = String(marker.dropFirst())
+                    if setupStage != nextStage { setupStage = nextStage; percent = nil }
+                }
+                if ["swiftDownload", "xtoolDownload"].contains(setupStage),
+                   let last = lines.last(where: { $0.range(of: #"\d{1,3}(?:\.\d+)?%\s*$"#, options: .regularExpression) != nil }),
+                   let match = last.range(of: #"\d{1,3}(?:\.\d+)?%(?=\s*$)"#, options: .regularExpression),
+                   let value = Double(last[match].dropLast()) {
+                    percent = min(100, Int(value))
+                }
+                if state.isRunning {
+                    setupState = "running"
+                    try await Task.sleep(nanoseconds: 900_000_000)
+                } else {
+                    percent = nil
+                    // Never treat an unknown exit status, missing output or truncated result as success.
+                    let terminalMarker = lines.last(where: { ["@ready", "@missing", "@failed"].contains($0) })
+                    if state.failed || terminalMarker == "@failed" || terminalMarker == nil {
+                        setupState = "failed"
+                        setupError = openSetupLog.isEmpty ? "Установщик не подтвердил завершение." : String(openSetupLog.suffix(1800))
+                        return
+                    }
+                    if terminalMarker == "@ready" {
+                        setupState = "ready"
+                        return
+                    }
+                    setupState = "missing"
+                    await waitForOpenArchive()
+                    return
+                }
+            }
+        } catch {
+            if !Task.isCancelled { setupState = "failed"; setupError = error.localizedDescription }
+        }
+    }
+    private func waitForOpenArchive() async {
+        var previousStamp: String?
+        do {
+            while openEnabled && !Task.isCancelled && setupState == "missing" {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                guard scenePhase == .active, !busy, !running, !requesting else {
+                    previousStamp = nil
+                    continue
+                }
+                let probe = try await store.createShell(command: OpenCodeXtool.archiveCheckCommand, directory: openSetupDirectory)
+                var state = probe
+                while state.isRunning {
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                    state = try await store.shellStatus(id: probe.id, directory: openSetupDirectory)
+                }
+                guard !Task.isCancelled, openEnabled, setupState == "missing" else { return }
+                let page = try await store.shellOutput(id: probe.id, directory: openSetupDirectory, cursor: 0)
+                let stamp = state.failed ? nil : page.output.split(whereSeparator: { $0.isNewline })
+                    .map(String.init).last(where: { $0.hasPrefix("@archive:") })
+                if let stamp, stamp == previousStamp {
+                    beginOpenSetup()
+                    return
+                }
+                previousStamp = stamp
+            }
+        } catch {
+            if !Task.isCancelled && openEnabled {
+                setupError = error.localizedDescription
+                setupState = "failed"
+            }
+        }
+    }
     @Environment(\.scenePhase) private var scenePhase
 
     private var installer: CodexGateway? {
@@ -50,6 +230,8 @@ struct XtoolLauncher: View {
         case "xtoolInstall": return "Установка xtool"
         case "sdk": return "Проверка iOS SDK"
         case "import": return "Импорт iOS SDK из Xcode"
+        case "missing": return "Ожидание архива Xcode"
+        case "ready": return "Инструменты готовы"
         default: return "Проверка инструментов"
         }
     }
@@ -170,6 +352,7 @@ struct XtoolLauncher: View {
 
     var body: some View {
         if let installer { setupPanel(installer) }
+        if isOpenCode { openSetupPanel }
         Section {
             if available {
                 if !folders.isEmpty {
@@ -188,7 +371,7 @@ struct XtoolLauncher: View {
                 Text("xtool dev build --ipa --configuration \(configuration)")
                     .font(.caption.monospaced()).textSelection(.enabled)
                 Button("Собрать IPA без подписи") { start() }
-                    .disabled(!initialized || busy || running || (installer != nil && (installing || setupState == "missing" || setupState == "idle")) || !directory.hasPrefix("/"))
+                    .disabled(!initialized || busy || running || (isOpenCode && (!openEnabled || setupState != "ready")) || (installer != nil && (installing || setupState == "missing" || setupState == "idle")) || !directory.hasPrefix("/"))
             } else {
                 Text("Обновите сервер установщиком из версии 0.9.54 или новее.")
             }
@@ -259,6 +442,14 @@ struct XtoolLauncher: View {
         switch host {
         case .openCode:
             folders = store.visibleProjects.map { $0.canonical }
+            let defaults = UserDefaults.standard
+            openEnabled = defaults.bool(forKey: openKey("enabled"))
+            openSetupID = defaults.string(forKey: openKey("setupID")) ?? ""
+            openSetupDirectory = defaults.string(forKey: openKey("setupDirectory")) ?? ""
+            if openEnabled {
+                if openSetupID.isEmpty { setupState = "failed"; setupError = "Проверьте установку xtool." }
+                else { openSetupTask = UUID() }
+            }
             if directory.isEmpty { directory = folders.first ?? "" }
         case .codex(let api):
             if directory.isEmpty { directory = api.cwd }
@@ -296,7 +487,7 @@ struct XtoolLauncher: View {
             do {
                 switch host {
                 case .openCode:
-                    let command = configuration == "debug" ? "xtool dev build --ipa --configuration debug" : "xtool dev build --ipa --configuration release"
+                    let command = OpenCodeXtool.buildCommand(configuration: configuration)
                     let info = try await store.createShell(command: command, directory: buildDirectory)
                     shell = info.id
                     running = true

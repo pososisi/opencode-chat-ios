@@ -5,19 +5,13 @@ struct BuildSettingsLabel: View {
     @AppStorage("opened.build.provider") private var provider = ""
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "hammer.fill")
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 34, height: 34)
-                .background(AppTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Сборка приложений")
-                Text(provider.isEmpty || (provider == "GitHub Actions" && !github.isConfigured)
-                     ? (github.isConfigured ? "GitHub Actions · Codemagic · xtool" : "Codemagic · xtool")
-                     : provider).font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        SettingsRow(title: "Сборка приложений",
+                    subtitle: provider.isEmpty || (provider == "GitHub Actions" && !github.isConfigured)
+                        ? (github.isConfigured ? "GitHub Actions · Codemagic · xtool" : "Codemagic · xtool")
+                        : provider,
+                    symbol: "hammer.fill")
     }
+
 }
 
 struct CodexIntegrations: View {
@@ -66,12 +60,12 @@ struct CodexIntegrations: View {
                 }
                 if matches("Разработка GitHub git") {
                     NavigationLink { GitHubSettingsView() } label: {
-                        LabeledContent("GitHub", value: github.isConfigured ? (github.login ?? "Подключён") : "Подключить")
+                        SettingsRow(title: "GitHub", subtitle: github.isConfigured ? (github.login ?? "Подключён") : "Подключить", symbol: "chevron.left.forwardslash.chevron.right")
                     }
                 }
                 if matches("Сборки Codemagic CI") {
                     NavigationLink { CodemagicSettingsView() } label: {
-                        LabeledContent("Codemagic", value: magic.isConnected ? "Подключён" : "Подключить")
+                        SettingsRow(title: "Codemagic", subtitle: magic.isConnected ? "Подключён" : "Подключить", symbol: "hammer.fill")
                     }
                 }
             }
@@ -79,7 +73,7 @@ struct CodexIntegrations: View {
         .navigationTitle("Интеграции")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Название или категория")
-        .scrollContentBackground(.hidden).background(AppBackdrop())
+        .settingsSurface()
         .task { await refresh() }
         .refreshable { await refresh() }
     }

@@ -8,13 +8,14 @@ private enum AccentColorTarget: Hashable {
 struct AccentColorView: View {
     @ObservedObject private var theme = ThemeStore.shared
 
+    @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var target: AccentColorTarget = .primary
     @State private var showCustomColor = false
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         List {
@@ -24,7 +25,17 @@ struct AccentColorView: View {
                     .listRowBackground(Color.clear)
             }
 
-            Section {
+            Section("Тема") {
+                Picker("Оформление", selection: $appearanceMode) {
+                    Text("Как в системе").tag("system")
+                    Text("Светлая").tag("light")
+                    Text("Тёмная").tag("dark")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+
+            Section("Акцентные цвета") {
                 VStack(spacing: 0) {
                     roleRow(
                         .primary,
@@ -98,8 +109,8 @@ struct AccentColorView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Акцентный цвет")
+        .settingsSurface()
+        .navigationTitle("Внешний вид")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCustomColor) {
             CustomColorSheet(target: target)
@@ -141,7 +152,7 @@ struct AccentColorView: View {
                 Spacer(minLength: 40)
                 Text("Как выглядит акцент")
                     .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.actionInk)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(
@@ -165,7 +176,7 @@ struct AccentColorView: View {
 
                 Image(systemName: "arrow.up")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color(red: 0.08, green: 0.04, blue: 0.01))
+                    .foregroundStyle(AppTheme.actionInk)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(AppTheme.actionGradient))
                     .shadow(color: AppTheme.accent.opacity(0.36), radius: 6, y: 3)
@@ -346,7 +357,7 @@ struct AccentColorView: View {
                 }
             }
             .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(selected

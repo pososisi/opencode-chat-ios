@@ -16,15 +16,16 @@ struct CodexTabs: View {
     var body: some View {
         TabView {
             CodexDesk(disconnect: disconnect)
-                .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }
+                .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
             NavigationStack { CodexFiles(path: api.cwd) }
-                .tabItem { Label("Файлы", systemImage: "folder") }
+                .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
             NavigationStack { CodexConsole() }
-                .tabItem { Label("Терминал", systemImage: "terminal") }
+                .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
             NavigationStack {
                 CodexSettings(directory: api.cwd, disconnect: disconnect)
-            }.tabItem { Label("Настройки", systemImage: "gearshape") }
+            }.tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
         }
+        .tint(AppTheme.accent)
         .task(id: watchID) {
             guard watchID != nil else { return }
             await checkForBuilds()
@@ -82,34 +83,82 @@ struct CodexSettings: View {
     let directory: String
     let disconnect: () -> Void
 
+    @ObservedObject private var theme = ThemeStore.shared
+    @State private var confirmLogout = false
+    @State private var confirmDisconnect = false
+
     var body: some View {
-        Form {
-            NavigationLink {
-                CodexIntegrations(directory: directory)
-            } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
-            if !api.email.isEmpty {
-                LabeledContent(api.email, value: api.plan)
+        List {
+            Section {
+                SettingsIdentityCard(name: "Codex", subtitle: api.email.isEmpty ? "Собственный сервер" : api.email,
+                                     symbol: "terminal")
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
-            NavigationLink { CodexLimitsView() } label: {
-                Label("Лимиты Codex", systemImage: "gauge")
+            Section("Основные") {
+                NavigationLink {
+                    connectionSettings
+                } label: {
+                    SettingsRow(title: "Подключение", subtitle: "Аккаунт ChatGPT и рабочая папка", symbol: "server.rack")
+                }
+                NavigationLink { AccentColorView() } label: {
+                    SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
+                }
             }
-            CodexModelControls()
-            NavigationLink("Оформление") { AccentColorView() }
-            LabeledContent("Рабочая папка", value: directory)
-            if !api.projectsEnabled {
-                Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
+            Section("Рабочее пространство") {
+                NavigationLink {
+                    Form { CodexModelControls() }
+                        .settingsSurface().navigationTitle("Модель и рассуждение")
+                } label: {
+                    SettingsRow(title: "Модель и рассуждение", subtitle: api.model, symbol: "cpu")
+                }
+                NavigationLink { CodexLimitsView() } label: {
+                    SettingsRow(title: "Лимиты Codex", subtitle: "Использование и время сброса", symbol: "gauge")
+                }
+                NavigationLink { CodexIntegrations(directory: directory) } label: {
+                    SettingsRow(title: "Интеграции", subtitle: "GPT-плагины, сборка приложений", symbol: "square.grid.2x2")
+                }
             }
-            Button("Отключиться") { disconnect() }
-            Button("Выйти из ChatGPT на сервере", role: .destructive) {
+            Section { SettingsAbout() }
+        }
+        .settingsSurface()
+        .navigationTitle("Настройки")
+
+    }
+
+    private var connectionSettings: some View {
+        List {
+            Section("Аккаунт") {
+                if !api.email.isEmpty { LabeledContent(api.email, value: api.plan) }
+                LabeledContent("Рабочая папка", value: directory)
+                if !api.projectsEnabled {
+                    Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button("Отключиться", role: .destructive) { confirmDisconnect = true }
+                Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }
+                    .disabled(api.busy)
+            }
+        }
+        .settingsSurface()
+        .navigationTitle("Подключение")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Отключиться от сервера?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("Отключиться", role: .destructive) { disconnect() }
+            Button("Отмена", role: .cancel) {}
+        }
+        .confirmationDialog("Выйти из ChatGPT на сервере?", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("Выйти", role: .destructive) {
                 api.run {
                     _ = try await api.call("account/logout")
                     disconnect()
                 }
-            }.disabled(api.busy)
+            }
+            Button("Отмена", role: .cancel) {}
         }
-        .scrollContentBackground(.hidden).background(AppBackdrop())
-        .navigationTitle("Настройки")
     }
+
 }
 
 struct CodexModelControls: View {

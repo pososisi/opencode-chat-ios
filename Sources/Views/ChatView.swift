@@ -890,6 +890,15 @@ struct ChatView: View {
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
+            if !message.isUser,
+               let server = store.connection?.baseURL,
+               UserDefaults.standard.bool(forKey: OpenCodeXtool.key(server, "enabled")),
+               let path = OpenCodeXtool.artifactPath(in: displayText) {
+                OpenCodeXtoolArtifactCard(directory: project.canonical, path: path)
+                    .environmentObject(store)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
+
             if !attachedBuilds.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(attachedBuilds) { record in

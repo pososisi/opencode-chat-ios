@@ -23,55 +23,56 @@ struct SettingsView: View {
     private var general: some View {
         List {
             Section {
+                SettingsIdentityCard(name: "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
+                                     symbol: "chevron.left.forwardslash.chevron.right")
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+            Section("Основные") {
+                NavigationLink { serverSettings } label: {
+                    SettingsRow(title: "Подключение", subtitle: connectionDetail, symbol: "server.rack")
+                }
+                NavigationLink { AccentColorView() } label: {
+                    SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
+                }
+                NavigationLink { VoiceSettingsView() } label: {
+                    SettingsRow(title: "Речь и голос", subtitle: store.voiceSettingsSubtitle, symbol: "waveform")
+                }
+            }
+            Section("Рабочее пространство") {
                 NavigationLink {
                     integrations.navigationTitle("Интеграции")
                 } label: {
-                    Label("Интеграции", systemImage: "square.grid.2x2")
+                    SettingsRow(title: "Интеграции", subtitle: "Сборка приложений, GitHub и инструменты агента",
+                                symbol: "square.grid.2x2")
                 }
-            }
-            Section("Оформление") {
                 NavigationLink {
-                    AccentColorView()
+                    memorySettings
                 } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [theme.secondary, theme.accent],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Image(systemName: "paintpalette.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 34, height: 34)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Акцентный цвет")
-                                .font(.body.weight(.medium))
-                            Text(theme.preset.name)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        HStack(spacing: 3) {
-                            Circle()
-                                .fill(theme.accent)
-                                .frame(width: 9, height: 9)
-                            Circle()
-                                .fill(theme.secondary)
-                                .frame(width: 9, height: 9)
-                        }
-                        .shadow(color: theme.accent.opacity(0.30), radius: 3)
-                    }
+                    SettingsRow(title: "Облачная память", subtitle: "Зашифрованные резервные копии", symbol: "icloud")
                 }
             }
+            Section {
+                SettingsAbout()
+            }
+        }
+        .settingsSurface()
+    }
 
+    private var memorySettings: some View {
+        List { Section("MEGA") { megaSection } }
+            .settingsSurface().navigationTitle("Облачная память")
+            .confirmationDialog("Загрузить память из MEGA?", isPresented: $confirmRestore, titleVisibility: .visible) {
+                Button("Импортировать чаты") { restore() }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Будут восстановлены чаты, настройки, привязки GitHub/Codemagic и токены. Уже существующие чаты с теми же ID будут пропущены.")
+            }
+            .sheet(isPresented: $showMegaLogin) { MegaLoginView(controller: mega) }
+    }
+
+    private var serverSettings: some View {
+        List {
             Section("Сервер OpenCode") {
                 if let connection = store.connection {
                     LabeledContent("Адрес") {
@@ -127,86 +128,14 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Речь и голос") {
-                NavigationLink {
-                    VoiceSettingsView()
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 0.95, green: 0.36, blue: 0.10),
-                                            Color(red: 0.16, green: 0.52, blue: 0.86)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Image(systemName: "waveform")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(width: 34, height: 34)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Речь и голос")
-                                .font(.body.weight(.medium))
-                            Text(store.voiceSettingsSubtitle)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-
-            Section("Облачная память") {
-                megaSection
-            }
-
-            Section("О приложении") {
-                HStack {
-                    Text("Версия")
-                    Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
-                        .foregroundStyle(.secondary)
-                }
-
-                Text("Opened chat — спокойный мобильный клиент к вашему серверу OpenCode: проекты, диалоги, модели, провайдеры и облачная память.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
-        .scrollContentBackground(.hidden)
-        .background(AppBackdrop())
-        .confirmationDialog(
-            "Отключиться от OpenCode?",
-            isPresented: $confirmDisconnect,
-            titleVisibility: .visible
-        ) {
-            Button("Отключиться", role: .destructive) {
-                store.disconnect()
-            }
+        .settingsSurface()
+        .navigationTitle("Подключение")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Отключиться от OpenCode?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("Отключиться", role: .destructive) { store.disconnect() }
             Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("Ссылку можно будет ввести заново.")
-        }
-        .confirmationDialog(
-            "Загрузить память из MEGA?",
-            isPresented: $confirmRestore,
-            titleVisibility: .visible
-        ) {
-            Button("Импортировать чаты") {
-                restore()
-            }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("Будут восстановлены чаты, настройки, привязки GitHub/Codemagic и токены. Уже существующие чаты с теми же ID будут пропущены.")
-        }
-        .sheet(isPresented: $showMegaLogin) {
-            MegaLoginView(controller: mega)
-        }
+        } message: { Text("Ссылку можно будет ввести заново.") }
     }
 
     private var codemagicSubtitle: String {
@@ -258,167 +187,50 @@ struct SettingsView: View {
     private var integrations: some View {
         List {
             if !matches("Разработка GitHub git Сборки Codemagic CI xtool workflow actions IPA Поиск Exa веб Фото Cloudflare изображения Дизайн Juice tryjuice.ai") {
-                Text("Ничего не найдено")
+                Label("Ничего не найдено", systemImage: "magnifyingglass").foregroundStyle(.secondary)
             }
             if matches("Сборки GitHub Actions workflow Codemagic CI xtool IPA") {
                 Section("Сборка приложений") {
-                    NavigationLink {
-                        BuildCenter(host: .openCode)
-                    } label: {
-                        BuildSettingsLabel()
-                    }
+                    NavigationLink { BuildCenter(host: .openCode) } label: { BuildSettingsLabel() }
                 }
             }
             if matches("Разработка GitHub git") {
                 Section("Разработка") {
-                    NavigationLink {
-                        GitHubSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.primary.opacity(0.08))
-                                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Connect GitHub")
-                                    .font(.body.weight(.medium))
-                                Text(github.isConnected ? (github.login ?? github.tokenLabel) : "Personal access token")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink { GitHubSettingsView() } label: {
+                        SettingsRow(title: "GitHub", subtitle: github.isConnected ? (github.login ?? github.tokenLabel) : "Подключить", symbol: "chevron.left.forwardslash.chevron.right")
                     }
                 }
             }
             if matches("Сборки Codemagic CI") {
                 Section("Сервисы сборки") {
-                    NavigationLink {
-                        CodemagicSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(AppTheme.accent.opacity(0.14))
-                                Image(systemName: "hammer.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(AppTheme.accent)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Connect Codemagic")
-                                    .font(.body.weight(.medium))
-                                Text(codemagicSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink { CodemagicSettingsView() } label: {
+                        SettingsRow(title: "Codemagic", subtitle: codemagicSubtitle, symbol: "hammer.fill")
                     }
-
                 }
             }
             if matches("Поиск Exa веб") {
                 Section("Поиск") {
-                    NavigationLink {
-                        ExaSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color(red: 0.16, green: 0.56, blue: 0.52).opacity(0.16))
-                                Image(systemName: "globe.americas.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Color(red: 0.16, green: 0.56, blue: 0.52))
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Веб-поиск Exa")
-                                    .font(.body.weight(.medium))
-                                Text(exaSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink { ExaSettingsView() } label: {
+                        SettingsRow(title: "Веб-поиск Exa", subtitle: exaSubtitle, symbol: "globe")
                     }
                 }
             }
             if matches("Фото Cloudflare изображения") {
                 Section("Фото") {
-                    NavigationLink {
-                        CloudflareSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.98, green: 0.64, blue: 0.12),
-                                                Color(red: 0.92, green: 0.30, blue: 0.08)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "photo.stack.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Изображения Cloudflare")
-                                    .font(.body.weight(.medium))
-                                Text(cloudflareSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink { CloudflareSettingsView() } label: {
+                        SettingsRow(title: "Изображения Cloudflare", subtitle: cloudflareSubtitle, symbol: "photo.stack")
                     }
                 }
             }
             if matches("Дизайн Juice tryjuice.ai") {
                 Section("Дизайн") {
-                    NavigationLink {
-                        JuiceSettingsView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.36, green: 0.30, blue: 0.92),
-                                                Color(red: 0.86, green: 0.32, blue: 0.62)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                Image(systemName: "paintpalette.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 34, height: 34)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Дизайн tryjuice.ai")
-                                    .font(.body.weight(.medium))
-                                Text(juiceSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                    NavigationLink { JuiceSettingsView() } label: {
+                        SettingsRow(title: "Дизайн tryjuice.ai", subtitle: juiceSubtitle, symbol: "paintbrush")
                     }
                 }
             }
         }
+        .settingsSurface()
         .searchable(text: $search, prompt: "Название или категория")
     }
 
@@ -557,5 +369,75 @@ struct SettingsView: View {
 
     private func formatBytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+    }
+}
+
+
+// Shared presentation for the OpenCode and Codex settings hierarchy.
+struct SettingsRow: View {
+    let title: String
+    let subtitle: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 34, height: 34)
+                .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct SettingsIdentityCard: View {
+    let name: String
+    let subtitle: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(AppTheme.actionInk)
+                .frame(width: 56, height: 56)
+                .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 18))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(JuiceCardBackground(cornerRadius: 22))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct SettingsAbout: View {
+    var body: some View {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        LabeledContent("Opened Chat", value: "\(version) (\(build))")
+    }
+}
+
+extension View {
+    func settingsSurface() -> some View {
+        self.listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(AppBackdrop())
     }
 }

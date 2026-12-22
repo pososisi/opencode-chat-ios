@@ -13,7 +13,7 @@ struct WelcomePage<Content: View>: View {
         VStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: Swift.min(iconSize, 40), weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.actionInk)
                 .frame(width: 76, height: 76)
                 .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .shadow(color: AppTheme.accent.opacity(0.35), radius: 18, y: 8)
@@ -70,8 +70,7 @@ struct WelcomePage<Content: View>: View {
                 .frame(maxWidth: .infinity, minHeight: landing ? geometry.size.height : 0)
             }.scrollDismissesKeyboard(.interactively)
         }
-        .background(LinearGradient(colors: [AppTheme.accent.opacity(0.22), Color(uiColor: .systemBackground)],
-                                   startPoint: .topLeading, endPoint: .center).ignoresSafeArea())
+        .background(AppBackdrop())
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -85,7 +84,7 @@ struct WelcomeAction: View {
             Text(title).font(.headline).foregroundStyle(AppTheme.actionInk)
                 .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         }.buttonStyle(.plain).opacity(enabled ? 1 : 0.45)
     }
 }

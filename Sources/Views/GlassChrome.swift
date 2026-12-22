@@ -6,11 +6,13 @@ import SwiftUI
 struct AppBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var theme = ThemeStore.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         ZStack {
             AppTheme.chatBackground
 
+            if !reduceTransparency {
             GeometryReader { proxy in
                 let width = proxy.size.width
                 let height = proxy.size.height
@@ -88,6 +90,7 @@ struct AppBackdrop: View {
                     lineWidth: 0.5
                 )
             }
+            }
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -95,8 +98,11 @@ struct AppBackdrop: View {
 }
 
 struct GlassPillBackground: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body: some View {
-        if #available(iOS 26.0, *) {
+        if reduceTransparency {
+            Capsule().fill(Color(uiColor: .secondarySystemBackground))
+        } else if #available(iOS 26.0, *) {
             Capsule()
                 .fill(.clear)
                 .glassEffect(.regular, in: Capsule())
@@ -115,11 +121,14 @@ struct GlassPillBackground: View {
 /// Same Liquid Glass recipe as the top bar, but for a rounded rectangle.
 /// Kept in one place so the composer and the chrome cannot drift apart.
 struct GlassRoundedBackground: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var cornerRadius: CGFloat = 22
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(iOS 26.0, *) {
+        if reduceTransparency {
+            shape.fill(Color(uiColor: .secondarySystemBackground))
+        } else if #available(iOS 26.0, *) {
             shape
                 .fill(.clear)
                 .glassEffect(.regular, in: shape)
