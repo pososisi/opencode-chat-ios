@@ -48,7 +48,7 @@ struct CodexAgentIntegrationSettings: View {
 
     private func refresh() async {
         do { connected = try await api.call("integration/status")[name] as? Bool == true }
-        catch { error = error.localizedDescription }
+        catch { self.error = error.localizedDescription }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> CodexJSON) {
@@ -57,7 +57,7 @@ struct CodexAgentIntegrationSettings: View {
         Task {
             defer { saving = false }
             do { connected = try await action()[name] as? Bool == true }
-            catch { error = error.localizedDescription }
+            catch { self.error = error.localizedDescription }
         }
     }
 }
@@ -99,7 +99,7 @@ struct OpenCodeImageToolsView: View {
         Task {
             defer { saving = false }
             do { connected = try await store.configureOpenCodeImageTool(key: key) }
-            catch { error = error.localizedDescription }
+            catch { self.error = error.localizedDescription }
         }
     }
 }
