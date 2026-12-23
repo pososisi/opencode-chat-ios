@@ -9,9 +9,9 @@ for file in install.sh server.mjs agent-instructions.mjs claude-engine.mjs herme
   curl -fsS "$base/$file" -o "$tmp/$file"
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
-7ead40018a8b5dd6e4f8a49a41c33ffb3fa27e95e7d35f08209becfbd9e5b708  install.sh
-27eb9e0cf3409577cb81a79e0a9528fad4b2acbbf6b21936200e3514e760472c  server.mjs
-78d778c71d0595a473081e5f833e94b9e101edf0524d02b9184bff3afb3ea47a  agent-instructions.mjs
+e50f400b95d09e384284fc4a6a799a6aeda889f2a95a0b467967e243373911c4  install.sh
+1d8fb7c8742e2cf72faf804c8f09b7e2368437f959427e1f35c240c7e1580392  server.mjs
+cd962bc7e80ecf63e332b0a92c318401770eee0509fa92614206ed0dae8d3ad9  agent-instructions.mjs
 95110044e44c07e3f2f160ed2b0aa7653d20cb4d100f8175345a9866e4200f96  claude-engine.mjs
 caf0ec816a0e46d2255ee17a25e45bdd05cbc768124590835c664e8c24704c7b  hermes-engine.mjs
 HASHES

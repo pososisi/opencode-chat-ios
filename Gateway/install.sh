@@ -318,15 +318,15 @@ platform_for_host() {
 }
 swift_ready() { "$1" --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; }
 
-# A missing shared library is not a failed signature/download. The official
-# libncurses-dev prerequisite pulls in these runtime packages. For an owner-
-# confirmed installation we can acquire only the ncurses runtime files into
-# this user's private directory, using APT's signed release/package index.
-# No sudo, no dpkg install, no maintainer scripts or system configuration.
-install_ncurses_runtime() (
+# A missing shared library is not a failed signature/download. Repair only
+# allowlisted Swift runtime SONAMEs from signed distro packages into this
+# user's private directory. Never install/upgrade system packages, copy an
+# arbitrary library, or substitute a different ABI.
+install_swift_runtime() (
   set -euo pipefail
   echo @dependencies
-  echo "Swift: missing ncurses runtime; downloading signed distribution packages (no root)."
+  local missing="$1"
+  echo "Swift: missing $missing; downloading signed distribution packages (no root)."
   for cmd in apt-get dpkg dpkg-deb; do command -v "$cmd" >/dev/null || exit 1; done
   platform_for_host
   arch=$(dpkg --print-architecture) || exit 1
@@ -339,8 +339,36 @@ install_ncurses_runtime() (
     debian-13) suite=trixie ;;
     *) exit 1 ;;
   esac
+  local -a packages libraries
+  case "$missing" in
+    libncurses.so.6|libncursesw.so.6|libtinfo.so.6)
+      packages=(libtinfo6 libncurses6 libncursesw6)
+      libraries=(libtinfo.so.6 libncurses.so.6 libncursesw.so.6) ;;
+    libcurl.so.4)
+      case "$ID-$VERSION_ID" in
+        ubuntu-22.04|debian-12) packages=(libcurl4) ;;
+        *) packages=(libcurl4t64) ;;
+      esac
+      libraries=("$missing") ;;
+    libedit.so.2) packages=(libedit2); libraries=("$missing") ;;
+    libsqlite3.so.0) packages=(libsqlite3-0); libraries=("$missing") ;;
+    libz.so.1) packages=(zlib1g); libraries=("$missing") ;;
+    libatomic.so.1) packages=(libatomic1); libraries=("$missing") ;;
+    libuuid.so.1) packages=(libuuid1); libraries=("$missing") ;;
+    libxml2.so.2) packages=(libxml2); libraries=("$missing") ;;
+    libxml2.so.16) packages=(libxml2-16); libraries=("$missing") ;;
+    libicuuc.so.[0-9][0-9]|libicui18n.so.[0-9][0-9]|libicudata.so.[0-9][0-9])
+      local abi="${missing##*.}"
+      packages=("libicu$abi")
+      libraries=("libicuuc.so.$abi" "libicui18n.so.$abi" "libicudata.so.$abi") ;;
+    *) exit 1 ;;
+  esac
   apt="$tmp/dependency-apt"
-  mkdir -p "$apt"/{parts,sourceparts,lists/partial,cache/archives/partial,packages,extract,libs} || exit 1
+  # A fresh extraction for each requested SONAME. Reuse the signed index
+  # within this setup attempt, but discard extracted payloads between repairs.
+  mkdir -p "$apt"/{parts,sourceparts,lists/partial,cache/archives/partial} || exit 1
+  rm -rf -- "$apt/packages" "$apt/extract" "$apt/libs"
+  mkdir -p "$apt"/{packages,extract,libs} || exit 1
   case "$ID" in
     ubuntu)
       keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -377,50 +405,70 @@ APT_CONFIG
   # Bound both operations; blocked repositories should produce a clear next
   # step, not leave the owner waiting forever or disable repository security.
   command -v timeout >/dev/null || exit 1
-  timeout 180 apt-get update || exit 1
+  if [[ ! -e "$apt/index-ready" ]]; then
+    timeout 180 apt-get update || exit 1
+    touch "$apt/index-ready"
+  fi
   cd "$apt/packages" || exit 1
-  timeout 90 apt-get download "libtinfo6:$arch" "libncurses6:$arch" "libncursesw6:$arch" || exit 1
+  local -a requested=()
+  local package_name
+  for package_name in "${packages[@]}"; do requested+=("$package_name:$arch"); done
+  timeout 90 apt-get download "${requested[@]}" || exit 1
   shopt -s nullglob
   debs=(*.deb)
-  [[ ${#debs[@]} == 3 ]] || exit 1
+  [[ ${#debs[@]} == ${#packages[@]} ]] || exit 1
   for package in "${debs[@]}"; do
     [[ $(dpkg-deb -f "$package" Architecture) == "$arch" ]] || exit 1
     name=$(dpkg-deb -f "$package" Package) || exit 1
-    case "$name" in libtinfo6|libncurses6|libncursesw6) ;; *) exit 1 ;; esac
+    local allowed=false
+    for package_name in "${packages[@]}"; do [[ "$name" == "$package_name" ]] && allowed=true; done
+    [[ "$allowed" == true ]] || exit 1
     dpkg-deb -x "$package" "$apt/extract" || exit 1
   done
-  # Copy only the three required SONAME files (not executables or package
+  # Copy only the requested SONAME files (not executables or package
   # scripts) and verify symlinks stay inside the signed extraction tree.
-  for library in libtinfo.so.6 libncurses.so.6 libncursesw.so.6; do
+  for library in "${libraries[@]}"; do
     path=$(find "$apt/extract" -name "$library" -print -quit) || exit 1
     real=$(realpath -e "$path") || exit 1
     [[ "$real" == "$apt/extract/"* && -f "$real" ]] || exit 1
     cp "$real" "$apt/libs/$library" || exit 1
   done
   mkdir -m 700 -p "$ios/runtime-libs" || exit 1
-  for library in libtinfo.so.6 libncurses.so.6 libncursesw.so.6; do
+  for library in "${libraries[@]}"; do
     mv -fT "$apt/libs/$library" "$ios/runtime-libs/$library" || exit 1
   done
 )
 repair_swift() {
-  local compiler="$1" output
-  if swift_ready "$compiler"; then return 0; fi
-  output=$("$compiler" --version 2>&1) || true
-  if grep -Eq 'error while loading shared libraries: lib(ncursesw?|tinfo)[.]so[.]6:' <<< "$output"; then
-    if ! install_ncurses_runtime; then
-      die "Missing Swift runtime (libncurses.so.6/libtinfo.so.6): local package download failed. Ask the server administrator to install libncurses6, libncursesw6 and libtinfo6 from the distribution repositories, then retry. No system changes were made."
-    fi
+  local compiler="$1" output missing attempt
+  local -a repaired=()
+  for attempt in {1..8}; do
     if swift_ready "$compiler"; then return 0; fi
-    output=$("$compiler" --version 2>&1) || true
-  fi
-  # Include exact loader diagnostic; extra dependencies or glibc mismatches
-  # cannot be repaired safely by guessing or linking to unrelated libraries.
+    output=$(LC_ALL=C "$compiler" --version 2>&1) || true
+    missing=$(sed -nE 's/^.*error while loading shared libraries: ([[:alnum:]_.+-]+):.*$/\1/p' <<< "$output" | head -n1)
+    [[ -n "$missing" ]] || break
+    # Multiple missing libraries are reported one at a time by the loader.
+    # Do not endlessly retry the same failed dependency or guess an ABI.
+    local repeated=false
+    for prior in "${repaired[@]}"; do [[ "$prior" == "$missing" ]] && repeated=true; done
+    [[ "$repeated" == false ]] || break
+    if ! install_swift_runtime "$missing"; then
+      printf '%s\n' "$output" >&2
+      if [[ "$missing" =~ ^lib(ncursesw?|tinfo)[.]so[.]6$ ]]; then
+        die "Missing Swift runtime: $missing. Ask the server administrator to install libncurses6, libncursesw6 and libtinfo6 from signed distribution repositories, then retry. No system changes were made."
+      fi
+      die "Missing Swift runtime: $missing. No compatible signed runtime package was installed. Ask the server administrator to install this exact library for the current distribution, then retry."
+    fi
+    repaired+=("$missing")
+  done
+  # Show the exact loader or version error rather than masking it with a
+  # generic download message; preserve the verified toolchain for retry.
+  output=$(LC_ALL=C "$compiler" --version 2>&1) || true
   printf '%s\n' "$output" >&2
-  die "Swift was downloaded but cannot run. Check system dependencies at https://www.swift.org/install/linux/tarball/."
+  die "Swift runtime unavailable: $(printf '%s\n' "$output" | head -n1 | cut -c1-220). Install matching distribution dependencies or Swift 6.4+ for this OS/CPU, then retry. https://www.swift.org/install/linux/"
 }
 # A prior verified installation may need ncurses without any new Swift download.
 if [[ -x "$ios/swift/usr/bin/swift" ]] && ! swift_ready "$ios/swift/usr/bin/swift"; then
-  current=$("$ios/swift/usr/bin/swift" --version 2>&1) || true
+  current=$(LC_ALL=C "$ios/swift/usr/bin/swift" --version 2>&1) || true
   if grep -q 'error while loading shared libraries:' <<< "$current"; then repair_swift "$ios/swift/usr/bin/swift"; fi
 fi
 if ! swift_ready swift; then
@@ -476,7 +524,7 @@ xtool --version
 # Do not fetch SDKs from third parties or allow a model to choose a path.
 sdk_input_valid() {
   case "$1" in
-    *.xip) [[ -f "$1" ]] ;;
+    *.[xX][iI][pP]) [[ -f "$1" && "$(head -c 4 -- "$1")" == 'xar!' ]] ;;
     *.app) [[ -d "$1/Contents/Developer" && -s "$1/Contents/Info.plist" ]] ;;
     *.xtoolsdk) [[ -d "$1" && -s "$1/info.json" && -s "$1/toolset.json" ]] ;;
     *) return 1 ;;
@@ -484,7 +532,8 @@ sdk_input_valid() {
 }
 archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
 if [[ -z ${OPENED_XCODE:-} ]]; then
-  for file in "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.xip "$HOME"/{,Downloads/}{Xcode,Xcode_27.1}.app "$HOME"/{,Downloads/}darwin.xtoolsdk; do
+  shopt -s nullglob nocaseglob
+  for file in "$HOME"/{,Downloads/}Xcode.xip "$HOME"/{,Downloads/}Xcode*.xip "$HOME"/{,Downloads/}Xcode*.app "$HOME"/{,Downloads/}darwin.xtoolsdk; do
     if sdk_input_valid "$file"; then archive="$file"; break; fi
   done
 fi

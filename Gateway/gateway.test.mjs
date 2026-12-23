@@ -155,6 +155,7 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   const advertised=await(await call('status')).json()
   assert.equal(advertised.workspaceProtocol,2)
   assert.equal(advertised.terminalProtocol,2)
+  assert.equal(advertised.fullServerBrowsing,process.getuid()!==0)
   const count=readFileSync(dir+'/account-read-count').length
   assert.equal((await call('fs/readDirectory',{path:project})).status,200)
   assert.equal((await call('fs/readDirectory',{path:project})).status,200)
@@ -194,6 +195,32 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal((await call('workspace/write',{path:binary,dataBase64:'',create:true})).status,400)
   assert.equal((await call('workspace/write',{path:nested+'/escape',dataBase64:'',create:true})).status,400)
 
+  // Outside project is an explicit signed phone operation, never the default.
+  assert.equal((await call('workspace/directory',{path:dir})).status,400)
+  assert.equal((await call('workspace/list',{path:dir})).status,400)
+  if(process.getuid()!==0){
+    const scoped=await(await call('workspace/list',{path:dir,fullAccess:true})).json()
+    assert.ok(scoped.entries.some(e=>e.fileName==='workspace'))
+    assert.ok(!scoped.entries.some(e=>['.opened-chat','state'].includes(e.fileName)))
+    assert.equal((await call('workspace/read',{path:dir+'/state',fullAccess:true})).status,400)
+    assert.equal((await call('workspace/list',{path:dir+'/.opened-chat',fullAccess:true})).status,400)
+    symlinkSync(dir+'/.opened-chat',nested+'/private-link')
+    assert.equal((await call('workspace/list',{path:nested+'/private-link',fullAccess:true})).status,400)
+    const approvedDirectory=await(await call('workspace/directory',{path:dir,fullAccess:true})).json()
+    assert.equal(approvedDirectory.path,dir)
+    const approvedRead=await(await call('fs/readFile',{path:dir+'/outside-secret.txt',fullAccess:true})).json()
+    assert.equal(Buffer.from(approvedRead.dataBase64,'base64').toString(),'do not expose')
+    assert.equal((await call('workspace/write',{path:dir+'/manual.txt',create:true,dataBase64:'',fullAccess:true})).status,200)
+    assert.equal((await call('terminal/start',{command:'pwd',cwd:dir,fullAccess:true,direct:false})).status,400)
+    assert.equal((await call('command/exec',{command:['pwd'],cwd:dir,fullAccess:true})).status,400)
+    assert.equal((await call('thread/start',{cwd:dir,fullAccess:true})).status,400)
+    const manual=await(await call('terminal/start',{command:'pwd',cwd:dir,direct:true,fullAccess:true})).json()
+    assert.equal(manual.direct,true)
+    let manualResult=manual
+    for(let i=0;i<50&&manualResult.state==='running';i++){await sleep(20);manualResult=await(await call('terminal/status',{id:manual.id})).json()}
+    assert.equal(manualResult.exitCode,0)
+    assert.equal(manualResult.output.trim(),dir)
+  }
   assert.equal((await call('terminal/start',{command:'pwd',cwd:dir,direct:true})).status,400)
   const started=await(await call('terminal/start',{command:'pwd; printf hello',cwd:project,direct:true})).json()
   assert.equal(started.direct,true)

@@ -648,6 +648,11 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
     }
 
     var displayText: String {
+        isAssistant ? ChatContextTitle.stripping(from: rawDisplayText) : rawDisplayText
+    }
+
+    /// Unmodified engine text for contextual-title extraction only.
+    var rawDisplayText: String {
         if isUser {
             return text ?? ""
         }
@@ -923,7 +928,7 @@ struct MemoryImportResult {
     let total: Int
 }
 
-enum ConnectionQuality: Equatable {
+enum ConnectionQuality: String, Codable, Equatable {
     case unknown
     case excellent
     case good

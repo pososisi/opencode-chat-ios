@@ -121,6 +121,10 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.deepEqual(readFileSync(target),archive)
   assert.equal((await call('xtool/importStart',{confirmed:true,size:4})).status,400)
   unlinkSync(target)
+  const versioned=home+'/Downloads/Xcode_27.3.XIP'
+  writeFileSync(versioned,archive)
+  assert.equal((await call('xtool/importStart',{confirmed:true,size:4})).status,400)
+  unlinkSync(versioned)
   upload=await call('xtool/importStart',{confirmed:true,size:archive.length})
   assert.equal((await call('xtool/importCancel',{id:upload.id})).canceled,true)
   assert.deepEqual(readdirSync(home+'/Downloads'),[])

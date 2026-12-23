@@ -10,17 +10,70 @@ actor XtoolArchiveReader {
     private var offset: Int64 = 0
     private var hash = SHA256()
 
-    init(url: URL) { self.url = url }
+    init(url: URL, alreadyAccessing: Bool = false) {
+        self.url = url
+        self.access = alreadyAccessing
+    }
 
-    func prepare() throws -> Int64 {
-        access = url.startAccessingSecurityScopedResource()
-        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard url.pathExtension.lowercased() == "xip", info.isRegularFile == true,
-              let length = info.fileSize, length >= 4, Int64(length) <= Self.maxBytes else {
+    func prepare() async throws -> Int64 {
+        if !access { access = url.startAccessingSecurityScopedResource() }
+        guard url.pathExtension.lowercased() == "xip" else {
             throw GatewayError("Select a regular Xcode .xip archive (maximum 32 GB).")
         }
-        size = Int64(length)
-        file = try FileHandle(forReadingFrom: url)
+        // iCloud may initially provide a placeholder rather than local bytes.
+        // Ask for the complete file, wait off the UI actor, and remain cancellable.
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+                                        .ubiquitousItemDownloadingErrorKey]
+        let cloud = try? url.resourceValues(forKeys: keys)
+        if cloud?.isUbiquitousItem == true,
+           cloud?.ubiquitousItemDownloadingStatus != .current {
+            try FileManager.default.startDownloadingUbiquitousItem(at: url)
+            let deadline = Date().addingTimeInterval(3600)
+            while true {
+                try Task.checkCancellation()
+                var refreshed = url
+                refreshed.removeAllCachedResourceValues()
+                let state = try refreshed.resourceValues(forKeys: keys)
+                if state.ubiquitousItemDownloadingStatus == .current { break }
+                if let failure = state.ubiquitousItemDownloadingError { throw failure }
+                guard Date() < deadline else {
+                    throw GatewayError("iCloud download did not finish. Download the XIP in Files and retry.")
+                }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+        try Task.checkCancellation()
+        // Coordinate with Files, including non-iCloud file providers. The open
+        // descriptor pins the actual file; no multi-gigabyte in-memory copy.
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var opened: Result<(FileHandle, Int64), Error>?
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
+            opened = Result {
+                let info = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true,
+                      let length = info.fileSize, length >= 4, Int64(length) <= Self.maxBytes else {
+                    throw GatewayError("Select a regular Xcode .xip archive (maximum 32 GB).")
+                }
+                let handle = try FileHandle(forReadingFrom: readable)
+                do {
+                    guard try handle.read(upToCount: 4) == Data([0x78, 0x61, 0x72, 0x21]) else {
+                        throw GatewayError("Not a valid Xcode XIP archive.")
+                    }
+                    try handle.seek(toOffset: 0)
+                    return (handle, Int64(length))
+                } catch {
+                    try? handle.close()
+                    throw error
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let opened else { throw GatewayError("Archive unavailable") }
+        let result = try opened.get()
+        file = result.0
+        size = result.1
+        try Task.checkCancellation()
         return size
     }
 

@@ -9,6 +9,8 @@ enum ProjectRoute: Hashable {
 
 struct ChatsView: View {
     @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var chatRowsRevealed = false
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -42,6 +44,8 @@ struct ChatsView: View {
         return store.sessionsByProject[selectedProject.id] ?? []
     }
 
+    private var canRevealChats: Bool { engines.wakeStatus == .idle && !sessions.isEmpty }
+
     private var gitRepo: String? {
         github.repo(for: selectedProject)
     }
@@ -51,7 +55,11 @@ struct ChatsView: View {
         NavigationStack(path: $router.chatsPath) {
             chatsList
             .background(AppBackdrop())
-            .navigationTitle(engines.activeProfile?.name ?? "OpenCode")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .task(id: canRevealChats) {
+                await revealChats()
+            }
             .task {
                 await bootstrap()
             }
@@ -155,8 +163,9 @@ struct ChatsView: View {
     private var header: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
-                EngineWakeBanner()
-                projectSelector
+                WorkspaceEngineHeading(name: engines.activeProfile?.name ?? "OpenCode")
+                if engines.wakeStatus == .idle { projectSelector }
+                else { EngineWakeBanner() }
 
                 if let catalogError = store.catalogError {
                     HStack(alignment: .top, spacing: 6) {
@@ -198,7 +207,9 @@ struct ChatsView: View {
                     .listRowBackground(Color.clear)
             }
             Section {
-                if store.isLoading && sessions.isEmpty {
+                if engines.wakeStatus != .idle {
+                    EmptyView()
+                } else if store.isLoading && sessions.isEmpty {
                     loadingRow
                 } else if sessions.isEmpty {
                     emptyState
@@ -208,6 +219,7 @@ struct ChatsView: View {
                             router.chatsPath.append(.session(session))
                         } label: {
                             SessionRow(session: session, gitRepo: gitRepo)
+                                .modifier(WorkspaceChatEntrance(revealed: chatRowsRevealed))
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
@@ -227,12 +239,15 @@ struct ChatsView: View {
                     }
                 }
             } header: {
-                Text("ЧАТЫ")
-                    .font(AppFont.micro(10))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                if engines.wakeStatus == .idle {
+                    Text("ЧАТЫ")
+                        .font(AppFont.micro(10))
+                        .tracking(0.6)
+                        .foregroundStyle(.secondary)
+                }
             } footer: {
-                if visibleProjects.isEmpty {
+                if engines.wakeStatus != .idle { EmptyView() }
+                else if visibleProjects.isEmpty {
                     Text("Все проекты закрыты. Откройте проект в меню сверху.")
                 } else if selectedProject == nil {
                     Text("Проекты создаются в OpenCode. Выберите проект сверху, чтобы увидеть его чаты.")
@@ -246,6 +261,15 @@ struct ChatsView: View {
         .refreshable {
             await refresh()
         }
+    }
+
+    @MainActor
+    private func revealChats() async {
+        if !canRevealChats { chatRowsRevealed = false; return }
+        if reduceMotion { chatRowsRevealed = true; return }
+        do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
+        guard canRevealChats, !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.34)) { chatRowsRevealed = true }
     }
 
     private var projectSelector: some View {
@@ -562,9 +586,9 @@ private enum ChatAge {
 
 struct WorkspaceBrandHeader: View {
     var body: some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 0) {
             Text("Opened Chat")
-                .font(.headline.weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(verbatim: CatalogLanguage.text("на базе", "powered by", "на базі"))
@@ -573,5 +597,32 @@ struct WorkspaceBrandHeader: View {
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+
+struct WorkspaceEngineHeading: View {
+    let name: String
+
+    var body: some View {
+        Text(verbatim: name)
+            .font(.largeTitle.weight(.bold))
+            .lineLimit(2)
+            .minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6).padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct WorkspaceChatEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let revealed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(reduceMotion || revealed ? 1 : 0.86, anchor: .top)
+            .offset(y: reduceMotion || revealed ? 0 : -76)
+            .opacity(reduceMotion || revealed ? 1 : 0)
     }
 }

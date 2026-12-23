@@ -15,9 +15,10 @@ enum EngineWakeStatus: Equatable {
     }
 }
 
-struct EngineMeasurement: Equatable {
+struct EngineMeasurement: Codable, Equatable {
     let quality: ConnectionQuality
     let latency: Int?
+    var checkedAt = Date()
 }
 
 @MainActor
@@ -32,6 +33,7 @@ final class EngineRegistry: ObservableObject {
     func retryActive() { retryGeneration = UUID() }
 
     private let storageKey = "opened.engine.profiles.v1"
+    private let measurementKey = "opened.engine.measurements.v1"
 
     var activeProfile: EngineProfile? { entries.activeProfile }
 
@@ -45,6 +47,10 @@ final class EngineRegistry: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let saved = try? JSONDecoder().decode(EngineProfileList.self, from: data) {
             entries = saved
+            if let values = UserDefaults.standard.data(forKey: measurementKey),
+               let decoded = try? JSONDecoder().decode([UUID: EngineMeasurement].self, from: values) {
+                measurements = decoded.filter { id, _ in saved.profiles.contains { $0.id == id } }
+            }
             return
         }
         migrateLegacy()
@@ -107,6 +113,7 @@ final class EngineRegistry: ObservableObject {
         entries.remove(id)
         KeychainStore.delete(secretKey(id))
         measurements.removeValue(forKey: id)
+        persistMeasurements()
         if wasActive { resetNavigation() }
         persist()
     }
@@ -127,31 +134,70 @@ final class EngineRegistry: ObservableObject {
 
     func measure(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
         guard entries.activeID == id else { return }
-        let result = EngineMeasurement(quality: quality, latency: latency)
-        if measurements[id] != result { measurements[id] = result }
+        saveMeasurement(quality, latency: latency, for: id)
+    }
+
+    private func persistMeasurements() {
+        if let data = try? JSONEncoder().encode(measurements) {
+            UserDefaults.standard.set(data, forKey: measurementKey)
+        }
+    }
+
+    private func saveMeasurement(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
+        if let previous = measurements[id], previous.quality == quality, previous.latency == latency,
+           Date().timeIntervalSince(previous.checkedAt) < 1 { return }
+        measurements[id] = EngineMeasurement(quality: quality, latency: latency)
+        persistMeasurements()
+    }
+
+    func allowsAutomaticCheck(_ profile: EngineProfile) -> Bool {
+        guard let saved = credentials(for: profile.id) else { return false }
+        return EngineProbe.canCheckWithoutKnownProxy(saved, kind: profile.kind)
+    }
+
+    func checkOther(_ profile: EngineProfile, manual: Bool) async {
+        guard entries.activeID != profile.id, let saved = credentials(for: profile.id),
+              manual || allowsAutomaticCheck(profile), !Task.isCancelled else { return }
+        do {
+            let latency = try await EngineProbe.check(saved, kind: profile.kind, manual: manual)
+            guard !Task.isCancelled, entries.activeID != profile.id, entries.profiles.contains(profile) else { return }
+            let quality: ConnectionQuality = latency < 300 ? .excellent : latency < 700 ? .good : latency < 1400 ? .fair : .poor
+            saveMeasurement(quality, latency: latency, for: profile.id)
+        } catch EngineProbe.ProbeUnavailable.legacyGateway {
+            return
+        } catch {
+            guard !Task.isCancelled, entries.activeID != profile.id, entries.profiles.contains(profile) else { return }
+            let quality: ConnectionQuality
+            if let error = error as? OpenCodeError, case .unauthorized = error { quality = .unknown }
+            else { quality = .offline }
+            saveMeasurement(quality, latency: nil, for: profile.id)
+        }
     }
 }
 
 struct EngineWakeBanner: View {
     @ObservedObject private var engines = EngineRegistry.shared
+    var overrideStatus: EngineWakeStatus? = nil
+    private var status: EngineWakeStatus { overrideStatus ?? engines.wakeStatus }
 
     var body: some View {
-        if engines.wakeStatus != .idle {
+        if status != .idle {
             HStack(spacing: 9) {
-                if engines.wakeStatus == .offline {
+                if status == .offline {
                     Image(systemName: "wifi.slash")
                 } else { ProgressView().controlSize(.small) }
-                Text(verbatim: engines.wakeStatus.title)
+                Text(verbatim: status.title)
                     .font(.subheadline.weight(.medium))
                 Spacer(minLength: 0)
-                if engines.wakeStatus == .offline {
+                if status == .offline {
                     Button { engines.retryActive() } label: { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
                         .buttonStyle(.plain).accessibilityLabel("Загрузить ещё раз")
                 }
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background(JuiceCardBackground(cornerRadius: 18))
         }
     }
 }
@@ -159,8 +205,16 @@ struct EngineWakeBanner: View {
 struct EngineConnectionRows: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @ObservedObject private var engines = EngineRegistry.shared
+    @Environment(\.scenePhase) private var phase
     @State private var removeProfile: EngineProfile?
+    @State private var requestedCheck: EngineProfile?
+    @State private var confirmCheck: EngineProfile?
+    @State private var checkingIDs: Set<UUID> = []
     @Environment(\.locale) private var locale
+
+    private var others: [EngineProfile] {
+        engines.entries.profiles.filter { $0.id != engines.activeProfile?.id }
+    }
 
     var body: some View {
         let _ = paletteRevision
@@ -173,34 +227,26 @@ struct EngineConnectionRows: View {
                 Image(systemName: "plus.circle").foregroundStyle(AppTheme.accent)
             }
         }.listRowBackground(AppTheme.cardBackground)
+          .task(id: phase) {
+              guard phase == .active else { return }
+              for profile in others where engines.allowsAutomaticCheck(profile) {
+                  guard !Task.isCancelled else { return }
+                  guard !checkingIDs.contains(profile.id) else { continue }
+                  checkingIDs.insert(profile.id)
+                  await engines.checkOther(profile, manual: false)
+                  checkingIDs.remove(profile.id)
+              }
+          }
 
-        ForEach(engines.entries.profiles) { profile in
-            let active = engines.activeProfile?.id == profile.id
-            let measurement = engines.measurements[profile.id]
-            let quality = active ? measurement?.quality ?? .unknown : .unknown
-            Button {
-                engines.select(profile.id)
-            } label: {
-                HStack(spacing: 12) {
-                    ConnectionPulse(quality: quality, latency: active ? measurement?.latency : nil, compact: true)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
-                        Text(verbatim: subtitle(active: active, measurement: measurement))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
-                    else { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
-                }.frame(minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(AppTheme.cardBackground)
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(role: .destructive) { removeProfile = profile } label: {
-                    Label("Удалить", systemImage: "trash")
-                }
-            }
+        .task(id: requestedCheck) {
+            guard phase == .active, let profile = requestedCheck else { return }
+            checkingIDs.insert(profile.id)
+            await engines.checkOther(profile, manual: true)
+            checkingIDs.remove(profile.id)
+            if requestedCheck == profile { requestedCheck = nil }
+        }
+        .onChange(of: phase) { value in
+            if value != .active { requestedCheck = nil }
         }
         .alert(CatalogLanguage.text("Удалить движок?", "Remove engine?", "Видалити рушій?"),
                isPresented: Binding(get: { removeProfile != nil }, set: { if !$0 { removeProfile = nil } }),
@@ -210,16 +256,70 @@ struct EngineConnectionRows: View {
         } message: { profile in
             Text(verbatim: profile.name + "\n" + CatalogLanguage.text("Будет удалено только подключение на этом iPhone.", "Only the connection on this iPhone will be removed.", "Буде видалено лише підключення на цьому iPhone."))
         }
+        .alert(CatalogLanguage.text("Проверить сервер?", "Check server?", "Перевірити сервер?"),
+               isPresented: Binding(get: { confirmCheck != nil }, set: { if !$0 { confirmCheck = nil } }),
+               presenting: confirmCheck) { profile in
+            Button("Проверить") { requestedCheck = profile }
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text(verbatim: CatalogLanguage.text("Проверка может разбудить спящий сервер. Фоновый опрос не выполняется.", "Checking may wake a sleeping server. There is no background polling.", "Перевірка може розбудити сплячий сервер. Фонове опитування не виконується."))
+        }
+
+        ForEach(others) { profile in
+            engineRow(profile)
+                .listRowBackground(AppTheme.cardBackground)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) { removeProfile = profile } label: {
+                        Label("Удалить", systemImage: "trash")
+                    }
+                }
+        }
     }
 
-    private func subtitle(active: Bool, measurement: EngineMeasurement?) -> String {
-        if !active {
-            if measurement?.quality == .offline { return EngineWakeStatus.offline.title }
-            return CatalogLanguage.text("Неактивен", "Inactive", "Неактивний")
+    private func engineRow(_ profile: EngineProfile) -> some View {
+        let measurement = engines.measurements[profile.id]
+        let checking = checkingIDs.contains(profile.id)
+        return HStack(spacing: 12) {
+            Button {
+                engines.select(profile.id)
+            } label: {
+                HStack(spacing: 12) {
+                    ConnectionPulse(quality: measurement?.quality ?? .unknown, latency: measurement?.latency, compact: true)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk).lineLimit(1)
+                        Text(verbatim: subtitle(measurement: measurement, checking: checking))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let date = measurement?.checkedAt, !checking {
+                            HStack(spacing: 4) {
+                                Text(verbatim: CatalogLanguage.text("Проверено:", "Checked:", "Перевірено:"))
+                                Text(date, style: .relative)
+                            }
+                            .font(.caption2).foregroundStyle(.tertiary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            Button {
+                confirmCheck = profile
+            } label: {
+                if checking { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
+                else { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent).frame(width: 28, height: 28) }
+            }
+            .buttonStyle(.borderless)
+            .disabled(checking || requestedCheck != nil)
+            .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Проверить сервер", "Check server", "Перевірити сервер")))
         }
-        if engines.wakeStatus != .idle { return engines.wakeStatus.title }
+    }
+
+    private func subtitle(measurement: EngineMeasurement?, checking: Bool) -> String {
+        if checking { return EngineWakeStatus.pinging.title }
         guard let measurement else { return L10n.text(ConnectionQuality.unknown.title, locale: locale) }
-        if measurement.quality == .offline { return EngineWakeStatus.offline.title }
-        return L10n.text(measurement.quality.title, locale: locale) + (measurement.latency.map { " · " + L10n.format("%d мс", $0) } ?? "")
+        let result = measurement.quality == .offline ? EngineWakeStatus.offline.title : L10n.text(measurement.quality.title, locale: locale)
+        return result + (measurement.latency.map { " · " + L10n.format("%d мс", $0) } ?? "")
     }
 }

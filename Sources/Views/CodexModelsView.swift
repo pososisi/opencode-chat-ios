@@ -26,6 +26,8 @@ struct CodexModelsView: View {
     @State private var saveError: String?
     @State private var originalURL: String?
     @State private var keyOnly = false
+    @State private var editingID: String?
+    @State private var deletingID: String?
 
     private struct ProviderCard: Identifiable {
         let id: String
@@ -39,36 +41,39 @@ struct CodexModelsView: View {
             return [ProviderCard(id: api.engineID, name: api.engineName, active: true, info: nil)]
         }
         var cards = [
-            ProviderCard(id: "chatgpt", name: "ChatGPT", active: api.providerID == "chatgpt", info: nil)
+            ProviderCard(id: "chatgpt", name: "ChatGPT", active: api.multiProviderSupported ? !api.IDs(for: "chatgpt", visibleOnly: true).isEmpty : api.providerID == "chatgpt", info: nil)
         ]
-        if let provider = api.customProvider, api.providersSupported {
-            cards.append(ProviderCard(
-                id: "custom",
-                name: provider["name"] as? String ?? "API",
-                active: api.providerID == "custom",
-                info: provider
-            ))
+        if api.providersSupported {
+            for provider in api.customProviders {
+                guard let id = provider["id"] as? String else { continue }
+                cards.append(ProviderCard(
+                    id: id,
+                    name: provider["name"] as? String ?? "API",
+                    active: api.multiProviderSupported ? !api.IDs(for: id, visibleOnly: true).isEmpty : api.providerID == id,
+                    info: provider
+                ))
+            }
         }
         return cards
     }
 
     private var modelIDs: [String] {
-        Array(Set(api.models.compactMap { $0["model"] as? String })).sorted()
+        api.providerIDs.flatMap { api.IDs(for: $0) }
     }
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func titleForModel(_ id: String) -> String {
-        let item = api.models.first { $0["model"] as? String == id }
+    private func titleForModel(_ id: String, provider: String) -> String {
+        let item = api.catalog(for: provider).first { $0["model"] as? String == id }
         return item?["displayName"] as? String ?? item?["name"] as? String ?? id
     }
 
     private func displayedIDs(_ card: ProviderCard) -> [String] {
-        guard card.active else { return [] }
+        let ids = api.IDs(for: card.id)
         if query.isEmpty || card.name.localizedCaseInsensitiveContains(query) || card.id.localizedCaseInsensitiveContains(query) {
-            return modelIDs
+            return ids
         }
-        return modelIDs.filter { $0.localizedCaseInsensitiveContains(query) || titleForModel($0).localizedCaseInsensitiveContains(query) }
+        return ids.filter { $0.localizedCaseInsensitiveContains(query) || titleForModel($0, provider: card.id).localizedCaseInsensitiveContains(query) }
     }
 
     private var filteredCards: [ProviderCard] {
@@ -105,7 +110,7 @@ struct CodexModelsView: View {
                 Section {
                     Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    if api.visibleIDs.isEmpty {
+                    if api.providerIDs.allSatisfy({ api.IDs(for: $0, visibleOnly: true).isEmpty }) {
                         Text("Включите модель для отправки запросов.").foregroundStyle(.secondary)
                     }
                     if api.engineID == "codex" && api.providersSupported {
@@ -116,7 +121,7 @@ struct CodexModelsView: View {
             }
         }
         .toolbar {
-            if api.engineID == "codex" && api.providersSupported && api.customProvider == nil {
+            if api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty) {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { openEditor(nil) } label: {
                         Image(systemName: "plus.circle")
@@ -129,7 +134,7 @@ struct CodexModelsView: View {
             editorSheet
         }
         .alert("Удалить провайдера?", isPresented: $confirmDelete) {
-            Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider() } }
+            Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider(id: deletingID) } }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -147,12 +152,13 @@ struct CodexModelsView: View {
         ModelProviderSection {
             ModelProviderHeader(
                 title: provider.name,
-                subtitle: provider.active
-                    ? "\(api.visibleIDs.count) / \(modelIDs.count)"
+                subtitle: api.multiProviderSupported || provider.active
+                    ? "\(api.IDs(for: provider.id, visibleOnly: true).count) / \(api.IDs(for: provider.id).count)"
                     : L10n.text("Выберите провайдера, чтобы увидеть модели"),
                 active: provider.active,
                 onActivation: api.engineID == "codex" && api.providersSupported ? {
-                    if !provider.active { api.run { try await api.chooseProvider(provider.id) } }
+                    if api.multiProviderSupported { api.setProviderVisible(provider.id, !provider.active) }
+                    else if !provider.active { api.run { try await api.chooseProvider(provider.id) } }
                 } : nil
             ) {
                 if let info = provider.info {
@@ -163,7 +169,7 @@ struct CodexModelsView: View {
                         Button { openEditor(info, keyOnly: true) } label: {
                             Label("API-ключи", systemImage: "key.horizontal")
                         }
-                        Button(role: .destructive) { confirmDelete = true } label: {
+                        Button(role: .destructive) { deletingID = provider.id; confirmDelete = true } label: {
                             Label("Удалить провайдера", systemImage: "trash")
                         }
                     } label: { ModelProviderMenuIcon() }
@@ -173,14 +179,14 @@ struct CodexModelsView: View {
             .disabled(api.busy)
         } rows: {
             ForEach(displayedIDs(provider), id: \.self) { id in
-                let title = titleForModel(id)
-                let enabled = !api.hiddenModelIDs.contains(id)
+                let title = titleForModel(id, provider: provider.id)
+                let enabled = !api.hiddenIDs(for: provider.id).contains(id)
                 ModelToggleRow(
                     title: title,
                     subtitle: id == title ? "" : id,
                     isEnabled: enabled,
                     isAvailable: !api.busy,
-                    onToggle: { api.setModelVisible(id, !enabled) }
+                    onToggle: { api.setModelVisible(id, provider: provider.id, !enabled) }
                 )
             }
         }
@@ -250,7 +256,7 @@ struct CodexModelsView: View {
 
             if !keyOnly {
                 Section {
-                    TextField("gpt-6.3-astra", text: $model)
+                    TextField("model-1.0", text: $model)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 } header: {
                     Text("ID модели")
@@ -273,6 +279,7 @@ struct CodexModelsView: View {
 
     private func openEditor(_ provider: CodexJSON?, keyOnly: Bool = false) {
         self.keyOnly = keyOnly
+        editingID = provider?["id"] as? String
         name = provider?["name"] as? String ?? ""
         model = provider?["model"] as? String ?? ""
         originalURL = provider?["baseURL"] as? String
@@ -291,6 +298,7 @@ struct CodexModelsView: View {
             defer { saving = false }
             do {
                 try await api.saveProvider(
+                    id: editingID,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     model: model.trimmingCharacters(in: .whitespacesAndNewlines),
                     baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -310,14 +318,31 @@ struct CodexModelsView: View {
 struct CodexModelMenu: View {
     @EnvironmentObject private var api: CodexGateway
     var onHistory: (() -> Void)? = nil
+    var canChooseProvider = false
     var body: some View {
         Menu {
             if let onHistory {
                 Button(action: onHistory) { Label("История процессов", systemImage: "clock.arrow.circlepath") }
                 Divider()
             }
-            Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
-                ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
+            if api.multiProviderSupported && canChooseProvider {
+                ForEach(api.providerIDs, id: \.self) { provider in
+                    let ids = api.IDs(for: provider, visibleOnly: true)
+                    if !ids.isEmpty {
+                        Menu(api.providerTitle(provider)) {
+                            ForEach(ids, id: \.self) { model in
+                                Button { api.selectProviderModel(provider: provider, model: model) } label: {
+                                    if provider == api.providerID && model == api.model { Label(model, systemImage: "checkmark") }
+                                    else { Text(model) }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
+                    ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
+                }
             }
             if !api.levels.isEmpty {
                 Picker("Рассуждение", selection: Binding(get: { api.effort }, set: { api.setEffort($0) })) {

@@ -27,6 +27,13 @@ struct EngineProfileTests {
         precondition(state.activeID == second.id)
         state.remove(second.id)
         precondition(state.activeID == nil)
+        for host in ["localhost", "127.0.0.1", "10.3.4.5", "192.168.2.2", "172.19.0.3", "::1"] {
+            precondition(EngineProbePolicy.isDirectAddress(host))
+        }
+        for host in ["8.8.8.8", "172.32.0.1", "10.1.2.256", "10.1.2", "localhost.evil.com",
+                     "192.168.0.2.sbx.sandboxes-cloud.docker.com", "my-server.local", "abc.sbx.sandboxes-cloud.docker.com"] {
+            precondition(!EngineProbePolicy.isDirectAddress(host))
+        }
         print("engine profiles: OK")
     }
 }

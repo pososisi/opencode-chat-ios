@@ -10,7 +10,7 @@ struct XtoolImportControl: View {
     @ObservedObject private var theme = ThemeStore.shared
     @State private var choosing = false
     @State private var candidate: URL?
-    @State private var confirmation = false
+    @State private var candidateAccess = false
     @State private var task: Task<Void, Never>?
     @State private var completedBytes: Int64 = 0
     @State private var totalBytes: Int64 = 0
@@ -22,6 +22,8 @@ struct XtoolImportControl: View {
         switch message {
         case "Select a regular Xcode .xip archive (maximum 32 GB).", "Invalid Xcode archive size (maximum 32 GB)":
             return tr("Выберите архив Xcode.xip до 32 ГБ.", "Select a regular Xcode.xip archive up to 32 GB.", "Оберіть архів Xcode.xip до 32 ГБ.")
+        case "iCloud download did not finish. Download the XIP in Files and retry.":
+            return tr("Загрузка из iCloud не завершилась. Скачайте XIP в приложении «Файлы» и повторите импорт.", "iCloud download did not finish. Download the XIP in Files and retry.", "Завантаження з iCloud не завершилося. Завантажте XIP у програмі «Файли» й повторіть імпорт.")
         case "Not a valid Xcode XIP archive.", "Not a valid Xcode XIP archive":
             return tr("Файл не является архивом XIP.", "Not a valid XIP archive.", "Файл не є архівом XIP.")
         case "Archive changed while importing.", "Incomplete or corrupted archive", "Unexpected import offset.":
@@ -53,11 +55,30 @@ struct XtoolImportControl: View {
                          " / " + ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 } else {
-                    ProgressView(tr("Открываем архив…", "Opening archive…", "Відкриваємо архів…"))
+                    ProgressView(tr("Подготавливаем архив (при необходимости из iCloud)…", "Preparing archive (downloading from iCloud if needed)…", "Готуємо архів (за потреби з iCloud)…"))
                         .font(.caption)
                 }
                 Button(role: .cancel) { task?.cancel() } label: {
                     Label(tr("Отменить импорт", "Cancel import", "Скасувати імпорт"), systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+            } else if let candidate {
+                // Present confirmation inline, not as another alert during the
+                // document picker's dismissal. Nested sheets/alerts in chat cards
+                // can otherwise swallow the confirmation on iOS.
+                Text(verbatim: candidate.lastPathComponent)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                Text(verbatim: tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Оставьте карточку открытой до окончания импорта. Установка SDK подтверждается отдельно.",
+                                   "The archive will be uploaded to Downloads on the selected server. Existing archives are not replaced. Keep this card open until the import finishes. SDK installation is confirmed separately.",
+                                   "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Залиште картку відкритою до завершення імпорту. Встановлення SDK підтверджується окремо."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Button { start() } label: {
+                    Label(tr("Подтвердить импорт", "Confirm import", "Підтвердити імпорт"), systemImage: "arrow.up.circle")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(disabled || unsupported)
+                Button(role: .cancel) { clearCandidate() } label: {
+                    Label(tr("Выбрать другой файл", "Choose a different file", "Обрати інший файл"), systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered)
             } else {
@@ -75,37 +96,41 @@ struct XtoolImportControl: View {
             }
             if let errorText { Text(verbatim: errorText).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
         }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "xip") ?? .data]) { result in
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "xip") ?? .data, .archive, .data]) { result in
             switch result {
             case .success(let url):
                 guard url.pathExtension.lowercased() == "xip" else {
                     errorText = tr("Выберите исходный архив Xcode.xip.", "Select an original Xcode.xip archive.", "Оберіть оригінальний архів Xcode.xip.")
                     return
                 }
+                clearCandidate()
+                // Claim the provider URL before leaving the picker callback.
+                // The reader owns this claim once confirmation occurs.
+                candidateAccess = url.startAccessingSecurityScopedResource()
                 candidate = url
-                confirmation = true
             case .failure(let error): errorText = error.localizedDescription
             }
         }
-        .alert(tr("Импортировать Xcode?", "Import Xcode?", "Імпортувати Xcode?"), isPresented: $confirmation) {
-            Button(tr("Импортировать", "Import", "Імпортувати")) { start() }
-            Button(tr("Отмена", "Cancel", "Скасувати"), role: .cancel) { candidate = nil }
-        } message: {
-            Text(verbatim: (candidate?.lastPathComponent ?? "") + "\n\n" +
-                 tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Предыдущая незавершённая передача может быть отменена. Оставьте эту карточку открытой до окончания. Установка SDK подтверждается отдельно. Готовые каталоги Xcode.app и darwin.xtoolsdk можно разместить на сервере вручную.",
-                    "The archive will be uploaded to Downloads on the selected server. Existing archives are never replaced. A previous unfinished transfer may be canceled. Keep this card open until complete. SDK installation is confirmed separately. Prepared Xcode.app and darwin.xtoolsdk directories can be placed on the server manually.",
-                    "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Попередню незавершену передачу може бути скасовано. Залиште цю картку відкритою до завершення. Встановлення SDK підтверджується окремо. Готові каталоги Xcode.app і darwin.xtoolsdk можна розмістити на сервері вручну."))
+        .onDisappear {
+            task?.cancel()
+            clearCandidate()
         }
-        .onDisappear { task?.cancel() }
+    }
+
+    private func clearCandidate() {
+        if candidateAccess { candidate?.stopAccessingSecurityScopedResource() }
+        candidateAccess = false
+        candidate = nil
     }
 
     private func start() {
         guard let candidate, task == nil, !disabled else { return }
+        let reader = XtoolArchiveReader(url: candidate, alreadyAccessing: candidateAccess)
         self.candidate = nil
+        candidateAccess = false
         errorText = nil
         completedBytes = 0
         totalBytes = 0
-        let reader = XtoolArchiveReader(url: candidate)
         onBusyChanged(true)
         task = Task { @MainActor in
             do {

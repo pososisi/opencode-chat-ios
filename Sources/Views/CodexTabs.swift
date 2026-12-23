@@ -52,14 +52,14 @@ struct CodexSettings: View {
         List {
             Section {
                 SettingsIdentityCard(name: engines.activeProfile?.name ?? api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
-                                     symbol: "terminal")
+                                     symbol: engines.activeProfile?.kind.symbol ?? "terminal")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {
-                    SettingsConnectionStatus(quality: quality, latency: latency)
+                    SettingsConnectionStatus(name: engines.activeProfile?.name ?? api.engineName, quality: quality, latency: latency)
                 }.listRowBackground(AppTheme.cardBackground)
-                EngineConnectionRows()
             }
+            Section { EngineConnectionRows() }
             Section("Основные") {
                 NavigationLink { AccentColorView() } label: {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")

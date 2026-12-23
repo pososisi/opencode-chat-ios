@@ -833,6 +833,7 @@
 "Провайдер уже существует или был удалён. Обновите список." = "The provider already exists or was removed. Refresh the list.";
 "Провайдер: %@" = "Provider: %@";
 "Провайдеры" = "Providers";
+"Проверить" = "Check";
 "Проверить вход" = "Check sign-in";
 "Проверить инструменты Exa" = "Test Exa tools";
 "Проверить ключ" = "Test key";

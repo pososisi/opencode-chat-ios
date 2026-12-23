@@ -146,14 +146,16 @@ private struct EngineWorkspace: View {
         NavigationStack {
             List {
                 Section {
-                    EngineWakeBanner()
-                        .listRowBackground(AppTheme.cardBackground)
+                    VStack(spacing: 6) {
+                        WorkspaceEngineHeading(name: profile.name)
+                        EngineWakeBanner()
+                    }
+                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     if let connectionError {
                         Text(verbatim: connectionError).font(.footnote).foregroundStyle(.secondary)
-                            .listRowBackground(AppTheme.cardBackground)
-                    }
-                    if engines.wakeStatus == .offline {
-                        Button("Загрузить ещё раз") { engines.retryActive() }
                             .listRowBackground(AppTheme.cardBackground)
                     }
                     if !gateway.code.isEmpty {
@@ -167,10 +169,14 @@ private struct EngineWorkspace: View {
                         }
                     }
                 }
-                Section { EngineConnectionRows() }
+                if engines.wakeStatus == .offline || !gateway.code.isEmpty {
+                    Section { EngineConnectionRows() }
+                }
             }
             .settingsSurface()
-            .navigationTitle(Text(verbatim: profile.name))
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .principal) { WorkspaceBrandHeader() } }
         }
     }
 

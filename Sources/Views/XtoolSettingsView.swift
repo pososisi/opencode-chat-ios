@@ -19,6 +19,7 @@ struct XtoolSettingsView: View {
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
+    @State private var sdkReady = false
     @State private var importing = false
     @State private var percentage: Int?
     @State private var lostJob = false
@@ -55,10 +56,10 @@ struct XtoolSettingsView: View {
                     Text(verbatim: L10n.diagnostic(issue))
                         .font(.footnote).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled)
                 }
-                if sdkMissing {
+                if !sdkReady {
                     Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
                         .font(.footnote).foregroundStyle(.secondary)
-                    XtoolImportControl(host: host, disabled: working || checking || installing || !availability, onImported: {
+                    XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
                         status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
                         issue = nil
                     }, onBusyChanged: { importing = $0 })
@@ -284,6 +285,7 @@ struct XtoolSettingsView: View {
         onObserved?(OpenedMenuEvidence.xtoolState(state))
         percentage = nil
         sdkMissing = state == "missing"
+        sdkReady = state == "ready"
         switch state {
         case "ready":
             status = L10n.text("Swift, xtool и iOS SDK готовы")

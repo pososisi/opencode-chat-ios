@@ -27,10 +27,10 @@ struct SettingsView: View {
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
-                    SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds)
+                    SettingsConnectionStatus(name: engines.activeProfile?.name ?? "OpenCode", quality: store.connectionQuality, latency: store.latencyMilliseconds)
                 }.listRowBackground(AppTheme.cardBackground)
-                EngineConnectionRows()
             }
+            Section { EngineConnectionRows() }
             Section("Основные") {
                 NavigationLink { AccentColorView() } label: {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
@@ -338,6 +338,7 @@ extension View {
 // Same inline connection indicator on the front page in both modes.
 struct SettingsConnectionStatus: View {
     @Environment(\.locale) private var locale
+    let name: String
     let quality: ConnectionQuality
     let latency: Int?
 
@@ -346,7 +347,7 @@ struct SettingsConnectionStatus: View {
             ConnectionPulse(quality: quality, latency: latency, compact: true)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Подключение").font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
+                Text(verbatim: name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
                 Text(verbatim: L10n.text(quality.title, locale: locale) + (latency.map { " · " + L10n.format("%d мс", $0) } ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
             }

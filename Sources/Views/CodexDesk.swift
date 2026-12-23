@@ -10,6 +10,7 @@ private struct DeskEntry: Codable, Identifiable {
     var body: String = ""
     var updated: Date? = nil
     var created: Date? = nil
+    var provider: String? = nil
 }
 
 private struct DeskLibrary: Codable {
@@ -54,6 +55,7 @@ struct CodexDesk: View {
     @State private var pendingProjectCreation = false
     @State private var draftFolder = ""
     @State private var listLoading = false
+    @State private var chatRowsRevealed = false
     @State private var listRefreshID = UUID()
     @State private var search = ""
     @State private var pinnedOnly = false
@@ -107,6 +109,7 @@ struct CodexDesk: View {
         let sorted = ascending ? Array(result.reversed()) : result
         return sorted.filter { library.pins.contains($0.id) } + sorted.filter { !library.pins.contains($0.id) }
     }
+    private var canRevealChats: Bool { engines.wakeStatus == .idle && !filtered.isEmpty }
     private var storage: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(api.profileScope.isEmpty ? "codex-thread-pins.json" : "codex-thread-pins-\(api.profileScope).json")
@@ -122,7 +125,9 @@ struct CodexDesk: View {
         NavigationStack {
             chatsList
             .background(AppBackdrop())
-            .navigationTitle(engines.activeProfile?.name ?? api.engineName)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .task(id: canRevealChats) { await revealChats() }
 
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -168,6 +173,7 @@ struct CodexDesk: View {
             }
         }
         .onChange(of: api.providerID) { _ in
+            guard !api.multiProviderSupported else { return }
             listRefreshID = UUID()
             listLoading = false
             recent = []
@@ -305,15 +311,19 @@ struct CodexDesk: View {
         List {
             Section {
                 VStack(spacing: 6) {
-                    EngineWakeBanner()
-                    projectSelector
+                    WorkspaceEngineHeading(name: engines.activeProfile?.name ?? api.engineName)
+                    if engines.wakeStatus != .idle { EngineWakeBanner() }
+                    else if listLoading && folders.isEmpty && recent.isEmpty { EngineWakeBanner(overrideStatus: .loading) }
+                    else { projectSelector }
                 }.padding(.vertical, 2)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
             Section {
-                if listLoading && filtered.isEmpty {
+                if engines.wakeStatus != .idle {
+                    EmptyView()
+                } else if listLoading && filtered.isEmpty {
                     HStack { ProgressView(); Text("Загружаем чаты…").foregroundStyle(.secondary) }
                 } else if filtered.isEmpty {
                     VStack(spacing: 10) {
@@ -330,6 +340,7 @@ struct CodexDesk: View {
                         Button { open(entry, at: entry.folder) } label: {
                             WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
                                              updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+                            .modifier(WorkspaceChatEntrance(revealed: chatRowsRevealed))
                         }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
                         .contextMenu {
                             Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
@@ -342,13 +353,24 @@ struct CodexDesk: View {
                     }
                 }
             } header: {
-                Text("ЧАТЫ").font(AppFont.micro(10)).tracking(0.6).foregroundStyle(.secondary)
+                if engines.wakeStatus == .idle {
+                    Text("ЧАТЫ").font(AppFont.micro(10)).tracking(0.6).foregroundStyle(.secondary)
+                }
             }
         }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск чатов")
             .refreshable { await refresh() }
+    }
+
+    @MainActor
+    private func revealChats() async {
+        if !canRevealChats { chatRowsRevealed = false; return }
+        if reduceMotion { chatRowsRevealed = true; return }
+        do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
+        guard canRevealChats, !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.34)) { chatRowsRevealed = true }
     }
 
     @ViewBuilder
@@ -380,7 +402,7 @@ struct CodexDesk: View {
             onBack: { showingThread = false }
         ) {
             if api.supportsLimits { CodexQuotaButton() }
-            CodexModelMenu()
+            CodexModelMenu(canChooseProvider: id.isEmpty)
         }
     }
 
@@ -493,7 +515,8 @@ struct CodexDesk: View {
         case .user:
             MessageBubble(isUser: true, text: item.text)
         case .assistant:
-            let menu = item.complete ? OpenedMenuRequest.extract(item.text) : (text: item.text, requests: [])
+            let visibleText = ChatContextTitle.stripping(from: item.text)
+            let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
             let rawText = XtoolChatRequest.stripping(from: menu.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
@@ -512,7 +535,7 @@ struct CodexDesk: View {
                         }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
                     }
                 }
-                if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(item.text) {
+                if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(visibleText) {
                     ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
                         draft = L10n.text("Результат инструмента:") + "\n" + result
                         focus = true
@@ -528,7 +551,7 @@ struct CodexDesk: View {
                     }
                     .frame(maxWidth: 320, alignment: .leading)
                 }
-                if item.complete, let request = XtoolChatRequest.in(text: item.text) {
+                if item.complete, let request = XtoolChatRequest.in(text: visibleText) {
                     XtoolChatCard(host: .codex(api), directory: currentFolder, request: request, messageID: id + ":" + item.id)
                         .environmentObject(store)
                         .frame(maxWidth: 320, alignment: .leading)
@@ -704,7 +727,7 @@ struct CodexDesk: View {
         showProcessHistory = false
         selectedProcessID = nil
         threadTitle = entry?.title ?? ""
-        api.activateThread(id)
+        api.activateThread(id, provider: entry?.provider)
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
         clearAttachment()
@@ -732,16 +755,16 @@ struct CodexDesk: View {
         }
     }
 
-    private func titleKey(_ threadID: String) -> String {
-        let scope = [api.serverAddress, api.engineID, api.providerID, threadID].joined(separator: "\u{1f}")
+    private func titleKey(_ threadID: String, provider: String? = nil) -> String {
+        let scope = [api.serverAddress, api.engineID, provider ?? api.providerID, threadID].joined(separator: "\u{1f}")
         return SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func displayTitle(for key: String, serverName: String) -> String {
-        if let title = library.contextualTitles?[titleKey(key)] {
+    private func displayTitle(for key: String, serverName: String, preview: String, provider: String? = nil) -> String {
+        if let title = library.contextualTitles?[titleKey(key, provider: provider)] {
             return title.isEmpty ? L10n.text("Новый чат") : title
         }
-        return serverName.isEmpty ? L10n.text("Новый чат") : serverName
+        return ChatContextTitle.isNativeTitle(serverName, preview: preview) ? serverName : L10n.text("Новый чат")
     }
 
     private func markNewTitle(_ key: String) {
@@ -755,35 +778,35 @@ struct CodexDesk: View {
 
     private func updateContextualTitle(for key: String, turns: [CodexJSON], thread: CodexJSON) {
         let index = titleKey(key)
-        guard var titles = library.contextualTitles, let current = titles[index] else {
-            // Don't replace an existing or externally named conversation.
-            let name = thread["name"] as? String ?? ""
-            let preview = thread["preview"] as? String ?? ""
-            if !name.isEmpty { threadTitle = name }
-            else if threadTitle.isEmpty && !preview.isEmpty { threadTitle = preview }
-            return
-        }
-        if !current.isEmpty {
+        var titles = library.contextualTitles ?? [:]
+        if let current = titles[index], !current.isEmpty {
             threadTitle = current
             return
         }
         guard let first = turns.first, first["status"] as? String == "completed",
+              first["error"] == nil || first["error"] is NSNull,
               let items = first["items"] as? [CodexJSON],
               let user = items.first(where: { $0["type"] as? String == "userMessage" }),
-              let parts = user["content"] as? [CodexJSON],
-              let assistant = items.first(where: {
-                  $0["type"] as? String == "agentMessage" &&
-                  !(($0["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)).isEmpty
-              }),
-              let reply = assistant["text"] as? String else {
+              let parts = user["content"] as? [CodexJSON] else {
             threadTitle = L10n.text("Новый чат")
             return
         }
+        let reply = items.compactMap { item -> String? in
+            guard item["type"] as? String == "agentMessage" else { return nil }
+            return item["text"] as? String
+        }.joined(separator: "\n")
+        guard !ChatContextTitle.stripping(from: reply).isEmpty else { return }
         let question = parts.compactMap { part in
             part["text"] as? String ?? (part["type"] as? String == "image" ? L10n.text("Фото") : nil)
         }.joined(separator: "\n")
         let answer = ConfirmedToolRequest.stripping(XtoolChatRequest.stripping(from: reply))
-        guard let title = ChatContextTitle.make(question: question, answer: answer) else { return }
+        let nativeName = thread["name"] as? String
+        let nativePreview = thread["preview"] as? String
+        guard let title = ChatContextTitle.make(question: question, answer: answer,
+                                                completed: first["status"] as? String == "completed", nativeTitle: nativeName, nativePreview: nativePreview) else {
+            threadTitle = L10n.text("Новый чат")
+            return
+        }
         titles[index] = title
         library.contextualTitles = titles
         threadTitle = title
@@ -805,7 +828,7 @@ struct CodexDesk: View {
             let newRecent = (result["data"] as? [CodexJSON] ?? []).compactMap { item -> DeskEntry? in
                 guard let key = item["id"] as? String else { return nil }
                 let serverName = item["name"] as? String ?? ""
-                let title = serverName.isEmpty ? (item["preview"] as? String ?? "") : serverName
+                let preview = item["preview"] as? String ?? ""
                 let path = item["cwd"] as? String ?? home
                 let updated = (item["updatedAt"] as? NSNumber).map { timestamp -> Date in
                     let value = timestamp.doubleValue
@@ -815,9 +838,9 @@ struct CodexDesk: View {
                     let value = timestamp.doubleValue
                     return Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value)
                 }
-                return DeskEntry(id: key, title: displayTitle(for: key, serverName: title), folder: path, updated: updated, created: created)
+                return DeskEntry(id: key, title: displayTitle(for: key, serverName: serverName, preview: preview, provider: item["openedProvider"] as? String), folder: path, updated: updated, created: created, provider: item["openedProvider"] as? String)
             }
-            guard !Task.isCancelled, provider == api.providerID, listRefreshID == request else { return }
+            guard !Task.isCancelled, (api.multiProviderSupported || provider == api.providerID), listRefreshID == request else { return }
             var nextFolders = folders
             if api.projectsEnabled, let entries = try? await api.workspaceDirectory(path: home) {
                 nextFolders = entries.compactMap { node -> String? in
@@ -826,9 +849,13 @@ struct CodexDesk: View {
                     return (home as NSString).appendingPathComponent(name)
                 }.sorted()
             }
-            guard !Task.isCancelled, provider == api.providerID, listRefreshID == request else { return }
+            guard !Task.isCancelled, (api.multiProviderSupported || provider == api.providerID), listRefreshID == request else { return }
             let known = Set(nextFolders + newRecent.map(\.folder).filter { $0 == home || $0.hasPrefix(home + "/") })
-            recent = newRecent
+            if api.multiProviderSupported, let unavailable = result["unavailableProviders"] as? [String], !unavailable.isEmpty {
+                recent = newRecent + recent.filter { entry in
+                    entry.provider.map { unavailable.contains($0) } ?? false
+                }
+            } else { recent = newRecent }
             folders = known.filter { $0 != home }.sorted()
             if folder.isEmpty { folder = home }
             if folder != home && !folders.contains(folder) { folder = home }
@@ -871,14 +898,29 @@ struct CodexDesk: View {
             api.error = "Включите хотя бы одну доступную модель."
             return
         }
+        guard !api.busy, active.isEmpty else { return }
+        let opening = selection
+        let optimisticText = text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
+        let optimisticID = "pending:" + UUID().uuidString
         focus = false
+        chatScroll.follow()
+        // The user's first message must be visible immediately, even while
+        // the gateway creates the thread or waits for turn/start.
+        messages.append(DeskMessage(id: optimisticID, kind: .user, text: optimisticText))
         api.run {
+            var submitted = false
+            defer {
+                if !submitted, opening == selection {
+                    messages.removeAll { $0.id == optimisticID }
+                }
+            }
             if !resumed {
                 var options: CodexJSON = ["cwd":directory, "model":model]
                 if !id.isEmpty { options["threadId"] = id }
                 let response = try await api.call(id.isEmpty ? "thread/start" : "thread/resume", options)
                 guard let thread = response["thread"] as? CodexJSON, let key = thread["id"] as? String
                 else { throw GatewayError("Не удалось открыть чат") }
+                guard opening == selection else { return }
                 resumed = true
                 id = key
                 if wasNew { markNewTitle(key) }
@@ -897,12 +939,16 @@ struct CodexDesk: View {
             let result = try await api.call("turn/start", params)
             guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
             else { throw GatewayError("Нет идентификатора ответа") }
+            guard opening == selection else { return }
+            submitted = true
             active = key
             let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
             processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
-            chatScroll.follow()
-            messages.append(DeskMessage(id: key + ":optimistic", kind: .user,
-                text: text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))))
+            // Convert the temporary echo to the active turn identity.
+            // Keep it until the authoritative history includes the user item.
+            if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
+                messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText)
+            }
             if wasNew { unsent.removeValue(forKey: "new." + directory) }
             if draft == original { draft = "" }
             clearAttachment()
@@ -921,7 +967,14 @@ struct CodexDesk: View {
         var history: [DeskMessage] = []
         for (turnIndex, turn) in turns.enumerated() {
             let turnKey = turn["id"] as? String ?? String(turnIndex)
-            for (itemIndex, item) in (turn["items"] as? [CodexJSON] ?? []).enumerated() {
+            let items = turn["items"] as? [CodexJSON] ?? []
+            // Some gateways expose assistant output before the user item is
+            // returned by thread/read. Retain the echo above the answer.
+            if !items.contains(where: { $0["type"] as? String == "userMessage" }),
+               let echo = messages.first(where: { $0.id == turnKey + ":optimistic" }) {
+                history.append(echo)
+            }
+            for (itemIndex, item) in items.enumerated() {
                 let messageKey = item["id"] as? String ?? turnKey + ":" + String(itemIndex)
                 switch item["type"] as? String {
                 case "userMessage":
@@ -929,7 +982,7 @@ struct CodexDesk: View {
                     history.append(DeskMessage(id: messageKey, kind: .user,
                         text: content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")))
                 case "agentMessage":
-                    history.append(DeskMessage(id: messageKey, kind: .assistant, text: item["text"] as? String ?? "",
+                    history.append(DeskMessage(id: messageKey, kind: .assistant, text: ChatContextTitle.stripping(from: item["text"] as? String ?? ""),
                         model: item["model"] as? String ?? turn["model"] as? String,
                         complete: turn["status"] as? String == "completed"))
                 case "commandExecution":
@@ -983,7 +1036,7 @@ struct CodexDesk: View {
                 if let last = turns.last,
                    last["status"] as? String == "completed",
                    let response = (last["items"] as? [CodexJSON])?.last(where: { $0["type"] as? String == "agentMessage" })?["text"] as? String {
-                    voice.speak(response, store: store)
+                    voice.speak(ChatContextTitle.stripping(from: response), store: store)
                 }
             }
         }

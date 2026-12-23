@@ -1037,7 +1037,7 @@ struct OpenCodeClient {
             rmdir -- "$d" 2>/dev/null || true
           done
         ' sh {} +
-        for f in "$home/Xcode.xip" "$home/Xcode_27.1.xip" "$downloads/Xcode.xip" "$downloads/Xcode_27.1.xip"; do
+        for f in "$home"/[Xx][Cc][Oo][Dd][Ee]*.[xX][iI][pP] "$downloads"/[Xx][Cc][Oo][Dd][Ee]*.[xX][iI][pP]; do
           if test -e "$f" || test -L "$f"; then echo "An Xcode archive already exists. Move it before importing another."; exit 1; fi
         done
         if test -n "${OPENED_XCODE:-}"; then echo "An explicit OPENED_XCODE path is configured; use it on the server."; exit 1; fi

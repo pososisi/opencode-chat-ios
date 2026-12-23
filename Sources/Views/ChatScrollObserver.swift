@@ -9,10 +9,6 @@ final class ChatScrollState: ObservableObject {
     @Published var isTextSelectionActive = false
     @Published private(set) var isInteracting = false
 
-    static var usesNativeAnchoring: Bool {
-        if #available(iOS 18.0, *) { return true }
-        return false
-    }
 
     private weak var scrollView: UIScrollView?
     private weak var bottomAnchor: UIView?
@@ -36,10 +32,10 @@ final class ChatScrollState: ObservableObject {
     }
 
     func attachBottomAnchor(_ view: UIView, in scrollView: UIScrollView) {
+        guard bottomAnchor !== view || self.scrollView !== scrollView else { return }
         bottomAnchor = view
-        if self.scrollView !== scrollView {
-            self.scrollView = scrollView
-        }
+        self.scrollView = scrollView
+        layoutChanged()
     }
 
     func scheduleUpdate() {
@@ -58,8 +54,8 @@ final class ChatScrollState: ObservableObject {
     func requestBottom(animated: Bool = false, explicit: Bool = false,
                        fallback: ((Bool) -> Void)? = nil) {
         let shouldJump = explicit || needsFollowJump
-        guard ChatScrollPolicy.shouldRequestScroll(nativeAnchoring: Self.usesNativeAnchoring, explicit: shouldJump,
-                                                   following: isFollowingBottom, interacting: isUserInteracting,
+        guard ChatScrollPolicy.shouldRequestScroll(following: isFollowingBottom,
+                                                   interacting: isUserInteracting,
                                                    selectingText: isTextSelectionActive) else { return }
         needsFollowJump = false
         if let fallback { fallbackScroll = fallback }
@@ -77,8 +73,9 @@ final class ChatScrollState: ObservableObject {
             self.fallbackScroll = nil
             guard self.isFollowingBottom, !self.isUserInteracting,
                   !self.isTextSelectionActive else { return }
-            if !self.scrollToBottom(animated: animate),
-               forced || !Self.usesNativeAnchoring {
+            // Do not use an unconstrained SwiftUI bottom scroll for short
+            // content. UIKit will apply the clamped offset after attachment.
+            if !self.scrollToBottom(animated: animate), forced {
                 fallback?(animate)
             }
         }
@@ -89,7 +86,7 @@ final class ChatScrollState: ObservableObject {
     /// Keyboard/composer resizing may change only the viewport, not message
     /// text. The stored follow callback uses the same guard and coalescer.
     func layoutChanged() {
-        guard !Self.usesNativeAnchoring, bottomAnchor != nil else { return }
+        guard scrollView != nil else { return }
         requestBottom()
     }
 
@@ -134,48 +131,47 @@ final class ChatScrollState: ObservableObject {
 
     var distanceToBottom: CGFloat {
         guard let scrollView else { return 0 }
-        return scrollView.contentSize.height
-            - (scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom)
+        return distance(toBottomOf: scrollView)
     }
 
     var isTracking: Bool { scrollView != nil }
 
-    /// Scrolls the tracked scroll view to its true end. The target is the
-    /// actual bottom-anchor view, not `contentSize`: a 1×1 rect at the end of
-    /// a SwiftUI list can sit past the real content because of safe-area
-    /// padding, which used to leave a blank strip and made the chat jump up
-    /// and back on open. `scrollRectToVisible` only moves the minimum needed
-    /// to reveal the anchor and UIKit clamps the result.
+    /// Only clamp using finalized scroll geometry; anchoring a short
+    /// transcript to an arbitrary bottom view can make the first user bubble
+    /// disappear under the header when loading or the keyboard closes.
     @discardableResult
     func scrollToBottom(animated: Bool) -> Bool {
-        guard let scrollView,
-              let anchor = bottomAnchor,
-              anchor.isDescendant(of: scrollView)
-        else { return false }
-        let rect = anchor.convert(anchor.bounds, to: scrollView)
-        guard rect.height > 0 else { return false }
-        let viewportBottom = scrollView.contentOffset.y
-            + scrollView.bounds.height - scrollView.adjustedContentInset.bottom
-        let viewportTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        if rect.maxY <= viewportBottom + 1, rect.minY >= viewportTop - 1 { return true }
-        let target = CGRect(
-            x: rect.minX,
-            y: rect.minY,
-            width: max(1, rect.width),
-            height: max(1, rect.height)
-        )
-        scrollView.scrollRectToVisible(target, animated: animated)
+        guard let scrollView, scrollView.bounds.height > 0,
+              scrollView.contentSize.height > 0 else { return false }
+        let inset = scrollView.adjustedContentInset
+        let target = ChatScrollPolicy.followedOffset(contentHeight: scrollView.contentSize.height,
+                                                      viewportHeight: scrollView.bounds.height,
+                                                      topInset: inset.top, bottomInset: inset.bottom)
+        guard abs(target - scrollView.contentOffset.y) > 1 else { return true }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: animated)
         return true
+    }
+
+    private func distance(toBottomOf scrollView: UIScrollView) -> CGFloat {
+        let inset = scrollView.adjustedContentInset
+        return ChatScrollPolicy.remainingDistance(contentHeight: scrollView.contentSize.height,
+                                                   viewportHeight: scrollView.bounds.height,
+                                                   topInset: inset.top, bottomInset: inset.bottom,
+                                                   currentOffset: scrollView.contentOffset.y)
     }
 
     private func updateFollowing() {
         guard let scrollView else { return }
         let interacting = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if isInteracting != interacting { isInteracting = interacting }
-        guard interacting else { return }
+        guard interacting else {
+            // A layout change may have occurred during the drag. Resume only
+            // when the reader is still following the end.
+            layoutChanged()
+            return
+        }
 
-        let distance = scrollView.contentSize.height
-            - (scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom)
+        let distance = distance(toBottomOf: scrollView)
         // A little hysteresis prevents the jump button from flickering while
         // a reader springs at the lower edge or keyboard insets change.
         let nearBottom = ChatScrollPolicy.shouldFollow(distance: distance, wasFollowing: isFollowingBottom)
@@ -246,20 +242,23 @@ struct ChatScrollObserver: UIViewRepresentable {
                     self?.state.scheduleUpdate()
                 }
             ]
-            if !ChatScrollState.usesNativeAnchoring {
-                observations.append(contentsOf: [
+            observations.append(contentsOf: [
                 scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-                    DispatchQueue.main.async { self?.state.layoutChanged() }
+                    self?.state.layoutChanged()
                 },
                 scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
                     // Bounds origin changes on every scroll; only viewport
                     // dimensions affect the target after a keyboard resize.
                     guard let old = change.oldValue, let new = change.newValue,
                           old.size != new.size else { return }
-                    DispatchQueue.main.async { self?.state.layoutChanged() }
+                    self?.state.layoutChanged()
+                },
+                scrollView.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
+                    guard change.oldValue != change.newValue else { return }
+                    self?.state.layoutChanged()
                 }
-                ])
-            }
+            ])
+            state.layoutChanged()
         }
 
         @objc private func panChanged() {
@@ -355,20 +354,14 @@ struct ChatBottomAnchor: UIViewRepresentable {
 }
 
 private struct ChatBottomAnchoring: ViewModifier {
-    @ObservedObject var state: ChatScrollState
-
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
+            // Existing long histories open at the latest reply. Short
+            // content aligns at the top; no native size-change bottom anchor.
             content
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(.top, for: .alignment)
-                .defaultScrollAnchor(
-                    ChatScrollPolicy.nativeBottomAnchor(following: state.isFollowingBottom,
-                                                        interacting: state.isInteracting,
-                                                        selectingText: state.isTextSelectionActive) ? .bottom : nil,
-                    for: .sizeChanges
-                )
         } else {
             content
         }
@@ -377,6 +370,6 @@ private struct ChatBottomAnchoring: ViewModifier {
 
 extension View {
     func chatBottomAnchoring(_ state: ChatScrollState) -> some View {
-        modifier(ChatBottomAnchoring(state: state))
+        modifier(ChatBottomAnchoring())
     }
 }

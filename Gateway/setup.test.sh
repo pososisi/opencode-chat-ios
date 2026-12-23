@@ -61,7 +61,7 @@ try_setup() {
 }
 try_setup
 grep -q 'Xcode.xip' "$HOME/out"
-touch "$OPENED_XCODE"
+printf 'xar!fixture' > "$OPENED_XCODE"
 try_setup
 try_setup
 [[ $(wc -l < "$HOME/imports") == 1 ]]

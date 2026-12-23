@@ -60,4 +60,13 @@ echo mock > "$testdir/owner with spaces/custom.xtoolsdk/info.json"
 echo mock > "$testdir/owner with spaces/custom.xtoolsdk/toolset.json"
 OPENED_XCODE="$testdir/owner with spaces/custom.xtoolsdk" run
 grep -Fxq "$testdir/owner with spaces/custom.xtoolsdk" "$HOME/import"
-echo "xtool SDK input tests passed: missing, incomplete and approved app/bundle paths"
+rm "$HOME/import"
+printf 'not an archive' > "$HOME/Downloads/Xcode_27.3.xip"
+run
+grep -q @missing "$testdir/out"
+[[ ! -e "$HOME/import" ]]
+printf 'xar!fixture' > "$HOME/Downloads/Xcode_27.3 2.XIP"
+run
+grep -Fxq "$HOME/Downloads/Xcode_27.3 2.XIP" "$HOME/import"
+grep -Fxq -- --slim "$HOME/import"
+echo "xtool SDK input tests passed: missing, invalid archive, versioned XIP and approved app/bundle paths"

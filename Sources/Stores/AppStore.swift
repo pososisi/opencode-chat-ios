@@ -1388,6 +1388,7 @@ final class AppStore: ObservableObject {
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
         await syncInstruction(client: client, sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
+        await syncInstruction(client: client, sessionID: sessionID, key: "opened-title", value: ChatContextTitle.instruction)
         // Session-scoped catalog only: no API tokens, passwords, or device secrets.
         let menuCatalog = """
         Opened Chat owner-confirmed menus. On a request for available client actions,
@@ -3128,25 +3129,32 @@ final class AppStore: ObservableObject {
     }
 
     func autoTitleSession(_ session: SessionInfo, firstMessage: String) async {
-        let current = self.session(id: session.id) ?? session
-        let existing = current.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard existing.isEmpty || existing == "Новый чат" else { return }
-
-        // Only the first complete user exchange may generate a title. A
-        // rejected, interrupted or incomplete initial turn isn't a topic.
+        // Only the first successful exchange may name a new conversation.
         let messages = messagesBySession[session.id] ?? []
         guard let first = messages.firstIndex(where: \.isUser) else { return }
         let openingTurn = messages.dropFirst(first + 1).prefix { !$0.isUser }
         let assistants = openingTurn.filter(\.isAssistant)
-        guard let last = assistants.last, last.isFinished, last.hasVisibleAnswer,
-              !last.isError, last.finish != "tool-calls",
+        guard let final = assistants.last, final.isFinished, final.hasVisibleAnswer,
+              !final.isError, final.finish != "tool-calls",
               !openingTurn.contains(where: { $0.isIdle && $0.outcome == "failed" }),
-              let answer = assistants.first(where: { $0.isFinished && !$0.isError && $0.hasVisibleAnswer }) else { return }
-        // Never name a failed first turn based on a later, successful request.
-        guard !messages.dropFirst(first + 1).contains(where: \.isUser) else { return }
+              !messages.dropFirst(first + 1).contains(where: \.isUser) else { return }
+
+        // Native title generation may have completed while the assistant was
+        // streaming; refresh once before deciding whether a rename is needed.
+        if let projectID = projectID(containing: session.id), let client,
+           let fresh = try? await client.fetchSessions(projectID: projectID),
+           !Task.isCancelled, isNetworkActive {
+            sessionsByProject[projectID] = fresh
+        }
+        guard !Task.isCancelled, isNetworkActive else { return }
+        let current = self.session(id: session.id) ?? session
+        let existing = current.displayTitle
         let question = messages[first].displayText
         let seed = question.isEmpty ? firstMessage : question
-        guard let title = ChatContextTitle.make(question: seed, answer: answer.displayText) else { return }
+        let answer = assistants.filter { $0.isFinished && !$0.isError }
+            .map(\.rawDisplayText).joined(separator: "\n")
+        guard ChatContextTitle.isPlaceholder(existing) else { return } // Preserve native and user-defined names.
+        guard let title = ChatContextTitle.make(question: seed, answer: answer, completed: !final.isError && final.isFinished) else { return }
         await renameSession(current, title: title)
     }
 

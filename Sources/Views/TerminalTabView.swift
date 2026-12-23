@@ -22,6 +22,8 @@ struct TerminalTabView: View {
     @State private var lastProjectDirectory: String?
     @State private var direct = false
     @State private var confirmDirect = false
+    @State private var pendingDirectory: String?
+    @State private var pendingDirectoryCommand = ""
     @State private var askDirectory = false
     @State private var directoryInput = ""
     @State private var sendingInput = false
@@ -52,7 +54,7 @@ struct TerminalTabView: View {
     }
 
     private var directoryTitle: String {
-        if codex != nil { return (directory as NSString).lastPathComponent }
+        if codex != nil { return directory == "/" ? L10n.text("Корень сервера") : (directory as NSString).lastPathComponent }
         if directory == "/" { return "Корень сервера" }
         if let project = store.projects.first(where: { $0.canonical == directory }) {
             return project.displayName
@@ -136,12 +138,27 @@ struct TerminalTabView: View {
                        if !shown { confirmDirect = false; askDirectory = false }
                    }), presenting: confirmDirect ? true : (askDirectory ? false : nil)) { directRequest in
                 if directRequest {
-                    Button("Включить") { direct = true }
+                    Button("Включить") {
+                        direct = true
+                        if let target = pendingDirectory {
+                            let command = pendingDirectoryCommand
+                            pendingDirectory = nil
+                            changeDirectory(to: target, command: command)
+                        }
+                    }
                 } else {
                     TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never)
-                    Button("Открыть") { changeDirectory(to: directoryInput, command: "cd " + directoryInput) }
+                    Button("Открыть") {
+                        let path = directoryInput
+                        let project = desiredProject
+                        // Dismiss the text-entry alert before another confirmation.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            guard desiredProject == project else { return }
+                            changeDirectory(to: path, command: "cd " + path)
+                        }
+                    }
                 }
-                Button("Отмена", role: .cancel) {}
+                Button("Отмена", role: .cancel) { pendingDirectory = nil; pendingDirectoryCommand = "" }
             } message: { directRequest in
                 if directRequest {
                     Text("Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере.")
@@ -152,7 +169,7 @@ struct TerminalTabView: View {
     private func resetDirectoryIfNeeded() {
         guard !isRunning, lastProjectDirectory != desiredProject else { return }
         if codex == nil { storedDirectory = desiredProject }
-        else { codexDirectory = desiredProject; direct = false }
+        else { codexDirectory = desiredProject; direct = false; pendingDirectory = nil }
         lastProjectDirectory = desiredProject
     }
 
@@ -175,14 +192,24 @@ struct TerminalTabView: View {
                     Button { directoryInput = directory; askDirectory = true } label: {
                         menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
                     }
+                    if codex.fullServerBrowsingSupported {
+                        Button { changeDirectory(to: "/", command: "cd /") } label: {
+                            menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
+                        }
+                    }
                     if codex.terminalToolsSupported {
                         Divider()
                         if codex.engineID == "codex" {
-                            Button { direct = false } label: {
+                            Button {
+                                direct = false
+                                if !isWithinWorkspace(directory, api: codex) {
+                                    codexDirectory = projectDirectory.isEmpty ? codex.cwd : projectDirectory
+                                }
+                            } label: {
                                 menuLabel(L10n.text("Изолированный проект"), systemImage: direct ? "shield" : "checkmark")
                             }
                         }
-                        Button { confirmDirect = true } label: {
+                        Button { pendingDirectory = nil; confirmDirect = true } label: {
                             menuLabel(L10n.text("Прямая оболочка сервера"), systemImage: direct ? "checkmark" : "terminal")
                         }
                     }
@@ -531,16 +558,30 @@ struct TerminalTabView: View {
         return true
     }
 
+    private func isWithinWorkspace(_ path: String, api: CodexGateway) -> Bool {
+        guard !api.cwd.isEmpty else { return false }
+        let root = (api.cwd as NSString).standardizingPath
+        let candidate = (path as NSString).standardizingPath
+        return candidate == root || candidate.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
     private func changeDirectory(to raw: String, command: String) {
         guard !isRunning, !isChangingDirectory else { return }
-        let target = raw.hasPrefix("/") ? raw : resolveDirectory(raw)
+        let target = resolveDirectory(raw)
+        if let codex, codex.fullServerBrowsingSupported,
+           !isWithinWorkspace(target, api: codex), !direct {
+            pendingDirectory = target
+            pendingDirectoryCommand = command
+            confirmDirect = true
+            return
+        }
         isChangingDirectory = true
         Task { @MainActor in
             defer { isChangingDirectory = false }
             do {
                 if let codex {
                     if codex.terminalToolsSupported {
-                        let result = try await codex.call("workspace/directory", ["path": target])
+                        let result = try await codex.call("workspace/directory", ["path": target, "fullAccess": direct && codex.fullServerBrowsingSupported])
                         guard let verified = result["path"] as? String else { throw WorkspaceError.invalidPath }
                         codexDirectory = verified
                     } else {
@@ -554,8 +595,8 @@ struct TerminalTabView: View {
                 entries.append(
                     TerminalEntry(
                         command: command,
-                        directory: target,
-                        output: "→ \(target)",
+                        directory: directory,
+                        output: "→ \(directory)",
                         status: .done,
                         isNote: true,
                         startedAt: Date(),
@@ -701,7 +742,7 @@ struct TerminalTabView: View {
                 finishCodexEntry(entryID, result: result, legacy: true)
                 return
             }
-            let result = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": direct])
+            let result = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": direct, "fullAccess": direct && api.fullServerBrowsingSupported])
             guard let id = result["id"] as? String else { throw GatewayError(L10n.text("Сервер не запустил терминал")) }
             activeShellID = id
             if stopRequested { _ = try? await api.call("terminal/stop", ["id": id]) }

@@ -745,7 +745,7 @@ struct VoiceView: View {
 
             if pending {
                 let pendingText = reply.map {
-                    AgentActionMarker.stripping(from: $0.displayText)
+                    AgentActionMarker.stripping(from: ChatContextTitle.stripping(from: $0.displayText))
                 } ?? ""
                 lastAgentText = pendingText.isEmpty ? "Нужен ответ в чате." : pendingText
                 await speak(
@@ -761,8 +761,7 @@ struct VoiceView: View {
                 return
             }
 
-            let rawReply = reply?.displayText
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawReply = ChatContextTitle.stripping(from: reply?.displayText ?? "")
             let spokenReply = AgentActionMarker.speakRequests(in: rawReply)
                 .joined(separator: "\n\n")
             let displayReply = AgentActionMarker.stripping(from: rawReply)

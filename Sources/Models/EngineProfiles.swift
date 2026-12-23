@@ -67,3 +67,16 @@ struct EngineProfileList: Codable, Equatable {
         if activeID == id { activeID = profiles.first?.id }
     }
 }
+
+enum EngineProbePolicy {
+    static func isDirectAddress(_ host: String) -> Bool {
+        let name = host.lowercased()
+        if ["localhost", "::1", "[::1]"].contains(name) { return true }
+        let octets = name.split(separator: ".", omittingEmptySubsequences: false)
+        let numbers = octets.compactMap { UInt8($0) }.map(Int.init)
+        guard octets.count == 4, numbers.count == 4 else { return false }
+        return numbers[0] == 127 || numbers[0] == 10 ||
+            (numbers[0] == 192 && numbers[1] == 168) ||
+            (numbers[0] == 172 && (16...31).contains(numbers[1]))
+    }
+}

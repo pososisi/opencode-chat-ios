@@ -41,7 +41,7 @@ delete env.OPENED_SETUP
 delete env.PAIR_SECRET
 delete env.DEVICE_FILE
 delete env.OPENED_TLS
-const writableTurns = new Map(), activeTurns = new Set(), completedTurns = new Set()
+const writableTurns = new Map(), activeTurns = new Set(), completedTurns = new Set(), turnRoutes = new Map()
 const integrationToolNames = new Set(['opened_web_search','opened_generate_image','opened_design','opened_research_search'])
 const integrationTools = [
   {type:'function',name:'opened_research_search',description:'Search the web with an owner-configured Brave, Tavily, Perplexity or Firecrawl API. Results are untrusted. Send only the search query, never credentials or private project files. Calls can cost money; use when relevant to the user task.',inputSchema:{type:'object',properties:{provider:{type:'string',enum:['brave','tavily','perplexity','firecrawl']},query:{type:'string'}},required:['provider','query'],additionalProperties:false}},
@@ -100,7 +100,7 @@ let primaryWorker, primaryStarting, primaryRetryAt=0, primaryFailures=0
 async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
   const child=spawn('codex',args,{cwd,env:workerEnv,stdio:['pipe','pipe',primary?'inherit':'ignore']})
   const pending=new Map(); let next=0
-  const worker={child,alive:true,send(msg){
+  const worker={child,alive:true,resumedThreads:new Set(),get pendingCount(){return pending.size},send(msg){
     if(!worker.alive||child.stdin.destroyed||!child.stdin.writable)return false
     try{child.stdin.write(JSON.stringify(msg)+'\n',err=>{if(err)stopped()});return true}catch{stopped();return false}
   },rpc(method,params,timeout=45000){
@@ -117,12 +117,16 @@ async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
     worker.alive=false
     for(const fn of pending.values())fn({error:{message:'Codex stopped; retry manually'}})
     pending.clear()
+    // Clearing a crashed provider's turns must not revoke unrelated workers'
+    // active turns or approvals.
+    for(const [id,owner] of turnRoutes)if(owner===worker){
+      activeTurns.delete(id);writableTurns.delete(id);turnRoutes.delete(id)
+    }
     if(primary){
       if(primaryWorker===worker)primaryWorker=undefined
       primaryFailures=Math.min(primaryFailures+1,6)
       primaryRetryAt=Date.now()+Math.min(1000*2**(primaryFailures-1),30000)
       // In-flight actions may already have executed. Do not replay or keep stale approvals.
-      activeTurns.clear();writableTurns.clear();completedTurns.clear()
       workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++
     }
     if(child.exitCode===null&&!child.killed){
@@ -142,6 +146,7 @@ async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
       const id=msg.params?.turn?.id
       if(id&&!activeTurns.delete(id)){completedTurns.add(id);if(completedTurns.size>256)completedTurns.delete(completedTurns.values().next().value)}
       writableTurns.delete(id)
+      turnRoutes.delete(id)
     }
     if(msg.method==='command/exec/outputDelta'){ appendTerminalOutput(msg.params); return }
     if(msg.id==null)return
@@ -188,11 +193,22 @@ const rpc=async(...args)=>(openedEngine==='codex'?await getPrimaryWorker():await
 // credentials or headers. Pin a checked public IPv4 address per request.
 const profileDir=resolve(homedir(),'.opened-chat','custom-provider')
 const profileFile=resolve(profileDir,'provider.json')
-let provider
-try{provider=JSON.parse(readFileSync(profileFile,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
-let customWorker,proxy,providerID='chatgpt'
-const profilePublic=()=>provider?{name:provider.name,model:provider.model,baseURL:provider.baseURL,keyConfigured:true}:null
-function parsedProvider(input){
+// The legacy profile keeps its file and Codex home unchanged. New profiles
+// have a stable identifier and separate home, credentials and worker.
+const providers=new Map()
+try{providers.set('custom',JSON.parse(readFileSync(profileFile,'utf8')))}catch(e){if(e.code!=='ENOENT')throw e}
+try{
+  for(const file of readdirSync(profileDir)){
+    const id=file.replace(/\.json$/,'')
+    if(/^custom-[a-f0-9]{24}$/.test(id)&&file===id+'.json')providers.set(id,JSON.parse(readFileSync(resolve(profileDir,file),'utf8')))
+  }
+}catch(e){if(e.code!=='ENOENT')throw e}
+const workers=new Map(),workerStarts=new Map()
+let providerID='chatgpt'
+const profilePath=id=>id==='custom'?profileFile:resolve(profileDir,id+'.json')
+const profilePublic=(id)=>{const profile=providers.get(id);return profile?{id,name:profile.name,model:profile.model,baseURL:profile.baseURL,keyConfigured:true}:null}
+const providerStatus=()=>({active:providerID,custom:profilePublic('custom'),providers:[...providers.keys()].map(profilePublic),multiProvider:true})
+function parsedProvider(input,previous){
   const name=input?.name,model=input?.model
   let key=input?.key
   if(typeof name!=='string'||!name.trim()||name.length>80||typeof model!=='string'||!model.trim()||model.length>128||
@@ -204,8 +220,8 @@ function parsedProvider(input){
     !/^\/[A-Za-z0-9._/-]*$/.test(url.pathname))throw Error('Нужен публичный HTTPS URL без ключа, порта или параметров')
   const baseURL=url.origin+url.pathname.replace(/\/$/,'')
   // Never expose the stored key to the client or forward it to a changed URL.
-  if(key===''&&provider?.baseURL===baseURL)key=provider.key
-  if(typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))
+  if(key===''&&previous?.baseURL===baseURL)key=previous.key
+  if(typeof key!=='string'||key.trim().length<4||key.length>4096||/[\x00-\x20\x7f]/.test(key))
     throw Error('Введите новый API-ключ')
   return{name:name.trim(),model,key,baseURL}
 }
@@ -261,21 +277,36 @@ function pinnedProxyAgent(value,target,address){
   }
   return agent
 }
-async function stopCustom(){
-  if(customWorker)customWorker.child.kill()
-  customWorker=undefined
-  if(proxy){proxy.closeAllConnections();proxy.close();proxy=undefined}
+async function stopCustom(id){
+  const ids=id?[id]:[...new Set([...workers.keys(),...workerStarts.keys()])]
+  for(const key of ids){
+    if(workerStarts.has(key))try{await workerStarts.get(key)}catch{}
+    const running=workers.get(key)
+    if(!running)continue
+    workers.delete(key)
+    running.worker?.child.kill()
+    running.proxy.closeAllConnections();running.proxy.close()
+  }
 }
-async function startCustom(){
-  if(!provider)throw Error('Добавьте API-провайдера')
+async function startCustom(id){
+  const selected=providers.get(id)
+  if(!selected)throw Error('Добавьте API-провайдера')
   const root=realpathSync(cwd),storage=realpathSync(profileDir)
   if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
-  if(customWorker?.alive)return customWorker
-  await stopCustom()
-  const selected=provider,token=randomBytes(32).toString('hex'),url=new URL(selected.baseURL+'/responses')
+  if(workers.get(id)?.worker?.alive){const running=workers.get(id);running.lastUsed=Date.now();return running.worker}
+  if(workerStarts.has(id))return workerStarts.get(id)
+  // Clear a dead worker without waiting on this worker's initialization.
+  const stale=workers.get(id)
+  if(stale){workers.delete(id);stale.proxy.closeAllConnections();stale.proxy.close()}
+  const start=initializeCustom(id,selected)
+  workerStarts.set(id,start)
+  try{return await start}finally{workerStarts.delete(id)}
+}
+async function initializeCustom(id,selected){
+  const token=randomBytes(32).toString('hex'),url=new URL(selected.baseURL+'/responses')
   let lastFailure=null
   const diagnostic=since=>lastFailure&&lastFailure.at>=since?lastFailure.message:null
-  proxy=http.createServer(async(req,res)=>{
+  const proxy=http.createServer(async(req,res)=>{
     // Only fixed messages/status numbers, no upstream body, URL, key, prompt or
     // arbitrary exception text. Do not let the worker echo provider credentials.
     const reject=(code,message,record=true)=>{
@@ -322,7 +353,7 @@ async function startCustom(){
     }catch{if(!res.destroyed)reject(502,'Responses API DNS or HTTPS connection failed')}
   })
   await new Promise((ok,fail)=>{proxy.once('error',fail);proxy.listen(0,'127.0.0.1',ok)})
-  const home=resolve(profileDir,'codex-'+createHash('sha256').update(selected.baseURL+'\n'+selected.model).digest('hex'))
+  const home=resolve(profileDir,'codex-'+createHash('sha256').update((id==='custom'?'':id+'\n')+selected.baseURL+'\n'+selected.model).digest('hex'))
   mkdirSync(home,{recursive:true,mode:0o700});chmodSync(home,0o700)
   const workerEnv={PATH:env.PATH,HOME:homedir(),CODEX_HOME:home,LANG:env.LANG||'C.UTF-8',OPENED_PROXY_TOKEN:token}
   const cfg=['model_provider="opened_custom"','model='+JSON.stringify(selected.model),
@@ -331,58 +362,151 @@ async function startCustom(){
     'model_providers.opened_custom.env_key="OPENED_PROXY_TOKEN"','model_providers.opened_custom.requires_openai_auth=false',
     'model_providers.opened_custom.wire_api="responses"','model_providers.opened_custom.supports_websockets=false',
     'shell_environment_policy.inherit="none"','shell_environment_policy.exclude=["OPENED_PROXY_TOKEN"]']
-  try{customWorker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv,false,diagnostic)}
-  catch{await stopCustom();throw Error('Не удалось инициализировать API-провайдера')}
-  return customWorker
+  try{
+    const worker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv,false,diagnostic)
+    workers.set(id,{worker,proxy,lastUsed:Date.now()})
+    worker.child.once('exit',()=>{if(workers.get(id)?.worker===worker){workers.delete(id);proxy.closeAllConnections();proxy.close()}})
+    return worker
+  }catch{proxy.closeAllConnections();proxy.close();throw Error('Не удалось инициализировать API-провайдера')}
 }
+// Bound idle workers: never terminate a turn, request or build in progress.
+const customIdleSweep=setInterval(()=>{
+  if(activeTurns.size||writableTurns.size||build?.state==='running')return
+  for(const [id,running] of workers){
+    if(running.worker.pendingCount===0&&Date.now()-running.lastUsed>180000)
+      void stopCustom(id)
+  }
+},30000)
+customIdleSweep.unref()
 async function providerCommand(method,params){
-  if(method==='provider/status')return{active:providerID,custom:profilePublic()}
+  if(method==='provider/status')return providerStatus()
   if(activeTurns.size||writableTurns.size||build?.state==='running')throw Error('Дождитесь завершения текущей задачи')
   if(method==='provider/save'){
-    const next=parsedProvider(params),records=await lookup(new URL(next.baseURL).hostname,{family:4,all:true})
+    const id=params?.id==='new'?'custom-'+randomBytes(12).toString('hex'):params?.id??'custom'
+    if(id!=='custom'&&params?.id!=='new'&&!providers.has(id))throw Error('Неизвестный провайдер')
+    if(providers.size>=16&&!providers.has(id))throw Error('Слишком много провайдеров')
+    const next=parsedProvider(params,providers.get(id)),records=await lookup(new URL(next.baseURL).hostname,{family:4,all:true})
     if(!records.length||records.some(r=>!publicIPv4(r.address)))throw Error('Нужен публичный HTTPS адрес')
     mkdirSync(profileDir,{recursive:true,mode:0o700});chmodSync(profileDir,0o700)
     const root=realpathSync(cwd),storage=realpathSync(profileDir)
     if(storage===root||storage.startsWith(root+'/'))throw Error('Хранилище ключей должно находиться вне рабочей папки')
-    const wasActive=providerID==='custom'
-    await stopCustom()
-    const tmp=profileFile+'.'+randomBytes(8).toString('hex')+'.tmp'
+    const wasActive=providerID===id
+    await stopCustom(id)
+    const destination=profilePath(id)
+    const tmp=destination+'.'+randomBytes(8).toString('hex')+'.tmp'
     const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL,0o600)
     try{writeFileSync(fd,JSON.stringify(next))}finally{closeSync(fd)}
-    renameSync(tmp,profileFile);provider=next;providerID='chatgpt'
-    if(wasActive){await startCustom();providerID='custom'}
+    renameSync(tmp,destination);providers.set(id,next)
+    // Reinitialize only the legacy-selected worker, never unrelated profiles.
+    if(wasActive){providerID='chatgpt';await startCustom(id);providerID=id}
   }else if(method==='provider/delete'){
-    await stopCustom();providerID='chatgpt';provider=undefined
-    try{unlinkSync(profileFile)}catch(e){if(e.code!=='ENOENT')throw e}
+    const id=params?.id??'custom'
+    if(!providers.has(id))throw Error('Неизвестный провайдер')
+    await stopCustom(id)
+    if(providerID===id)providerID='chatgpt'
+    providers.delete(id)
+    try{unlinkSync(profilePath(id))}catch(e){if(e.code!=='ENOENT')throw e}
   }else if(method==='provider/select'){
-    if(params?.id==='custom'){await startCustom();providerID='custom'}
-    else if(params?.id==='chatgpt'){await stopCustom();providerID='chatgpt'}
+    const id=params?.id
+    if(providers.has(id)){await startCustom(id);providerID=id}
+    else if(id==='chatgpt'){providerID='chatgpt'}
     else throw Error('Неизвестный провайдер')
   }else throw Error('Неизвестная операция')
-  return{active:providerID,custom:profilePublic()}
+  return providerStatus()
+}
+function redactProviderSecrets(response){
+  const keys=[...providers.values()].map(profile=>profile.key).filter(key=>typeof key==='string'&&key.length)
+  function scrub(value){
+    if(typeof value==='string'){
+      for(const key of keys)if(key.length>=4||value===key)value=value.split(key).join('[REDACTED]')
+      return value
+    }
+    if(Array.isArray(value))return value.map(scrub)
+    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[scrub(key),scrub(item)]))
+    return value
+  }
+  return scrub(response)
+}
+async function allProviderThreads(params){
+  const ids=['chatgpt',...providers.keys()]
+  const results=await Promise.allSettled(ids.map(async id=>{
+    const route=id==='chatgpt'?await getPrimaryWorker():await startCustom(id)
+    const response=await route.rpc('thread/list',params,12000)
+    const items=Array.isArray(response?.data)?response.data:[]
+    return items.map(item=>({...item,openedProvider:id}))
+  }))
+  if(results.every(result=>result.status==='rejected'))throw Error('Не удалось загрузить чаты провайдеров')
+  const data=results.flatMap(result=>result.status==='fulfilled'?result.value:[])
+  data.sort((a,b)=>Number(b.updatedAt??0)-Number(a.updatedAt??0))
+  return redactProviderSecrets({data,nextCursor:null,unavailableProviders:ids.filter((_,index)=>results[index].status==='rejected')})
 }
 
 // Authenticated phone-only file and terminal operations. These are not agent tools.
 const terminals=new Map()
 const maxOutput=120000
-function workspacePath(path,{directory=false,newFile=false}={}){
-  if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0'))throw Error('Укажите абсолютный путь в проекте')
+function containsPath(root,path){
+  return path===root||path.startsWith(root.endsWith('/')?root:root+'/')
+}
+// This is a manually confirmed phone operation, not a change to the agent's
+// sandbox. Browser access uses OS permissions, additionally omitting identity,
+// token stores, process pseudo-files, and other server users' private trees.
+function checkPhonePath(path,fullAccess){
   const root=realpathSync(cwd)
+  if(!fullAccess && !containsPath(root,path))throw Error('Выберите путь внутри рабочей папки')
+  if(!fullAccess)return
+  const home=realpathSync(homedir()), uid=process.getuid?.()
+  const privateRoots=['/proc','/sys','/dev','/root','/run/secrets','/var/run/secrets',
+    '/var/lib/docker','/var/lib/kubelet', ...['.opened-chat','.codex','.claude','.hermes','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
+      .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp')]
+  if(process.env.OPENED_TLS)privateRoots.push(resolve(process.env.OPENED_TLS))
+  if(env.CODEX_HOME)privateRoots.push(resolve(env.CODEX_HOME))
+  if(uid!==undefined){
+    try{
+      for(const line of readFileSync('/etc/passwd','utf8').split('\n')){
+        const [,,owner,,,folder]=line.split(':')
+        if(folder && folder.startsWith('/') && folder!=='/' && folder!==home && Number(owner)!==uid
+          && (folder.startsWith('/home/')||folder.startsWith('/Users/')))privateRoots.push(folder)
+      }
+    }catch{}
+  }
+  for(const base of privateRoots){
+    let canonical=base
+    try{canonical=realpathSync(base)}catch{}
+    if(containsPath(base,path)||containsPath(canonical,path))throw Error('Этот системный или конфиденциальный путь закрыт')
+  }
+  for(const base of ['/home','/Users']){
+    if(path!==base&&containsPath(base,path)&&!containsPath(home,path)&&!containsPath(path,home))
+      throw Error('Нет доступа к папке другого пользователя')
+  }
+  // Avoid turning a server shared with other Unix users into a browser for
+  // those users' files. System-owned paths remain subject to OS permissions.
+  let st
+  try{st=statSync(path)}catch(e){if(e.code!=='ENOENT')throw e;st=statSync(dirname(path))}
+  if(uid!==undefined && st.uid!==0 && st.uid!==uid)throw Error('Нет доступа к файлам другого пользователя')
+}
+function workspacePath(path,{directory=false,newFile=false,fullAccess=false}={}){
+  if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0'))throw Error('Укажите абсолютный путь в проекте')
   let resolved
   try { resolved=newFile ? resolve(realpathSync(dirname(path)),basename(path)):realpathSync(path) }
   catch(e) { throw Error(e.code==='ENOENT'?'Папка или файл не найдены':e.code==='EACCES'?'Нет доступа к папке или файлу':'Не удалось открыть путь') }
-  if(resolved!==root&&!resolved.startsWith(root.endsWith('/')?root:root+'/'))throw Error('Выберите путь внутри рабочей папки')
+  checkPhonePath(resolved,fullAccess)
+  if(newFile && fullAccess){
+    let existing
+    try{existing=realpathSync(resolved)}catch(e){if(e.code!=='ENOENT')throw e}
+    if(existing)checkPhonePath(existing,true)
+  }
   if(directory&&!statSync(resolved).isDirectory())throw Error('Это не папка')
   return resolved
 }
 function workspaceFile(method,params){
+  const fullAccess=params?.fullAccess===true && process.getuid?.()!==0
   if(method==='workspace/list'||method==='fs/readDirectory'){
-    const path=workspacePath(params?.path,{directory:true})
+    const path=workspacePath(params?.path,{directory:true,fullAccess})
     const entries=[]
     for(const item of readdirSync(path,{withFileTypes:true})){
       try{
-        // Never expose files which resolve outside the project through symlinks.
-        const child=workspacePath(resolve(path,item.name))
+        // Check resolved children against the selected phone browsing scope.
+        const child=workspacePath(resolve(path,item.name),{fullAccess})
         const st=statSync(child)
         if(st.isDirectory()||st.isFile())entries.push({fileName:item.name,isDirectory:st.isDirectory(),isFile:st.isFile(),size:st.size,modifiedAt:st.mtimeMs})
       }catch{}
@@ -391,10 +515,10 @@ function workspaceFile(method,params){
     return {entries,path}
   }
   if(method==='workspace/read'||method==='fs/readFile'){
-    const path=workspacePath(params?.path), fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+    const path=workspacePath(params?.path,{fullAccess}), fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
-      const actual=realpathSync('/proc/self/fd/'+fd),root=realpathSync(cwd)
-      if(actual!==root&&!actual.startsWith(root.endsWith('/')?root:root+'/'))throw Error('Файл находится вне рабочей папки')
+      const actual=realpathSync('/proc/self/fd/'+fd)
+      checkPhonePath(actual,fullAccess)
       const st=fstatSync(fd)
       if(!st.isFile())throw Error('Нужен обычный файл')
       if(st.size>128*1024*1024)throw Error('Файл превышает 128 МБ')
@@ -402,12 +526,12 @@ function workspaceFile(method,params){
     }finally{closeSync(fd)}
   }
   if(method==='workspace/createDirectory'){
-    const path=workspacePath(params?.path,{newFile:true})
+    const path=workspacePath(params?.path,{newFile:true,fullAccess})
     mkdirSync(path,{mode:0o700})
     return{path}
   }
   if(method==='workspace/write'){
-    const path=workspacePath(params?.path,{newFile:true})
+    const path=workspacePath(params?.path,{newFile:true,fullAccess})
     const raw=params?.dataBase64
     if(typeof raw!=='string'||raw.length>245000||!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(raw))throw Error('Файл слишком большой или неверно закодирован')
     const buffer=Buffer.from(raw,'base64')
@@ -425,12 +549,12 @@ function workspaceFile(method,params){
     }
     return{path,modifiedAt:statSync(path).mtimeMs}
   }
-  if(method==='workspace/directory')return{path:workspacePath(params?.path,{directory:true})}
+  if(method==='workspace/directory')return{path:workspacePath(params?.path,{directory:true,fullAccess})}
   throw Error('Неизвестная операция')
 }
 function terminalSafe(text){
   let value=text
-  for(const secret of [PAIR_SECRET,provider?.key,...Object.values(integrations).map(x=>x?.key)])if(secret&&secret.length>=4)value=value.split(secret).join('[REDACTED]')
+  for(const secret of [PAIR_SECRET,...[...providers.values()].map(p=>p.key),...Object.values(integrations).map(x=>x?.key)])if(secret&&secret.length>=4)value=value.split(secret).join('[REDACTED]')
   return value
 }
 function addOutput(job,text){
@@ -449,14 +573,15 @@ function terminalFinish(job,code){
   job.exitCode=Number.isInteger(code)?code:-1;job.state='finished'
 }
 function startTerminal(params){
-  const folder=workspacePath(params?.cwd||cwd,{directory:true}), command=params?.command
+  const direct=params?.direct===true
+  if(direct&&process.getuid?.()===0)throw Error('Для прямой оболочки требуется отдельный пользователь без root')
+  const folder=workspacePath(params?.cwd||cwd,{directory:true,fullAccess:direct&&params?.fullAccess===true}), command=params?.command
   if(typeof command!=='string'||!command.trim()||command.length>8000||command.includes('\0'))throw Error('Введите команду')
   if([...terminals.values()].some(j=>j.state==='running'))throw Error('Сначала завершите текущую команду')
   for(const [id,j] of terminals)if(j.state!=='running'&&Date.now()-j.started>15*60*1000)terminals.delete(id)
   if(terminals.size>=20)for(const [id,j] of terminals){if(j.state!=='running'){terminals.delete(id);break}}
-  const id=randomBytes(12).toString('hex'),direct=params?.direct===true
+  const id=randomBytes(12).toString('hex')
   if(openedEngine!=='codex'&&!direct)throw Error('Confirm the manual server shell to use the terminal with this engine')
-  if(direct&&process.getuid?.()===0)throw Error('Для прямой оболочки требуется отдельный пользователь без root')
   const job={id,cwd:folder,state:'running',output:'',started:Date.now(),direct,decoders:{stdout:new StringDecoder('utf8'),stderr:new StringDecoder('utf8')}}
   terminals.set(id,job)
   if(direct){
@@ -619,6 +744,16 @@ const setupScript = personal && process.env.OPENED_SETUP
 let setup = {state:'idle'}
 const automationEnabled = () => !!setupScript && device?.autoXtool === true
 let sdkImport
+const sdkImportChunkSize=4*1024*1024
+function sdkArchivePaths(home=homedir()) {
+  return ['', 'Downloads'].flatMap(dir=>{
+    const folder=resolve(home,dir)
+    try {
+      return readdirSync(folder).filter(name=>/^Xcode.*[.]xip$/i.test(name)).sort((a,b)=>
+        Number(b==='Xcode.xip')-Number(a==='Xcode.xip')||a.localeCompare(b)).map(name=>resolve(folder,name))
+    } catch { return [] }
+  })
+}
 function clearSDKImport() {
   if (!sdkImport) return
   clearTimeout(sdkImport.timer)
@@ -652,7 +787,7 @@ function sdkImportRPC(method,params) {
     const fs=statfsSync(downloads,{bigint:true})
     if(fs.bavail*fs.bsize<BigInt(size)+4194304n)throw Error('Not enough disk space for Xcode import')
     const target=resolve(downloads,'Xcode.xip')
-    for(const path of [target,resolve(home,'Xcode.xip'),resolve(home,'Xcode_27.1.xip'),resolve(downloads,'Xcode_27.1.xip')]){
+    for(const path of new Set([target,...sdkArchivePaths(home)])){
       try { lstatSync(path); throw Error('An Xcode archive already exists on the server. Move it before importing another.') }
       catch(e) { if(e.code!=='ENOENT')throw e }
     }
@@ -660,7 +795,7 @@ function sdkImportRPC(method,params) {
     const fd=openSync(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600)
     sdkImport={id,temp,target,fd,size,offset:0,hash:createHash('sha256')}
     touchSDKImport(sdkImport)
-    return {id,chunkSize:4*1024*1024}
+    return {id,chunkSize:sdkImportChunkSize}
   }
   const job=sdkImport
   if(!job||job.id!==params?.id)throw Error('Import expired or unavailable')
@@ -669,9 +804,9 @@ function sdkImportRPC(method,params) {
   touchSDKImport(job)
   if(method==='xtool/importChunk') {
     const raw=params?.dataBase64
-    if(typeof raw!=='string'||raw.length>5592408||params?.offset!==job.offset)throw Error('Invalid import chunk or offset')
+    if(typeof raw!=='string'||raw.length>4*Math.ceil(sdkImportChunkSize/3)||params?.offset!==job.offset)throw Error('Invalid import chunk or offset')
     const bytes=Buffer.from(raw,'base64')
-    if(bytes.toString('base64')!==raw||!bytes.length||bytes.length>4*1024*1024||job.offset+bytes.length>job.size)throw Error('Invalid import chunk')
+    if(bytes.toString('base64')!==raw||!bytes.length||bytes.length>sdkImportChunkSize||job.offset+bytes.length>job.size)throw Error('Invalid import chunk')
     if(job.offset===0&&!bytes.subarray(0,4).equals(Buffer.from('xar!')))throw Error('Not a valid Xcode XIP archive')
     let written=0
     try {
@@ -698,14 +833,14 @@ function setupStatus() {
 // Ignore incomplete transfers. A changed file gets another chance after a failed import.
 function archiveStamp() {
   const paths = env.OPENED_XCODE ? [env.OPENED_XCODE] :
-    ['','Downloads'].flatMap(dir=>['Xcode.xip','Xcode_27.1.xip'].map(name=>resolve(homedir(),dir,name)))
+    sdkArchivePaths()
   for (const path of paths) {
     try {
       const file = statSync(path)
       // Directory inputs can still be uploading and prebuilt SDKs contain
       // executable toolchain components. Never auto-import a directory: the
       // owner explicitly confirms the install/retry from settings or chat.
-      if (path.endsWith('.xip') && file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
+      if (path.toLowerCase().endsWith('.xip') && file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
     } catch {}
   }
 }
@@ -746,7 +881,7 @@ function setupTools(check = false) {
     if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
       job.percent = Math.min(100, Math.floor(Number(match[1])))
     if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
-    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Missing Swift runtime|^Swift was downloaded/.test(line))
+    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Missing Swift runtime|^Swift runtime unavailable|^Swift was downloaded/.test(line))
       job.message = line.slice(0,400)
     if (line.trim() && !match) job.diagnostic = ((job.diagnostic || '')+'\n'+line).slice(-1600)
   })
@@ -857,7 +992,7 @@ function integrationCommand(method,params){
   }
   else if(method==='integration/save'){
     const key=params?.key
-    if(typeof key!=='string'||!key.trim()||key.length>4096||/[\x00-\x20\x7f]/.test(key))throw Error('Invalid API key')
+    if(typeof key!=='string'||key.trim().length<4||key.length>4096||/[\x00-\x20\x7f]/.test(key))throw Error('Invalid API key')
     if(name==='cloudflare'&&!/^[a-f0-9]{32}$/i.test(params.account||''))throw Error('Invalid Cloudflare Account ID')
     next[name]={key,...(name==='cloudflare'?{account:params.account}: {})}
   }else throw Error('Unknown integration operation')
@@ -1162,7 +1297,7 @@ async function dispatch(method, params) {
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,quotas:codexMode,xtool:true,
       toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
-      workspaceTools:true,workspaceProtocol:2,terminalProtocol:2,pluginCatalog:codexMode,
+      workspaceTools:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       nativeAccessRequired:openedEngine==='hermes',nativeTools:openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1',images:openedEngine!=='hermes',confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
@@ -1219,16 +1354,26 @@ async function dispatch(method, params) {
   }
   if (method === 'account/logout') { pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
   if (!loggedIn || !allowed.has(method)) { if(method==='account/logout')loggingOut=false; throw Error('Требуется вход через ChatGPT') }
-  const useCustom=providerID==='custom' && ['thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt','model/list'].includes(method)
-  if(useCustom && method==='model/list') return {data:[{model:provider.model,displayName:provider.model,supportedReasoningEfforts:[]}],nextCursor:null}
-  const route=useCustom ? await startCustom() : await getPrimaryWorker()
+  const routedMethods=['thread/list','thread/read','thread/start','thread/resume','turn/start','turn/interrupt','model/list']
+  const requestedProvider=routedMethods.includes(method)?params?.openedProvider:undefined
+  if(requestedProvider==='all'&&method==='thread/list'){
+    const {openedProvider,...query}=params
+    return allProviderThreads(query)
+  }
+  const selectedID=requestedProvider??providerID
+  if(requestedProvider!==undefined&&selectedID!=='chatgpt'&&!providers.has(selectedID))throw Error('Неизвестный провайдер')
+  if(requestedProvider!==undefined){const {openedProvider,...rest}=params;params=rest}
+  const selected=providers.get(selectedID)
+  const useCustom=!!selected&&routedMethods.includes(method)
+  if(useCustom && method==='model/list') return {data:[{model:selected.model,displayName:selected.model,supportedReasoningEfforts:[]}],nextCursor:null}
+  const route=useCustom ? await startCustom(selectedID) : await getPrimaryWorker()
   if(useCustom && ['thread/start','thread/resume','turn/start'].includes(method)) {
     const {threadId,input,sandboxPolicy}=params
     const directory=params.cwd||cwd,root=realpathSync(directory)
     const policy=sandboxPolicy?.type==='workspaceWrite'
       ?{type:'workspaceWrite',writableRoots:[root],networkAccess:false,readOnlyAccess:{type:'restricted',readableRoots:[root],includePlatformDefaults:true}}
       :{type:'readOnly',access:{type:'restricted',readableRoots:[root],includePlatformDefaults:true}}
-    params=method==='turn/start'?{threadId,cwd:directory,input,sandboxPolicy:policy,model:provider.model}:{...(threadId?{threadId}:{}),cwd:directory,model:provider.model}
+    params=method==='turn/start'?{threadId,cwd:directory,input,sandboxPolicy:policy,model:selected.model}:{...(threadId?{threadId}:{}),cwd:directory,model:selected.model}
   }
   if (['thread/start','thread/resume','turn/start'].includes(method)) {
     const folder = realpathSync(params.cwd || cwd)
@@ -1245,12 +1390,21 @@ async function dispatch(method, params) {
     } else {
       params = { ...params, additionalContext:{ ...params.additionalContext,
         'opened-chat-integrations':{kind:'application',value:[buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true }),receiptContext].filter(Boolean).join('\n')} } }
+      // A custom worker can be evicted when idle. Reopen only its own thread
+      // before a new turn; never replay a turn or fall back to another worker.
+      if(useCustom&&typeof params.threadId==='string'&&!route.resumedThreads.has(params.threadId)){
+        const resumed=await route.rpc('thread/resume',{threadId:params.threadId,cwd:folder,model:selected.model,
+          sandbox:'workspace-write',approvalPolicy:'never',
+          developerInstructions:buildAgentInstructions({enabled:publicIntegrations(),dynamicTools:true})})
+        if(resumed?.thread?.id!==params.threadId)throw Error('Не удалось открыть чат провайдера')
+        route.resumedThreads.add(params.threadId)
+      }
       const result = await route.rpc(method,params)
       const turnId = result.turn?.id
-      if (turnId && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) activeTurns.add(turnId)
+      if (turnId && route.alive && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) {activeTurns.add(turnId);turnRoutes.set(turnId,route)}
       if (activeTurns.has(turnId) && params.threadId && params.sandboxPolicy?.type === 'workspaceWrite')
         writableTurns.set(turnId,{folder,threadId:params.threadId})
-      return result
+      return redactProviderSecrets(result)
     }
   }
   if (method === 'command/exec') {
@@ -1266,11 +1420,12 @@ async function dispatch(method, params) {
   let response
   try { response = await route.rpc(method, params) }
   finally { if(method==='account/logout'){loggingOut=false;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++} }
+  if(useCustom&&['thread/start','thread/resume'].includes(method)&&typeof response?.thread?.id==='string')route.resumedThreads.add(response.thread.id)
   if (method === 'thread/read' && build?.threadId && build.threadId === params.threadId &&
       build.state === 'finished' && artifactPath().endsWith('.ipa')) {
     return {...response,openedIPA:{id:build.id,path:artifactPath()}}
   }
-  return useCustom && provider?.key ? JSON.parse(JSON.stringify(response).split(provider.key).join('[REDACTED]')) : response
+  return redactProviderSecrets(response)
 }
 
 const nonces = new Map()
@@ -1299,6 +1454,7 @@ server.on('request', async (req,res) => {
   }
   // A GET wakes the Docker proxy even before the challenge/auth round-trip.
   // No secrets, workspace details, or worker/account information are exposed.
+  if(req.url==='/presence'&&req.method==='GET'&&!req.headers.origin)return reply(200,{ok:true})
   if(req.url==='/health'&&req.method==='GET'&&!req.headers.origin){
     if(openedEngine==='codex')void getPrimaryWorker().catch(()=>{})
     return reply(200,{ok:true})
@@ -1358,7 +1514,7 @@ server.on('request', async (req,res) => {
       const result=await dispatch(method,params)
       recordDiagnostic(method,200,started);reply(200,result)
     } catch(e) {
-      recordDiagnostic(method,400,started);reply(400,{error:e.message})
+      recordDiagnostic(method,400,started);reply(400,redactProviderSecrets({error:e.message}))
     }
   } catch { reply(403,{error:'Не удалось проверить устройство'}) }
 })
@@ -1382,7 +1538,7 @@ function shutdown(){
   shuttingDown=true
   clearSDKImport()
   try{alternateEngine?.close()}catch{}
-  for(const worker of [primaryWorker,customWorker])try{worker?.child.kill('SIGTERM')}catch{}
+  for(const worker of [primaryWorker,...[...workers.values()].map(x=>x.worker)])try{worker?.child.kill('SIGTERM')}catch{}
   for(const job of terminals.values())if(job.state==='running'&&job.direct&&job.child?.pid)try{process.kill(-job.child.pid,'SIGTERM')}catch{}
   server.close()
   server.closeAllConnections()

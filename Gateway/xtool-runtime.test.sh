@@ -24,6 +24,10 @@ for lib in libncurses.so.6 libtinfo.so.6 libncursesw.so.6; do
     exit 127
   fi
 done
+if [[ ${SECOND_LIBRARY:-0} == 1 && ! -f "$ios/runtime-libs/libsqlite3.so.0" ]]; then
+  echo "swift: error while loading shared libraries: libsqlite3.so.0: cannot open shared object file" >&2
+  exit 127
+fi
 echo "Swift version 6.4.4"
 MOCK
 cp "$HOME/bin/swift-fixture" "$ios/swift/usr/bin/swift"
@@ -55,10 +59,10 @@ case "$1" in
   download)
     echo download >> "$fixture/apt-log"
     shift
-    [[ $# == 3 ]]
+    [[ $# == 3 || $# == 1 ]]
     for requested in "$@"; do
       pkg=${requested%:*}; arch=${requested#*:}
-      case "$pkg" in libncurses6) soname=libncurses.so.6 ;; libncursesw6) soname=libncursesw.so.6 ;; libtinfo6) soname=libtinfo.so.6 ;; *) exit 91 ;; esac
+      case "$pkg" in libncurses6) soname=libncurses.so.6 ;; libncursesw6) soname=libncursesw.so.6 ;; libtinfo6) soname=libtinfo.so.6 ;; libsqlite3-0) soname=libsqlite3.so.0 ;; *) exit 91 ;; esac
       mkdir -p "$pkg/DEBIAN" "$pkg/usr/lib"
       chmod 755 "$pkg/DEBIAN"
       printf 'Package: %s\nVersion: 1.0\nArchitecture: %s\nMaintainer: Fixture <none@example.invalid>\nDescription: test fixture\n' "$pkg" "$arch" > "$pkg/DEBIAN/control"
@@ -106,4 +110,12 @@ bash "$testdir/setup-ios.sh" install > "$testdir/pending" 2>&1
 [[ -x "$ios/swift/usr/bin/swift" && ! -e "$ios/swift-pending-$platform-$cpu-6.4.4" ]]
 bash "$testdir/setup-ios.sh" check >/dev/null
 [[ $(wc -l < "$testdir/apt-log") == 5 ]]
-echo 'xtool runtime: missing ncurses recovery, readonly check, retry and failed dependencies passed'
+# The loader can reveal another dependency after ncurses is restored.
+# Reuse the signed package index and install only the exact next SONAME.
+rm -rf "$ios/runtime-libs"
+SECOND_LIBRARY=1 bash "$testdir/setup-ios.sh" install > "$testdir/multiple" 2>&1
+[[ -f "$ios/runtime-libs/libsqlite3.so.0" ]]
+grep -Fq 'Swift: missing libsqlite3.so.0' "$testdir/multiple"
+[[ $(wc -l < "$testdir/apt-log") == 8 ]]
+SECOND_LIBRARY=1 bash "$testdir/setup-ios.sh" check >/dev/null
+echo 'xtool runtime: missing ncurses and sequential dependency recovery, readonly check, retry and failed dependencies passed'

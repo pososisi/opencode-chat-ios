@@ -3,13 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
 
-private struct ChatContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 struct ChatView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
@@ -639,9 +632,6 @@ struct ChatView: View {
                         composerFocused = false
                     }
                 )
-                .onPreferenceChange(ChatContentHeightKey.self) { _ in
-                    if !ChatScrollState.usesNativeAnchoring { scrollToBottom(proxy) }
-                }
                 .onChange(of: messages.count) { _ in scrollToBottom(proxy) }
                 .onChange(of: outgoing.count) { _ in scrollToBottom(proxy) }
                 .onChange(of: runningShell) { _ in scrollToBottom(proxy) }
@@ -684,16 +674,6 @@ struct ChatView: View {
                     .frame(height: 1)
                     .id("chat-bottom")
             }
-            .background {
-                if !ChatScrollState.usesNativeAnchoring {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: ChatContentHeightKey.self,
-                            value: proxy.size.height
-                        )
-                    }
-                }
-            }
         }
         .chatBottomAnchoring(chatScroll)
     }
@@ -706,6 +686,13 @@ struct ChatView: View {
                 .padding(.top, 40)
         } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
             emptyState
+        }
+
+        // The server may briefly provide the assistant reply before its
+        // matching first user item; retain the optimistic first bubble above
+        // all replies until the server acknowledges it.
+        if !messages.contains(where: \.isUser) {
+            outgoingBubbles
         }
 
         ForEach(timeline) { entry in
@@ -724,9 +711,8 @@ struct ChatView: View {
             }
         }
 
-        ForEach(outgoing) { item in
-            OutgoingBubble(message: item)
-                .id(item.id)
+        if messages.contains(where: \.isUser) {
+            outgoingBubbles
         }
 
         ForEach(failures) { item in
@@ -755,6 +741,15 @@ struct ChatView: View {
         }
 
         bottomStatusRow
+    }
+
+    private var outgoingBubbles: some View {
+        ForEach(outgoing.filter { item in
+            !messages.contains { item.matches($0) }
+        }) { item in
+            OutgoingBubble(message: item)
+                .id(item.id)
+        }
     }
 
     private func messageRow(_ message: OpenCodeMessage) -> some View {
@@ -2005,7 +2000,8 @@ struct ChatView: View {
     private func performSend(text: String, files: [PromptAttachment]) {
         chatScroll.follow()
         let kind = submission(for: text)
-        let echo = OutgoingMessage(text: text, files: files)
+        let echo = OutgoingMessage(text: text, files: files,
+                                   baselineUserIDs: Set(messages.filter(\.isUser).map(\.id)))
 
         switch kind {
         case .prompt:
@@ -2096,15 +2092,7 @@ struct ChatView: View {
 
     private func purgeOutgoing(with updated: [OpenCodeMessage]?) {
         guard let updated, !outgoing.isEmpty else { return }
-        let userTexts = Set(
-            updated
-                .filter(\.isUser)
-                .map { $0.displayText.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        guard !userTexts.isEmpty else { return }
-        outgoing.removeAll { item in
-            userTexts.contains(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
+        outgoing.removeAll { item in updated.contains { item.matches($0) } }
     }
 
     private func stop() {
@@ -2452,10 +2440,13 @@ private final class ChatTimelineCache {
         entries.append(contentsOf: runs.map {
             ChatTimelineEntry(id: "github-\($0.id)", date: $0.completedAt ?? $0.createdAt, content: .github($0))
         })
-        sortedEntries = entries.sorted {
-            if $0.date == $1.date { return $0.id < $1.id }
-            return $0.date < $1.date
+        let orderedEntries = entries.enumerated().sorted { lhs, rhs in
+            if lhs.element.date == rhs.element.date {
+                return lhs.offset < rhs.offset
+            }
+            return lhs.element.date < rhs.element.date
         }
+        sortedEntries = orderedEntries.map { $0.element }
         return sortedEntries
     }
 }
@@ -2464,6 +2455,13 @@ private struct OutgoingMessage: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let files: [PromptAttachment]
+    let baselineUserIDs: Set<String>
+
+    func matches(_ message: OpenCodeMessage) -> Bool {
+        message.isUser && !baselineUserIDs.contains(message.id)
+            && message.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                == text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 private struct FailedMessage: Identifiable {

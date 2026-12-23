@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {generateKeyPairSync,sign,randomUUID} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
@@ -111,4 +111,27 @@ test('signed Hermes gateway gates native execution and returns actual model and 
   await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hermes reply')
   assert((await call('diagnostics/logs')).entries.some(e=>e.operation==='turn/start'&&e.status===400&&e.engine==='hermes'))
+})
+
+test('presence confirms the gateway without waking a stopped Codex worker',async t=>{
+  const home=mkdtempSync(join(tmpdir(),'opened-engine-presence-')),workspace=join(home,'work'),count=join(home,'starts')
+  mkdirSync(workspace)
+  writeFileSync(join(home,'codex'),'#!/bin/sh\nprintf x >> "$HOME/starts"\nexit 1\n',{mode:0o700})
+  const port=18792, url='http://127.0.0.1:'+port
+  const child=spawn(process.execPath,[new URL('./server.mjs',import.meta.url).pathname],{env:{
+    PATH:home+':'+process.env.PATH,HOME:home,OPENED_MODE:'personal',OPENED_ENGINE:'codex',PAIR_SECRET:secret,
+    WORKSPACE:workspace,DEVICE_FILE:join(home,'device.json'),GATEWAY_PORT:String(port)
+  },stdio:'ignore'})
+  t.after(()=>{child.kill();rmSync(home,{recursive:true,force:true})})
+  for(let i=0;i<100;i++){if(existsSync(count))break;await sleep(25)}
+  assert.equal(readFileSync(count,'utf8'),'x')
+  await sleep(1300)
+  const presence=await fetch(url+'/presence')
+  assert.equal(presence.status,200)
+  assert.deepEqual(await presence.json(),{ok:true})
+  await sleep(250)
+  assert.equal(readFileSync(count,'utf8'),'x')
+  assert.equal((await fetch(url+'/health')).status,200)
+  for(let i=0;i<100;i++){if(readFileSync(count,'utf8')==='xx')break;await sleep(25)}
+  assert.equal(readFileSync(count,'utf8'),'xx')
 })

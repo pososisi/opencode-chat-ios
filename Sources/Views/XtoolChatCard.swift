@@ -83,13 +83,14 @@ struct XtoolChatCard: View {
                 }
             }
             if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled) }
-            if sdkMissing {
+            if sdkMissing || terminalState == "setupFailed" || (request == .setup && terminalState != "ready" && artifactPath.isEmpty) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
                         .font(.caption).foregroundStyle(.secondary)
                     XtoolImportControl(host: host, disabled: working || running || directory.isEmpty, onImported: {
                         status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
                         issue = nil
+                        sdkMissing = true
                         rememberTerminal("imported")
                     }, onBusyChanged: { importing = $0 })
                 }

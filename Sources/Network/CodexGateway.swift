@@ -17,7 +17,7 @@ struct GatewayHTTPError: LocalizedError {
     var transient: Bool { [502, 503, 504].contains(status) }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private let pin: String?
     init(pin: String?) { self.pin = pin; super.init() }
 
@@ -148,18 +148,25 @@ final class CodexGateway: ObservableObject {
     private var currentThreadID = ""
     private var loadedModelScope = ""
 
-    private var modelScope: String {
-        let profile = providerID == "custom"
-            ? [customProvider?["baseURL"] as? String ?? "", customProvider?["model"] as? String ?? ""].joined(separator: "|")
-            : email
-        let fields = engineID == "codex" ? [serverAddress, secret, providerID, profile] : [serverAddress, secret, engineID, providerID, profile]
+    private func modelScope(for id: String) -> String {
+        let custom = customProviders.first { $0["id"] as? String == id }
+        let profile = custom.map { [$0["baseURL"] as? String ?? "", $0["model"] as? String ?? ""].joined(separator: "|") } ?? email
+        let fields = engineID == "codex" ? [serverAddress, secret, id, profile] : [serverAddress, secret, engineID, id, profile]
         let value = fields.joined(separator: "\u{1F}")
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    private var modelScope: String { modelScope(for: providerID) }
     var menuReceiptScope: String { modelScope }
 
-    private var preferenceKey: String { (profileScope.isEmpty ? "" : "engine." + profileScope + ".") + "opened.codex.models." + modelScope }
+    private func preferenceKey(for id: String) -> String { (profileScope.isEmpty ? "" : "engine." + profileScope + ".") + "opened.codex.models." + modelScope(for: id) }
+    private var preferenceKey: String { preferenceKey(for: providerID) }
+    private var lastProviderKey: String {
+        preferenceKey(for: "chatgpt") + ".lastProvider"
+    }
+    private var savedProviderID: String {
+        UserDefaults.standard.string(forKey: lastProviderKey) ?? "chatgpt"
+    }
     private func savedChoice(_ suffix: String) -> CodexModelChoice? {
         guard let data = UserDefaults.standard.data(forKey: preferenceKey + suffix) else { return nil }
         return try? JSONDecoder().decode(CodexModelChoice.self, from: data)
@@ -206,11 +213,24 @@ final class CodexGateway: ObservableObject {
         if !thread.isEmpty { saveChoice(candidate, suffix: ".thread." + thread) }
         lastUsedChoice = candidate
         saveChoice(candidate, suffix: ".lastUsed")
+        if multiProviderSupported { UserDefaults.standard.set(providerID, forKey: lastProviderKey) }
     }
     private var threadChoice: CodexModelChoice {
         currentThreadID.isEmpty ? lastUsedChoice : (savedChoice(".thread." + currentThreadID) ?? lastUsedChoice)
     }
-    func activateThread(_ id: String) {
+    func activateThread(_ id: String, provider: String? = nil) {
+        if multiProviderSupported {
+            // A chat always uses its original provider. The new-chat preference
+            // is independent, and opening a chat does not overwrite it.
+            let target = id.isEmpty ? savedProviderID : (provider ?? providerID)
+            if catalogByProvider[target] != nil { switchProviderLocally(target) }
+            else if !id.isEmpty {
+                providerID = target
+                models = []
+                model = ""; effort = ""; fast = false
+                loadedModelScope = ""
+            }
+        }
         currentThreadID = id
         guard loadedModelScope == modelScope else { return }
         // Navigating to an old conversation must not change the new-chat preference.
@@ -242,7 +262,55 @@ final class CodexGateway: ObservableObject {
     }
 
     @Published private(set) var providerID = "chatgpt"
-    @Published private(set) var customProvider: CodexJSON?
+    @Published private(set) var customProviders: [CodexJSON] = []
+    @Published private(set) var multiProviderSupported = false
+    @Published private(set) var catalogByProvider: [String: [CodexJSON]] = [:]
+    var customProvider: CodexJSON? { customProviders.first { $0["id"] as? String == providerID } }
+    var providerIDs: [String] {
+        engineID == "codex" ? ["chatgpt"] + customProviders.compactMap { $0["id"] as? String } : [engineID]
+    }
+    func providerTitle(_ id: String) -> String {
+        if engineID != "codex" { return engineName }
+        if id == "chatgpt" { return "ChatGPT" }
+        let profile = customProviders.first { $0["id"] as? String == id }
+        return profile?["name"] as? String ?? id
+    }
+    func catalog(for id: String) -> [CodexJSON] {
+        multiProviderSupported ? (catalogByProvider[id] ?? []) : (providerID == id ? models : [])
+    }
+    func hiddenIDs(for id: String) -> Set<String> {
+        providerID == id ? hiddenModelIDs : Set(UserDefaults.standard.stringArray(forKey: preferenceKey(for: id) + ".hidden") ?? [])
+    }
+    func IDs(for id: String, visibleOnly: Bool = false) -> [String] {
+        let hidden = hiddenIDs(for: id)
+        return Array(Set(catalog(for: id).compactMap { $0["model"] as? String }).filter { !visibleOnly || !hidden.contains($0) }).sorted()
+    }
+    func setModelVisible(_ model: String, provider id: String, _ visible: Bool) {
+        if id == providerID { setModelVisible(model, visible); return }
+        guard IDs(for: id).contains(model) else { return }
+        var hidden = hiddenIDs(for: id)
+        if visible { hidden.remove(model) } else { hidden.insert(model) }
+        UserDefaults.standard.set(Array(hidden).sorted(), forKey: preferenceKey(for: id) + ".hidden")
+        objectWillChange.send()
+    }
+    func setProviderVisible(_ id: String, _ visible: Bool) {
+        for model in IDs(for: id) { setModelVisible(model, provider: id, visible) }
+    }
+    func selectProviderModel(provider id: String, model: String) {
+        guard multiProviderSupported, currentThreadID.isEmpty || providerID == id,
+              IDs(for: id, visibleOnly: true).contains(model) else { return }
+        switchProviderLocally(id)
+        if self.model == model { persistSelection(choice) } else { select(model) }
+    }
+    private func switchProviderLocally(_ id: String) {
+        guard let available = catalogByProvider[id] else { return }
+        providerID = id
+        models = available
+        loadedModelScope = modelScope
+        hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+        lastUsedChoice = savedChoice(".lastUsed") ?? savedChoice(".defaults") ?? CodexModelChoice()
+        applyChoice(threadChoice)
+    }
     @Published private(set) var providersSupported = false
     var serverAddress: String { base?.absoluteString ?? "" }
 
@@ -261,6 +329,7 @@ final class CodexGateway: ObservableObject {
     @Published var buildWatch = UUID()
     private(set) var projectsEnabled = false
     @Published private(set) var workspaceToolsSupported = false
+    @Published private(set) var fullServerBrowsingSupported = false
     @Published private(set) var terminalToolsSupported = false
     private(set) var cwd = ""
     private var base: URL?
@@ -446,6 +515,10 @@ final class CodexGateway: ObservableObject {
 
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
+        var params = params
+        if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "turn/start", "turn/interrupt", "model/list"].contains(method) {
+            params["openedProvider"] = params["openedProvider"] ?? (method == "thread/list" ? "all" : providerID)
+        }
         do { return try await callOnce(method, params) }
         catch {
             guard Self.transient(error), !Task.isCancelled else { throw error }
@@ -499,6 +572,7 @@ final class CodexGateway: ObservableObject {
         let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60, diagnosticMethod: method)
         if submittedConnection == connectionID { observeLiveWork(method: method, parameters: params, result: result) }
         if method == "turn/start", submittedScope == loadedModelScope,
+           (!multiProviderSupported || (params["openedProvider"] as? String) == providerID),
            let requestedModel = params["model"] as? String, let thread = params["threadId"] as? String {
             let submitted = CodexModelChoice(model: requestedModel,
                                              effort: params["effort"] as? String ?? "",
@@ -538,23 +612,27 @@ final class CodexGateway: ObservableObject {
 
     /// Native Codex app-server schemas and the earliest Opened Chat gateways
     /// share these fs aliases. Never assume a new workspace/ route exists.
-    func workspaceDirectory(path: String) async throws -> [CodexJSON] {
+    func workspaceDirectory(path: String, fullAccess: Bool = false) async throws -> [CodexJSON] {
+        if fullAccess && !fullServerBrowsingSupported { throw WorkspaceError.upgradeRequired }
+        let params: CodexJSON = fullAccess ? ["path": path, "fullAccess": true] : ["path": path]
         let response: CodexJSON
         do {
-            response = try await call("fs/readDirectory", ["path": path])
+            response = try await call("fs/readDirectory", params)
         } catch {
             guard workspaceToolsSupported, workspaceMethodMissing(error) else { throw error }
-            response = try await call("workspace/list", ["path": path])
+            response = try await call("workspace/list", params)
         }
         guard let entries = response["entries"] as? [CodexJSON] else { throw WorkspaceError.unavailable }
         return entries
     }
 
-    func workspaceRead(path: String) async throws -> CodexJSON {
-        do { return try await call("fs/readFile", ["path": path]) }
+    func workspaceRead(path: String, fullAccess: Bool = false) async throws -> CodexJSON {
+        if fullAccess && !fullServerBrowsingSupported { throw WorkspaceError.upgradeRequired }
+        let params: CodexJSON = fullAccess ? ["path": path, "fullAccess": true] : ["path": path]
+        do { return try await call("fs/readFile", params) }
         catch {
             guard workspaceToolsSupported, workspaceMethodMissing(error) else { throw error }
-            return try await call("workspace/read", ["path": path])
+            return try await call("workspace/read", params)
         }
     }
 
@@ -590,6 +668,10 @@ final class CodexGateway: ObservableObject {
         base = url
         loadedModelScope = ""
         currentThreadID = ""
+        customProviders = []; catalogByProvider = [:]; multiProviderSupported = false
+        providerID = engine == "codex" ? "chatgpt" : engine
+        models = []; hiddenModelIDs = []
+        model = ""; effort = ""; fast = false
         featherAvailable = fields[1] == "system"
         secret = fields[2]
         signingKey = nil
@@ -679,11 +761,12 @@ final class CodexGateway: ObservableObject {
         supportsXtoolImport = status["xtoolImport"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         workspaceToolsSupported = status["workspaceTools"] as? Bool == true
+        fullServerBrowsingSupported = status["fullServerBrowsing"] as? Bool == true
         terminalToolsSupported = workspaceToolsSupported || status["terminalProtocol"] as? Int == 2
         cwd = status["cwd"] as? String ?? ""
         providersSupported = status["modelProviders"] as? Bool == true
         if providersSupported { applyProvider(try await call("provider/status")) }
-        else { providerID = engineID == "codex" ? "chatgpt" : engineID; customProvider = nil }
+        else { providerID = engineID == "codex" ? "chatgpt" : engineID; customProviders = []; multiProviderSupported = false; catalogByProvider = [:] }
         try await loadModels()
         code = ""
         ready = true
@@ -691,39 +774,68 @@ final class CodexGateway: ObservableObject {
     }
 
     private func applyProvider(_ data: CodexJSON) {
-        customProvider = data["custom"] as? CodexJSON
-        providerID = data["active"] as? String ?? "chatgpt"
+        multiProviderSupported = data["multiProvider"] as? Bool == true
+        if multiProviderSupported {
+            customProviders = data["providers"] as? [CodexJSON] ?? []
+            if !providerIDs.contains(providerID) { providerID = "chatgpt"; currentThreadID = "" }
+        } else {
+            var custom = data["custom"] as? CodexJSON
+            custom?["id"] = "custom"
+            customProviders = custom.map { [$0] } ?? []
+            catalogByProvider = [:]
+            providerID = data["active"] as? String ?? "chatgpt"
+        }
     }
-    func saveProvider(name: String, model: String, baseURL: String, key: String) async throws {
-        applyProvider(try await call("provider/save", ["name":name,"model":model,"baseURL":baseURL,"key":key]))
+    func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String) async throws {
+        var params: CodexJSON = ["name":name,"model":model,"baseURL":baseURL,"key":key]
+        if multiProviderSupported { params["id"] = id ?? "new" }
+        applyProvider(try await call("provider/save", params))
         try await loadModels()
     }
-    func deleteProvider() async throws {
-        applyProvider(try await call("provider/delete"))
+    func deleteProvider(id: String? = nil) async throws {
+        let params: CodexJSON = multiProviderSupported ? ["id": id ?? providerID] : [:]
+        applyProvider(try await call("provider/delete", params))
         try await loadModels()
     }
     func chooseProvider(_ id: String) async throws {
+        if multiProviderSupported {
+            guard catalogByProvider[id] != nil else { return }
+            switchProviderLocally(id)
+            UserDefaults.standard.set(id, forKey: lastProviderKey)
+            return
+        }
         applyProvider(try await call("provider/select", ["id":id]))
         try await loadModels()
     }
     func loadModels() async throws {
-        var catalog: [CodexJSON] = []
-        var cursor: String?
-        for _ in 0..<10 {
-            var params: CodexJSON = ["limit":100]
-            if let cursor { params["cursor"] = cursor }
-            let result = try await call("model/list", params)
-            catalog += result["data"] as? [CodexJSON] ?? []
-            guard let next = result["nextCursor"] as? String, next != cursor else { break }
-            cursor = next
+        if multiProviderSupported {
+            // Only the subscribed provider needs discovery; custom model IDs
+            // are declared by their server-owned profile. No key leaves gateway.
+            var catalogs: [String: [CodexJSON]] = [:]
+            let oldProvider = providerID
+            do { catalogs["chatgpt"] = try await fetchModels(provider: "chatgpt") }
+            catch {
+                if Task.isCancelled { throw error }
+                // The custom API remains usable if subscription discovery is down.
+                catalogs["chatgpt"] = catalogByProvider["chatgpt"] ?? []
+                if customProviders.isEmpty { throw error }
+            }
+            for profile in customProviders {
+                if let id = profile["id"] as? String, let model = profile["model"] as? String {
+                    catalogs[id] = [["model":model,"displayName":model,"supportedReasoningEfforts":[String]()]]
+                }
+            }
+            catalogByProvider = catalogs
+            let preferred = currentThreadID.isEmpty ? savedProviderID : oldProvider
+            let target = catalogs[preferred] != nil ? preferred : "chatgpt"
+            switchProviderLocally(target)
+            // Leave empty catalogs visible; the user can add/select another
+            // provider's model without being locked out of the app.
+            return
         }
-        models = catalog.filter { item in
-            guard let name = item["model"] as? String else { return false }
-            return engineID != "codex" || providerID == "custom" || name.lowercased().hasPrefix("gpt-")
-        }
+        models = try await fetchModels(provider: nil)
         let scope = modelScope
-        let changed = loadedModelScope != scope
-        if changed {
+        if loadedModelScope != scope {
             currentThreadID = ""
             loadedModelScope = scope
             hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
@@ -734,6 +846,23 @@ final class CodexGateway: ObservableObject {
             throw GatewayError("Сервер не вернул доступных моделей")
         }
         applyChoice(threadChoice)
+    }
+    private func fetchModels(provider: String?) async throws -> [CodexJSON] {
+        var catalog: [CodexJSON] = []
+        var cursor: String?
+        for _ in 0..<10 {
+            var params: CodexJSON = ["limit":100]
+            if let provider { params["openedProvider"] = provider }
+            if let cursor { params["cursor"] = cursor }
+            let result = try await call("model/list", params)
+            catalog += result["data"] as? [CodexJSON] ?? []
+            guard let next = result["nextCursor"] as? String, next != cursor else { break }
+            cursor = next
+        }
+        return catalog.filter { item in
+            guard let name = item["model"] as? String else { return false }
+            return engineID != "codex" || (provider ?? providerID) != "chatgpt" || name.lowercased().hasPrefix("gpt-")
+        }
     }
     var supportsFast: Bool {
         guard providerID == "chatgpt" || engineID == "hermes" else { return false }
