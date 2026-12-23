@@ -195,7 +195,7 @@ struct CodexPlugins: View {
             await refresh(force: force)
         }
         .refreshable { await refresh(force: true) }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { phase in
             guard phase == .active, api.engineID == "codex" else { return }
             forceReload = true
             reloadToken = UUID()
@@ -456,31 +456,44 @@ struct OpenedNamedPluginSettings: View {
     @State private var generation = UUID()
 
     var body: some View {
-        Group {
-            if let plugin {
-                CodexPluginDetail(plugin: plugin, onChanged: { generation = UUID() })
-                    .id(plugin.key + ":" + String(plugin.installed) + ":" + String(plugin.enabled))
-                    .environmentObject(api)
-            } else if loading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 12) {
-                    Text(verbatim: pt("Точный плагин не найден или каталог недоступен.", "Exact plugin not found or catalog unavailable.", "Точний плагін не знайдено або каталог недоступний."))
-                        .foregroundStyle(.secondary)
-                    Button(pt("Повторить", "Retry", "Повторити")) { generation = UUID() }
-                }.padding()
+        content
+            .task(id: generation) { await reloadPlugin() }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active { generation = UUID() }
             }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let plugin {
+            pluginDetail(plugin)
+        } else if loading {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            missingPlugin
         }
-        .task(id: generation) {
-            loading = true
-            let match = await OpenedNamedPluginLookup.find(slug, api: api)
-            guard !Task.isCancelled else { return }
-            plugin = match
-            loading = false
-            if let match { onMatched(OpenedNamedPluginLookup.state(match)) }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { generation = UUID() }
-        }
+    }
+
+    private func pluginDetail(_ plugin: CatalogPlugin) -> some View {
+        let identity = plugin.key + ":" + String(plugin.installed) + ":" + String(plugin.enabled)
+        return CodexPluginDetail(plugin: plugin, onChanged: { generation = UUID() })
+            .id(identity)
+            .environmentObject(api)
+    }
+
+    private var missingPlugin: some View {
+        VStack(spacing: 12) {
+            Text(verbatim: pt("Точный плагин не найден или каталог недоступен.", "Exact plugin not found or catalog unavailable.", "Точний плагін не знайдено або каталог недоступний."))
+                .foregroundStyle(.secondary)
+            Button(pt("Повторить", "Retry", "Повторити")) { generation = UUID() }
+        }.padding()
+    }
+
+    private func reloadPlugin() async {
+        loading = true
+        let match = await OpenedNamedPluginLookup.find(slug, api: api)
+        guard !Task.isCancelled else { return }
+        plugin = match
+        loading = false
+        if let match { onMatched(OpenedNamedPluginLookup.state(match)) }
     }
 }
