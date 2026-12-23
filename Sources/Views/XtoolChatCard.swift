@@ -41,10 +41,13 @@ struct XtoolChatCard: View {
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
-    @State private var sdkDeferred = false
+    @State private var importing = false
     @State private var artifactPath = ""
     @State private var localURL: URL?
     @State private var watch = UUID()
+    @State private var terminalState: String?
+    @State private var forceRefresh = false
+    @ObservedObject private var theme = ThemeStore.shared
 
     private var scope: String {
         let address: String
@@ -55,14 +58,19 @@ struct XtoolChatCard: View {
         return OpenCodeXtool.key(address, "chat." + directory + "." + messageID)
     }
 
-    private var busy: Bool { working || running }
+    private var busy: Bool { working || running || importing }
     private var name: String { (directory as NSString).lastPathComponent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(request == .setup ? L10n.text("Инструменты iOS") : "IPA · xtool", systemImage: "hammer.fill")
-                .font(.headline)
-            Text(verbatim: name).font(.subheadline.weight(.semibold))
+            HStack(spacing: 12) {
+                IntegrationBrandBadge(name: "xtool", symbol: "hammer.fill", size: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: request == .setup ? L10n.text("Инструменты iOS") : "IPA · xtool").font(.headline)
+                    Text(verbatim: name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
             if request != .setup {
                 Text(request == .debug ? "Debug · IPA" : "Release · IPA").font(.caption).foregroundStyle(.secondary)
             }
@@ -79,12 +87,11 @@ struct XtoolChatCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
                         .font(.caption).foregroundStyle(.secondary)
-                    if !sdkDeferred {
-                        Button { deferSDK() } label: {
-                            Label(CatalogLanguage.text("Пропустить пока", "Skip for now", "Пропустити поки"), systemImage: "minus.circle")
-                                .frame(maxWidth: .infinity)
-                        }.buttonStyle(.bordered)
-                    }
+                    XtoolImportControl(host: host, disabled: working || running || directory.isEmpty, onImported: {
+                        status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
+                        issue = nil
+                        rememberTerminal("imported")
+                    }, onBusyChanged: { importing = $0 })
                 }
             }
             if !output.isEmpty {
@@ -94,6 +101,15 @@ struct XtoolChatCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 180)
                 }.font(.caption)
+            }
+            if terminalState != nil && output.isEmpty && !busy {
+                Button {
+                    forceRefresh = true
+                    watch = UUID()
+                } label: {
+                    Label(CatalogLanguage.text("Загрузить журнал", "Load log", "Завантажити журнал"), systemImage: "doc.text")
+                        .font(.caption.weight(.medium))
+                }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
             }
             if request != .setup {
                 Button { confirmation = request } label: {
@@ -122,8 +138,7 @@ struct XtoolChatCard: View {
             }
         }
         .padding(14)
-        .background(JuiceCardBackground(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 1))
+        .chatIntegrationSurface()
         .alert(
             confirmation == .setup ? L10n.text("Установить xtool?") : L10n.text("Запустить сборку?"),
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -141,7 +156,6 @@ struct XtoolChatCard: View {
             }
         }
         .task(id: watch) {
-            sdkDeferred = UserDefaults.standard.bool(forKey: scope + ".sdkDeferred")
             await resume()
         }
     }
@@ -150,12 +164,45 @@ struct XtoolChatCard: View {
         let defaults = UserDefaults.standard
         defaults.set(operation?.rawValue, forKey: scope + ".operation")
         defaults.set(job, forKey: scope + ".job")
+        defaults.removeObject(forKey: scope + ".terminal")
+        terminalState = nil
+    }
+
+    private func rememberTerminal(_ state: String) {
+        terminalState = state
+        UserDefaults.standard.set(["job": job, "state": state, "artifact": artifactPath], forKey: scope + ".terminal")
+    }
+
+    private func restoreTerminal() -> Bool {
+        guard let cached = UserDefaults.standard.dictionary(forKey: scope + ".terminal"),
+              cached["job"] as? String == job,
+              let state = cached["state"] as? String else { return false }
+        switch state {
+        case "ready", "missing", "setupFailed":
+            setupResult(state == "setupFailed" ? "failed" : state, save: false)
+        case "imported":
+            sdkMissing = true
+            status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
+            issue = nil
+        case "built":
+            status = L10n.text("Сборка завершена")
+            if let path = cached["artifact"] as? String,
+               path.hasPrefix(URL(fileURLWithPath: directory).standardizedFileURL.path + "/"),
+               path.hasSuffix(".ipa") { artifactPath = path }
+        case "buildFailed":
+            status = L10n.text("Ошибка сборки")
+        case "needsSetup":
+            status = L10n.text("Сначала установите / проверьте xtool и iOS SDK.")
+        default: return false
+        }
+        terminalState = state
+        running = false
+        return true
     }
 
     private func start(_ action: XtoolChatRequest) {
         guard !busy else { return }
         confirmation = nil
-        if action == .setup { resetSDKDeferral() }
         working = true
         output = ""; issue = nil; artifactPath = ""; localURL = nil
         status = L10n.text("Запуск…")
@@ -211,6 +258,9 @@ struct XtoolChatCard: View {
             job = defaults.string(forKey: scope + ".job") ?? ""
         }
         guard let action = operation, !job.isEmpty else { return }
+        let refresh = forceRefresh
+        forceRefresh = false
+        if !refresh, restoreTerminal() { return }
         running = true
         issue = nil
         status = L10n.text(action == .setup ? "Проверка инструментов" : "Сборка…")
@@ -229,11 +279,13 @@ struct XtoolChatCard: View {
                         output = String((output + page.output).suffix(60000))
                     } while !state.isRunning && !Task.isCancelled
                     if !state.isRunning {
+                        try Task.checkCancellation()
                         let lines = output.components(separatedBy: .newlines)
                         if action == .setup {
                             setupResult(lines.contains("@ready") && !state.failed ? "ready" : lines.contains("@missing") && !state.failed ? "missing" : "failed")
                         } else if lines.contains("@needsSetup") {
                             status = L10n.text("Сначала установите / проверьте xtool и iOS SDK.")
+                            rememberTerminal("needsSetup")
                         } else { buildResult(!state.failed && lines.contains("@buildSuccess")) }
                         break
                     }
@@ -243,6 +295,7 @@ struct XtoolChatCard: View {
                 while !Task.isCancelled {
                     if action == .setup {
                         let result = try await api.call("xtool/setupStatus")
+                        try Task.checkCancellation()
                         let state = result["state"] as? String ?? "failed"
                         output = result["diagnostic"] as? String ?? ""
                         if let message = result["message"] as? String { issue = message }
@@ -252,6 +305,7 @@ struct XtoolChatCard: View {
                         } else { status = L10n.text("Установка…") }
                     } else {
                         let result = try await api.call("xtool/status")
+                        try Task.checkCancellation()
                         guard result["id"] as? String == job,
                               result["folder"] as? String == directory else {
                             status = L10n.text("Сборка больше недоступна"); break
@@ -274,41 +328,23 @@ struct XtoolChatCard: View {
         }
     }
 
-    private func deferSDK() {
-        // Dismiss only the missing-SDK reminder. The real server state and
-        // build prerequisites are unchanged. Explicit retry clears this choice.
-        guard sdkMissing else { return }
-        sdkDeferred = true
-        UserDefaults.standard.set(true, forKey: scope + ".sdkDeferred")
-        status = CatalogLanguage.text("SDK отложен · сборка недоступна", "SDK deferred · build unavailable", "SDK відкладено · збирання недоступне")
-        issue = nil
-    }
-
-    private func resetSDKDeferral() {
-        sdkDeferred = false
-        UserDefaults.standard.removeObject(forKey: scope + ".sdkDeferred")
-    }
-
-    private func setupResult(_ state: String) {
+    private func setupResult(_ state: String, save: Bool = true) {
+        if save { rememberTerminal(state == "ready" ? "ready" : state == "missing" ? "missing" : "setupFailed") }
         sdkMissing = state == "missing"
         switch state {
         case "ready":
-            resetSDKDeferral()
             status = L10n.text("Swift, xtool и iOS SDK готовы")
             issue = nil
         case "missing":
-            if sdkDeferred { deferSDK() }
-            else {
-                status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
-                issue = CatalogLanguage.text("Поместите Xcode.xip, Xcode.app или darwin.xtoolsdk в ~/Downloads и повторите установку.", "Place Xcode.xip, Xcode.app or darwin.xtoolsdk in ~/Downloads, then retry installation.", "Помістіть Xcode.xip, Xcode.app або darwin.xtoolsdk у ~/Downloads і повторіть встановлення.")
-            }
+            status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
+            issue = CatalogLanguage.text("Импортируйте Xcode.xip с устройства или поместите Xcode.app/darwin.xtoolsdk в ~/Downloads сервера.", "Import Xcode.xip from your device or place Xcode.app/darwin.xtoolsdk in the server’s ~/Downloads.", "Імпортуйте Xcode.xip із пристрою або помістіть Xcode.app/darwin.xtoolsdk у ~/Downloads сервера.")
         default: status = L10n.text("Ошибка установки")
         }
     }
 
     private func buildResult(_ success: Bool) {
         status = L10n.text(success ? "Сборка завершена" : "Ошибка сборки")
-        guard success else { return }
+        guard success else { rememberTerminal("buildFailed"); return }
         let base = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL
         for line in output.components(separatedBy: .newlines).reversed() {
             guard let marker = line.range(of: "Wrote to ") else { continue }
@@ -318,6 +354,7 @@ struct XtoolChatCard: View {
             break
         }
         if artifactPath.isEmpty { issue = L10n.text("IPA не найден в журнале сборки.") }
+        rememberTerminal("built")
     }
 
     private func openFeather(_ api: CodexGateway) {

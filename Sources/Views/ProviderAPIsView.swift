@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProviderAPIsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let provider: ProviderInfo
     var showsCloseButton = false
 
@@ -21,6 +22,7 @@ struct ProviderAPIsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 HStack(spacing: 12) {

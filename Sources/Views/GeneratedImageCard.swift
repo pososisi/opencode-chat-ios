@@ -8,6 +8,7 @@ private struct ImageShareItem: Identifiable {
 }
 
 struct GeneratedImageCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let id: String
     let prompt: String
 
@@ -29,6 +30,7 @@ struct GeneratedImageCard: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 10) {
             header
 

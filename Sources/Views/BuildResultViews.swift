@@ -134,6 +134,7 @@ struct CodemagicBuildBubble: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
     @Environment(\.openURL) private var openURL
 
     @State private var errorText: String?
@@ -170,9 +171,8 @@ struct CodemagicBuildBubble: View {
     private var bubbleContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label("Сборка Codemagic", systemImage: "hammer.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
+                IntegrationBrandBadge(name: "Codemagic", symbol: "hammer.fill", size: 28)
+                Text("Сборка Codemagic").font(.caption.weight(.semibold))
                 Spacer(minLength: 0)
                 Text(displayedInfo?.statusText ?? "проверяем…")
                     .font(.caption2)
@@ -235,14 +235,7 @@ struct CodemagicBuildBubble: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(maxWidth: 320, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 1)
-        )
+        .chatIntegrationSurface()
     }
 
     private func artifactRow(_ artifact: CodemagicArtifact) -> some View {
@@ -394,6 +387,7 @@ struct GitHubRunBubble: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
     @Environment(\.openURL) private var openURL
 
     @State private var errorText: String?
@@ -433,9 +427,8 @@ struct GitHubRunBubble: View {
     private var bubbleContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label("GitHub Actions", systemImage: "play.circle.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
+                IntegrationBrandBadge(name: "GitHub", symbol: "play.circle.fill", size: 28)
+                Text("GitHub Actions").font(.caption.weight(.semibold))
                 Spacer(minLength: 0)
                 Text(displayedRun?.statusText ?? (record.runID == nil ? "запускаем…" : "проверяем…"))
                     .font(.caption2)
@@ -499,14 +492,7 @@ struct GitHubRunBubble: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(maxWidth: 320, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AppTheme.accent.opacity(0.22), lineWidth: 1)
-        )
+        .chatIntegrationSurface()
     }
 
     private func artifactRow(_ artifact: GitHubArtifact) -> some View {

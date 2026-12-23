@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AddProviderView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
@@ -29,6 +30,7 @@ struct AddProviderView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             List {
                 if selected == nil {

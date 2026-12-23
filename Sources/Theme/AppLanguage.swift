@@ -98,10 +98,12 @@ enum L10n {
 }
 
 struct LanguageSettingsRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.locale) private var locale
     @AppStorage(AppLanguage.storageKey) private var selection = AppLanguage.system.rawValue
 
     var body: some View {
+        let _ = paletteRevision
         NavigationLink {
             List {
                 ForEach(AppLanguage.allCases) { language in

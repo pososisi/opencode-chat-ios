@@ -1,10 +1,12 @@
 import SwiftUI
 
 struct CodemagicSuggestionCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let repo: String
     let onConnect: () -> Void
 
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .top, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -48,6 +50,7 @@ struct CodemagicSuggestionCard: View {
 }
 
 struct CodemagicConnectSheet: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -65,6 +68,7 @@ struct CodemagicConnectSheet: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             List {
                 Section {
@@ -177,6 +181,7 @@ struct CodemagicConnectSheet: View {
 }
 
 struct CodemagicBuildSheet: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let project: Project
     let sessionID: String?
 
@@ -200,6 +205,7 @@ struct CodemagicBuildSheet: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             List {
                 if let connection {

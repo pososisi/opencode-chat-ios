@@ -50,6 +50,7 @@ struct ConfirmedToolRequest {
 }
 
 struct ConfirmedIntegrationCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let request: ConfirmedToolRequest
     let folder: String
     let threadID: String
@@ -78,6 +79,7 @@ struct ConfirmedIntegrationCard: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 10) {
             ChatIntegrationHeader(title: request.title, symbol: request.symbol, status: cardStatus)
             if requestID.isEmpty {
@@ -122,8 +124,7 @@ struct ConfirmedIntegrationCard: View {
             }
         }
         .padding(14)
-        .background(JuiceCardBackground(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.accent.opacity(0.13), lineWidth: 1))
+        .chatIntegrationSurface()
         .alert("Выполнить вызов интеграции?", isPresented: $confirm) {
             Button("Выполнить") { Task { await start() } }
             Button("Отмена", role: .cancel) {}

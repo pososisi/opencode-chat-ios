@@ -10,7 +10,11 @@ struct OpenCodeXtoolArtifactCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("IPA · xtool", systemImage: "archivebox.fill").font(.headline)
+            HStack(spacing: 10) {
+                IntegrationBrandBadge(name: "xtool", symbol: "archivebox.fill", size: 38)
+                Text("IPA · xtool").font(.headline)
+                Spacer(minLength: 0)
+            }
             Text((path as NSString).lastPathComponent).font(.subheadline)
             if let localURL {
                 ShareLink(item: localURL) {
@@ -29,7 +33,7 @@ struct OpenCodeXtoolArtifactCard: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .padding(14)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .chatIntegrationSurface()
     }
 
     private func download() {

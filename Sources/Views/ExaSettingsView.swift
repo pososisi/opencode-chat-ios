@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ExaSettingsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
 
     @State private var key = ""
@@ -39,6 +40,7 @@ struct ExaSettingsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 header

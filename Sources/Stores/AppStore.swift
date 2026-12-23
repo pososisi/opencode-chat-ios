@@ -179,12 +179,12 @@ final class AppStore: ObservableObject {
 
     private let serverURLKey = "opencode.server.url"
     private let tokenKey = "opencode.server.token"
-    private let disabledProvidersKey = "opencode.disabled.providers"
-    private let disabledModelsKey = "opencode.disabled.models"
-    private let localAPIsKey = "opencode.local.api.profiles"
-    private let localActiveAPIsKey = "opencode.local.api.active"
-    private let apiTimeoutsKey = "opencode.api.timeouts"
-    private let closedProjectsKey = "openedchat.closed.projects"
+    private var disabledProvidersKey: String { storageKey("opencode.disabled.providers") }
+    private var disabledModelsKey: String { storageKey("opencode.disabled.models") }
+    private var localAPIsKey: String { storageKey("opencode.local.api.profiles") }
+    private var localActiveAPIsKey: String { storageKey("opencode.local.api.active") }
+    private var apiTimeoutsKey: String { storageKey("opencode.api.timeouts") }
+    private var closedProjectsKey: String { storageKey("openedchat.closed.projects") }
     private let groqKeyKey = "groq.api.key"
     private static let groqTextModelKey = "groq.text.model"
     private static let groqTranscriptionModelKey = "groq.transcription.model"
@@ -215,11 +215,21 @@ final class AppStore: ObservableObject {
     private static let deepgramRussianVoiceKey = "deepgram.tts.voice.ru"
     private static let deepgramEnglishVoiceKey = "deepgram.tts.voice.en"
     private var apiErrorHistory: [String: (count: Int, at: Date)] = [:]
-    private var monitorTask: Task<Void, Never>?
+    let storageScope: String
+    func storageKey(_ key: String) -> String { storageScope.isEmpty ? key : "engine." + storageScope + "." + key }
+    private let persistLegacy: Bool
+    private var transport = URLSession(configuration: .ephemeral)
+    private var lease = OpenCodeNetworkLease()
+    private(set) var didLoadInitialWorkspace = false
+    private(set) var isNetworkActive = true
     private var latencySamples: [Int] = []
 
-    init() {
-        if let url = UserDefaults.standard.string(forKey: serverURLKey),
+    init(initialConnection: OpenCodeConnection? = nil, persistLegacy: Bool = true, storageScope: String = "") {
+        self.persistLegacy = persistLegacy
+        self.storageScope = storageScope
+        if !persistLegacy {
+            connection = initialConnection
+        } else if let url = UserDefaults.standard.string(forKey: serverURLKey),
            let token = KeychainStore.read(tokenKey) {
             connection = OpenCodeConnection(baseURL: url, password: token)
         }
@@ -329,8 +339,16 @@ final class AppStore: ObservableObject {
     }
 
     private var client: OpenCodeClient? {
-        guard let connection, let url = URL(string: connection.baseURL) else { return nil }
-        return OpenCodeClient(baseURL: url, password: connection.password)
+        guard isNetworkActive, let connection, let url = URL(string: connection.baseURL) else { return nil }
+        let currentLease = lease
+        return OpenCodeClient(baseURL: url, password: connection.password, transport: transport, lease: currentLease,
+                              reportTransport: { [weak self] reachable, _ in
+            Task { @MainActor in
+                guard let self, self.isNetworkActive, self.lease === currentLease else { return }
+                if !reachable { self.applyConnection(quality: .offline, latency: nil) }
+                else if self.connectionQuality == .offline { self.applyConnection(quality: .unknown, latency: nil) }
+            }
+        })
     }
 
     func openCodeImageToolConnected() async -> Bool {
@@ -520,6 +538,7 @@ final class AppStore: ObservableObject {
     }
 
     private func persistConnection() {
+        guard persistLegacy else { return }
         if let connection {
             UserDefaults.standard.set(connection.baseURL, forKey: serverURLKey)
             KeychainStore.save(connection.password, for: tokenKey)
@@ -529,7 +548,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func connect(usingLink link: String) async -> Bool {
+    func connect(usingLink link: String, loadWorkspace: Bool = true) async -> Bool {
         errorMessage = nil
 
         guard let parsed = OpenCodeClient.parsePairingLink(link) else {
@@ -545,9 +564,10 @@ final class AppStore: ObservableObject {
         defer { isLoading = false }
 
         do {
-            let connection = try await OpenCodeClient.redeem(parsed)
+            let connection = try await OpenCodeClient.redeem(parsed, transport: transport)
+            guard isNetworkActive else { return false }
             self.connection = connection
-            await refreshAll()
+            if loadWorkspace { await refreshAll() }
             return true
         } catch {
             reportError(error)
@@ -555,7 +575,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func connect(baseURL: String, password: String) async -> Bool {
+    func connect(baseURL: String, password: String, loadWorkspace: Bool = true) async -> Bool {
         errorMessage = nil
 
         if OpenCodeClient.parsePairingLink(baseURL) != nil {
@@ -572,11 +592,12 @@ final class AppStore: ObservableObject {
         defer { isLoading = false }
 
         do {
-            let candidate = OpenCodeClient(baseURL: url, password: password)
-            let info = try await candidate.fetchInfo()
+            let candidate = OpenCodeClient(baseURL: url, password: password, transport: transport, lease: lease)
+            let info = try await candidate.fetchInfo(timeout: 15)
+            guard isNetworkActive else { return false }
             connection = OpenCodeConnection(baseURL: url.absoluteString, password: password)
             serverInfo = info
-            await refreshAll()
+            if loadWorkspace { await refreshAll() }
             return true
         } catch {
             reportError(error)
@@ -614,7 +635,7 @@ final class AppStore: ObservableObject {
     }
 
     func refreshAll() async {
-        guard let client else { return }
+        guard !Task.isCancelled, let client else { return }
 
         isLoading = true
         errorMessage = nil
@@ -630,8 +651,10 @@ final class AppStore: ObservableObject {
         do {
             let (info, loadedProjects, loadedProviders, loadedModels) =
                 try await (infoTask, projectsTask, providersTask, modelsTask)
+            guard isNetworkActive, !Task.isCancelled else { return }
             serverInfo = info
-            projects = loadedProjects
+            projects = loadedProjects.map(scopedProject)
+            didLoadInitialWorkspace = true
             providers = loadedProviders
             models = loadedModels
             self.defaultModel = await defaultTask
@@ -641,16 +664,16 @@ final class AppStore: ObservableObject {
             connectionQuality = .offline
         }
 
+        guard isNetworkActive, !Task.isCancelled else { return }
         await refreshCredentials()
         await refreshExaIntegration()
         refreshGroqServerState()
-        startConnectionMonitor()
     }
 
     func refreshProjects() async {
         guard let client else { return }
         do {
-            projects = try await client.fetchProjects()
+            projects = try await client.fetchProjects().map(scopedProject)
         } catch {
             // Keep the last known list. A background refresh must not raise a
             // global alert: right after creating a project the server can be
@@ -1263,6 +1286,17 @@ final class AppStore: ObservableObject {
         throw ProjectAdminError.folderCreationFailed(target)
     }
 
+    func importXcodeArchive(
+        reader: XtoolArchiveReader, size: Int64,
+        progress: @escaping @MainActor (Int64, Int64) -> Void
+    ) async throws {
+        guard let client, let address = connection?.baseURL else { throw OpenCodeError.unreachable }
+        try await client.importXcodeArchive(reader: reader, size: size, ensureActive: { [weak self] in
+            try Task.checkCancellation()
+            guard self?.isNetworkActive == true, self?.connection?.baseURL == address else { throw CancellationError() }
+        }, progress: progress)
+    }
+
     func saveBuildArtifact(project: Project, fileName: String, data: Data) async throws -> String {
         guard let client else { throw OpenCodeError.unreachable }
 
@@ -1283,6 +1317,12 @@ final class AppStore: ObservableObject {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         return formatter.string(from: Date())
+    }
+
+    private func scopedProject(_ raw: Project) -> Project {
+        var project = raw
+        project.storageScope = storageScope
+        return project
     }
 
     var visibleProjects: [Project] {
@@ -1354,9 +1394,9 @@ final class AppStore: ObservableObject {
         explain the catalog and show [[opened-menu: {"action":"list"}]] on its own line.
         Offer to connect integrations with [[opened-menu: {"action":"connect","service":"codemagic"}]]
         or open integration settings with [[opened-menu: {"action":"settings","service":"exa"}]].
-        Supported services: github, codemagic, xtool, exa, brave, tavily, perplexity, firecrawl,
-        openai, cloudflare, stability, recraft, gemini, openrouter-images, juice,
-        openai-voice, groq, speechmatics, deepgram, plugins (general plugin catalog).
+        Recommend a matching service from the following public capability descriptions rather than searching online for integration names. These are menus, not proof that a service or API is connected.
+        \(OpenedMenuRequest.describedServices)
+        plugins: Existing OpenCode MCP tools only, not GPT plugins.
         Settings-only destinations: integrations, voice, search, images, design, development, models.
         To open an exact existing OpenCode MCP tool, use [[opened-menu: {"action":"settings","service":"plugins","plugin":"public-slug"}]]. Supply only a known public name or title (ASCII letters/digits/dot/underscore/hyphen), never a private integration ID, URL, path or command. The client verifies a unique match and requires owner confirmation for enable/disable. No arbitrary plugin installation is supported.
         When a relevant GitHub repository URL is mentioned, offer to connect that repository
@@ -1647,12 +1687,12 @@ final class AppStore: ObservableObject {
             // /api/project can lag behind (or prune projects without chats),
             // so build the entry from the probe session instead of telling
             // the user the server is unreachable.
-            resolved = Project(
+            resolved = scopedProject(Project(
                 id: projectID,
                 canonical: probe.location?.directory ?? directory,
                 name: nil,
                 time: nil
-            )
+            ))
             if !projects.contains(where: { $0.id == resolved.id }) {
                 projects.append(resolved)
             }
@@ -3115,7 +3155,10 @@ final class AppStore: ObservableObject {
     }
 
     private func reportError(_ error: Error) {
-        guard !Self.isCancellation(error), !Task.isCancelled else { return }
+        guard isNetworkActive, !Self.isCancellation(error), !Task.isCancelled else { return }
+        if let codeError = error as? OpenCodeError, case .unreachable = codeError {
+            applyConnection(quality: .offline, latency: nil)
+        }
         errorMessage = error.localizedDescription
     }
 
@@ -3133,15 +3176,15 @@ final class AppStore: ObservableObject {
     }
 
     func savedDraft(sessionID: String) -> String {
-        DraftStore.text(sessionID: sessionID)
+        DraftStore.text(sessionID: storageKey(sessionID))
     }
 
     func saveDraft(_ text: String, sessionID: String) {
-        DraftStore.saveText(text, sessionID: sessionID)
+        DraftStore.saveText(text, sessionID: storageKey(sessionID))
     }
 
     func clearDraft(sessionID: String) {
-        DraftStore.clear(sessionID: sessionID)
+        DraftStore.clear(sessionID: storageKey(sessionID))
     }
 
     func makeMemoryBackupBundle() async throws -> MemoryBackupBundle {
@@ -3196,7 +3239,7 @@ final class AppStore: ObservableObject {
         if let settingsText = bundle.files["settings.json"],
            let data = settingsText.data(using: .utf8),
            let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            applyBackupSettings(settings)
+            try applyBackupSettings(settings)
         }
 
         if let githubText = bundle.files["github.json"],
@@ -3245,7 +3288,7 @@ final class AppStore: ObservableObject {
             "accentCustom": ThemeStore.shared.customHex ?? "",
             "accentSecondary": ThemeStore.shared.secondaryHex ?? "",
             "accentSecondaryEnabled": ThemeStore.shared.secondaryEnabled,
-            "selectedProject": UserDefaults.standard.string(forKey: "openedchat.selected.project") ?? "",
+            "selectedProject": UserDefaults.standard.string(forKey: storageKey("openedchat.selected.project")) ?? "",
             "disabledProviders": Array(disabledProviderIDs).sorted(),
             "disabledModels": Array(disabledModelKeys).sorted(),
             "localAPIs": localAPIs.map { profile in
@@ -3305,12 +3348,25 @@ final class AppStore: ObservableObject {
         return settings
     }
 
-    private func applyBackupSettings(_ settings: [String: Any]) {
+    private func applyBackupSettings(_ settings: [String: Any]) throws {
         if let url = settings["serverURL"] as? String,
            let token = settings["serverToken"] as? String,
            !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            connection = OpenCodeConnection(baseURL: url, password: token)
+            guard let normalized = OpenCodeClient.normalizeBaseURL(url) else { throw MemoryError.invalidFile }
+            let restored = OpenCodeConnection(baseURL: normalized.absoluteString, password: token)
+            if !persistLegacy {
+                try EngineRegistry.shared.restoreOpenCodeCredentials(.init(address: restored.baseURL, secret: restored.password), storageScope: storageScope)
+            }
+            if connection != restored {
+                lease.cancel()
+                transport.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+                lease = OpenCodeNetworkLease()
+                transport = URLSession(configuration: .ephemeral)
+                didLoadInitialWorkspace = false
+                disconnect()
+            }
+            connection = restored
             persistConnection()
         }
 
@@ -3326,7 +3382,7 @@ final class AppStore: ObservableObject {
         )
 
         if let selected = settings["selectedProject"] as? String {
-            UserDefaults.standard.set(selected, forKey: "openedchat.selected.project")
+            UserDefaults.standard.set(selected, forKey: storageKey("openedchat.selected.project"))
         }
 
         if let providers = settings["disabledProviders"] as? [String] {
@@ -3564,25 +3620,46 @@ final class AppStore: ObservableObject {
         return MemoryImportResult(imported: imported, skipped: skipped, total: sessions.count)
     }
 
-    func startConnectionMonitor() {
-        guard connection != nil else {
-            connectionQuality = .offline
-            latencyMilliseconds = nil
-            return
-        }
-        monitorTask?.cancel()
-        monitorTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.ping()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
+    func setNetworkActive(_ active: Bool) {
+        guard isNetworkActive != active else { return }
+        isNetworkActive = active
+        lease.cancel()
+        transport.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        if active {
+            transport = URLSession(configuration: .ephemeral)
+            lease = OpenCodeNetworkLease()
+        } else {
+            stopConnectionMonitor()
         }
     }
 
     func stopConnectionMonitor() {
-        monitorTask?.cancel()
-        monitorTask = nil
-        connectionQuality = .unknown
+        applyConnection(quality: .unknown, latency: nil)
+    }
+
+    @discardableResult
+    func wakeForUse() async -> Bool {
+        guard let client else { return false }
+        let expectedTransport = transport
+        for delay in [0, 1, 2, 3, 5] {
+            guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
+            if delay > 0 {
+                do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) } catch { return false }
+            }
+            let start = Date()
+            do {
+                let info = try await client.fetchInfo(timeout: 6)
+                guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
+                serverInfo = info
+                recordLatency(milliseconds: Int(Date().timeIntervalSince(start) * 1000))
+                return true
+            } catch {
+                if let codeError = error as? OpenCodeError, case .unauthorized = codeError { break }
+            }
+        }
+        guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
+        applyConnection(quality: .offline, latency: nil)
+        return false
     }
 
     func ping() async {
@@ -3812,17 +3889,8 @@ final class AppStore: ObservableObject {
     private func archiveProcessHistory(sessionID: String) {
         guard let endpoint = connection?.baseURL,
               let messages = messagesBySession[sessionID], !messages.isEmpty else { return }
-        var fresh = ProcessHistory.openCode(sessionID: sessionID, messages: messages)
-        if let live = progressBySession[sessionID], !live.isRunning,
-           let id = live.assistantMessageID, let index = fresh.lastIndex(where: { $0.assistantMessageID == id }),
-           live.state == .interrupted || live.state == .failed {
-            fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
-        }
-        let old = ProcessHistory.load(backend: "opencode", server: endpoint, sessionID: sessionID)
-        let merged = ProcessHistory.merge(old: old, fresh: fresh)
-        if merged != old {
-            ProcessHistory.save(merged, backend: "opencode", server: endpoint, sessionID: sessionID)
-        }
+        ProcessHistory.archiveOpenCode(messages: messages, live: progressBySession[sessionID],
+                                       server: endpoint, sessionID: sessionID, storageID: storageKey(sessionID))
     }
 
     private func recordAPIError(providerID: String?, message: String, retryAfterMs: Double? = nil) {
@@ -4014,7 +4082,7 @@ final class AppStore: ObservableObject {
 
     private var lastUsedModelKey: String {
         let scope = connection?.baseURL ?? ""
-        return "opened.opencode.model.lastUsed." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        return storageKey("opened.opencode.model.lastUsed." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined())
     }
 
     private var lastUsedModel: ModelRef? {
@@ -4080,7 +4148,7 @@ final class AppStore: ObservableObject {
 
     private func removeSessionLocally(sessionID: String) {
         if let endpoint = connection?.baseURL {
-            ProcessHistory.remove(backend: "opencode", server: endpoint, sessionID: sessionID)
+            ProcessHistory.remove(backend: "opencode", server: endpoint, sessionID: storageKey(sessionID))
         }
         sessionsByProject = sessionsByProject.mapValues { sessions in
             sessions.filter { $0.id != sessionID }

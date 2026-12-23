@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct VoiceView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let sessionID: String
     var onClose: (() -> Void)?
 
@@ -103,6 +104,7 @@ struct VoiceView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         ZStack {
             AppBackdrop()
 
@@ -1108,6 +1110,7 @@ struct VoiceWavePanel: View {
 }
 
 private struct VoiceWaveView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let agentLevel: CGFloat
     let userLevel: CGFloat
     let isAnimated: Bool
@@ -1116,6 +1119,7 @@ private struct VoiceWaveView: View {
     private let barCount = 26
 
     var body: some View {
+        let _ = paletteRevision
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isAnimated)) { timeline in
             let time = reduceMotion || !isAnimated ? 0 : timeline.date.timeIntervalSinceReferenceDate
 
@@ -1213,6 +1217,7 @@ private struct VoiceShareFile: Identifiable {
 }
 
 private struct TranscriptBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let text: String
     let isUser: Bool
     let colorScheme: ColorScheme
@@ -1222,6 +1227,7 @@ private struct TranscriptBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = paletteRevision
         HStack {
             if isUser { Spacer(minLength: 26) }
 
@@ -1259,6 +1265,7 @@ private struct TranscriptBubble: View {
 }
 
 private struct TranscriptOverlay: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let text: String
     let isUser: Bool
     let isDownloading: Bool
@@ -1268,6 +1275,7 @@ private struct TranscriptOverlay: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let _ = paletteRevision
         ZStack {
             Rectangle()
                 .fill(reduceTransparency ? AnyShapeStyle(AppTheme.chatBackground.opacity(0.96)) : AnyShapeStyle(.ultraThinMaterial))

@@ -318,6 +318,16 @@ struct Project: Decodable, Identifiable, Hashable {
     let canonical: String
     let name: String?
     let time: TimeInfo?
+    var storageScope: String = ""
+
+    private enum CodingKeys: String, CodingKey { case id, canonical, name, time }
+
+    func storageKey(_ key: String) -> String {
+        storageScope.isEmpty ? key : "engine." + storageScope + "." + key
+    }
+
+    var scopedCanonical: String { storageKey(canonical) }
+    var scopedID: String { storageKey(id) }
 
     var displayName: String {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -924,7 +934,7 @@ enum ConnectionQuality: Equatable {
     var title: String {
         switch self {
         case .unknown:
-            return "Проверяем…"
+            return "Не измерено"
         case .excellent:
             return "Отличное"
         case .good:

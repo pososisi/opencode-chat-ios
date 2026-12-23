@@ -15,11 +15,13 @@ private func tr(_ ru: String, _ en: String, _ uk: String) -> String {
 }
 
 struct IntegrationCatalogRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let detail: String
     let symbol: String
     let tags: [String]
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .top, spacing: 12) {
             IntegrationBrandBadge(name: title, symbol: symbol)
             VStack(alignment: .leading, spacing: 6) {
@@ -76,7 +78,7 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice"
         case .development: return "GitHub · Codemagic · xtool"
-        case .plugins: return "GPT · MCP"
+        case .plugins: return "MCP"
         }
     }
 
@@ -155,7 +157,10 @@ private struct IntegrationCatalogView: View {
                     default: IntegrationCategoryView(category: category, api: api, directory: directory)
                     }
                 } label: {
-                    IntegrationCatalogRow(title: category.title, detail: category.detail, symbol: category.symbol, tags: [])
+                    IntegrationCatalogRow(
+                        title: category == .plugins ? (api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни")) : category.title,
+                        detail: category == .plugins && api != nil ? tr("Установленные · веб-каталог", "Installed · web directory", "Встановлені · вебкаталог") : category.detail,
+                        symbol: category.symbol, tags: [])
                 }
             }
         }
@@ -312,6 +317,7 @@ private struct IntegrationCategoryView: View {
 }
 
 private struct ResearchSettings: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let provider: ResearchProvider
     let api: CodexGateway?
     var image = false
@@ -322,6 +328,7 @@ private struct ResearchSettings: View {
     @State private var failure: String?
 
     var body: some View {
+        let _ = paletteRevision
         Form {
             Section {
                 IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
@@ -478,7 +485,7 @@ private struct OpenCodeMCPList: View {
                         OpenCodeMCPDetail(entry: entry)
                     }
             }
-        }.integrationSurface().navigationTitle(tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти"))
+        }.integrationSurface().navigationTitle(tr("Инструменты MCP", "MCP tools", "Інструменти MCP"))
             .navigationBarTitleDisplayMode(.inline)
             .task { await reload() }
             .refreshable { await reload() }
@@ -546,8 +553,10 @@ private struct OpenCodeMCPList: View {
 }
 
 private struct OpenCodeMCPDetail: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let entry: MCPServerInfo
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: entry.title ?? entry.name,

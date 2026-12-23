@@ -5,6 +5,7 @@ import Foundation
 /// non-interactive command at a time and captures stdout/stderr to a paged
 /// output file, so the screen polls the page cursor while the command runs.
 struct TerminalTabView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let codex: CodexGateway?
@@ -25,7 +26,7 @@ struct TerminalTabView: View {
     @State private var directoryInput = ""
     @State private var sendingInput = false
 
-    @AppStorage("openedchat.selected.project") private var selectedProjectID = ""
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.selected.project") ?? "openedchat.selected.project") private var selectedProjectID = ""
     @State private var storedDirectory = ""
     private var openCodeProject: String {
         store.visibleProjects.first(where: { $0.id == selectedProjectID })?.canonical ?? store.visibleProjects.first?.canonical ?? store.terminalDirectories().first ?? "/"
@@ -68,6 +69,7 @@ struct TerminalTabView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         if embedsNavigation {
             NavigationStack { terminalBody }
         } else {

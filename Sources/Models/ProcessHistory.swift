@@ -5,6 +5,38 @@ import CryptoKit
 /// transcript stays on its own server: no requests, arguments, outputs or
 /// reasoning text are copied into this device's process archive.
 enum ProcessHistory {
+    private static let archiveQueue = DispatchQueue(label: "openedchat.process-history", qos: .utility)
+
+    static func archiveOpenCode(messages: [OpenCodeMessage], live: SessionProgress?, server: String,
+                                sessionID: String, storageID: String) {
+        archiveQueue.async {
+            var fresh = openCode(sessionID: sessionID, messages: messages)
+            if let live, !live.isRunning,
+               let id = live.assistantMessageID,
+               let index = fresh.lastIndex(where: { $0.assistantMessageID == id }),
+               live.state == .interrupted || live.state == .failed {
+                fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
+            }
+            let old = load(backend: "opencode", server: server, sessionID: storageID)
+            let merged = merge(old: old, fresh: fresh)
+            if merged != old { save(merged, backend: "opencode", server: server, sessionID: storageID) }
+        }
+    }
+
+    static func loadQueued(backend: String, server: String, sessionID: String) async -> [SessionProgress] {
+        await withCheckedContinuation { continuation in
+            archiveQueue.async {
+                continuation.resume(returning: load(backend: backend, server: server, sessionID: sessionID))
+            }
+        }
+    }
+
+    static func saveQueued(_ history: [SessionProgress], backend: String, server: String, sessionID: String) {
+        archiveQueue.async {
+            save(history, backend: backend, server: server, sessionID: sessionID)
+        }
+    }
+
     static func openCode(sessionID: String, messages: [OpenCodeMessage]) -> [SessionProgress] {
         var result: [SessionProgress] = []
         var group: [OpenCodeMessage] = []
@@ -227,7 +259,9 @@ enum ProcessHistory {
     }
 
     static func remove(backend: String, server: String, sessionID: String) {
-        guard let url = url(backend: backend, server: server, sessionID: sessionID) else { return }
-        try? FileManager.default.removeItem(at: url)
+        archiveQueue.async {
+            guard let url = url(backend: backend, server: server, sessionID: sessionID) else { return }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

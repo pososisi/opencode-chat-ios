@@ -99,6 +99,7 @@ final class CodexVoiceController: ObservableObject {
 }
 
 struct CodexVoicePanel: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @ObservedObject var voice: CodexVoiceController
     @ObservedObject var audio: VoiceAudioEngine
     let waiting: Bool
@@ -118,6 +119,7 @@ struct CodexVoicePanel: View {
         }
     }
     var body: some View {
+        let _ = paletteRevision
         VStack(spacing: 0) {
             topBar
             Spacer(minLength: 18)

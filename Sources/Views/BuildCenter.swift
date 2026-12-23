@@ -79,6 +79,7 @@ enum ProjectIntegrationDestination: Identifiable {
 }
 
 struct ProjectIntegrationMenu: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let project: Project?
     let bindRepo: (String?) -> Void
     let present: (ProjectIntegrationDestination) -> Void
@@ -87,19 +88,22 @@ struct ProjectIntegrationMenu: View {
 
     private var repo: String? { github.repo(for: project) }
     private var connection: CodemagicProjectConnection? { codemagic.connection(for: project) }
+    private var hasMatchingBuildConnection: Bool {
+        guard let repo, let connection else { return false }
+        return connection.repo.caseInsensitiveCompare(repo) == .orderedSame && connection.isComplete && codemagic.isAvailable
+    }
     private var githubTitle: String {
-        repo ?? (github.isConfigured
-            ? CatalogLanguage.text("Репозиторий GitHub", "GitHub repository", "Репозиторій GitHub")
-            : CatalogLanguage.text("GitHub не подключён", "GitHub not connected", "GitHub не підключено"))
+        repo ?? CatalogLanguage.text("GitHub не подключён", "GitHub not connected", "GitHub не підключено")
     }
     private var codemagicTitle: String {
-        if let connection, connection.isComplete, codemagic.isAvailable {
+        if let connection, hasMatchingBuildConnection {
             return "Codemagic · " + (connection.appName.isEmpty ? connection.appID : connection.appName)
         }
-        return CatalogLanguage.text("Подключить Codemagic к проекту…", "Connect Codemagic to project…", "Підключити Codemagic до проєкту…")
+        return CatalogLanguage.text("Codemagic не подключён", "Codemagic not connected", "Codemagic не підключено")
     }
 
     var body: some View {
+        let _ = paletteRevision
         Menu {
             Button { bindRepo(nil) } label: {
                 Label(CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), systemImage: "minus.circle")
@@ -122,6 +126,7 @@ struct ProjectIntegrationMenu: View {
             }
         } label: {
             Label(githubTitle, systemImage: "arrow.triangle.branch")
+                .foregroundStyle(repo == nil ? Color.secondary : AppTheme.accent)
         }
         .disabled(!github.isConfigured || project == nil)
 
@@ -131,17 +136,22 @@ struct ProjectIntegrationMenu: View {
 
         Divider()
 
-        Button {
-            guard let project else { return }
-            if connection?.isComplete == true && codemagic.isAvailable {
-                present(.codemagicBuild(project))
-            } else {
-                present(.codemagicConnect(project))
+        Menu {
+            if let project {
+                if hasMatchingBuildConnection {
+                    Button { present(.codemagicBuild(project)) } label: {
+                        Label(CatalogLanguage.text("Собрать приложение", "Build app", "Зібрати застосунок"), systemImage: "hammer")
+                    }
+                }
+                Button { present(.codemagicConnect(project)) } label: {
+                    Label(CatalogLanguage.text("Привязать приложение…", "Link app…", "Прив’язати застосунок…"), systemImage: "link")
+                }
             }
         } label: {
             Label(codemagicTitle, systemImage: "hammer")
+                .foregroundStyle(hasMatchingBuildConnection ? AppTheme.accent : Color.secondary)
         }
-        .disabled(project == nil)
+        .disabled(project == nil || repo == nil)
 
         Button { present(.codemagicSettings) } label: {
             Label(CatalogLanguage.text("Настроить Codemagic…", "Configure Codemagic…", "Налаштувати Codemagic…"), systemImage: "gearshape")

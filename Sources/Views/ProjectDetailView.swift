@@ -109,9 +109,11 @@ struct ProjectDetailView: View {
 }
 
 private struct SessionRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let session: SessionInfo
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 12) {
             ZStack {
                 Circle()

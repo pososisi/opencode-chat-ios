@@ -7,6 +7,7 @@ private struct VoiceAudioFile: Identifiable {
 }
 
 struct SpeakMessageCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let id: String
     let text: String
 
@@ -21,6 +22,7 @@ struct SpeakMessageCard: View {
     private var isPlaying: Bool { player.activeID == id }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 12) {
                 ZStack {
@@ -495,6 +497,7 @@ struct CodemagicStartBuildCard: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var codemagic = CodemagicStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
 
     @State private var isStarting = false
     @State private var errorText: String?
@@ -505,14 +508,7 @@ struct CodemagicStartBuildCard: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(AppTheme.accent.opacity(0.14))
-                Image(systemName: "hammer.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-            }
-            .frame(width: 38, height: 38)
+            IntegrationBrandBadge(name: "Codemagic", symbol: "hammer.fill", size: 42)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Codemagic CI")
@@ -563,15 +559,8 @@ struct CodemagicStartBuildCard: View {
 
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.07))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 0.8)
-        )
+        .padding(14)
+        .chatIntegrationSurface()
     }
 
     private var startLabel: some View {
@@ -640,6 +629,7 @@ struct GitHubWorkflowActionCard: View {
 
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
+    @ObservedObject private var theme = ThemeStore.shared
 
     @State private var workflows: [GitHubWorkflow] = []
     @State private var isLoading = true
@@ -680,29 +670,15 @@ struct GitHubWorkflowActionCard: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.07))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(AppTheme.accent.opacity(0.16), lineWidth: 0.8)
-        )
+        .padding(14)
+        .chatIntegrationSurface()
         .task(id: repo ?? "") {
             await load()
         }
     }
 
     private var icon: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.14))
-            Image(systemName: "play.circle.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
-        }
-        .frame(width: 38, height: 38)
+        IntegrationBrandBadge(name: "GitHub", symbol: "play.circle.fill", size: 42)
     }
 
     private var descriptionText: String {
@@ -843,6 +819,7 @@ struct GitHubWorkflowActionCard: View {
 }
 
 struct GitHubWorkflowSheet: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let project: Project
     let sessionID: String
 
@@ -867,6 +844,7 @@ struct GitHubWorkflowSheet: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             List {
                 if let repo {

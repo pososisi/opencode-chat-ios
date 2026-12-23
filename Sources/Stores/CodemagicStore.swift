@@ -103,7 +103,7 @@ final class CodemagicStore: ObservableObject {
 
     func connection(for project: Project?) -> CodemagicProjectConnection? {
         guard let project else { return nil }
-        return connections[project.canonical]
+        return connections[project.scopedCanonical]
     }
 
     func isProjectConnected(_ project: Project?) -> Bool {
@@ -152,7 +152,7 @@ final class CodemagicStore: ObservableObject {
 
         let app = try await resolveApp(repo: repo)
         let connection = CodemagicProjectConnection(
-            projectKey: project.canonical,
+            projectKey: project.scopedCanonical,
             repo: repo,
             appID: app.id,
             appName: app.name,
@@ -161,7 +161,7 @@ final class CodemagicStore: ObservableObject {
             selectedWorkflowID: workflows.first?.id ?? "",
             connectedAt: Date()
         )
-        connections[project.canonical] = connection
+        connections[project.scopedCanonical] = connection
         persistConnections()
         return connection
     }
@@ -180,7 +180,7 @@ final class CodemagicStore: ObservableObject {
         if !workflows.contains(where: { $0.id == connection.selectedWorkflowID }) {
             connection.selectedWorkflowID = workflows.first?.id ?? ""
         }
-        connections[project.canonical] = connection
+        connections[project.scopedCanonical] = connection
         persistConnections()
         return connection
     }
@@ -189,17 +189,17 @@ final class CodemagicStore: ObservableObject {
         guard var connection = connection(for: project),
               connection.workflows.contains(where: { $0.id == workflowID }) else { return }
         connection.selectedWorkflowID = workflowID
-        connections[project.canonical] = connection
+        connections[project.scopedCanonical] = connection
         persistConnections()
     }
 
     func disconnect(project: Project) {
-        connections.removeValue(forKey: project.canonical)
+        connections.removeValue(forKey: project.scopedCanonical)
         persistConnections()
     }
 
     func builds(for sessionID: String) -> [CodemagicBuildRecord] {
-        buildsBySession[sessionID] ?? []
+        buildsBySession[EngineRegistry.shared.activeProfile?.storageKey(sessionID) ?? sessionID] ?? []
     }
 
     func disconnect() {
@@ -250,7 +250,8 @@ final class CodemagicStore: ObservableObject {
                 sessionID: sessionID,
                 appID: connection.appID,
                 buildID: buildID,
-                messageID: messageID
+                messageID: messageID,
+                storageKey: project?.storageKey(sessionID) ?? sessionID
             )
         }
         return CodemagicBuildLink(
@@ -546,7 +547,8 @@ final class CodemagicStore: ObservableObject {
         sessionID: String,
         appID: String,
         buildID: String,
-        messageID: String? = nil
+        messageID: String? = nil,
+        storageKey: String
     ) {
         let record = CodemagicBuildRecord(
             id: buildID,
@@ -555,7 +557,7 @@ final class CodemagicStore: ObservableObject {
             appID: appID,
             createdAt: Date()
         )
-        buildsBySession[sessionID, default: []].append(record)
+        buildsBySession[storageKey, default: []].append(record)
         persistBuilds()
     }
 

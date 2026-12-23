@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     var showsCloseButton = false
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
@@ -65,6 +66,7 @@ struct ModelsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             ModelCatalogSurface(search: $search, refresh: { await store.refreshAll() }) {
                 if let providerError {
@@ -273,6 +275,7 @@ struct ModelsView: View {
 /// One provider card heading for every engine. Activation is supplied by the backend:
 /// OpenCode toggles an independent provider; Codex selects its active account.
 struct ModelProviderHeader<Actions: View>: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let subtitle: String
     let active: Bool
@@ -280,6 +283,7 @@ struct ModelProviderHeader<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 12) {
             Image(systemName: "cpu")
                 .font(.system(size: 19, weight: .semibold))
@@ -314,7 +318,9 @@ struct ModelProviderHeader<Actions: View>: View {
 }
 
 struct ModelProviderMenuIcon: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     var body: some View {
+        let _ = paletteRevision
         Image(systemName: "ellipsis.circle")
             .font(.title3)
             .foregroundStyle(AppTheme.accent)
@@ -323,9 +329,11 @@ struct ModelProviderMenuIcon: View {
 }
 
 struct ModelVisibilityMark: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let active: Bool
 
     var body: some View {
+        let _ = paletteRevision
         Image(systemName: active ? "checkmark.circle.fill" : "circle")
             .font(.title3)
             .foregroundStyle(active ? AppTheme.accent : Color.secondary)
@@ -402,10 +410,12 @@ struct ModelProviderSection<Heading: View, Rows: View>: View {
 }
 
 struct ModelProviderEditorHeading: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let detail: String
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 12) {
             Image(systemName: "key.horizontal.fill")
                 .font(.system(size: 17, weight: .semibold))

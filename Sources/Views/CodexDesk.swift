@@ -38,6 +38,7 @@ struct CodexDesk: View {
     @State private var ipaPath = ""
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var engines = EngineRegistry.shared
     @StateObject private var voice = CodexVoiceController()
     @EnvironmentObject private var store: AppStore
     @State private var showVoiceMode = false
@@ -93,7 +94,7 @@ struct CodexDesk: View {
     private var currentFolder: String { folder.isEmpty ? home : folder }
     private var selectedIntegrationProject: Project? {
         guard !currentFolder.isEmpty else { return nil }
-        return Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil)
+        return Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil, storageScope: api.profileScope)
     }
     private var folderTitle: String {
         currentFolder == home ? "Среда по умолчанию" : (currentFolder as NSString).lastPathComponent
@@ -108,7 +109,7 @@ struct CodexDesk: View {
     }
     private var storage: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("codex-thread-pins.json")
+            .appendingPathComponent(api.profileScope.isEmpty ? "codex-thread-pins.json" : "codex-thread-pins-\(api.profileScope).json")
     }
     private func persist() {
         do {
@@ -121,7 +122,7 @@ struct CodexDesk: View {
         NavigationStack {
             chatsList
             .background(AppBackdrop())
-            .navigationTitle("Opened chat")
+            .navigationTitle(engines.activeProfile?.name ?? api.engineName)
 
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -129,6 +130,7 @@ struct CodexDesk: View {
                         Image(systemName: "plus.bubble")
                     }.disabled(api.busy).accessibilityLabel("Новый чат")
                 }
+                ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
                         .accessibilityLabel("Модели")
@@ -219,6 +221,13 @@ struct CodexDesk: View {
         }
         .task(id: selection) {
             guard !id.isEmpty, !resumed else { return }
+            let expected = id
+            let server = api.serverAddress
+            let opening = selection
+            let archived = await ProcessHistory.loadQueued(backend: "codex", server: server, sessionID: store.storageKey(expected))
+            guard !Task.isCancelled, selection == opening, id == expected,
+                  api.serverAddress == server, !resumed else { return }
+            processHistory = archived
             await reload()
         }
         .onChange(of: active) { _ in poll = UUID() }
@@ -295,7 +304,10 @@ struct CodexDesk: View {
     private var chatsList: some View {
         List {
             Section {
-                projectSelector.padding(.vertical, 2)
+                VStack(spacing: 6) {
+                    EngineWakeBanner()
+                    projectSelector
+                }.padding(.vertical, 2)
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -441,10 +453,13 @@ struct CodexDesk: View {
                         .frame(maxWidth: .infinity).frame(height: 1).id("end")
                 }
             }
+            .chatBottomAnchoring(chatScroll)
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectHiddenIfAvailable()
             .environment(\.selectionStateAction) { selected in
-                chatScroll.isTextSelectionActive = selected
+                DispatchQueue.main.async {
+                    chatScroll.isTextSelectionActive = selected
+                }
             }
             .simultaneousGesture(TapGesture().onEnded { focus = false })
             .onChange(of: messages.count) { _ in followIfNeeded(proxy) }
@@ -506,7 +521,7 @@ struct CodexDesk: View {
                 }
                 ForEach(menu.requests, id: \.self) { request in
                     OpenedMenuCard(request: request,
-                                   project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil),
+                                   project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil, storageScope: api.profileScope),
                                    api: api, directory: currentFolder, sessionID: id) { catalog in
                         draft += (draft.isEmpty ? "" : "\n\n") + catalog
                         focus = true
@@ -684,7 +699,7 @@ struct CodexDesk: View {
         folder = path
         draftFolder = path
         id = entry?.id ?? ""
-        processHistory = ProcessHistory.load(backend: "codex", server: api.serverAddress, sessionID: id)
+        processHistory = []
         showProcess = false
         showProcessHistory = false
         selectedProcessID = nil
@@ -696,8 +711,7 @@ struct CodexDesk: View {
         ipaJob = ""
         ipaPath = ""
         messages = []
-        chatScroll.isTextSelectionActive = false
-        chatScroll.follow()
+        chatScroll.reset()
         active = ""
         resumed = false
         retry = false
@@ -823,16 +837,17 @@ struct CodexDesk: View {
 
     private func reload() async {
         let key = id
+        let opening = selection
         do {
             try await read()
-            if key == id { retry = false }
+            if !Task.isCancelled, key == id, opening == selection { retry = false }
         } catch {
-            if !Task.isCancelled && key == id {
+            if !Task.isCancelled, key == id, opening == selection {
                 retry = true
                 api.error = L10n.error(error)
             }
         }
-        if key == id { loading = false }
+        if !Task.isCancelled, key == id, opening == selection { loading = false }
     }
 
     private func send(confirmedNative: Bool = false) {
@@ -896,9 +911,10 @@ struct CodexDesk: View {
 
     private func read() async throws {
         let expected = id
+        let opening = selection
         let result = try await api.call("thread/read", ["threadId": id, "includeTurns": true])
         try Task.checkCancellation()
-        guard expected == id else { return }
+        guard expected == id, opening == selection else { return }
         guard let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
         updateContextualTitle(for: expected, turns: turns, thread: thread)
@@ -950,7 +966,7 @@ struct CodexDesk: View {
         let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
         if merged != processHistory {
             processHistory = merged
-            ProcessHistory.save(merged, backend: "codex", server: api.serverAddress, sessionID: expected)
+            ProcessHistory.saveQueued(merged, backend: "codex", server: api.serverAddress, sessionID: store.storageKey(expected))
         }
         let ipa = result["openedIPA"] as? CodexJSON
         let nextJob = ipa?["id"] as? String ?? ""

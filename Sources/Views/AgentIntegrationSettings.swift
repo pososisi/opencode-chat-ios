@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CodexAgentIntegrationSettings: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
     let name: String
     let title: String
@@ -11,6 +12,7 @@ struct CodexAgentIntegrationSettings: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = paletteRevision
         Form {
             Section {
                 IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), tags: [name == "juice" ? "api.tryjuice.ai" : (name == "exa" ? "api.exa.ai" : (name == "cloudflare" ? "api.cloudflare.com" : "api.openai.com")), "API"])
@@ -75,6 +77,7 @@ struct CodexAgentIntegrationSettings: View {
 }
 
 struct OpenCodeImageToolsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @State private var key = ""
     @State private var connected = false
@@ -82,6 +85,7 @@ struct OpenCodeImageToolsView: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = paletteRevision
         Form {
             Section {
                 IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", tags: ["api.openai.com", "API"])

@@ -71,7 +71,11 @@ final class CodexGateway: ObservableObject {
         if engineID != "codex" { return engineName }
         return providerID == "chatgpt" ? "ChatGPT" : (customProvider?["name"] as? String ?? providerID)
     }
+    let profileScope: String
+    init(profileScope: String = "") { self.profileScope = profileScope }
     private var expectedEngine = "codex"
+    private(set) var isNetworkActive = true
+    private var certificatePin: String?
     private var warming: Task<Void, Error>?
     private var wakeGeneration = UUID()
     private static let autoEngineKey = "opened.gateway.lastEngine"
@@ -94,6 +98,20 @@ final class CodexGateway: ObservableObject {
         wakeGeneration = UUID()
         ready = false; reachable = false; code = ""
     }
+    func setNetworkActive(_ active: Bool) {
+        guard isNetworkActive != active else { return }
+        isNetworkActive = active
+        warming?.cancel()
+        warming = nil
+        wakeGeneration = UUID()
+        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        if active {
+            session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: certificatePin), delegateQueue: nil)
+        } else {
+            reachable = false
+        }
+    }
+
     private var connectionID = UUID()
 
     func loadLimits(force: Bool = false) async {
@@ -141,7 +159,7 @@ final class CodexGateway: ObservableObject {
 
     var menuReceiptScope: String { modelScope }
 
-    private var preferenceKey: String { "opened.codex.models." + modelScope }
+    private var preferenceKey: String { (profileScope.isEmpty ? "" : "engine." + profileScope + ".") + "opened.codex.models." + modelScope }
     private func savedChoice(_ suffix: String) -> CodexModelChoice? {
         guard let data = UserDefaults.standard.data(forKey: preferenceKey + suffix) else { return nil }
         return try? JSONDecoder().decode(CodexModelChoice.self, from: data)
@@ -237,6 +255,7 @@ final class CodexGateway: ObservableObject {
     private(set) var plan = ""
     private(set) var supportsXtool = false
     private(set) var supportsToolSetup = false
+    private(set) var supportsXtoolImport = false
     private(set) var automaticXtool = false
     @Published var xtoolEnabled = false
     @Published var buildWatch = UUID()
@@ -247,6 +266,61 @@ final class CodexGateway: ObservableObject {
     private var base: URL?
     private var secret = ""
     private(set) var featherAvailable = false
+
+    func importXcodeArchive(
+        reader: XtoolArchiveReader, size: Int64,
+        progress: @escaping @MainActor (Int64, Int64) -> Void
+    ) async throws {
+        guard isNetworkActive, ready, supportsXtoolImport else {
+            throw GatewayError(CatalogLanguage.text("Обновите сервер для импорта Xcode.", "Update the server to import Xcode.", "Оновіть сервер для імпорту Xcode."))
+        }
+        let expected = connectionID
+        let address = serverAddress
+        func verifyConnection() throws {
+            try Task.checkCancellation()
+            guard isNetworkActive, expected == connectionID, address == serverAddress, ready else { throw CancellationError() }
+        }
+        try verifyConnection()
+        let pendingKey = OpenCodeXtool.key(menuReceiptScope + "|" + address, "gateway.xip.pending")
+        let defaults = UserDefaults.standard
+        if let previous = defaults.string(forKey: pendingKey), !previous.isEmpty {
+            _ = try? await call("xtool/importCancel", ["id": previous])
+            try verifyConnection()
+        }
+        let start = try await call("xtool/importStart", ["size": size, "confirmed": true])
+        guard let id = start["id"] as? String,
+              let chunkSize = start["chunkSize"] as? Int, chunkSize >= 4096, chunkSize <= 4 * 1024 * 1024
+        else { throw GatewayError("Could not initialize Xcode import.") }
+        defaults.set(id, forKey: pendingKey)
+        do {
+            var offset: Int64 = 0
+            while offset < size {
+                try verifyConnection()
+                let data = try await reader.next(maxCount: chunkSize)
+                try verifyConnection()
+                let result = try await call("xtool/importChunk", ["id": id, "offset": offset, "dataBase64": data.base64EncodedString()])
+                try verifyConnection()
+                offset += Int64(data.count)
+                guard (result["offset"] as? NSNumber)?.int64Value == offset else { throw GatewayError("Unexpected import offset.") }
+                progress(offset, size)
+            }
+            let hash = try await reader.digest()
+            try verifyConnection()
+            let result = try await call("xtool/importFinish", ["id": id, "sha256": hash])
+            guard result["imported"] as? Bool == true else { throw GatewayError("Import was not confirmed.") }
+            if defaults.string(forKey: pendingKey) == id { defaults.removeObject(forKey: pendingKey) }
+        } catch {
+            if isNetworkActive, expected == connectionID, address == serverAddress, ready {
+                let canceled = await Task { @MainActor in
+                    try? await call("xtool/importCancel", ["id": id])
+                }.value
+                if canceled?["canceled"] as? Bool == true, defaults.string(forKey: pendingKey) == id {
+                    defaults.removeObject(forKey: pendingKey)
+                }
+            }
+            throw error
+        }
+    }
 
     func featherURL(job: String, path: String) async throws -> URL {
         guard let base, featherAvailable else { throw GatewayError("Скачайте IPA и откройте его в Feather через Файлы.") }
@@ -268,6 +342,7 @@ final class CodexGateway: ObservableObject {
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
+        guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         guard let base else { throw GatewayError("Нет адреса") }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
@@ -276,14 +351,23 @@ final class CodexGateway: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
         request.setValue(signature, forHTTPHeaderField: "X-Assertion")
-        let (body, response) = try await session.data(for: request)
+        let transport = session
+        let (body, response): (Data, URLResponse)
+        do {
+            (body, response) = try await transport.data(for: request)
+        } catch {
+            guard isNetworkActive, transport === session else { throw CancellationError() }
+            if Self.transient(error), reachable { reachable = false }
+            throw error
+        }
+        guard isNetworkActive, transport === session, !Task.isCancelled else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else {
             throw GatewayError("Сервер не вернул HTTP-ответ.")
         }
         let status = http.statusCode
         httpStatus = status
         if [502, 503, 504].contains(status) {
-            reachable = false
+            if reachable { reachable = false }
             throw GatewayHTTPError(status: status, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
         }
         guard let result = (try? JSONSerialization.jsonObject(with: body)) as? CodexJSON else {
@@ -292,7 +376,7 @@ final class CodexGateway: ObservableObject {
         guard status == 200 else {
             throw GatewayError(result["error"] as? String ?? "Ошибка сервера (HTTP \(status))")
         }
-        reachable = true
+        if !reachable { reachable = true }
         outcome = .success
         return result
     }
@@ -307,6 +391,7 @@ final class CodexGateway: ObservableObject {
     /// A credential-free HTTPS request wakes an idle Docker proxy. The server
     /// supervisor and reconnecting app-server handle the actual process start.
     func wakeServer() async throws {
+        guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         if let warming { return try await warming.value }
         guard let base else { throw GatewayError("Нет адреса") }
         let current = wakeGeneration
@@ -314,6 +399,7 @@ final class CodexGateway: ObservableObject {
             var failure: Error = GatewayHTTPError(status: 502, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
             for delay in [0, 1, 2, 3, 5, 7] {
                 try Task.checkCancellation()
+                guard isNetworkActive, current == wakeGeneration else { throw CancellationError() }
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
                 do {
                     let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "health")
@@ -329,7 +415,7 @@ final class CodexGateway: ObservableObject {
                     if let http = response as? HTTPURLResponse,
                        [200, 403, 404, 405].contains(http.statusCode) {
                         // 403/404/405 can be a live legacy gateway that lacks /health.
-                        if current == wakeGeneration { reachable = true }
+                        if current == wakeGeneration, !reachable { reachable = true }
                         outcome = .success
                         return
                     }
@@ -341,7 +427,7 @@ final class CodexGateway: ObservableObject {
                     failure = error
                 }
             }
-            if current == wakeGeneration { reachable = false }
+            if current == wakeGeneration, reachable { reachable = false }
             throw failure
         }
         warming = task
@@ -359,6 +445,7 @@ final class CodexGateway: ObservableObject {
     }
 
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
+        guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         do { return try await callOnce(method, params) }
         catch {
             guard Self.transient(error), !Task.isCancelled else { throw error }
@@ -477,7 +564,8 @@ final class CodexGateway: ObservableObject {
         return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
-    func connect(_ input: String, _ token: String, engine: String = "codex") async throws {
+    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true) async throws {
+        guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         guard ["codex", "claude", "hermes"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
         engineID = engine
@@ -496,8 +584,9 @@ final class CodexGateway: ObservableObject {
             throw GatewayError("Скопируйте всю ссылку из терминала вместе с частью после #")
         }
         session.invalidateAndCancel()
+        certificatePin = fields[1] == "system" ? nil : fields[1]
         session = URLSession(configuration: .ephemeral,
-            delegate: NoRedirect(pin: fields[1] == "system" ? nil : fields[1]), delegateQueue: nil)
+            delegate: NoRedirect(pin: certificatePin), delegateQueue: nil)
         base = url
         loadedModelScope = ""
         currentThreadID = ""
@@ -558,7 +647,7 @@ final class CodexGateway: ObservableObject {
             guard let value = login["userCode"] as? String else { throw GatewayError("Нет кода входа") }
             code = value
         }
-        remember(input, token, engine: engine)
+        if rememberLegacy { remember(input, token, engine: engine) }
     }
 
     func check() async throws -> Bool {
@@ -587,6 +676,7 @@ final class CodexGateway: ObservableObject {
         automaticXtool = status["automaticXtool"] as? Bool == true
         xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
+        supportsXtoolImport = status["xtoolImport"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         workspaceToolsSupported = status["workspaceTools"] as? Bool == true
         terminalToolsSupported = workspaceToolsSupported || status["terminalProtocol"] as? Int == 2

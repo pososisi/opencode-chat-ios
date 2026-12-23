@@ -2,12 +2,14 @@ import SwiftUI
 import UIKit
 
 struct ProcessSummaryView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let progress: SessionProgress?
     var onStop: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             Group {
                 if let progress {
@@ -340,6 +342,7 @@ struct ProcessSummaryView: View {
 }
 
 struct ProcessStepDetailView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let step: SessionProgress.Step
 
     private var kindTitle: String {
@@ -376,6 +379,7 @@ struct ProcessStepDetailView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 HStack(alignment: .top, spacing: 12) {

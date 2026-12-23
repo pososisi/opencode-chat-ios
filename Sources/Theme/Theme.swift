@@ -404,3 +404,14 @@ enum AppFont {
         .system(size: size, weight: .medium, design: .monospaced)
     }
 }
+
+private struct PaletteRevisionKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    var paletteRevision: Int {
+        get { self[PaletteRevisionKey.self] }
+        set { self[PaletteRevisionKey.self] = newValue }
+    }
+}

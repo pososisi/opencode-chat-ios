@@ -2,9 +2,11 @@ import SwiftUI
 import UIKit
 
 struct MarkdownText: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let text: String
 
     var body: some View {
+        let _ = paletteRevision
         let segments = Self.parse(text)
 
         VStack(alignment: .leading, spacing: 10) {
@@ -43,7 +45,7 @@ struct MarkdownText: View {
 
     fileprivate static func composed(_ text: String) -> NSAttributedString {
         let theme = ThemeStore.shared
-        let key = "\(theme.accentID)|\(theme.customHex ?? "")|\(text)" as NSString
+        let key = "\(theme.revision)|\(theme.accentID)|\(theme.customHex ?? "")|\(text)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -410,9 +412,11 @@ struct MarkdownText: View {
 /// One run of regular message text. Kept separate from code blocks so a fence
 /// becomes a real card instead of a few lines with a painted background.
 private struct ProseText: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let text: String
 
     var body: some View {
+        let _ = paletteRevision
         SelectableText(
             text: MarkdownText.composed(
                 text.trimmingCharacters(in: .whitespacesAndNewlines)

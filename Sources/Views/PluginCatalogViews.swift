@@ -1,5 +1,20 @@
 import SwiftUI
 
+// OpenAI documents this exact universal directory for ChatGPT and Codex:
+// https://developers.openai.com/plugins/quickstart
+// Web install does not guarantee deployment on the attached Codex host.
+private struct OfficialPluginDirectoryLink: View {
+    @Environment(\.paletteRevision) private var paletteRevision
+    var body: some View {
+        let _ = paletteRevision
+        Link(destination: URL(string: "https://chatgpt.com/plugins")!) {
+            Label(pt("Открыть каталог GPT", "Browse GPT plugins", "Відкрити каталог GPT"),
+                  systemImage: "arrow.up.right.square")
+                .foregroundStyle(AppTheme.accent)
+        }
+    }
+}
+
 private func pt(_ ru: String, _ en: String, _ uk: String) -> String {
     CatalogLanguage.text(ru, en, uk)
 }
@@ -111,7 +126,9 @@ private struct CatalogPlugin: Identifiable {
 }
 
 struct CodexPlugins: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
+    @Environment(\.scenePhase) private var scenePhase
     @State private var local: [CatalogPlugin] = []
     @State private var remote: [CatalogPlugin] = []
     @State private var localState = "loading"
@@ -132,12 +149,20 @@ struct CodexPlugins: View {
 
     private var visible: [CatalogPlugin] {
         entries.filter { item in
-            search.isEmpty || ([item.title, item.about] + item.tags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search)
+            item.installed && (search.isEmpty || ([item.title, item.about] + item.tags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search))
         }
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
+            Section {
+                OfficialPluginDirectoryLink()
+                Text(verbatim: pt("Устанавливайте плагины в официальном каталоге. Здесь отображаются только плагины, установленные на подключённом сервере Codex. После возвращения список обновится; локальные компоненты могут потребовать настройки в Codex.",
+                                  "Install plugins in the official directory. Only installed plugins reported by this Codex server appear here. The list refreshes on return; local components may need Codex setup.",
+                                  "Встановлюйте плагіни в офіційному каталозі. Тут показані лише плагіни, встановлені на підключеному сервері Codex. Після повернення список оновиться; локальні компоненти можуть потребувати налаштування в Codex."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let failure {
                 Section { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             }
@@ -147,18 +172,13 @@ struct CodexPlugins: View {
                     catalogStatus(title: pt("Каталог OpenAI", "OpenAI catalog", "Каталог OpenAI"), state: remoteState, warning: remoteWarning)
                 }
             }
-            if visible.isEmpty && localState == "ready" && remoteState == "ready" {
-                Text(verbatim: search.isEmpty ? pt("На сервере нет доступных плагинов", "No available plugins on this server", "На сервері немає доступних плагінів") : pt("Ничего не найдено", "Nothing found", "Нічого не знайдено"))
+            if visible.isEmpty && localState == "ready" && remoteState == "ready" && !localWarning && !remoteWarning {
+                Text(verbatim: search.isEmpty ? pt("На сервере нет установленных плагинов", "No installed plugins on this server", "На сервері немає встановлених плагінів") : pt("Ничего не найдено", "Nothing found", "Нічого не знайдено"))
                     .foregroundStyle(.secondary)
             }
-            if !visible.filter(\.installed).isEmpty {
+            if !visible.isEmpty {
                 Section(pt("Установленные", "Installed", "Встановлені")) {
-                    ForEach(visible.filter(\.installed)) { plugin in row(plugin) }
-                }
-            }
-            if !visible.filter({ !$0.installed }).isEmpty {
-                Section(pt("Доступные", "Available", "Доступні")) {
-                    ForEach(visible.filter({ !$0.installed })) { plugin in row(plugin) }
+                    ForEach(visible) { plugin in row(plugin) }
                 }
             }
         }
@@ -175,6 +195,11 @@ struct CodexPlugins: View {
             await refresh(force: force)
         }
         .refreshable { await refresh(force: true) }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, api.engineID == "codex" else { return }
+            forceReload = true
+            reloadToken = UUID()
+        }
     }
 
     private func row(_ plugin: CatalogPlugin) -> some View {
@@ -227,7 +252,7 @@ struct CodexPlugins: View {
 
     private func refresh(force: Bool) async {
         failure = nil
-        guard api.supportsPluginCatalog else {
+        guard api.engineID == "codex", api.supportsPluginCatalog else {
             failure = pt("Обновите сервер Opened Chat для каталога GPT.", "Update the Opened Chat server to use the GPT catalog.", "Оновіть сервер Opened Chat для каталогу GPT.")
             localState = "unsupported"
             remoteState = "unsupported"
@@ -270,6 +295,7 @@ private func pluginStateText(_ state: String) -> String {
 }
 
 private struct CodexPluginDetail: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let plugin: CatalogPlugin
     let onChanged: () -> Void
     @EnvironmentObject private var api: CodexGateway
@@ -280,6 +306,7 @@ private struct CodexPluginDetail: View {
     @State private var complete = false
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: plugin.title,
@@ -309,7 +336,7 @@ private struct CodexPluginDetail: View {
                     if let status { Text(verbatim: status).foregroundStyle(.secondary) }
                 }
             }
-            if plugin.canInstall || plugin.canUninstall {
+            if plugin.installed && plugin.canUninstall {
                 Section {
                     Button(role: plugin.installed ? .destructive : nil) { confirm = true } label: {
                         Label(plugin.installed ? pt("Удалить", "Remove", "Видалити") : pt("Установить", "Install", "Встановити"), systemImage: plugin.installed ? "trash" : "arrow.down.circle")
@@ -317,10 +344,12 @@ private struct CodexPluginDetail: View {
                     if working { ProgressView() }
                     if let status { Text(verbatim: status).foregroundStyle(.secondary) }
                 }
-            } else if plugin.requiresInterstitial && !plugin.installed {
-                Text(verbatim: pt("Для установки требуется дополнительный экран подтверждения Codex. Откройте плагин в официальном клиенте.", "Installation requires an additional Codex confirmation screen. Open this plugin in the official client.", "Для встановлення потрібен додатковий екран підтвердження Codex. Відкрийте плагін в офіційному клієнті.")).foregroundStyle(.secondary)
-            } else if !plugin.available {
-                Text(verbatim: pt("Установка недоступна для этого аккаунта или сервера.", "Installation is unavailable for this account or server.", "Встановлення недоступне для цього акаунта або сервера.")).foregroundStyle(.secondary)
+            } else if !plugin.installed {
+                Section {
+                    OfficialPluginDirectoryLink()
+                    Text(verbatim: pt("Найдите этот плагин в официальном каталоге. Установка на сервер Codex не гарантируется; после подключения проверьте статус.", "Find this plugin in the official directory. Installation on this Codex server is not guaranteed; verify its status afterward.", "Знайдіть цей плагін в офіційному каталозі. Встановлення на сервер Codex не гарантоване; після підключення перевірте стан."))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .integrationSurface().navigationTitle(plugin.title).navigationBarTitleDisplayMode(.inline)
@@ -421,6 +450,7 @@ struct OpenedNamedPluginSettings: View {
     let slug: String
     let api: CodexGateway
     let onMatched: (OpenedMenuReceipt.State) -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var plugin: CatalogPlugin?
     @State private var loading = true
     @State private var generation = UUID()
@@ -448,6 +478,9 @@ struct OpenedNamedPluginSettings: View {
             plugin = match
             loading = false
             if let match { onMatched(OpenedNamedPluginLookup.state(match)) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { generation = UUID() }
         }
     }
 }

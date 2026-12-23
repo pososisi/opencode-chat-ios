@@ -1,7 +1,7 @@
 import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalog, openedMenuReceiptContext } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
-import { openSync, closeSync, constants, fstatSync, readSync, createReadStream } from 'node:fs'
+import { openSync, closeSync, constants, fstatSync, readSync, createReadStream, writeSync, linkSync } from 'node:fs'
 import https from 'node:https'
 import nodeTLS from 'node:tls'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
-import { mkdirSync, realpathSync, statSync, chmodSync, unlinkSync } from 'node:fs'
+import { mkdirSync, realpathSync, statSync, chmodSync, unlinkSync, statfsSync } from 'node:fs'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
@@ -67,7 +67,7 @@ const diagnosticMethods=new Set(['status','login','account/read','account/logout
   'integration/status','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus',
   'provider/status','provider/select','provider/save','provider/delete',
-  'xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
+  'xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
 function recordDiagnostic(method,status,start){
   const operation=diagnosticMethods.has(method)||method==='gateway/start'?method:'unknown'
   diagnosticEntries.push({timestamp:new Date().toISOString(),engine:openedEngine,operation,status,durationMs:Math.max(0,Math.round(performance.now()-start))})
@@ -555,6 +555,7 @@ async function handleBuild({id,params},worker) {
 }
 
 function startXtool(params) {
+  if (sdkImport) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   const folder = realpathSync(params.cwd || cwd)
@@ -617,6 +618,79 @@ function featherTicket({id,path}) {
 const setupScript = personal && process.env.OPENED_SETUP
 let setup = {state:'idle'}
 const automationEnabled = () => !!setupScript && device?.autoXtool === true
+let sdkImport
+function clearSDKImport() {
+  if (!sdkImport) return
+  clearTimeout(sdkImport.timer)
+  try { closeSync(sdkImport.fd) } catch {}
+  try { unlinkSync(sdkImport.temp) } catch {}
+  sdkImport=undefined
+}
+function touchSDKImport(job) {
+  clearTimeout(job.timer)
+  job.timer=setTimeout(()=>{ if(sdkImport===job) clearSDKImport() },30*60*1000).unref()
+}
+function sdkImportRPC(method,params) {
+  const downloading=setup.state==='running'||setup.state==='checking'||build?.state==='running'
+  if(method==='xtool/importStart') {
+    if(params?.confirmed!==true)throw Error('Confirm the Xcode import first')
+    if(downloading||sdkImport)throw Error('Finish the active setup, build or import first')
+    if(env.OPENED_XCODE)throw Error('An explicit OPENED_XCODE path is configured; use that path on the server')
+    const size=params?.size
+    if(!Number.isSafeInteger(size)||size<4||size>32*1024**3)throw Error('Invalid Xcode archive size (maximum 32 GB)')
+    const home=realpathSync(homedir()), downloads=resolve(home,'Downloads')
+    mkdirSync(downloads,{recursive:true,mode:0o700})
+    if(realpathSync(downloads)!==downloads)throw Error('Downloads must be a regular folder')
+    for(const name of readdirSync(downloads)){
+      if(!/^\.opened-xip-[a-f0-9]{48}\.part$/.test(name))continue
+      const path=resolve(downloads,name)
+      try{
+        const st=lstatSync(path)
+        if(st.isFile()&&st.uid===process.getuid?.()&&Date.now()-st.mtimeMs>48*60*60*1000)unlinkSync(path)
+      }catch{}
+    }
+    const fs=statfsSync(downloads,{bigint:true})
+    if(fs.bavail*fs.bsize<BigInt(size)+4194304n)throw Error('Not enough disk space for Xcode import')
+    const target=resolve(downloads,'Xcode.xip')
+    for(const path of [target,resolve(home,'Xcode.xip'),resolve(home,'Xcode_27.1.xip'),resolve(downloads,'Xcode_27.1.xip')]){
+      try { lstatSync(path); throw Error('An Xcode archive already exists on the server. Move it before importing another.') }
+      catch(e) { if(e.code!=='ENOENT')throw e }
+    }
+    const id=randomBytes(24).toString('hex'), temp=resolve(downloads,'.opened-xip-'+id+'.part')
+    const fd=openSync(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600)
+    sdkImport={id,temp,target,fd,size,offset:0,hash:createHash('sha256')}
+    touchSDKImport(sdkImport)
+    return {id,chunkSize:4*1024*1024}
+  }
+  const job=sdkImport
+  if(!job||job.id!==params?.id)throw Error('Import expired or unavailable')
+  if(method==='xtool/importCancel'){clearSDKImport();return{canceled:true}}
+  if(downloading)throw Error('Finish the active setup or build first')
+  touchSDKImport(job)
+  if(method==='xtool/importChunk') {
+    const raw=params?.dataBase64
+    if(typeof raw!=='string'||raw.length>5592408||params?.offset!==job.offset)throw Error('Invalid import chunk or offset')
+    const bytes=Buffer.from(raw,'base64')
+    if(bytes.toString('base64')!==raw||!bytes.length||bytes.length>4*1024*1024||job.offset+bytes.length>job.size)throw Error('Invalid import chunk')
+    if(job.offset===0&&!bytes.subarray(0,4).equals(Buffer.from('xar!')))throw Error('Not a valid Xcode XIP archive')
+    let written=0
+    try {
+      while(written<bytes.length){const n=writeSync(job.fd,bytes,written,bytes.length-written,job.offset+written);if(!n)throw Error('Short write');written+=n}
+    }catch(e){clearSDKImport();throw e}
+    job.hash.update(bytes);job.offset+=written
+    return{offset:job.offset}
+  }
+  if(method==='xtool/importFinish') {
+    if(job.offset!==job.size||job.hash.copy().digest('hex')!==params?.sha256)throw Error('Incomplete or corrupted archive')
+    try { linkSync(job.temp,job.target) }
+    catch(e) { if(e.code==='EEXIST')throw Error('An archive already exists in Downloads'); throw e }
+    clearSDKImport()
+    observed=attempted=archiveStamp()
+    return{imported:true}
+  }
+  throw Error('Unknown import operation')
+}
+
 function setupStatus() {
   return {...setup, enabled:automationEnabled()}
 }
@@ -637,7 +711,7 @@ function archiveStamp() {
 }
 let observed, attempted
 function checkArchive() {
-  if (!automationEnabled() || build?.state === 'running' ||
+  if (sdkImport || !automationEnabled() || build?.state === 'running' ||
       !(setup.state === 'missing' || (setup.state === 'failed' && setup.stage === 'import'))) return
   const stamp = archiveStamp()
   if (stamp && stamp === observed && stamp !== attempted) setupTools()
@@ -649,6 +723,7 @@ if (setupScript) {
 }
 
 function setupTools(check = false) {
+  if (sdkImport) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running' || setup.state === 'checking') return setup
   if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
   if (!check) attempted = archiveStamp()
@@ -1054,7 +1129,7 @@ function pluginCommand(method,params){
 
 let workspaceAccount, workspaceAccountAt=0, accountGeneration=0, loggingOut=false
 async function accountFor(method) {
-  const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus'||method==='integration/actionStatus')
+  const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus'||method==='integration/actionStatus'||method.startsWith('xtool/import'))
   if(local&&loggingOut)throw Error('Требуется вход через ChatGPT')
   if(local&&workspaceAccount?.type===(openedEngine==='codex'?'chatgpt':openedEngine)&&Date.now()-workspaceAccountAt<15000)return workspaceAccount
   if(method==='account/logout'){loggingOut=true;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
@@ -1086,7 +1161,7 @@ async function dispatch(method, params) {
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,quotas:codexMode,xtool:true,
-      toolSetup:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
+      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
       workspaceTools:true,workspaceProtocol:2,terminalProtocol:2,pluginCatalog:codexMode,
       nativeAccessRequired:openedEngine==='hermes',nativeTools:openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1',images:openedEngine!=='hermes',confirmedIntegrations:!codexMode}
   }
@@ -1106,6 +1181,7 @@ async function dispatch(method, params) {
     if (build?.auto && build.state === 'finished') return {id:build.id,path:artifactPath(),watch:writableTurns.size>0}
     return {}
   }
+  if (loggedIn && setupScript && ['xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel'].includes(method)) return sdkImportRPC(method,params)
   if (loggedIn && setupScript && method === 'xtool/setup') {
     setupTools()
     return setupStatus()
@@ -1247,9 +1323,10 @@ server.on('request', async (req,res) => {
     req.setEncoding('utf8')
     for await (const part of req) {
       payload += part
-      if (payload.length > 262144) return reply(413,{error:'Запрос слишком большой'})
+      if (payload.length > (req.url === '/rpc' && device ? 6*1024*1024 : 262144)) return reply(413,{error:'Запрос слишком большой'})
     }
     const {challenge,keyId,attestation,method,params} = JSON.parse(payload)
+    if (payload.length > 262144 && method !== 'xtool/importChunk') return reply(413,{error:'Запрос слишком большой'})
     if (!(nonces.get(challenge) > Date.now())) throw Error()
     nonces.delete(challenge)
     if (req.url === '/pair' && !device) {
@@ -1303,6 +1380,7 @@ let shuttingDown=false
 function shutdown(){
   if(shuttingDown)return
   shuttingDown=true
+  clearSDKImport()
   try{alternateEngine?.close()}catch{}
   for(const worker of [primaryWorker,customWorker])try{worker?.child.kill('SIGTERM')}catch{}
   for(const job of terminals.values())if(job.state==='running'&&job.direct&&job.child?.pid)try{process.kill(-job.child.pid,'SIGTERM')}catch{}

@@ -31,6 +31,10 @@ workflows:
           build/opened-menu-receipt-test
           xcrun swiftc Sources/Stores/DiagnosticsStore.swift Support/diagnostics-safety.test.swift -o build/diagnostics-safety-test
           build/diagnostics-safety-test
+          xcrun swiftc Sources/Models/EngineProfiles.swift Support/engine-profiles.test.swift -o build/engine-profiles-test
+          build/engine-profiles-test
+          xcrun swiftc Sources/Models/ChatScrollPolicy.swift Support/chat-scroll-policy.test.swift -o build/chat-scroll-policy-test
+          build/chat-scroll-policy-test
 
       - name: Generate Xcode project
         script: |

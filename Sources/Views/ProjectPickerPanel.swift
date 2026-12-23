@@ -52,6 +52,7 @@ private struct ProjectPickerWidth: PreferenceKey {
 }
 
 struct ProjectPickerPanel<Content: View>: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     var canCreate: Bool = true
     let create: () -> Void
     private let rowCount: Int
@@ -69,6 +70,7 @@ struct ProjectPickerPanel<Content: View>: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(spacing: 0) {
             Button(action: create) {
                 Label("Новый проект", systemImage: "folder.badge.plus")
@@ -94,12 +96,14 @@ struct ProjectPickerPanel<Content: View>: View {
 }
 
 struct ProjectPickerRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let name: String
     let path: String
     let selected: Bool
     var symbol = "folder"
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 10) {
             Image(systemName: symbol).foregroundStyle(AppTheme.accent)
                 .frame(width: 22)

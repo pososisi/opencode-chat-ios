@@ -10,6 +10,8 @@ struct LinkServerView: View {
     }
 
     @EnvironmentObject private var store: AppStore
+    @Binding var name: String
+    let onConnected: (EngineCredentials) -> Void
 
     @State private var enteringPassword = false
     @State private var mode: Mode = .password
@@ -26,6 +28,7 @@ struct LinkServerView: View {
                     detail: enteringPassword ? serverURL : "OpenCode 2 · API v2",
                     symbol: enteringPassword ? "lock.fill" : "chevron.left.forwardslash.chevron.right") {
             if !enteringPassword {
+                EngineNameField(name: $name)
                 Picker("Способ", selection: $mode) {
                     ForEach(Mode.allCases) { item in Text(item.rawValue).tag(item) }
                 }.pickerStyle(.segmented).onChange(of: mode) { _ in errorText = nil }
@@ -110,13 +113,15 @@ struct LinkServerView: View {
             let success: Bool
             switch currentMode {
             case .password:
-                success = await store.connect(baseURL: urlValue, password: passwordValue)
+                success = await store.connect(baseURL: urlValue, password: passwordValue, loadWorkspace: false)
             case .link:
-                success = await store.connect(usingLink: linkValue)
+                success = await store.connect(usingLink: linkValue, loadWorkspace: false)
             }
 
             isConnecting = false
-            if !success {
+            if success, let connection = store.connection {
+                onConnected(EngineCredentials(address: connection.baseURL, secret: connection.password))
+            } else {
                 errorText = store.errorMessage
                 store.clearError()
             }

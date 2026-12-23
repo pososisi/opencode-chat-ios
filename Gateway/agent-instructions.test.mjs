@@ -78,3 +78,21 @@ test('client menu statuses are bounded, allowlisted and cannot inject credential
   assert.equal(openedMenuReceiptContext({service:'exa',state:'enabled'}),'')
   assert.equal(openedMenuReceiptContext(Array(64).fill(null).concat({service:'exa',state:'enabled'})),'')
 })
+
+test('every enabled or disabled integration is described before connection, with engine-specific plugin names', () => {
+  for (const engine of ['codex','opencode','claude','hermes']) {
+    const catalog = openedMenuCatalog(engine)
+    const services = catalog.actions.find(a=>a.action==='connect').services
+    assert.deepEqual(Object.keys(catalog.descriptions).sort(),services.slice().sort())
+    for(const service of services) assert(catalog.descriptions[service].length>20)
+    const context=buildAgentInstructions({engine,enabled:{}})
+    assert.match(context,/Independent web index/)
+    assert.match(context,/Cloud CI for mobile applications/)
+    if(engine==='codex') assert.match(context,/Installed GPT plugins/)
+    else if(engine==='opencode') assert.match(context,/existing OpenCode MCP tools/i)
+    else {
+      assert(!services.includes('plugins'))
+      assert(!Object.hasOwn(catalog.descriptions,'plugins'))
+    }
+  }
+})

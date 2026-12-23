@@ -166,7 +166,7 @@ final class GitHubStore: ObservableObject {
 
     func repo(for project: Project?) -> String? {
         guard let project else { return nil }
-        return projectRepos[project.canonical] ?? projectRepos[project.id]
+        return projectRepos[project.scopedCanonical] ?? projectRepos[project.scopedID]
     }
 
     /// Verify the exact repository against the currently configured key, without mutating associations.
@@ -196,12 +196,12 @@ final class GitHubStore: ObservableObject {
     }
 
     func bind(project: Project, repo: String?) {
-        let previous = projectRepos[project.canonical] ?? projectRepos[project.id]
+        let previous = projectRepos[project.scopedCanonical] ?? projectRepos[project.scopedID]
         if let repo, !repo.isEmpty {
-            projectRepos[project.canonical] = repo
+            projectRepos[project.scopedCanonical] = repo
         } else {
-            projectRepos.removeValue(forKey: project.canonical)
-            projectRepos.removeValue(forKey: project.id)
+            projectRepos.removeValue(forKey: project.scopedCanonical)
+            projectRepos.removeValue(forKey: project.scopedID)
         }
         UserDefaults.standard.set(projectRepos, forKey: mapKey)
 
@@ -307,7 +307,7 @@ final class GitHubStore: ObservableObject {
     }
 
     func workflowRuns(for sessionID: String) -> [GitHubWorkflowRunRecord] {
-        workflowRunsBySession[sessionID] ?? []
+        workflowRunsBySession[EngineRegistry.shared.activeProfile?.storageKey(sessionID) ?? sessionID] ?? []
     }
 
     func workflows(repo: String) async throws -> [GitHubWorkflow] {
@@ -377,7 +377,7 @@ final class GitHubStore: ObservableObject {
             runID: runID,
             createdAt: Date()
         )
-        workflowRunsBySession[sessionID, default: []].append(record)
+        workflowRunsBySession[project.storageKey(sessionID), default: []].append(record)
         persistRuns()
         return record
     }
@@ -396,10 +396,11 @@ final class GitHubStore: ObservableObject {
             return nil
         }
 
-        if var records = workflowRunsBySession[record.sessionID],
+        if let key = workflowRunsBySession.first(where: { $0.value.contains(where: { $0.id == record.id }) })?.key,
+           var records = workflowRunsBySession[key],
            let index = records.firstIndex(where: { $0.id == record.id }) {
             records[index] = record.withRunID(run.id)
-            workflowRunsBySession[record.sessionID] = records
+            workflowRunsBySession[key] = records
             persistRuns()
         }
         return run

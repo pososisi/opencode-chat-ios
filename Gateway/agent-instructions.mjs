@@ -4,6 +4,27 @@ const images = ['openai', 'cloudflare', 'stability', 'recraft', 'gemini', 'openr
 // These are menu destinations, not callable provider APIs. Opening them is optional
 // and must not imply that the integration has been configured or authorized.
 const menuServices = ['github','codemagic','xtool','exa','brave','tavily','perplexity','firecrawl','openai','cloudflare','stability','recraft','gemini','openrouter-images','juice','openai-voice','groq','speechmatics','deepgram']
+const serviceDescriptions = Object.freeze({
+  "github": "Browse repositories and GitHub Actions, associate an accessible repository with the current project, run configured CI and retrieve artifacts.",
+  "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
+  "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
+  "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
+  "brave": "Independent web index; general web discovery, documentation links and current public information.",
+  "tavily": "Agent-oriented web research with relevant page excerpts; useful for concise source-based answers.",
+  "perplexity": "Ranked web search returning text and source URLs; useful for evidence-backed research.",
+  "firecrawl": "Structured web search results and page content; useful for extracting public documentation into structured data.",
+  "openai": "Generate image assets in the project with OpenAI image API; not a text-model setting.",
+  "cloudflare": "Generate image assets through Workers AI; useful for server-side image generation.",
+  "stability": "Generate PNG raster images and illustrations with Stable Image Core.",
+  "recraft": "Generate visual assets and project illustrations with Recraft.",
+  "gemini": "Generate raster images using Google Gemini image generation.",
+  "openrouter-images": "Generate image assets through OpenRouter's supported image model.",
+  "juice": "Generate UI and web-page designs as HTML; useful for layout, prototypes and visual design.",
+  "openai-voice": "Speech input and spoken replies in the app; separate from image and chat model settings.",
+  "groq": "Whisper speech recognition for voice input; useful for dictation and transcription.",
+  "speechmatics": "Speech recognition and transcription in supported languages.",
+  "deepgram": "Speech recognition and spoken output for voice conversations."
+})
 const menuSettings = [...menuServices,'integrations','plugins','voice','search','images','design','development','models']
 const menuActions = ['list','connect','settings','github-bind','codemagic-bind']
 const validPluginSlug = value => typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && !/[\r\n]/.test(value)
@@ -49,7 +70,11 @@ export function openedMenuProposal(args) {
 }
 export function openedMenuCatalog(engine = "codex") {
   const settings = menuSettings.filter(service => service !== "plugins" || ["codex","opencode"].includes(engine))
+  const descriptions = {...serviceDescriptions}
+  if(engine==='codex') descriptions.plugins='Installed GPT plugins and official web directory; confirm availability from the connected Codex server.'
+  if(engine==='opencode') descriptions.plugins='Manage existing OpenCode MCP tools only; not GPT plugins and no arbitrary installation.'
   return {
+    descriptions,
     actions: [
       {action:'list',description:'Show the owner menu catalog'},
       {action:'connect',services:[...menuServices,...(['codex','opencode'].includes(engine)?['plugins']:[])],description:'Offer to configure or connect an integration or open plugin catalog'},
@@ -58,14 +83,14 @@ export function openedMenuCatalog(engine = "codex") {
       {action:'codemagic-bind',description:'Offer to link a Codemagic application to the current project'}
     ],
     legacy: ['[[xtool-setup]]','[[xtool-build: release]]','[[xtool-build: debug]]', ...(engine==='opencode'?['[[run-github-workflow:FILE]]','[[start-codemagic-build]]']:[])],
-    note:'Plugins menu is supported in Codex and OpenCode only. Codex and OpenCode accept an optional known public plugin slug, matched against the live catalog by the app; owner confirmation is required. OpenCode supports existing MCP plugins only, not arbitrary new installations. Menus are proposals, not actions. No integration keys or private configuration are available. Do not claim an integration is enabled merely because it is in this catalog.'
+    note:(engine==='codex'?'The GPT plugins menu lists installed plugins, with a link to the official web directory for installation. An optional known public plugin slug is matched against the live server catalog. ':engine==='opencode'?'The MCP tools menu supports existing OpenCode tools only, not GPT plugins or arbitrary installation. An optional known public tool slug is matched against the live server catalog. ':'No plugin menu is supported by this engine. ')+'Use the capability descriptions to recommend a service for the requested work; do not search the web for integration names. Menus are proposals, not actions. No integration keys or private configuration are available. Do not claim an integration is enabled merely because it is in this catalog.'
   }
 }
 export const menuTools = [
   {type:'function',name:'opened_list_actions',description:'List the available Opened Chat menus and safe proposal syntax. This is read-only and does not access keys.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
   {type:'function',name:'opened_propose_menu',description:'Prepare a menu proposal for owner confirmation; include the exact returned marker on its own line in your final reply. Does not connect, install, open or execute anything.',inputSchema:{type:'object',properties:{action:{type:'string',enum:menuActions},service:{type:'string',enum:menuSettings},repo:{type:'string',description:'GitHub owner/repo only'},plugin:{type:'string',description:'Optional known public Codex or OpenCode plugin slug, only when service is plugins'}},required:['action'],additionalProperties:false}}
 ]
-const menuInstruction = 'Opened Chat owner-confirmed menus. When the user asks what client commands are available, use the catalog (opened_list_actions if exposed) and optionally emit [[opened-menu: {"action":"list"}]] on its own line to show the catalog. To offer a connection/settings screen, emit exactly one standalone [[opened-menu: {"action":"connect","service":"codemagic"}]] or [[opened-menu: {"action":"settings","service":"exa"}]] marker using a listed service; for GitHub repository links mentioned in the conversation, when relevant, ask whether to connect to this project with [[opened-menu: {"action":"github-bind","repo":"owner/repo"}]]. The app must confirm access and owner consent before associating the repo. For Codemagic project connection use [[opened-menu: {"action":"codemagic-bind"}]]. Use opened_propose_menu if exposed, otherwise the marker itself. Do not invent menus, use arbitrary URLs or commands, ask for a credential in chat, or claim the action completed until the owner-app result arrives. For plugins offer connect/settings with service plugins; when the engine is Codex or OpenCode and a specific public plugin slug is known, include plugin with that slug. The app resolves it against the live catalog; never invent a slug or claim install success. Menus are available even when a provider has no API key configured. '
+const menuInstruction = 'Opened Chat owner-confirmed menus. When the user asks what client commands are available, use the catalog (opened_list_actions if exposed) and optionally emit [[opened-menu: {"action":"list"}]] on its own line to show the catalog. To offer a connection/settings screen, emit exactly one standalone [[opened-menu: {"action":"connect","service":"codemagic"}]] or [[opened-menu: {"action":"settings","service":"exa"}]] marker using a listed service; for GitHub repository links mentioned in the conversation, when relevant, ask whether to connect to this project with [[opened-menu: {"action":"github-bind","repo":"owner/repo"}]]. The app must confirm access and owner consent before associating the repo. For Codemagic project connection use [[opened-menu: {"action":"codemagic-bind"}]]. Use opened_propose_menu if exposed, otherwise the marker itself. Do not invent menus, use arbitrary URLs or commands, ask for a credential in chat, or claim the action completed until the owner-app result arrives. Only when the catalog includes plugins, offer connect/settings with service plugins and optionally a known public slug. The app resolves it against the live catalog; never invent a slug or claim install success. Menus are available even when a provider has no API key configured. '
 
 export function buildAgentInstructions({ enabled = {}, dynamicTools = false, confirmedTools = false, xtool = true, engine = "codex" } = {}) {
   const lines = ['Opened Chat integration state for this turn. These are app capabilities, not authorization to spend money, install software, or disclose private data. Never request or expose integration credentials.']

@@ -52,6 +52,7 @@ enum ComposerTrigger: Equatable {
 }
 
 struct ComposerAssistPanel: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let trigger: ComposerTrigger
     let commands: [CommandInfo]
     let files: [FileSearchEntry]
@@ -69,6 +70,7 @@ struct ComposerAssistPanel: View {
     ]
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, 12)

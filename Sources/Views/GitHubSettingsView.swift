@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GitHubSettingsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
 
@@ -12,6 +13,7 @@ struct GitHubSettingsView: View {
     private let fineGrainedURL = URL(string: "https://github.com/settings/tokens?type=beta")!
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", tags: ["api.github.com", "API"])

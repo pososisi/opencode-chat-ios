@@ -16,11 +16,13 @@ enum AppHaptics {
 }
 
 struct ThinkingGlyph: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     var size: CGFloat = 22
     @State private var spin = false
     @State private var pulse = false
 
     var body: some View {
+        let _ = paletteRevision
         ZStack {
             Circle()
                 .stroke(
@@ -95,6 +97,7 @@ struct APITimeoutBadge: View {
 }
 
 struct ProviderAPIRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let provider: ProviderInfo
     let onTap: () -> Void
 
@@ -109,6 +112,7 @@ struct ProviderAPIRow: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         Button(action: onTap) {
             HStack(spacing: 11) {
                 ZStack {
@@ -151,6 +155,7 @@ struct ProviderAPIRow: View {
 }
 
 struct ConnectionPulse: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let quality: ConnectionQuality
     var latency: Int?
     var compact = false
@@ -205,7 +210,7 @@ struct ConnectionPulse: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || quality == .offline || quality == .unknown)) { context in
             let phase = context.date.timeIntervalSinceReferenceDate
 
             Canvas { canvas, size in

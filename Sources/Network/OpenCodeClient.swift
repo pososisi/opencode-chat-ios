@@ -29,9 +29,29 @@ enum OpenCodeError: LocalizedError {
     }
 }
 
+final class OpenCodeNetworkLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = true
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    func cancel() {
+        lock.lock()
+        enabled = false
+        lock.unlock()
+    }
+}
+
 struct OpenCodeClient {
     let baseURL: URL
     let password: String
+    var transport: URLSession = .shared
+    var lease: OpenCodeNetworkLease? = nil
+    var reportTransport: (@Sendable (Bool, Int?) -> Void)? = nil
 
     private struct PairingSessionResponse: Decodable {
         let token: String
@@ -122,7 +142,7 @@ struct OpenCodeClient {
         return PairingLink(baseURL: baseURL, code: components[2])
     }
 
-    static func redeem(_ link: PairingLink) async throws -> OpenCodeConnection {
+    static func redeem(_ link: PairingLink, transport: URLSession = .shared) async throws -> OpenCodeConnection {
         let diagnostic = DiagnosticsRequest(engine: .opencode, operation: "GET /auth/connect/:id")
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
@@ -144,7 +164,7 @@ struct OpenCodeClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await transport.data(for: request)
         } catch {
             throw OpenCodeError.unreachable
         }
@@ -170,8 +190,8 @@ struct OpenCodeClient {
         }
     }
 
-    func fetchInfo() async throws -> ServerInfo {
-        let response: ServerInfo = try await get("/api/info")
+    func fetchInfo(timeout: TimeInterval = 30) async throws -> ServerInfo {
+        let response: ServerInfo = try await get("/api/info", timeout: timeout)
         return response
     }
 
@@ -679,8 +699,8 @@ struct OpenCodeClient {
         return components.url
     }
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        let data = try await perform(path: path, method: "GET", query: query, body: nil)
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 30) async throws -> T {
+        let data = try await perform(path: path, method: "GET", query: query, body: nil, timeout: timeout)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -734,6 +754,8 @@ struct OpenCodeClient {
         contentType: String?,
         timeout: TimeInterval = 30
     ) async throws -> Data {
+        guard !Task.isCancelled, lease?.isActive != false else { throw CancellationError() }
+        let startedAt = Date()
         let diagnostic = DiagnosticsRequest(engine: .opencode, operation: DiagnosticsOperation.openCode(method, path: path))
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
@@ -757,19 +779,26 @@ struct OpenCodeClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await transport.data(for: request)
         } catch let error as URLError where error.code == .cancelled {
             outcome = .cancelled
             throw error
         } catch {
+            if lease?.isActive != false { reportTransport?(false, nil) }
             throw OpenCodeError.unreachable
         }
 
+        guard lease?.isActive != false, !Task.isCancelled else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else {
             throw OpenCodeError.unreachable
         }
 
         httpStatus = http.statusCode
+        if [502, 503, 504].contains(http.statusCode) { reportTransport?(false, nil) }
+        else if (200..<300).contains(http.statusCode) {
+            let measured = method == "GET" && path == "/api/info" ? Int(Date().timeIntervalSince(startedAt) * 1000) : nil
+            reportTransport?(true, measured)
+        }
         if http.statusCode == 401 {
             throw OpenCodeError.unauthorized
         }
@@ -901,13 +930,13 @@ struct OpenCodeClient {
         return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
     }
 
-    private func workspaceShell(directory: String, command: String) async throws -> String {
+    private func workspaceShell(directory: String, command: String, timeout: TimeInterval = 20) async throws -> String {
         let info = try await createShell(directory: directory, command: command)
         do {
             var cursor = 0
             var output = ""
             var status = info
-            let deadline = Date().addingTimeInterval(20)
+            let deadline = Date().addingTimeInterval(timeout)
             while true {
                 try Task.checkCancellation()
                 let page = try await shellOutput(id: info.id, directory: directory, cursor: cursor)
@@ -983,6 +1012,87 @@ struct OpenCodeClient {
             contentType: "application/octet-stream",
             timeout: 120
         )
+    }
+
+    func importXcodeArchive(
+        reader: XtoolArchiveReader, size: Int64,
+        ensureActive: @escaping @MainActor () throws -> Void,
+        progress: @escaping @MainActor (Int64, Int64) -> Void
+    ) async throws {
+        let begin = #"""
+        set -eu
+        umask 077
+        home=$(realpath -e -- "$HOME")
+        downloads="$home/Downloads"
+        mkdir -p -- "$downloads"
+        test "$(realpath -e -- "$downloads")" = "$downloads"
+        find "$downloads" -mindepth 1 -maxdepth 1 -type d -uid "$(id -u)" -name '.opened-xip.????????' -mtime +1 -exec sh -c '
+          for d do
+            suffix=${d##*/}; suffix=${suffix#.opened-xip.}
+            case "$suffix" in *[!A-Za-z0-9]*|"") continue;; esac
+            for name in chunk archive.part; do
+              file="$d/$name"
+              if test -f "$file" && test ! -L "$file" && test "$(stat -c %u -- "$file")" = "$(id -u)"; then rm -f -- "$file"; fi
+            done
+            rmdir -- "$d" 2>/dev/null || true
+          done
+        ' sh {} +
+        for f in "$home/Xcode.xip" "$home/Xcode_27.1.xip" "$downloads/Xcode.xip" "$downloads/Xcode_27.1.xip"; do
+          if test -e "$f" || test -L "$f"; then echo "An Xcode archive already exists. Move it before importing another."; exit 1; fi
+        done
+        if test -n "${OPENED_XCODE:-}"; then echo "An explicit OPENED_XCODE path is configured; use it on the server."; exit 1; fi
+        df -Pk -- "$downloads" | awk -v required=SIZE_KB 'NR==2 {if($4<required) exit 1}' || { echo "Not enough disk space for Xcode import"; exit 1; }
+        stage=$(mktemp -d "$downloads/.opened-xip.XXXXXXXX")
+        printf '%s\n' "$stage"
+        """#.replacingOccurrences(of: "SIZE_KB", with: String((size + 4 * 1024 * 1024 + 1023) / 1024))
+        try await ensureActive()
+        let stage = try await workspaceShell(directory: "/", command: begin)
+        let parts = stage.split(separator: "/")
+        guard stage.hasPrefix("/"), !stage.contains("\n"), !stage.contains("\0"),
+              !parts.contains(where: { $0 == "." || $0 == ".." }),
+              parts.dropLast().last == "Downloads",
+              let name = parts.last, name.hasPrefix(".opened-xip."),
+              name.dropFirst(12).utf8.count == 8,
+              name.dropFirst(12).utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
+        else { throw OpenCodeError.unreachable }
+        let folder = workspaceQuote(stage)
+        let chunk = stage + "/chunk"
+        let part = stage + "/archive.part"
+        let target = (stage as NSString).deletingLastPathComponent + "/Xcode.xip"
+        let qChunk = workspaceQuote(chunk), qPart = workspaceQuote(part), qTarget = workspaceQuote(target)
+        do {
+            _ = try await workspaceShell(directory: "/", command: "test -d " + folder + " && (umask 077; set -C; : > " + qPart + ")")
+            var offset: Int64 = 0
+            while offset < size {
+                try await ensureActive()
+                let bytes = try await reader.next(maxCount: 4 * 1024 * 1024)
+                try await ensureActive()
+                try await writeFileData(path: chunk, data: bytes)
+                let append = "set -eu; test ! -L " + qChunk + "; test ! -L " + qPart +
+                    "; test $(wc -c < " + qChunk + ") -eq " + String(bytes.count) +
+                    "; test $(wc -c < " + qPart + ") -eq " + String(offset) +
+                    "; cat -- " + qChunk + " >> " + qPart + "; rm -- " + qChunk
+                try await ensureActive()
+                _ = try await workspaceShell(directory: "/", command: append)
+                offset += Int64(bytes.count)
+                await progress(offset, size)
+            }
+            let digest = try await reader.digest()
+            try await ensureActive()
+            let finish = "set -eu; test ! -L " + qPart +
+                "; test $(wc -c < " + qPart + ") -eq " + String(size) +
+                "; printf '%s  %s\\n' " + workspaceQuote(digest) + " " + qPart +
+                " | sha256sum -c --status; ln -T -- " + qPart + " " + qTarget +
+                "; rm -- " + qPart + "; rmdir -- " + folder
+            _ = try await workspaceShell(directory: "/", command: finish, timeout: 600)
+        } catch {
+            let cleanup = "rm -f -- " + qChunk + " " + qPart + "; rmdir -- " + folder
+            _ = try? await Task.detached {
+                try await ensureActive()
+                return try await workspaceShell(directory: "/", command: cleanup)
+            }.value
+            throw error
+        }
     }
 
     func reloadLocations() async throws {

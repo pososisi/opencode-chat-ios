@@ -36,6 +36,7 @@ struct WorkspaceSnapshot {
 }
 
 struct WorkspaceBrowser: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let root: String
     let title: String
     let list: (String) async throws -> [WorkspaceEntry]
@@ -68,6 +69,7 @@ struct WorkspaceBrowser: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 HStack(spacing: 12) {
@@ -302,6 +304,7 @@ func workspaceExport(name: String, data: Data) throws -> FileSharePayload {
 }
 
 struct WorkspaceFileEditor: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let entry: WorkspaceEntry
     let read: () async throws -> WorkspaceSnapshot
     let write: (WorkspaceSnapshot, Data) async throws -> WorkspaceSnapshot
@@ -336,6 +339,7 @@ struct WorkspaceFileEditor: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             VStack(spacing: 0) {
                 if let problem {

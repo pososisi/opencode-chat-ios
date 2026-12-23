@@ -65,6 +65,7 @@ enum IntegrationBrand {
 }
 
 struct IntegrationBrandBadge: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let name: String
     let symbol: String
     var colorOverride: Color? = nil
@@ -75,6 +76,7 @@ struct IntegrationBrandBadge: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.27).fill(color.opacity(0.16))
             if let asset = IntegrationBrand.asset(name), let logo = IntegrationBrand.logo(asset.0) {
@@ -91,6 +93,7 @@ struct IntegrationBrandBadge: View {
 }
 
 struct IntegrationServiceRow<Detail: View>: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let detail: String
     let symbol: String
@@ -104,6 +107,7 @@ struct IntegrationServiceRow<Detail: View>: View {
     @State private var showing = false
 
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .center, spacing: 10) {
             Button { showing = true } label: {
                 HStack(alignment: .top, spacing: 12) {
@@ -176,6 +180,7 @@ extension View {
 // A single branded overview, separate from editing controls. The icon is decorative;
 // all text remains selectable by VoiceOver and wraps at accessibility text sizes.
 struct IntegrationDetailHeader: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let detail: String
     let symbol: String
@@ -186,6 +191,7 @@ struct IntegrationDetailHeader: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 12) {
             IntegrationBrandBadge(name: title, symbol: symbol, colorOverride: colorOverride, size: 62)
                 .background {

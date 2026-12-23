@@ -4,6 +4,7 @@ import SwiftUI
 /// can be supplied by a message or model. OpenCode uses the same fixed setup
 /// command as its chat card; the gateway uses its authenticated setup RPC.
 struct XtoolSettingsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let host: BuildHost
     let directory: String
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
@@ -18,11 +19,11 @@ struct XtoolSettingsView: View {
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
-    @State private var sdkDeferred = false
+    @State private var importing = false
     @State private var percentage: Int?
     @State private var lostJob = false
 
-    private var busy: Bool { working || checking || installing }
+    private var busy: Bool { working || checking || installing || importing }
     private var scope: String {
         let address: String
         switch host {
@@ -39,6 +40,7 @@ struct XtoolSettingsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: "xtool",
@@ -56,18 +58,17 @@ struct XtoolSettingsView: View {
                 if sdkMissing {
                     Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
                         .font(.footnote).foregroundStyle(.secondary)
-                    if !sdkDeferred {
-                        Button { deferSDK() } label: {
-                            Label(CatalogLanguage.text("Пропустить пока", "Skip for now", "Пропустити поки"), systemImage: "minus.circle")
-                        }
-                    }
+                    XtoolImportControl(host: host, disabled: working || checking || installing || !availability, onImported: {
+                        status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
+                        issue = nil
+                    }, onBusyChanged: { importing = $0 })
                 }
                 Button { confirmation = .install } label: {
                     Label("Установить / проверить xtool", systemImage: "arrow.down.circle")
                 }.disabled(busy || !availability || lostJob)
                 Button { watch = UUID() } label: {
                     Label("Проверить состояние", systemImage: "arrow.clockwise")
-                }.disabled(working || !availability)
+                }.disabled(working || importing || !availability)
                 if lostJob {
                     Button(role: .destructive) { confirmation = .reset } label: {
                         Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
@@ -108,7 +109,6 @@ struct XtoolSettingsView: View {
         .navigationTitle("xtool")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watch) {
-            sdkDeferred = UserDefaults.standard.bool(forKey: scope + ".sdkDeferred")
             await observe()
         }
         .alert(
@@ -154,7 +154,6 @@ struct XtoolSettingsView: View {
 
     private func install() {
         guard !busy && availability && !lostJob else { return }
-        resetSDKDeferral()
         working = true; issue = nil; percentage = nil; output = ""
         status = L10n.text("Запуск…")
         Task { @MainActor in
@@ -281,36 +280,17 @@ struct XtoolSettingsView: View {
         }
     }
 
-    private func deferSDK() {
-        // Dismiss only the missing-SDK reminder. The real server state and
-        // build prerequisites are unchanged. Explicit retry clears this choice.
-        guard sdkMissing else { return }
-        sdkDeferred = true
-        UserDefaults.standard.set(true, forKey: scope + ".sdkDeferred")
-        status = CatalogLanguage.text("SDK отложен · сборка недоступна", "SDK deferred · build unavailable", "SDK відкладено · збирання недоступне")
-        issue = nil
-    }
-
-    private func resetSDKDeferral() {
-        sdkDeferred = false
-        UserDefaults.standard.removeObject(forKey: scope + ".sdkDeferred")
-    }
-
     private func applyResult(_ state: String) {
         onObserved?(OpenedMenuEvidence.xtoolState(state))
         percentage = nil
         sdkMissing = state == "missing"
         switch state {
         case "ready":
-            resetSDKDeferral()
             status = L10n.text("Swift, xtool и iOS SDK готовы")
             issue = nil
         case "missing":
-            if sdkDeferred { deferSDK() }
-            else {
-                status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
-                issue = CatalogLanguage.text("Поместите Xcode.xip, Xcode.app или darwin.xtoolsdk в ~/Downloads и повторите установку.", "Place Xcode.xip, Xcode.app or darwin.xtoolsdk in ~/Downloads, then retry installation.", "Помістіть Xcode.xip, Xcode.app або darwin.xtoolsdk у ~/Downloads і повторіть встановлення.")
-            }
+            status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
+            issue = CatalogLanguage.text("Импортируйте Xcode.xip с устройства или поместите Xcode.app/darwin.xtoolsdk в ~/Downloads сервера.", "Import Xcode.xip from your device or place Xcode.app/darwin.xtoolsdk in the server’s ~/Downloads.", "Імпортуйте Xcode.xip із пристрою або помістіть Xcode.app/darwin.xtoolsdk у ~/Downloads сервера.")
         case "idle": status = CatalogLanguage.text("Требуется установка", "Installation required", "Потрібне встановлення")
         default: status = L10n.text("Ошибка установки")
         }

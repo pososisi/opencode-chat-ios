@@ -24,6 +24,33 @@ struct OpenedMenuRequest: Hashable {
         "firecrawl", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
+    // Public capabilities only; mirrored by Gateway/agent-instructions.mjs. No account state.
+    static let descriptions: [String: String] = [
+        "github": "Browse repositories and GitHub Actions, associate an accessible repository with the current project, run configured CI and retrieve artifacts.",
+        "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
+        "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
+        "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
+        "brave": "Independent web index; general web discovery, documentation links and current public information.",
+        "tavily": "Agent-oriented web research with relevant page excerpts; useful for concise source-based answers.",
+        "perplexity": "Ranked web search returning text and source URLs; useful for evidence-backed research.",
+        "firecrawl": "Structured web search results and page content; useful for extracting public documentation into structured data.",
+        "openai": "Generate image assets in the project with OpenAI image API; not a text-model setting.",
+        "cloudflare": "Generate image assets through Workers AI; useful for server-side image generation.",
+        "stability": "Generate PNG raster images and illustrations with Stable Image Core.",
+        "recraft": "Generate visual assets and project illustrations with Recraft.",
+        "gemini": "Generate raster images using Google Gemini image generation.",
+        "openrouter-images": "Generate image assets through OpenRouter's supported image model.",
+        "juice": "Generate UI and web-page designs as HTML; useful for layout, prototypes and visual design.",
+        "openai-voice": "Speech input and spoken replies in the app; separate from image and chat model settings.",
+        "groq": "Whisper speech recognition for voice input; useful for dictation and transcription.",
+        "speechmatics": "Speech recognition and transcription in supported languages.",
+        "deepgram": "Speech recognition and spoken output for voice conversations.",
+    ]
+
+    static var describedServices: String {
+        services.map { "\($0): \(descriptions[$0] ?? "")" }.joined(separator: "\n")
+    }
+
     static let settings = ["models", "integrations", "plugins", "voice", "search", "images", "design", "development"]
 
     static func repoSlug(_ value: String) -> String? {
@@ -95,8 +122,14 @@ struct OpenedMenuRequest: Hashable {
         return (retained.joined(separator: "\n"), requests)
     }
 
-    static func catalog(includePlugins: Bool) -> String {
-        let menuServices = settings.filter { includePlugins || $0 != "plugins" }
+    static func catalog(engine: String) -> String {
+        let menuServices = settings.filter { ["codex", "opencode"].contains(engine) || $0 != "plugins" }
+        let pluginNote: String
+        switch engine {
+        case "codex": pluginNote = "plugins: Installed GPT plugins and official web directory. Connect/settings can include a known public plugin slug for an exact live match."
+        case "opencode": pluginNote = "plugins: Existing OpenCode MCP tools only. Connect/settings can include a known public tool slug for an exact live match."
+        default: pluginNote = ""
+        }
         return """
         Opened Chat menu proposals (standalone assistant response, owner must confirm):
         [[opened-menu: {"action":"list"}]]
@@ -104,9 +137,10 @@ struct OpenedMenuRequest: Hashable {
         [[opened-menu: {"action":"settings","service":"models"}]]
         [[opened-menu: {"action":"github-bind","repo":"owner/repo"}]]
         [[opened-menu: {"action":"codemagic-bind"}]]
-        Connect/settings services: \(services.joined(separator: ", ")).
+        Connect/settings services (capabilities, not connection status):
+        \(describedServices)
         Settings-only menus: \(menuServices.joined(separator: ", ")).
-        For Codex or OpenCode, connect/settings service plugins may include "plugin":"public-slug" only to open an exact unambiguous catalog match. OpenCode only manages existing MCP tools; it cannot install arbitrary plugins. The owner must confirm changes. Without a plugin slug this opens the catalog.
+        \(pluginNote)
         No keys are exposed. Proposals do not run commands, clone repositories, change remotes or start builds.
         """
     }

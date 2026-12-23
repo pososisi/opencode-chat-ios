@@ -46,7 +46,7 @@ enum DraftStore {
         guard let items = manifest(in: directory) else { return [] }
         return items.compactMap { item in
             let url = directory.appendingPathComponent(item.file, isDirectory: false)
-            guard let data = try? Data(contentsOf: url) else { return nil }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return PromptAttachment(
                 id: UUID(uuidString: item.id) ?? UUID(),
                 name: item.name,

@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, unlinkSync, readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { request } from 'node:https'
-import { generateKeyPairSync, sign, X509Certificate } from 'node:crypto'
+import { generateKeyPairSync, sign, X509Certificate, createHash } from 'node:crypto'
 import { once } from 'node:events'
 
 test('personal installer, TLS, device binding, restart and signed calls', {timeout:35000}, async t => {
@@ -105,6 +105,26 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal((await call('status',{})).toolSetup,true)
   assert.equal((await call('status',{})).xtoolEnabled,false)
   assert.equal((await call('xtool/pending',{})).id,undefined)
+  assert.equal((await call('status',{})).xtoolImport,true)
+  const archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(350000,0xa7)])
+  const target=home+'/Downloads/Xcode.xip'
+  assert.equal((await call('xtool/importStart',{size:archive.length})).status,400)
+  let upload=await call('xtool/importStart',{confirmed:true,size:archive.length})
+  assert.equal(upload.chunkSize,4*1024*1024)
+  assert.equal((await call('xtool/importStart',{confirmed:true,size:4})).status,400)
+  assert.equal((await call('xtool/importChunk',{id:upload.id,offset:0,dataBase64:Buffer.from('fake').toString('base64')})).status,400)
+  assert.equal((await call('xtool/importChunk',{id:upload.id,offset:1,dataBase64:archive.toString('base64')})).status,400)
+  assert.equal((await call('xtool/importChunk',{id:upload.id,offset:0,dataBase64:archive.toString('base64')})).offset,archive.length)
+  assert.equal(existsSync(target),false)
+  assert.equal((await call('xtool/importFinish',{id:upload.id,sha256:'bad'})).status,400)
+  assert.equal((await call('xtool/importFinish',{id:upload.id,sha256:createHash('sha256').update(archive).digest('hex')})).imported,true)
+  assert.deepEqual(readFileSync(target),archive)
+  assert.equal((await call('xtool/importStart',{confirmed:true,size:4})).status,400)
+  unlinkSync(target)
+  upload=await call('xtool/importStart',{confirmed:true,size:archive.length})
+  assert.equal((await call('xtool/importCancel',{id:upload.id})).canceled,true)
+  assert.deepEqual(readdirSync(home+'/Downloads'),[])
+  assert.equal((await call('xtool/importChunk',{id:upload.id,offset:0,dataBase64:archive.toString('base64')})).status,400)
   const scriptPath = dir+'/setup-ios.sh'
   const original = readFileSync(scriptPath,'utf8')
   writeFileSync(scriptPath,`echo @swiftDownload

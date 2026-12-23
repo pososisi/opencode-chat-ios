@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 struct FilesTabView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var router = AppRouter.shared
-    @AppStorage("openedchat.selected.project") private var selectedProjectID = ""
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.selected.project") ?? "openedchat.selected.project") private var selectedProjectID = ""
 
     private var project: Project? {
         store.visibleProjects.first(where: { $0.id == selectedProjectID }) ?? store.visibleProjects.first

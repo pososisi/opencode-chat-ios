@@ -2,7 +2,7 @@ import SwiftUI
 
 struct CodexTabs: View {
     @EnvironmentObject private var api: CodexGateway
-    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var theme = ThemeStore.shared
     @State private var projectFolder = ""
     @State private var selectedTab = 0
     let disconnect: () -> Void
@@ -31,13 +31,7 @@ struct CodexTabs: View {
         .tint(AppTheme.accent)
         .foregroundStyle(AppTheme.primaryInk)
         .onAppear { RootView.applyTabBarAppearance() }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                _ = try? await api.measureLatency()
-                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
-            }
-        }
+        .onChange(of: theme.revision) { _ in RootView.applyTabBarAppearance() }
     }
 }
 
@@ -47,8 +41,9 @@ struct CodexSettings: View {
     let disconnect: () -> Void
 
     @ObservedObject private var theme = ThemeStore.shared
-    @State private var latency: Int?
-    @State private var quality: ConnectionQuality = .unknown
+    @ObservedObject private var engines = EngineRegistry.shared
+    private var quality: ConnectionQuality { engines.activeProfile.flatMap { engines.measurements[$0.id]?.quality } ?? .unknown }
+    private var latency: Int? { engines.activeProfile.flatMap { engines.measurements[$0.id]?.latency } }
     @State private var checking = false
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
@@ -56,13 +51,14 @@ struct CodexSettings: View {
     var body: some View {
         List {
             Section {
-                SettingsIdentityCard(name: api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
+                SettingsIdentityCard(name: engines.activeProfile?.name ?? api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
                                      symbol: "terminal")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {
                     SettingsConnectionStatus(quality: quality, latency: latency)
                 }.listRowBackground(AppTheme.cardBackground)
+                EngineConnectionRows()
             }
             Section("Основные") {
                 NavigationLink { AccentColorView() } label: {
@@ -93,33 +89,24 @@ struct CodexSettings: View {
         }
         .settingsSurface()
         .navigationTitle(Text("Настройки"))
-        .task {
-            while !Task.isCancelled {
-                await measureConnection()
-                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
-            }
-        }
-
     }
 
     private func measureConnection() async {
         guard !checking else { return }
         checking = true
+        let profileID = engines.activeProfile?.id
         defer { checking = false }
         do {
             let measured = try await api.measureLatency()
             guard !Task.isCancelled else { return }
-            latency = measured
-            switch measured {
-            case ..<300: quality = .excellent
-            case ..<700: quality = .good
-            case ..<1400: quality = .fair
-            default: quality = .poor
+            if let id = profileID, id == engines.activeProfile?.id {
+                let quality: ConnectionQuality = measured < 300 ? .excellent : measured < 700 ? .good : measured < 1400 ? .fair : .poor
+                engines.measure(quality, latency: measured, for: id)
+                engines.report(.idle, for: id)
             }
         } catch {
             guard !Task.isCancelled else { return }
-            latency = nil
-            quality = .offline
+            if let id = profileID, id == engines.activeProfile?.id { engines.measure(.offline, latency: nil, for: id) }
         }
     }
 
@@ -136,6 +123,8 @@ struct CodexSettings: View {
                 }
             }.listRowBackground(AppTheme.cardBackground)
             Section {
+                Button { Task { await measureConnection() } } label: { Label("Проверить подключение", systemImage: "waveform.path") }
+                    .disabled(checking)
                 Button("Отключиться", role: .destructive) { confirmDisconnect = true }
                 if api.engineID == "codex" {
                     Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }

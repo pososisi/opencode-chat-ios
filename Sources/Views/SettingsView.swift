@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @StateObject private var mega = MegaCloudController()
     @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var engines = EngineRegistry.shared
 
     @State private var confirmDisconnect = false
     @State private var showMegaLogin = false
@@ -21,13 +22,14 @@ struct SettingsView: View {
     private var general: some View {
         List {
             Section {
-                SettingsIdentityCard(name: "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
+                SettingsIdentityCard(name: engines.activeProfile?.name ?? "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
                                      symbol: "chevron.left.forwardslash.chevron.right")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
                     SettingsConnectionStatus(quality: store.connectionQuality, latency: store.latencyMilliseconds)
                 }.listRowBackground(AppTheme.cardBackground)
+                EngineConnectionRows()
             }
             Section("Основные") {
                 NavigationLink { AccentColorView() } label: {
@@ -95,7 +97,7 @@ struct SettingsView: View {
                 }
 
                 Button {
-                    Task { await store.ping() }
+                    Task { _ = await store.wakeForUse() }
                 } label: {
                     Label("Проверить подключение", systemImage: "waveform.path")
                 }
@@ -111,7 +113,7 @@ struct SettingsView: View {
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключиться от OpenCode?", isPresented: $confirmDisconnect) {
-            Button("Отключиться", role: .destructive) { store.disconnect() }
+            Button("Отключиться", role: .destructive) { if let id = engines.activeProfile?.id { engines.remove(id) } }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Ссылку можно будет ввести заново.") }
     }
@@ -257,12 +259,14 @@ struct SettingsView: View {
 
 // Shared presentation for the OpenCode and Codex settings hierarchy.
 struct SettingsRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.locale) private var locale
     let title: String
     let subtitle: String
     let symbol: String
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
@@ -284,12 +288,14 @@ struct SettingsRow: View {
 }
 
 struct SettingsIdentityCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.locale) private var locale
     let name: String
     let subtitle: String
     let symbol: String
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 16) {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))

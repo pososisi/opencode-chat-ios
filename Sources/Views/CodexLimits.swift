@@ -30,10 +30,12 @@ struct CodexWindow: Decodable, Identifiable {
 private let usagePage = URL(string: "https://chatgpt.com/codex/settings/usage")!
 
 struct CodexQuotaButton: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
     @State private var show = false
 
     var body: some View {
+        let _ = paletteRevision
         Button { show = true } label: {
             TimelineView(.periodic(from: .now, by: 60)) { _ in
                 HStack(spacing: 5) {
@@ -62,8 +64,10 @@ struct CodexQuotaButton: View {
 }
 
 struct CodexLimitsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
     var body: some View {
+        let _ = paletteRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {

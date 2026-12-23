@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CodemagicSettingsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -13,6 +14,7 @@ struct CodemagicSettingsView: View {
 
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", tags: ["api.codemagic.io", "API"])

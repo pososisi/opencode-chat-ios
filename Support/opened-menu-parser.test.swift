@@ -43,6 +43,12 @@ import Foundation
         precondition(OpenedMenuRequest.exactPluginMatchIndex("public", candidates: candidates) == nil)
         precondition(OpenedMenuRequest.exactPluginMatchIndex("public-tool", candidates: candidates + [("public-tool", nil)]) == nil)
         precondition(OpenedMenuRequest.exactPluginMatchIndex("bad/url", candidates: [("bad/url", nil)]) == nil)
+        precondition(Set(OpenedMenuRequest.descriptions.keys) == Set(OpenedMenuRequest.services))
+        precondition(OpenedMenuRequest.services.allSatisfy { OpenedMenuRequest.descriptions[$0]?.count ?? 0 > 20 })
+        precondition(OpenedMenuRequest.catalog(engine: "codex").contains("Installed GPT plugins"))
+        precondition(OpenedMenuRequest.catalog(engine: "opencode").contains("Existing OpenCode MCP tools"))
+        precondition(!OpenedMenuRequest.catalog(engine: "opencode").contains("GPT plugins"))
+        precondition(!OpenedMenuRequest.catalog(engine: "hermes").contains("plugins:"))
         print("OpenedMenuRequest tests passed")
     }
 }

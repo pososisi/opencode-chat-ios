@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GitStatusBar: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let repo: String
     let onTap: () -> Void
 
@@ -10,6 +11,7 @@ struct GitStatusBar: View {
     @State private var isLoading = true
 
     var body: some View {
+        let _ = paletteRevision
         Button(action: onTap) {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.branch")
@@ -90,6 +92,7 @@ struct GitStatusBar: View {
 }
 
 struct GitHubRepoView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let repo: String
 
     @Environment(\.dismiss) private var dismiss
@@ -108,6 +111,7 @@ struct GitHubRepoView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             VStack(spacing: 0) {
                 header

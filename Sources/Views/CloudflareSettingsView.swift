@@ -7,6 +7,7 @@ private struct CloudflareTestImage: Identifiable {
 }
 
 struct CloudflareSettingsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
 
     @State private var token = ""
@@ -29,6 +30,7 @@ struct CloudflareSettingsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 header

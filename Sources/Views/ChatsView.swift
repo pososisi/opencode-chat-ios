@@ -8,10 +8,12 @@ enum ProjectRoute: Hashable {
 }
 
 struct ChatsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var engines = EngineRegistry.shared
 
     @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
@@ -22,7 +24,7 @@ struct ChatsView: View {
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
 
-    @AppStorage("openedchat.selected.project") private var selectedProjectID = ""
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.selected.project") ?? "openedchat.selected.project") private var selectedProjectID = ""
 
     private var visibleProjects: [Project] {
         store.visibleProjects
@@ -45,10 +47,11 @@ struct ChatsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack(path: $router.chatsPath) {
             chatsList
             .background(AppBackdrop())
-            .navigationTitle("Opened chat")
+            .navigationTitle(engines.activeProfile?.name ?? "OpenCode")
             .task {
                 await bootstrap()
             }
@@ -71,6 +74,8 @@ struct ChatsView: View {
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
                 }
+
+                ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
@@ -150,6 +155,7 @@ struct ChatsView: View {
     private var header: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
+                EngineWakeBanner()
                 projectSelector
 
                 if let catalogError = store.catalogError {
@@ -389,7 +395,7 @@ struct ChatsView: View {
     }
 
     private func bootstrap() async {
-        if store.projects.isEmpty {
+        if !store.didLoadInitialWorkspace {
             await store.refreshAll()
         }
         if github.isConfigured && github.repos.isEmpty {
@@ -466,6 +472,7 @@ private struct SessionRow: View {
 }
 
 struct WorkspaceChatRow: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let reference: String
     var updated: Date? = nil
@@ -473,6 +480,7 @@ struct WorkspaceChatRow: View {
     var pinned = false
 
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -549,5 +557,21 @@ private enum ChatAge {
         default: components.minute = units
         }
         return formatter.string(from: components) ?? L10n.text("Только что")
+    }
+}
+
+struct WorkspaceBrandHeader: View {
+    var body: some View {
+        VStack(spacing: 1) {
+            Text("Opened Chat")
+                .font(.headline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(verbatim: CatalogLanguage.text("на базе", "powered by", "на базі"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

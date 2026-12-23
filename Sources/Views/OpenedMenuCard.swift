@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct OpenedMenuCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let request: OpenedMenuRequest
     let project: Project?
     let api: CodexGateway?
@@ -32,6 +33,7 @@ struct OpenedMenuCard: View {
     private var includePlugins: Bool { api == nil || api?.engineID == "codex" }
     private var service: String { request.service ?? (request.action == "github-bind" ? "github" : "codemagic") }
     private var title: String {
+        if service == "plugins" && !includePlugins { return tr("Недоступное меню", "Unavailable menu", "Недоступне меню") }
         if let plugin = request.plugin { return plugin }
         switch request.action {
         case "list": return tr("Доступные меню", "Available menus", "Доступні меню")
@@ -44,7 +46,7 @@ struct OpenedMenuCard: View {
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
             "speechmatics": "Speechmatics", "deepgram": "Deepgram", "models": tr("Модели", "Models", "Моделі"),
             "integrations": tr("Интеграции", "Integrations", "Інтеграції"),
-            "plugins": tr("Плагины", "Plugins", "Плагіни"), "voice": tr("Голос", "Voice", "Голос"),
+            "plugins": api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), "voice": tr("Голос", "Voice", "Голос"),
             "search": tr("Поиск", "Search", "Пошук"), "images": tr("Изображения", "Images", "Зображення"),
             "design": tr("Дизайн", "Design", "Дизайн"), "development": tr("Разработка", "Development", "Розробка")
         ][service] ?? service
@@ -52,6 +54,7 @@ struct OpenedMenuCard: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 IntegrationBrandBadge(name: title, symbol: request.action == "list" ? "list.bullet.rectangle" : "puzzlepiece.extension")
@@ -112,8 +115,7 @@ struct OpenedMenuCard: View {
             }
         }
         .padding(14)
-        .background(GlassRoundedBackground(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(AppTheme.glassStroke, lineWidth: 0.8))
+        .chatIntegrationSurface()
         .sheet(isPresented: $showSettings, onDismiss: finishSettings) {
             NavigationStack {
                 OpenedMenuDestination(service: service, api: api, directory: directory, plugin: request.plugin,
@@ -150,7 +152,7 @@ struct OpenedMenuCard: View {
             }
         } else if request.action == "list" {
             action(tr("Добавить список в черновик", "Add list to draft", "Додати список до чернетки"), symbol: "text.badge.plus") {
-                onCatalog(OpenedMenuRequest.catalog(includePlugins: includePlugins))
+                onCatalog(OpenedMenuRequest.catalog(engine: api?.engineID ?? "opencode"))
                 complete = true
                 status = tr("Добавлено в черновик", "Added to draft", "Додано до чернетки")
             }

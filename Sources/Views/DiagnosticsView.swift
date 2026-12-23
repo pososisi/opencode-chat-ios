@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DiagnosticsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let engine: DiagnosticsEngine
     var api: CodexGateway? = nil
     @ObservedObject private var log = DiagnosticsStore.shared
@@ -31,6 +32,7 @@ struct DiagnosticsView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         List {
             Section {
                 Picker(t("Движок", "Engine", "Рушій"), selection: $filter) {

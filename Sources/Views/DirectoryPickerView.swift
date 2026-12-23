@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DirectoryPickerView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let confirmTitle: String
     let onPick: (String) -> Void
@@ -40,6 +41,7 @@ struct DirectoryPickerView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         NavigationStack {
             List {
                 Section {

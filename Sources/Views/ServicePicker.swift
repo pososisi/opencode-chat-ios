@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WelcomePage<Content: View>: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.accessibilityReduceTransparency) private var solid
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 30
     let title: String
@@ -58,6 +59,7 @@ struct WelcomePage<Content: View>: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 26) {
@@ -76,10 +78,12 @@ struct WelcomePage<Content: View>: View {
 }
 
 struct WelcomeAction: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.isEnabled) private var enabled
     let title: String
     let action: () -> Void
     var body: some View {
+        let _ = paletteRevision
         Button(action: action) {
             Text(title).font(.headline).foregroundStyle(AppTheme.actionInk)
                 .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.vertical, 10)
@@ -115,77 +119,72 @@ struct SetupCommand: View {
 }
 
 struct ServicePicker: View {
-    private enum Destination: String, Hashable {
-        case openCode, codex, claude, hermes
-        var title: String {
-            switch self {
-            case .openCode: return "OpenCode"
-            case .codex: return "Codex"
-            case .claude: return "Claude Code"
-            case .hermes: return "Hermes Agent"
-            }
-        }
-        var symbol: String {
-            switch self {
-            case .openCode: return "chevron.left.forwardslash.chevron.right"
-            case .codex: return "terminal"
-            case .claude: return "sparkle"
-            case .hermes: return "brain.head.profile"
-            }
-        }
-        var port: Int { self == .claude ? 8788 : self == .hermes ? 8789 : 8787 }
-    }
+    @Environment(\.paletteRevision) private var paletteRevision
+    private typealias Destination = EngineKind
+    @ObservedObject private var engines = EngineRegistry.shared
+    @StateObject private var setupStore = AppStore(initialConnection: nil, persistLegacy: false)
+    var isAdding = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
     @StateObject private var gateway = CodexGateway()
     @State private var address = ""
     @State private var token = ""
     @State private var legacy = false
     @State private var path: [Destination] = []
-    @State private var attemptedRestore = false
+    @State private var registrationError: String?
 
     var body: some View {
-        Group {
-            if gateway.ready {
-                CodexTabs {
-                    gateway.disconnectLocally()
-                    reset()
-                    path.removeAll()
+        let _ = paletteRevision
+        NavigationStack(path: $path) {
+            WelcomePage(title: "Opened Chat", detail: L10n.text("Чаты, проекты, модели, файлы, терминал и сборка приложений"), landing: true) {
+                VStack(spacing: 0) {
+                    row(.openCode)
+                    Divider().padding(.leading, 74)
+                    row(.codex)
+                    Divider().padding(.leading, 74)
+                    row(.claude)
+                    Divider().padding(.leading, 74)
+                    row(.hermes)
                 }
-            } else {
-                NavigationStack(path: $path) {
-                    WelcomePage(title: "Opened Chat", detail: L10n.text("Чаты, проекты, модели, файлы, терминал и сборка приложений"), landing: true) {
-                        VStack(spacing: 0) {
-                            row(.openCode)
-                            Divider().padding(.leading, 74)
-                            row(.codex)
-                            Divider().padding(.leading, 74)
-                            row(.claude)
-                            Divider().padding(.leading, 74)
-                            row(.hermes)
-                        }
-                    }
-                    .navigationDestination(for: Destination.self) { destination in
-                        if destination == .openCode { LinkServerView() }
-                        else { server(destination) }
+            }
+            .toolbar {
+                if isAdding {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button { dismiss() } label: { Image(systemName: "chevron.backward") }
+                            .accessibilityLabel("Назад")
                     }
                 }
-                .onChange(of: path) { if $0.isEmpty && !gateway.busy { reset() } }
+            }
+            .navigationDestination(for: Destination.self) { destination in
+                if destination == .openCode {
+                    LinkServerView(name: $name) { credentials in
+                        register(.openCode, credentials: credentials)
+                    }
+                } else { server(destination) }
             }
         }
+        .onChange(of: path) { if $0.isEmpty && !gateway.busy { reset() } }
+        .onChange(of: gateway.ready) { ready in
+            if ready, let destination = path.last {
+                register(destination, credentials: EngineCredentials(address: address, secret: legacy ? token : ""))
+            }
+        }
+        .environmentObject(setupStore)
         .environmentObject(gateway)
         .tint(AppTheme.accent)
-        .task {
-            guard !attemptedRestore else { return }
-            attemptedRestore = true
-            if let engine = CodexGateway.lastEngine, let destination = Destination(rawValue: engine),
-               destination != .openCode, CodexGateway.savedLink(for: engine) != nil {
-                prepare(destination)
-                path = [destination]
-                gateway.run { try await gateway.connect(address, legacy ? token : "", engine: engine) }
-            }
+        .onDisappear { setupStore.setNetworkActive(false); gateway.setNetworkActive(false) }
+        .alert(gateway.engineName, isPresented: Binding(get: { gateway.error != nil || registrationError != nil }, set: { if !$0 { gateway.error = nil; registrationError = nil } })) {
+            Button("OK") { gateway.error = nil; registrationError = nil }
+        } message: { Text(verbatim: L10n.diagnostic(registrationError ?? gateway.error ?? "")) }
+    }
+
+    private func register(_ kind: EngineKind, credentials: EngineCredentials) {
+        do {
+            try engines.add(kind: kind, name: name, credentials: credentials)
+            if isAdding { dismiss() }
+        } catch {
+            registrationError = error.localizedDescription
         }
-        .alert(gateway.engineName, isPresented: Binding(get: { gateway.error != nil }, set: { _ in gateway.error = nil })) {
-            Button("OK") { gateway.error = nil }
-        } message: { Text(verbatim: L10n.diagnostic(gateway.error ?? "")) }
     }
 
     private func reset() {
@@ -194,10 +193,7 @@ struct ServicePicker: View {
 
     private func prepare(_ destination: Destination) {
         reset()
-        guard destination != .openCode else { return }
-        address = CodexGateway.savedLink(for: destination.rawValue) ?? ""
-        token = CodexGateway.savedToken(for: destination.rawValue)
-        legacy = !token.isEmpty && !address.contains("#")
+        name = engines.entries.suggestedName(for: destination)
     }
 
     private func row(_ destination: Destination) -> some View {
@@ -228,6 +224,7 @@ struct ServicePicker: View {
                     detail: gateway.code.isEmpty ? L10n.text("Вставьте ссылку из терминала") : L10n.text("Введите код в ChatGPT и вернитесь сюда."),
                     symbol: gateway.code.isEmpty ? destination.symbol : "key.fill") {
             if gateway.code.isEmpty {
+                EngineNameField(name: $name)
                 Text(LocalizedStringKey(legacy ? "Адрес сервера" : "Личная ссылка")).font(.headline)
                 SecureField(legacy ? "https://server.example.com" : "https://…#oc1.…", text: $address)
                     .accessibilityLabel(legacy ? "Адрес сервера" : "Личная ссылка")
@@ -237,7 +234,7 @@ struct ServicePicker: View {
                     Label(host, systemImage: "server.rack").font(.caption).foregroundStyle(.secondary)
                 }
                 WelcomeAction(title: gateway.busy ? "Подключаемся…" : "Подключиться") {
-                    gateway.run { try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue) }
+                    gateway.run { try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue, rememberLegacy: false) }
                 }.disabled(address.isEmpty || (legacy && token.isEmpty))
                 if !legacy {
                     DisclosureGroup("Как получить ссылку?") {
@@ -284,5 +281,17 @@ struct ServicePicker: View {
                 .font(.footnote).foregroundStyle(.secondary)
             if destination == .codex { Button("Сервер с App Attest") { reset(); legacy = true } }
         }.font(.subheadline).padding(.top, 12)
+    }
+}
+
+struct EngineNameField: View {
+    @Binding var name: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: CatalogLanguage.text("Название движка (необязательно)", "Engine name (optional)", "Назва рушія (необов’язково)"))
+                .font(.headline)
+            TextField(CatalogLanguage.text("Название", "Name", "Назва"), text: $name)
+                .connectionField()
+        }
     }
 }

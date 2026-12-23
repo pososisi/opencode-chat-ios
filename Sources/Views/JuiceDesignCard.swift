@@ -9,6 +9,7 @@ private struct JuicePreviewItem: Identifiable {
 }
 
 struct JuiceDesignCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let id: String
     let prompt: String
 
@@ -23,6 +24,7 @@ struct JuiceDesignCard: View {
     private var job: JuiceJob? { juice.job(id: id) }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 10) {
             header
 

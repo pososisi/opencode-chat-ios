@@ -63,7 +63,9 @@ struct FeatherGlyph: Shape {
 }
 
 struct FeatherImportLabel: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     var body: some View {
+        let _ = paletteRevision
         HStack(spacing: 4) {
             FeatherGlyph()
                 .fill(AppTheme.accent)

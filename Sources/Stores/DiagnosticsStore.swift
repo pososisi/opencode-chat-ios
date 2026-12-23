@@ -34,6 +34,7 @@ enum DiagnosticsOperation {
         "integration/status", "integration/configuration", "integration/save",
         "integration/delete", "integration/toggle", "integration/execute", "integration/actionStatus",
         "xtool/enable", "xtool/disable", "xtool/setup", "xtool/setupStatus",
+        "xtool/importStart", "xtool/importChunk", "xtool/importFinish", "xtool/importCancel",
         "xtool/start", "xtool/status", "xtool/pending", "xtool/feather"
     ]
     static let verbs: Set<String> = ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD"]

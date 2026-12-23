@@ -11,6 +11,7 @@ private struct ChatContentHeightKey: PreferenceKey {
 }
 
 struct ChatView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -42,6 +43,7 @@ struct ChatView: View {
     @State private var selectedProcessID: String?
     @State private var processHistory: [SessionProgress] = []
     @State private var archiveScope = ""
+    @State private var historyTask: Task<Void, Never>?
     @State private var showGit = false
     @State private var showCodemagicConnect = false
     @State private var codemagicReceiptScope = ""
@@ -50,6 +52,7 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTextSelected = false
     @State private var chatScroll = ChatScrollState()
+    @State private var timelineCache = ChatTimelineCache()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
     @State private var agentDraftID: String?
@@ -69,7 +72,8 @@ struct ChatView: View {
     private let maxAttachmentBytes = 20 * 1024 * 1024
 
     init(session: SessionInfo, initialAttachments: [PromptAttachment] = []) {
-        let saved = DraftStore.load(sessionID: session.id)
+        let storageID = EngineRegistry.shared.activeProfile?.storageKey(session.id) ?? session.id
+        let saved = DraftStore.load(sessionID: storageID)
         _draftSession = State(initialValue: session)
         _activeID = State(initialValue: session.id)
         _draft = State(initialValue: saved.text)
@@ -89,7 +93,7 @@ struct ChatView: View {
     }
 
     private var messages: [OpenCodeMessage] {
-        (store.messagesBySession[activeID] ?? []).filter { $0.isVisible && !$0.isAgentEvent }
+        timelineCache.visibleMessages(store.messagesBySession[activeID] ?? [])
     }
 
     private var runningCodemagicBuilds: [CodemagicBuildRecord] {
@@ -113,44 +117,7 @@ struct ChatView: View {
     }
 
     private var timeline: [ChatTimelineEntry] {
-        var entries: [ChatTimelineEntry] = []
-
-        for message in messages {
-            entries.append(
-                ChatTimelineEntry(
-                    id: "message-\(message.id)",
-                    date: message.createdAt ?? .distantPast,
-                    content: .message(message)
-                )
-            )
-        }
-
-        for record in finishedCodemagicBuilds {
-            entries.append(
-                ChatTimelineEntry(
-                    id: "codemagic-\(record.id)",
-                    date: record.completedAt ?? record.createdAt,
-                    content: .codemagic(record)
-                )
-            )
-        }
-
-        for record in finishedGitHubRuns {
-            entries.append(
-                ChatTimelineEntry(
-                    id: "github-\(record.id)",
-                    date: record.completedAt ?? record.createdAt,
-                    content: .github(record)
-                )
-            )
-        }
-
-        return entries.sorted {
-            if $0.date == $1.date {
-                return $0.id < $1.id
-            }
-            return $0.date < $1.date
-        }
+        timelineCache.entries(messages: messages, builds: finishedCodemagicBuilds, runs: finishedGitHubRuns)
     }
 
     private var isBusy: Bool {
@@ -489,6 +456,7 @@ struct ChatView: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         mainContent
             .modifier(
                 AttachmentPickerModifier(
@@ -547,6 +515,7 @@ struct ChatView: View {
                 ChatPresence.shared.enterChat()
             }
             .onDisappear {
+                historyTask?.cancel()
                 fileSearchTask?.cancel()
                 flushDraft()
                 guard registeredInChat else { return }
@@ -569,7 +538,7 @@ struct ChatView: View {
     }
 
     private func scheduleAttachmentSave() {
-        let id = activeID
+        let id = store.storageKey(activeID)
         let files = attachments
         attachmentSaveTask?.cancel()
         attachmentSaveTask = Task { @MainActor in
@@ -586,7 +555,7 @@ struct ChatView: View {
 
         attachmentSaveTask?.cancel()
         attachmentSaveTask = nil
-        DraftStore.saveAttachments(attachments, sessionID: activeID)
+        DraftStore.saveAttachments(attachments, sessionID: store.storageKey(activeID))
     }
 
     private func askAgent(about snippet: String) {
@@ -671,10 +640,12 @@ struct ChatView: View {
                     }
                 )
                 .onPreferenceChange(ChatContentHeightKey.self) { _ in
-                    scrollToBottom(proxy)
+                    if !ChatScrollState.usesNativeAnchoring { scrollToBottom(proxy) }
                 }
                 .onChange(of: messages.count) { _ in scrollToBottom(proxy) }
                 .onChange(of: outgoing.count) { _ in scrollToBottom(proxy) }
+                .onChange(of: runningShell) { _ in scrollToBottom(proxy) }
+                .onChange(of: isBusy) { _ in scrollToBottom(proxy) }
                 .onChange(of: composerFocused) { _ in scrollToBottom(proxy) }
                 .onChange(of: store.messagesBySession[activeID]) { updated in
                     guard let updated else { return }
@@ -713,15 +684,18 @@ struct ChatView: View {
                     .frame(height: 1)
                     .id("chat-bottom")
             }
-            .background(
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: ChatContentHeightKey.self,
-                        value: proxy.size.height
-                    )
+            .background {
+                if !ChatScrollState.usesNativeAnchoring {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: ChatContentHeightKey.self,
+                            value: proxy.size.height
+                        )
+                    }
                 }
-            )
+            }
         }
+        .chatBottomAnchoring(chatScroll)
     }
 
     @ViewBuilder
@@ -1824,27 +1798,21 @@ struct ChatView: View {
     }
 
     private func reloadProcessHistory() {
+        historyTask?.cancel()
         guard !isDraft, let endpoint = store.connection?.baseURL else { return }
-        let scope = endpoint + "|" + activeID
+        let sessionID = activeID
+        let storageID = store.storageKey(sessionID)
+        let scope = endpoint + "|" + storageID
         if archiveScope != scope {
             archiveScope = scope
-            processHistory = ProcessHistory.load(backend: "opencode", server: endpoint, sessionID: activeID)
+            processHistory = []
         }
-        guard let raw = store.messagesBySession[activeID], !raw.isEmpty else { return }
-        var fresh = ProcessHistory.openCode(sessionID: activeID, messages: raw)
-        if let live = progress, !live.isRunning,
-           let messageID = live.assistantMessageID,
-           let index = fresh.lastIndex(where: { $0.assistantMessageID == messageID }) {
-            // A local interrupt/failure may be better known to the client than
-            // a stale server message. Merge it without storing request details.
-            if live.state == .interrupted || live.state == .failed {
-                fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
-            }
+        historyTask = Task { @MainActor in
+            let history = await ProcessHistory.loadQueued(backend: "opencode", server: endpoint, sessionID: storageID)
+            guard !Task.isCancelled, archiveScope == scope, activeID == sessionID,
+                  store.connection?.baseURL == endpoint, store.storageKey(sessionID) == storageID else { return }
+            if processHistory != history { processHistory = history }
         }
-        let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
-        guard merged != processHistory else { return }
-        processHistory = merged
-        ProcessHistory.save(merged, backend: "opencode", server: endpoint, sessionID: activeID)
     }
 
     private enum SubmissionKind {
@@ -2451,6 +2419,47 @@ private struct ChatTimelineEntry: Identifiable {
     let content: Content
 }
 
+private final class ChatTimelineCache {
+    private var rawMessages: [OpenCodeMessage] = []
+    private var filtered: [OpenCodeMessage] = []
+    private var sortedMessages: [OpenCodeMessage] = []
+    private var sortedBuilds: [CodemagicBuildRecord] = []
+    private var sortedRuns: [GitHubWorkflowRunRecord] = []
+    private var sortedEntries: [ChatTimelineEntry] = []
+
+    func visibleMessages(_ raw: [OpenCodeMessage]) -> [OpenCodeMessage] {
+        if raw != rawMessages {
+            rawMessages = raw
+            filtered = raw.filter { $0.isVisible && !$0.isAgentEvent }
+        }
+        return filtered
+    }
+
+    func entries(messages: [OpenCodeMessage], builds: [CodemagicBuildRecord],
+                 runs: [GitHubWorkflowRunRecord]) -> [ChatTimelineEntry] {
+        guard sortedMessages != messages || sortedBuilds != builds || sortedRuns != runs else {
+            return sortedEntries
+        }
+        sortedMessages = messages
+        sortedBuilds = builds
+        sortedRuns = runs
+        var entries = messages.map {
+            ChatTimelineEntry(id: "message-\($0.id)", date: $0.createdAt ?? .distantPast, content: .message($0))
+        }
+        entries.append(contentsOf: builds.map {
+            ChatTimelineEntry(id: "codemagic-\($0.id)", date: $0.completedAt ?? $0.createdAt, content: .codemagic($0))
+        })
+        entries.append(contentsOf: runs.map {
+            ChatTimelineEntry(id: "github-\($0.id)", date: $0.completedAt ?? $0.createdAt, content: .github($0))
+        })
+        sortedEntries = entries.sorted {
+            if $0.date == $1.date { return $0.id < $1.id }
+            return $0.date < $1.date
+        }
+        return sortedEntries
+    }
+}
+
 private struct OutgoingMessage: Identifiable, Equatable {
     let id = UUID()
     let text: String
@@ -2465,11 +2474,13 @@ private struct FailedMessage: Identifiable {
 }
 
 private struct OutgoingBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let message: OutgoingMessage
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .top) {
             Spacer(minLength: 50)
 
@@ -2522,11 +2533,13 @@ private struct OutgoingBubble: View {
 }
 
 private struct FailedBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let message: FailedMessage
     let onRetry: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .top) {
             Spacer(minLength: 30)
 
@@ -2585,6 +2598,7 @@ private struct FailedBubble: View {
 }
 
 private struct ShellBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let message: OpenCodeMessage
     let directory: String?
 
@@ -2618,6 +2632,7 @@ private struct ShellBubble: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "terminal")
@@ -2692,10 +2707,12 @@ private struct ShellBubble: View {
 }
 
 private struct RunningShellBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let command: String
     let directory: String?
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 ProgressView()
@@ -2738,6 +2755,7 @@ private struct RunningShellBubble: View {
 }
 
 private struct WorkingBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let progress: SessionProgress?
     let onTap: () -> Void
@@ -2749,6 +2767,7 @@ private struct WorkingBubble: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         Button(action: onTap) {
             HStack(spacing: 7) {
                 ThinkingGlyph(size: 15)
@@ -2849,6 +2868,7 @@ private struct AgentFormDraft {
 }
 
 private struct AgentPromptCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let form: FormRequest
     let fields: [FormField]
     let extraCount: Int
@@ -2886,6 +2906,7 @@ private struct AgentPromptCard: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         VStack(spacing: 0) {
             ViewThatFits(in: .vertical) {
                 cardContent
@@ -3367,11 +3388,13 @@ private struct AgentPromptCard: View {
 }
 
 private struct PermissionCard: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let request: PermissionRequest
     let extraCount: Int
     let onReply: (String) -> Void
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "lock.shield")
@@ -3461,6 +3484,7 @@ struct ChatScrollToBottomButton: View {
 }
 
 struct MessageBubble: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isUser: Bool
     let isError: Bool
@@ -3507,6 +3531,7 @@ struct MessageBubble: View {
     }
 
     var body: some View {
+        let _ = paletteRevision
         HStack(alignment: .top) {
             if isUser {
                 Spacer(minLength: 50)
@@ -3746,6 +3771,7 @@ struct ChatHeaderButtonGlyph: View {
 }
 
 struct ChatHeaderChrome<Trailing: View>: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let subtitle: String
     let connected: Bool
@@ -3754,6 +3780,7 @@ struct ChatHeaderChrome<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
+        let _ = paletteRevision
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button(action: onBack) {
@@ -3801,11 +3828,13 @@ struct ChatHeaderChrome<Trailing: View>: View {
 }
 
 struct ChatEmptyState: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let model: String
     let provider: String
 
     var body: some View {
+        let _ = paletteRevision
         VStack(spacing: 14) {
             ZStack {
                 Circle().fill(AppTheme.actionGradient).frame(width: 64, height: 64)
