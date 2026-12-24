@@ -278,7 +278,7 @@ enum PortableServerBackup {
     }
 
     static func restore(_ bundle: MemoryBackupBundle, store: AppStore, api: CodexGateway?, profile: EngineProfile, mega: MegaCloudController,
-                        progress: @MainActor (String) -> Void) async throws -> PortableRestoreResult {
+                        progress: @escaping @MainActor (String) -> Void) async throws -> PortableRestoreResult {
         CloudBackupPrivacy.begin()
         defer { CloudBackupPrivacy.end() }
         let meta = try info(bundle)
