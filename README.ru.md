@@ -69,3 +69,6 @@ bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-io
 ---
 
 [Требования Linux и TLS](Gateway/README.md) · Linux x64 / ARM64 (glibc) · Bash · curl · OpenSSL · flock · tar · gzip · sha256sum · awk · grep
+
+
+**Экспериментальный Ensemble.** На выделенном сервере без root предварительно настрой локальный Ensemble (127.0.0.1:23000), затем запусти [установщик](ensemble-setup.sh). Состав команды берётся из заданной на сервере конфигурации. Каждый нативный запуск требует разрешения сервера и подтверждения в приложении. Отдельные модели и права на инструменты настраиваются на сервере; участие Hermes в Ensemble пока не проверено.

@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import vm from 'node:vm'
 
 const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
-const block=source.slice(source.indexOf('const pluginCatalog ='),source.indexOf('async function dispatch(method, params)'))
+const block=source.slice(source.indexOf('const pluginCatalog ='),source.indexOf('let workspaceAccount,'))
 function fixture(name,installed=false){
   return {id:name+'@fixture',name,interface:{displayName:name,developerName:'Fixture Author',shortDescription:'Fixture',longDescription:'Detailed',brandColor:'#26cc88',capabilities:['search']},
     source:{type:'git',url:'https://user:secret@example.com/repo'},installed,enabled:installed,installPolicy:'AVAILABLE',availability:'AVAILABLE',authPolicy:'ON_USE'}
@@ -15,8 +15,9 @@ function fixture(name,installed=false){
 const marketplace=(name,path,plugins)=>({marketplaces:[{name,path,plugins}],marketplaceLoadErrors:[]})
 function setup(rpc){
   const context=vm.createContext({rpc,createHash,randomBytes,isAbsolute,URL,Date})
-  vm.runInContext(block+'\nglobalThis.command=pluginCommand;globalThis.nativeInventory=nativePluginToolResult',context)
+  vm.runInContext(block+'\nglobalThis.command=pluginCommand;globalThis.nativeInventory=nativePluginToolResult;globalThis.details=pluginDetails',context)
   context.command.nativeInventory=context.nativeInventory
+  context.command.details=context.details
   return context.command
 }
 test('catalog returns quickly, preserves local list while remote is loading, and uses actual app-server schema',async()=>{
@@ -210,4 +211,32 @@ test('native tool checks only requesting Codex thread, with bounded query and no
   assert.equal(result.apps.entries[0].name,'Gmail')
   assert.equal(calls.length,3)
   for(const [,params,timeout] of calls){assert.equal(params.threadId,'fixture-thread');assert.ok(timeout<=6000)}
+})
+
+test('plugin details exposes only official app install pages, not opaque ID labels or arbitrary URLs',async()=>{
+  const command=setup(async(method,params)=>{
+    if(method==='plugin/list')return marketplace('local','/fixture/marketplace.json',[fixture('adobe',true)])
+    if(method==='plugin/read'){
+      assert.equal(params.pluginName,'adobe');assert.equal(params.marketplacePath,'/fixture/marketplace.json')
+      return {plugin:{apps:[
+        {id:'asdk_app_example',name:'asdk_app_example',installUrl:'https://chatgpt.com/apps/adobe/asdk_app_example'},
+        {id:'unsafe',name:'Unsafe',installUrl:'https://chatgpt.com.evil.example/apps/unsafe/unsafe'},
+        {id:'redirect',name:'Redirect',installUrl:'https://chatgpt.com/apps/redirect/redirect?next=https://evil.example'}
+      ]}}
+    }
+    if(method==='app/list')return {data:[{id:'asdk_app_example',name:'Adobe',isAccessible:false,isEnabled:true}],nextCursor:null}
+    if(method==='app/installed')return {apps:[]}
+    if(method==='mcpServerStatus/list')return {data:[],nextCursor:null}
+    throw Error('Unexpected request')
+  })
+  command('plugin/catalog',{})
+  await sleep(5)
+  const key=command('plugin/catalog',{}).local.entries[0].key
+  const details=await command.details({key})
+  assert.equal(details.apps[0].name,'')
+  assert.equal(details.apps[0].installUrl,'https://chatgpt.com/apps/adobe/asdk_app_example')
+  assert.equal(details.apps[0].accessible,false)
+  assert.equal(details.apps[1].installUrl,null)
+  assert.equal(details.apps[2].installUrl,null)
+  await assert.rejects(command.details({key:'unlisted'}),/catalog/)
 })

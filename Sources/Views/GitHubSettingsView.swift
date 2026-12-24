@@ -5,9 +5,9 @@ struct GitHubSettingsView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var tokenField = ""
     @State private var labelField = ""
-    @State private var showToken = false
 
     private let classicURL = URL(string: "https://github.com/settings/tokens")!
     private let fineGrainedURL = URL(string: "https://github.com/settings/tokens?type=beta")!
@@ -16,7 +16,7 @@ struct GitHubSettingsView: View {
         let _ = paletteRevision
         List {
             Section {
-                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", metadata: .service("github"))
+                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", metadata: .service("github"), confirmation: github.isConnected && github.integrationEnabled ? confirmation : nil)
             }
             if github.isConnected {
                 Section {
@@ -64,54 +64,23 @@ struct GitHubSettingsView: View {
 
     private var connectSection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .foregroundStyle(.secondary)
-                TextField("Название токена, например Agent", text: $labelField)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
+            IntegrationCredentialStatus(configured: github.isConnected)
+            IntegrationCredentialTextField(title: CatalogLanguage.text("Название токена", "Token label", "Назва токена"), symbol: "tag", text: $labelField)
 
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-                if showToken {
-                    TextField("github_pat_… или ghp_…", text: $tokenField)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("github_pat_… или ghp_…", text: $tokenField)
-                }
-                Button {
-                    showToken.toggle()
-                } label: {
-                    Image(systemName: showToken ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showToken ? "Скрыть токен" : "Показать токен")
-            }
-
-            tokenWarning
+            IntegrationCredentialField(text: $tokenField, token: true, saved: false)
 
             Button {
                 Task { @MainActor in
+                    confirmation = nil
                     let ok = await github.connect(token: tokenField, label: labelField)
                     if ok {
+                        confirmation = .init(kind: .verified)
                         tokenField = ""
                         labelField = ""
                     }
                 }
             } label: {
-                HStack {
-                    if github.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(github.isBusy ? "Проверяем…" : "Подключить GitHub"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: false, token: true), busy: github.isBusy)
             }
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.accent)
@@ -123,39 +92,14 @@ struct GitHubSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text("Personal access token")
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Для fine-grained token включите доступ к нужным репозиториям: Contents — read, Pull requests — read, Metadata — read.")
+            VStack(alignment: .leading, spacing: 6) {
+                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Рекомендуется fine-grained token с минимальными правами: Contents, Pull requests и Metadata — read.", "Use a fine-grained token with minimum permissions: Contents, Pull requests and Metadata — read.", "Рекомендовано fine-grained token з мінімальними правами: Contents, Pull requests і Metadata — read."))
+                Link(destination: fineGrainedURL) { Label(CatalogLanguage.text("Создать fine-grained token", "Create fine-grained token", "Створити fine-grained token"), systemImage: "arrow.up.right.square") }
+                Link(destination: classicURL) { Text(verbatim: CatalogLanguage.text("Токены classic (не рекомендуются)", "Classic tokens (not recommended)", "Токени classic (не рекомендовано)")) }
+            }.font(.caption).foregroundStyle(AppTheme.accent)
         }
-    }
-
-    private var tokenWarning: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("!! ТОЛЬКО ДЛЯ ОПЫТНЫХ ПОЛЬЗОВАТЕЛЕЙ !!")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(AppTheme.warning)
-
-            Text("Тут вы можете создать ключ GitHub:")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            Link(destination: classicURL) {
-                Text("• Personal access tokens (classic) — не рекомендуем")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.accent)
-            }
-
-            Link(destination: fineGrainedURL) {
-                Text("• Fine-grained tokens — рекомендуем")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.accent)
-            }
-
-            Text("Также рекомендуем создать отдельный аккаунт для агента.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
     }
 
     private var accountSection: some View {

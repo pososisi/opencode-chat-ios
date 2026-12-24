@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
 import { resolve, relative, isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline'
+import { safeProcessPreview, processToolContext } from './agent-instructions.mjs'
 
 const stamp = () => Date.now()
 const copy = x => JSON.parse(JSON.stringify(x))
@@ -51,7 +52,7 @@ async function capture(binary,args,opts,timeout=8000) {
   })
 }
 
-export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstructions='',mcpConfig,mcpTools=[],onTurnCompleted,claudeBinary,turnTimeoutMs=maximumTurnMs}={}) {
+export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstructions='',mcpConfig,mcpTools=[],onTurnCompleted,claudeBinary,turnTimeoutMs=maximumTurnMs,redactProcess=String}={}) {
   const root=realpathSync(cwd), folder=resolve(stateDir)
   if (!statSync(root).isDirectory()) throw Error('Invalid Claude workspace')
   mkdirSync(folder,{recursive:true,mode:0o700})
@@ -199,13 +200,26 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
             const name=String(block.name||'tool'),integration=explicitMcp.includes(name)
             const tool=name.split('__').at(-1)
             const type=writeTools.includes(name)?'fileChange':integration?'dynamicToolCall':'toolCall'
-            const item={id:block.id,type,tool:integration?tool:name,status:'inProgress',startedAt:stamp()}
+            const openedTrace=processToolContext(block.input,redactProcess)
+            const item={id:block.id,type,tool:integration?tool:name,status:'inProgress',startedAt:stamp(),openedTrace}
             byTool.set(block.id,item);turn.items.push(item)
           }
         }
       } else if(event.type==='user') {
         for(const block of event.message?.content||[])if(block.type==='tool_result'&&byTool.has(block.tool_use_id)){
           const item=byTool.get(block.tool_use_id);item.status=block.is_error?'failed':'completed';item.completedAt=stamp()
+          const result=typeof block.content==='string'?block.content:Array.isArray(block.content)?block.content.filter(x=>x?.type==='text'&&typeof x.text==='string').map(x=>x.text).join('\n'):''
+          const trace=item.openedTrace??{}
+          if(result)trace.resultCharacters=result.length
+          // For reads/writes never duplicate file contents or patches into
+          // the adapter transcript. For search/error results retain only a
+          // short redacted preview actually returned by Claude.
+          if(!trace.sensitive&&result&& (block.is_error||['Glob','Grep'].includes(item.tool))){
+            const preview=safeProcessPreview(result,redactProcess,500)
+            if(preview)trace[block.is_error?'errorPreview':'resultPreview']=preview
+          }
+          delete trace.sensitive
+          item.openedTrace=trace
         }
       } else if(event.type==='result') {
         resultSeen=true;failure=event.is_error===true||event.subtype!=='success'
@@ -234,7 +248,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
       case 'engine/capabilities': return {agent:'claude',workspaceWrite:'restricted-file-tools',readOnly:true,agentShell:false,mcp:!!(mcpConfig||env.OPENED_CLAUDE_MCP_CONFIG),fast:false}
       case 'model/list': await checkCLI();return {data:listModels(),nextCursor:null}
       case 'thread/list': {
-        const all=Object.values(data.threads).sort((a,b)=>b.updatedAt-a.updatedAt)
+        const all=Object.values(data.threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt)
         const offset=Math.min(all.length,Math.max(0,Number(params.cursor)||0))
         const limit=Math.min(100,Math.max(1,Number(params.limit)||100))
         return {data:all.slice(offset,offset+limit).map(t=>publicThread(t,false)),nextCursor:offset+limit<all.length?String(offset+limit):null}
@@ -243,13 +257,24 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
         const t={id:randomUUID(),cwd:directory(params.cwd),model:validateModel(params.model||'default'),createdAt:stamp(),updatedAt:stamp(),name:'',preview:'',turns:[],sessionStarted:false}
         data.threads[t.id]=t;persist();return {thread:publicThread(t)}
       }
+      case 'thread/name/set': {
+        const t=lookup(params.threadId)
+        if(t.archived||runs.has(t.id))throw Error('Chat is archived or running')
+        t.name=params.name;persist();return {}
+      }
+      case 'thread/archive': {
+        const t=lookup(params.threadId)
+        if(runs.has(t.id))throw Error('Wait for the running chat to finish')
+        t.archived=true;persist();return {}
+      }
       case 'thread/read': return {thread:publicThread(lookup(params.threadId),params.includeTurns!==false)}
       case 'thread/resume': {
         const t=lookup(params.threadId)
+        if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('A Claude Code conversation cannot be moved to another project')
         return {thread:publicThread(t)}
       }
-      case 'turn/start': return start(lookup(params.threadId),params)
+      case 'turn/start': {const t=lookup(params.threadId);if(t.archived)throw Error('Chat is archived');return start(t,params)}
       case 'turn/interrupt': {
         const run=runs.get(lookup(params.threadId).id)
         if(!run||run.turn.id!==params.turnId)throw Error('No matching running Claude Code turn')

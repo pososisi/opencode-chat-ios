@@ -53,7 +53,7 @@ struct CodexIntegrations: View {
 }
 
 private enum IntegrationCategory: String, CaseIterable, Identifiable {
-    case voice, search, images, design, development, mcp, memory, plugins
+    case voice, search, images, design, development, mcp, plugins
     var id: String { rawValue }
 
     var title: String {
@@ -64,7 +64,6 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .design: return tr("Дизайн", "Design", "Дизайн")
         case .development: return tr("Разработка и сборка", "Development & builds", "Розробка і збірка")
         case .mcp: return tr("Инструменты MCP", "MCP tools", "Інструменти MCP")
-        case .memory: return tr("Память агента", "Agent memory", "Пам’ять агента")
         case .plugins: return tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
         }
     }
@@ -74,10 +73,9 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .voice: return "OpenAI · Groq · Speechmatics · Deepgram"
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
-        case .design: return "Juice"
-        case .development: return "GitHub · Codemagic · xtool"
-        case .mcp: return tr("Подключённые и добавленные агентом", "Connected and agent-added", "Підключені й додані агентом")
-        case .memory: return tr("API-ключи · собственные команды", "API keys · reusable commands", "API-ключі · власні команди")
+        case .design: return "Juice · Open UI"
+        case .development: return "GitHub · Codemagic · xtool · Context Mode"
+        case .mcp: return tr("MCP · команды агента · API-ключи", "MCP · agent commands · API keys", "MCP · команди агента · API-ключі")
         case .plugins: return "GPT"
         }
     }
@@ -90,7 +88,6 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .design: return "paintbrush.pointed"
         case .development: return "hammer"
         case .mcp: return "puzzlepiece.extension"
-        case .memory: return "brain.head.profile"
         case .plugins: return "puzzlepiece.extension"
         }
     }
@@ -153,14 +150,15 @@ private struct IntegrationCatalogView: View {
     }
 
     private func detail(_ category: IntegrationCategory) -> String {
-        category == .plugins && api != nil ? tr("Пакеты · приложения · MCP", "Packages · apps · MCP", "Пакунки · застосунки · MCP") : category.detail
+        category == .plugins && api != nil ? tr("Пакеты · приложения аккаунта", "Packages · account apps", "Пакунки · застосунки облікового запису") : category.detail
     }
 
     var body: some View {
         let query = CatalogQuery(search)
         let categories = IntegrationCategory.allCases.filter {
             (api?.engineID == "codex" || $0 != .plugins)
-                && query.matches([title($0), detail($0), $0.title, $0.rawValue])
+                && query.matches([title($0), detail($0), $0.title, $0.rawValue] +
+                    ($0 == .mcp ? ["Память агента", "Agent memory", "Пам’ять агента", "custom"] : []))
         }
         List {
             CatalogSearchRow(text: $search, placeholder: L10n.text("Название или категория"))
@@ -175,11 +173,10 @@ private struct IntegrationCatalogView: View {
                     NavigationLink {
                         switch category {
                         case .voice: VoiceSettingsView()
-                        case .mcp: AgentMemorySettings(api: api, mcpOnly: true)
-                        case .memory: AgentMemorySettings(api: api)
+                        case .mcp: AgentMemorySettings(api: api)
                         case .plugins:
                             if let api { CodexPlugins().environmentObject(api) }
-                            else { OpenCodeMCPList() }
+                            else { AgentMemorySettings(api: nil) }
                         default: IntegrationCategoryView(category: category, api: api, directory: directory)
                         }
                     } label: {
@@ -206,16 +203,18 @@ private struct IntegrationCategoryView: View {
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
     @State private var states: [String: IntegrationActivation] = [:]
+    @State private var confirmations: [String: IntegrationConfirmation] = [:]
     @State private var working: String?
     @State private var error: String?
     @State private var loading = false
+    @StateObject private var dependency = IntegrationDependencyGate()
 
     var body: some View {
         List {
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             Section {
                 switch category {
-                case .voice, .plugins, .mcp, .memory: EmptyView()
+                case .voice, .plugins, .mcp: EmptyView()
                 case .search:
                     service("Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", id: "exa") {
                         if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
@@ -241,6 +240,11 @@ private struct IntegrationCategoryView: View {
                         }
                     }
                 case .design:
+                    NavigationLink {
+                        OpenUIReferenceSettings(api: api)
+                    } label: {
+                        IntegrationCatalogRow(title: "Open UI", detail: tr("Бесплатные референсы интерфейсов и анимаций.", "Free UI and interaction references.", "Безкоштовні референси інтерфейсів та анімацій."), symbol: "rectangle.on.rectangle.angled", metadata: .service("open-ui"))
+                    }
                     service("Juice", detail: tr("Генерация дизайна экранов и страниц.", "Generate UI and page designs.", "Генерація дизайну екранів і сторінок."), symbol: "paintpalette.fill", id: "juice") {
                         if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
                         else { JuiceSettingsView() }
@@ -251,6 +255,11 @@ private struct IntegrationCategoryView: View {
                     }
                     service("Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", id: "codemagic") {
                         CodemagicSettingsView()
+                    }
+                    NavigationLink {
+                        ContextModeSettings(api: api, directory: directory)
+                    } label: {
+                        IntegrationCatalogRow(title: "Context Mode", detail: tr("Сокращает объём вывода инструментов в контексте агента.", "Reduces tool output in the agent context.", "Зменшує обсяг виводу інструментів у контексті агента."), symbol: "brain.head.profile", metadata: .service("context-mode"))
                     }
                     // Installation is intentional here or through the chat card. Build actions stay in chat.
                     NavigationLink {
@@ -263,6 +272,7 @@ private struct IntegrationCategoryView: View {
             if loading { ProgressView().frame(maxWidth: .infinity) }
         }
         .integrationSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
+        .integrationDependencyCard(dependency)
         .task { await reload() }
         .refreshable { await reload() }
     }
@@ -288,14 +298,21 @@ private struct IntegrationCategoryView: View {
         let description = value.configured && value.enabled && value.connected == false
             ? detail + " · " + tr("Нет соединения", "Not connected", "Немає з’єднання") : detail
         return IntegrationServiceRow(title: title, detail: description, symbol: symbol, metadata: .service(id),
-            activation: Binding(get: { state(id).enabled }, set: { enabled in change(id, enabled: enabled) }),
-            canToggle: value.configured && working == nil && !loading, busy: working == id,
+            activation: Binding(get: { state(id).enabled }, set: { enabled in
+                let ownsNodeWrapper = id == "openai" || ResearchProvider.all.contains { $0.id == id } || ResearchProvider.images.contains { $0.id == id }
+                if enabled && api == nil && ownsNodeWrapper {
+                    dependency.request(store: store, name: title) { change(id, enabled: true) }
+                } else { change(id, enabled: enabled) }
+            }),
+            canToggle: value.configured && working == nil && !loading && !dependency.busy, busy: working == id,
+            confirmation: value.enabled && value.connected != false ? confirmations[id] : nil,
             onClose: { Task { await reload() } }, destination: destination)
     }
 
     private func change(_ id: String, enabled: Bool) {
         guard state(id).configured && working == nil else { return }
         working = id
+        confirmations[id] = nil
         error = nil
         Task {
             defer { working = nil }
@@ -313,8 +330,13 @@ private struct IntegrationCategoryView: View {
                     if let api { _ = try await api.call("integration/toggle", ["name": id, "enabled": enabled]) }
                     else { try await store.setCatalogMCPEnabled(mcpName(id), enabled: enabled) }
                 }
-            } catch { self.error = L10n.error(error) }
-            await reload(clearError: false)
+                await reload(clearError: false)
+                // A local or server-confirmed enable is not proof of API authentication.
+                let current = state(id)
+                if enabled, self.error == nil, current.enabled, current.configured, current.connected != false {
+                    confirmations[id] = .init(kind: current.connected == true ? .connected : .enabled)
+                }
+            } catch { self.error = L10n.error(error); await reload(clearError: false) }
         }
     }
 
@@ -352,55 +374,59 @@ private struct ResearchSettings: View {
     @EnvironmentObject private var store: AppStore
     @State private var key = ""
     @State private var connected = false
+    @State private var confirmation: IntegrationConfirmation?
     @State private var saving = false
     @State private var failure: String?
+    @StateObject private var dependency = IntegrationDependencyGate()
 
     var body: some View {
         let _ = paletteRevision
-        Form {
+        List {
             Section {
-                IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, metadata: .service(provider.id))
+                IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, metadata: .service(provider.id), confirmation: connected ? confirmation : nil)
             }
             Section {
-                Link(destination: provider.docs) {
-                    Label(tr("Документация и ключи", "Documentation and keys", "Документація та ключі"), systemImage: "arrow.up.right.square")
-                }
-            }
-            Section {
-                Label(connected ? tr("Подключено", "Connected", "Підключено") : tr("Не подключено", "Not connected", "Не підключено"), systemImage: connected ? "checkmark.circle.fill" : "key")
-                HStack(spacing: 12) {
-                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
-                    SecureField("API key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                IntegrationCredentialStatus(configured: connected)
+                IntegrationCredentialField(text: $key, saved: connected)
+                if !connected, let saved = SharedIntegrationCredentials.key(provider.id) {
+                    Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
                 }
                 Button {
                     let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                    key = ""
-                    update(secret)
+                    if api == nil {
+                        dependency.request(store: store, name: provider.title) { key = ""; update(secret) }
+                    } else { key = ""; update(secret) }
                 } label: {
-                    Label(tr("Сохранить ключ", "Save key", "Зберегти ключ"), systemImage: "checkmark.seal").foregroundStyle(AppTheme.accent)
-                }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    .disabled(saving || dependency.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     Button(tr("Отключить", "Disconnect", "Відключити"), role: .destructive) { update(nil) }
                         .disabled(saving)
                 }
-                if saving { ProgressView() }
+            } header: {
+                Text(verbatim: tr("Подключение", "Connection", "Підключення"))
+            } footer: {
+                IntegrationCredentialHint(storage: .deviceAndServer, note: provider.id == "steel"
+                    ? tr("Сессии браузера до пяти минут, могут расходовать платную квоту.", "Browser sessions last up to five minutes and may use paid quota.", "Сесії браузера до п’яти хвилин, можуть витрачати платну квоту.")
+                    : image
+                    ? tr("Промпт отправляется провайдеру; PNG сохраняется в проекте. Запросы могут быть платными.", "Prompts go to the provider; PNG is saved in the project. Requests may be billed.", "Промпт надсилається провайдеру; PNG зберігається в проєкті. Запити можуть бути платними.")
+                    : tr("Поисковые запросы отправляются провайдеру; использование может быть платным.", "Search queries go to the provider; usage may be billed.", "Пошукові запити надсилаються провайдеру; використання може бути платним."))
             }
             Section {
                 if provider.id == "steel" {
-                    Link(destination: URL(string: "https://app.steel.dev/settings/api-keys")!) {
-                        Label(tr("Создать ключ Steel", "Create Steel key", "Створити ключ Steel"), systemImage: "key.horizontal")
-                    }
-                    Text(verbatim: tr("Используйте ключ проекта Steel. Агент управляет отдельным браузером; в чате можно наблюдать за ним. Сессия ограничена пятью минутами и может расходовать платную квоту. Ключ хранится на сервере.", "Use a Steel project key. The agent controls an isolated browser with live viewing in chat. Sessions are limited to five minutes and can use paid quota. The key stays on the server.", "Використовуйте ключ проєкту Steel. Агент керує окремим браузером із переглядом у чаті. Сесія обмежена п’ятьма хвилинами й може витрачати платну квоту. Ключ зберігається на сервері."))
-                } else {
-                Text(verbatim: image
-                     ? tr("Ключ хранится на сервере. Агент отправляет промпт провайдеру и сохраняет новый PNG в проекте; hide скрывает только предпросмотр, вызовы могут быть платными.", "The key is stored on the server. The agent sends a prompt to the provider and saves a new PNG in the project; hide suppresses the preview only. Requests may be billed.", "Ключ зберігається на сервері. Агент надсилає промпт провайдеру та зберігає новий PNG у проєкті; hide приховує лише перегляд, виклики можуть бути платними.")
-                     : tr("Ключ хранится на сервере. Провайдер получает поисковый запрос; использование может быть платным.", "The key is stored on the server. The provider receives the search query; usage may be billed.", "Ключ зберігається на сервері. Провайдер отримує пошуковий запит; використання може бути платним."))
+                    IntegrationDocumentationLink(title: tr("Создать ключ Steel", "Create Steel key", "Створити ключ Steel"), destination: URL(string: "https://app.steel.dev/settings/api-keys")!)
                 }
-                Text(verbatim: tr("Для Codex после изменения начните новый чат, а OpenCode требует Node.js.", "Start a new Codex chat after configuration; OpenCode requires Node.js.", "Для Codex після зміни почніть новий чат, а OpenCode потребує Node.js."))
-                    .font(.footnote).foregroundStyle(.secondary)
+                IntegrationDocumentationLink(title: tr("Документация и ключи", "Documentation and keys", "Документація та ключі"), destination: provider.docs)
+            } header: {
+                Text(verbatim: tr("Документация", "Documentation", "Документація"))
+            } footer: {
+                Text(verbatim: tr("После изменения может потребоваться новый чат. OpenCode требует Node.js.", "A new chat may be needed after changes. OpenCode requires Node.js.", "Після змін може знадобитися новий чат. OpenCode потребує Node.js."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let failure { Text(verbatim: failure).foregroundStyle(.red) }
         }.integrationSurface().navigationTitle(provider.title)
+        .integrationDependencyCard(dependency)
         .task {
             do {
                 if let api {
@@ -415,6 +441,7 @@ private struct ResearchSettings: View {
     }
 
     private func update(_ secret: String?) {
+        confirmation = nil
         saving = true
         failure = nil
         Task {
@@ -427,6 +454,7 @@ private struct ResearchSettings: View {
                 } else {
                     connected = try await store.configureOpenCodeResearch(provider: provider.id, key: secret, image: image)
                 }
+                if secret != nil && connected { confirmation = .init(kind: api == nil ? .connected : .enabled) }
             } catch { failure = L10n.error(error) }
         }
     }
@@ -436,7 +464,7 @@ private struct ResearchSettings: View {
 /// underlying server identifier is kept on device and never put in a receipt.
 @MainActor
 enum OpenedNamedOpenCodePluginLookup {
-    fileprivate struct Catalog {
+    struct Catalog {
         let entries: [MCPServerInfo]
         let activations: [String: IntegrationActivation]
     }
@@ -447,7 +475,7 @@ enum OpenedNamedOpenCodePluginLookup {
             value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
     }
 
-    fileprivate static func load(store: AppStore, requireConfig: Bool) async throws -> Catalog {
+    static func load(store: AppStore, requireConfig: Bool) async throws -> Catalog {
         var entries = try await store.openCodeMCPEntries().filter {
             !isCatalogIntegration($0.name) && !($0.integrationID.map(isCatalogIntegration) ?? false)
         }
@@ -496,6 +524,7 @@ struct OpenCodeMCPList: View {
     @State private var entries: [MCPServerInfo] = []
     @State private var activations: [String: IntegrationActivation] = [:]
     @State private var changing: String?
+    @State private var confirmations: [String: IntegrationConfirmation] = [:]
     @State private var status = ""
     @State private var confirmChange = false
     @State private var pendingChange: MCPServerInfo?
@@ -518,6 +547,7 @@ struct OpenCodeMCPList: View {
                         set: { enabled in change(entry, enabled: enabled) }),
                     canToggle: activation?.configured == true && changing == nil, busy: changing == entry.name,
                     colorOverride: IntegrationBrand.fallback(entry.title ?? entry.name) ?? PluginBadge(name: entry.title ?? entry.name, category: "MCP").color,
+                    confirmation: entry.isConnected ? confirmations[entry.name] : nil,
                     onClose: { Task { await reload() } }) {
                         OpenCodeMCPDetail(entry: entry)
                     }
@@ -547,6 +577,7 @@ struct OpenCodeMCPList: View {
     private func applyChange(_ entry: MCPServerInfo, enabled: Bool) {
         guard changing == nil else { return }
         changing = entry.name
+        confirmations[entry.name] = nil
         Task {
             defer { changing = nil }
             do {
@@ -560,6 +591,10 @@ struct OpenCodeMCPList: View {
                 }
                 try await store.setCatalogMCPEnabled(entry.name, enabled: enabled)
                 await reload()
+                if enabled, entries.contains(where: { $0.name == entry.name && $0.isConnected }),
+                   activations[entry.name]?.connected == true {
+                    confirmations[entry.name] = .init(kind: .connected)
+                }
             } catch { status = L10n.error(error) }
         }
     }
@@ -589,7 +624,7 @@ struct OpenCodeMCPList: View {
     }
 }
 
-private struct OpenCodeMCPDetail: View {
+struct OpenCodeMCPDetail: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let entry: MCPServerInfo
     var body: some View {
@@ -626,6 +661,8 @@ struct OpenedMenuDestination: View {
         switch service {
         case "github": GitHubSettingsView()
         case "codemagic": CodemagicSettingsView()
+        case "open-ui": OpenUIReferenceSettings(api: api)
+        case "context-mode": ContextModeSettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "xtool": XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory, onObserved: onXtoolObserved)
         case "exa":
             if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
@@ -647,13 +684,15 @@ struct OpenedMenuDestination: View {
             if let api { CodexModelsView().environmentObject(api) }
             else { ModelsView() }
         case "integrations": IntegrationCatalogView(api: api, directory: directory)
+        case "mcp": AgentMemorySettings(api: api)
         case "voice": VoiceSettingsView()
         case "plugins":
             if let api, api.engineID == "codex" {
                 if let plugin { OpenedNamedPluginSettings(slug: plugin, api: api, onMatched: { onPluginMatched?($0) }) }
                 else { CodexPlugins().environmentObject(api) }
             } else if api == nil {
-                OpenCodeMCPList(requestedSlug: plugin, onMatched: onPluginMatched)
+                if let plugin { OpenCodeMCPList(requestedSlug: plugin, onMatched: onPluginMatched) }
+                else { AgentMemorySettings(api: nil) }
             }
             else { Text(tr("Недоступно для этого движка", "Unavailable for this engine", "Недоступно для цього рушія")) }
         case "search", "images", "design", "development":

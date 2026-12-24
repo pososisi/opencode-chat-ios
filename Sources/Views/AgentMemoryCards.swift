@@ -121,6 +121,7 @@ struct AgentMemoryCard: View {
     @EnvironmentObject private var store: AppStore
     @State private var key = ""
     @State private var busy = false
+    @StateObject private var dependency = IntegrationDependencyGate()
     @State private var complete = false
     @State private var error = false
     @State private var confirm = false
@@ -161,9 +162,8 @@ struct AgentMemoryCard: View {
                 Text(verbatim: CatalogLanguage.text("Ключ будет сохранён на сервере для указанного HTTPS-хоста. Агент получит только статус.", "The key is stored on the server for the displayed HTTPS host. The agent receives only status.", "Ключ зберігається на сервері для вказаного HTTPS-хоста. Агент отримує лише статус."))
                     .font(.caption).foregroundStyle(.secondary)
                 if !complete {
-                    SecureField("API key", text: $key)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .padding(12).background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
+                    IntegrationCredentialField(text: $key)
+                        .padding(.horizontal, 12).background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
                 }
             } else {
                 if let runEndpoint { Text(verbatim: "POST " + runEndpoint).font(.caption.monospaced()).foregroundStyle(.secondary) }
@@ -182,7 +182,7 @@ struct AgentMemoryCard: View {
                     confirm = true
                 } label: {
                     Label(CatalogLanguage.text("Подтвердить и продолжить", "Confirm and continue", "Підтвердити й продовжити"), systemImage: "checkmark.circle")
-                }.buttonStyle(.borderedProminent).disabled(busy || (request.isKey && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (request.operation == "run" && runEndpoint == nil))
+                }.buttonStyle(.borderedProminent).disabled(busy || dependency.busy || (request.isKey && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (request.operation == "run" && runEndpoint == nil))
             }
             if busy { ProgressView().controlSize(.small) }
             if error { Text(verbatim: CatalogLanguage.text("Не удалось подтвердить действие. Проверьте сервер и его версию.", "Could not confirm. Check the server and its version.", "Не вдалося підтвердити дію. Перевірте сервер і його версію.")).font(.caption).foregroundStyle(AppTheme.danger) }
@@ -212,8 +212,13 @@ struct AgentMemoryCard: View {
                 runEndpoint = "https://" + host + path
             } catch { self.error = true }
         }
+        .integrationDependencyCard(dependency)
         .alert(CatalogLanguage.text("Разрешить действие?", "Allow action?", "Дозволити дію?"), isPresented: $confirm) {
-            Button("Сохранить") { Task { await approve() } }
+            Button("Сохранить") {
+                if api == nil && !request.operation.hasSuffix("/delete") {
+                    dependency.request(store: store, name: request.name) { Task { await approve() } }
+                } else { Task { await approve() } }
+            }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text(verbatim: CatalogLanguage.text("Проверьте адрес и параметры. Подтверждение ограничено показанным действием.", "Check the address and parameters. Confirmation applies only to this action.", "Перевірте адресу та параметри. Підтвердження діє лише для цієї дії."))
@@ -451,103 +456,258 @@ private struct MCPConstructedCard: View {
     }
 }
 
+/// One inventory for registered MCP servers, native MCP servers, reusable
+/// commands and credential aliases. Matching names are grouped (not the
+/// underlying credentials/configurations): each source retains its own state.
 struct AgentMemorySettings: View {
     let api: CodexGateway?
-    var mcpOnly = false
     @EnvironmentObject private var store: AppStore
     @State private var data: CodexJSON = [:]
     @State private var loading = false
     @State private var failure = false
-    @State private var nativeMCP: [String] = []
+    @State private var nativeState = "idle"
+    @State private var nativeWarning = false
+    @State private var nativeCodex: [NativeCodexMCP] = []
+    @State private var nativeOpenCode: [MCPServerInfo] = []
+    @State private var activations: [String: IntegrationActivation] = [:]
+    @State private var changing: String?
+    @State private var confirmations: [String: IntegrationConfirmation] = [:]
     @State private var deletion: String?
     @State private var deletionKind = ""
     @State private var confirm = false
 
+    private func t(_ ru: String, _ en: String, _ uk: String) -> String {
+        CatalogLanguage.text(ru, en, uk)
+    }
+
+    private var remoteEntries: [MemoryEntry] { entries("mcp", idKey: "name") }
+    private var mcpNames: [String] {
+        Set(remoteEntries.map(\.id) + nativeOpenCode.map(\.name) + nativeCodex.map(\.name))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     var body: some View {
         List {
             Section {
-                Text(verbatim: mcpOnly
-                     ? CatalogLanguage.text("Попросите агента подключить MCP-инструмент", "Ask the agent to connect an MCP tool", "Попросіть агента підключити MCP-інструмент")
-                     : CatalogLanguage.text("Попросите агента создать команду или запросить API-ключ. Они доступны в следующих чатах этого сервера.", "Ask the agent to create a command or request an API key. They are available in future chats on this server.", "Попросіть агента створити команду або запитати API-ключ. Вони доступні в наступних чатах цього сервера."))
+                Text(verbatim: t("Попросите агента подключить MCP, создать команду или запросить API-ключ. Они доступны в следующих чатах этого сервера.",
+                                 "Ask the agent to connect MCP, create a command or request an API key. They are available in future chats on this server.",
+                                 "Попросіть агента підключити MCP, створити команду або запитати API-ключ. Вони доступні в наступних чатах цього сервера."))
                     .font(.subheadline).foregroundStyle(.secondary)
             }.listRowBackground(AppTheme.cardBackground)
-            if !mcpOnly {
-                rows("keys", title: CatalogLanguage.text("Ключи API", "API keys", "Ключі API"), idKey: "id", kind: "key")
-                rows("commands", title: CatalogLanguage.text("Команды", "Commands", "Команди"), idKey: "name", kind: "command")
-            } else {
-                rows("mcp", title: "MCP", idKey: "name", kind: "mcp")
-                Section {
-                    Text(verbatim: CatalogLanguage.text("Агент может создать карточку результата MCP или форму с полями, переключателями и вариантами выбора. Вы проверяете параметры перед отправкой.", "The agent can create an MCP result card or a form with fields, toggles and choices. Review arguments before sending.", "Агент може створити картку результату MCP або форму з полями, перемикачами та варіантами вибору. Перевірте параметри перед надсиланням."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }.listRowBackground(AppTheme.cardBackground)
-                if !nativeMCP.isEmpty {
-                    Section(CatalogLanguage.text("Нативные MCP на сервере", "Native server MCP", "Нативні MCP на сервері")) {
-                        ForEach(nativeMCP, id: \.self) { name in
-                            Label(name, systemImage: "puzzlepiece.extension").foregroundStyle(.secondary)
-                        }
-                    }.listRowBackground(AppTheme.cardBackground)
-                }
-                if api == nil {
-                    NavigationLink { OpenCodeMCPList() } label: {
-                        Label(CatalogLanguage.text("Уже подключённые на сервере", "Existing server tools", "Уже підключені на сервері"), systemImage: "server.rack")
-                    }.listRowBackground(AppTheme.cardBackground)
-                }
-            }
-            if loading { ProgressView() }
-            if failure { Text(verbatim: CatalogLanguage.text("Не удалось загрузить память сервера", "Could not load server memory", "Не вдалося завантажити пам’ять сервера")).foregroundStyle(AppTheme.danger) }
+            mcpSection
+            rows("commands", title: t("Команды агента", "Agent commands", "Команди агента"), idKey: "name", kind: "command", symbol: "terminal")
+            rows("keys", title: t("API-ключи", "API keys", "API-ключі"), idKey: "id", kind: "key", symbol: "key")
+            if loading { ProgressView().frame(maxWidth: .infinity) }
+            if failure { Text(verbatim: t("Не удалось загрузить память сервера", "Could not load server memory", "Не вдалося завантажити пам’ять сервера")).foregroundStyle(AppTheme.danger) }
         }
-        .settingsSurface()
-        .navigationTitle(mcpOnly ? CatalogLanguage.text("Инструменты MCP", "MCP tools", "Інструменти MCP") : CatalogLanguage.text("Память агента", "Agent memory", "Пам’ять агента"))
-        .navigationBarTitleDisplayMode(.inline)
+        .integrationSurface()
+        .navigationTitle(t("Инструменты MCP", "MCP tools", "Інструменти MCP"))
         .task { await reload() }
-        .refreshable { await reload() }
+        .refreshable { await reload(force: true) }
         .alert("Удалить?", isPresented: $confirm) {
             Button("Удалить", role: .destructive) { Task { await remove() } }
-            Button("Отмена", role: .cancel) {}
+            Button("Отмена", role: .cancel) { deletion = nil }
+        } message: {
+            Text(verbatim: (deletion ?? "") + (deletionKind == "mcp"
+                ? "\n" + t("Удалится только сохранённая агентом запись MCP. Нативная конфигурация не изменится.", "Only the agent-saved MCP record will be removed. Native configuration is unchanged.", "Видалиться лише збережений агентом запис MCP. Нативна конфігурація не зміниться.") : ""))
         }
     }
 
-    private func rows(_ field: String, title: String, idKey: String, kind: String) -> some View {
-        let entries = (data[field] as? [CodexJSON] ?? []).compactMap { item -> MemoryEntry? in
+    private var mcpSection: some View {
+        Section(t("Подключённые MCP", "Connected MCP", "Підключені MCP")) {
+            if api?.engineID == "codex", api?.providerID != "chatgpt" {
+                Text(verbatim: t("Нативные MCP относятся к основному аккаунту ChatGPT, не к стороннему провайдеру.", "Native MCP belongs to the primary ChatGPT account, not the third-party provider.", "Нативні MCP належать основному обліковому запису ChatGPT, не сторонньому провайдеру."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if nativeState == "loading" { ProgressView().controlSize(.small) }
+            if nativeWarning || ["failed", "timeout", "unsupported"].contains(nativeState) {
+                Text(verbatim: t("Нативные инструменты не удалось полностью проверить. Обновите список или сервер.", "Native tools could not be fully checked. Refresh or update the server.", "Нативні інструменти не вдалося повністю перевірити. Оновіть список або сервер."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if mcpNames.isEmpty && !loading && !failure && nativeState != "loading" {
+                Text(verbatim: t("MCP пока не обнаружены", "No MCP found yet", "MCP поки не виявлено"))
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(mcpNames, id: \.self) { name in
+                mcpRow(name)
+            }
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private func mcpRow(_ name: String) -> some View {
+        let open = nativeOpenCode.first { $0.name == name }
+        let codex = nativeCodex.filter { $0.name == name }
+        let remote = remoteEntries.first { $0.id == name }
+        return VStack(alignment: .leading, spacing: 8) {
+            if let open {
+                let activation = activations[open.name]
+                IntegrationServiceRow(title: open.title ?? name,
+                    detail: open.isConnected ? t("Нативный MCP · подключён", "Native MCP · connected", "Нативний MCP · підключено")
+                        : t("Нативный MCP · не подключён", "Native MCP · disconnected", "Нативний MCP · не підключено"),
+                    symbol: PluginBadge(name: open.title ?? name, category: "MCP").symbol,
+                    metadata: .init(hashtags: ["#mcp"]),
+                    activation: Binding(get: { activation?.enabled ?? open.isConnected },
+                                        set: { enabled in change(open, enabled: enabled) }),
+                    canToggle: activation?.configured == true && changing == nil, busy: changing == open.name,
+                    colorOverride: IntegrationBrand.fallback(open.title ?? name) ?? PluginBadge(name: open.title ?? name, category: "MCP").color,
+                    confirmation: open.isConnected ? confirmations[open.name] : nil,
+                    onClose: { Task { await reload() } }) {
+                        OpenCodeMCPDetail(entry: open)
+                    }
+            } else {
+                HStack(spacing: 12) {
+                    IntegrationBrandBadge(name: name, symbol: "puzzlepiece.extension")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: name).font(.headline)
+                        if !codex.isEmpty {
+                            Text(verbatim: t("Нативный MCP · Codex", "Native MCP · Codex", "Нативний MCP · Codex"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            ForEach(codex) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: item.status).font(.caption).foregroundStyle(.secondary)
+                    if codex.count > 1, !item.pluginID.isEmpty {
+                        Text(verbatim: item.pluginID).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if item.canLogin && OpenedMenuRequest.validPluginSlug(item.name) {
+                        DisclosureGroup(t("Как авторизовать MCP", "How to authenticate MCP", "Як авторизувати MCP")) {
+                            Text(verbatim: t("Выполните команду на сервере и откройте ссылку самого Codex. Не отправляйте токены в чат.", "Run the command on your server and open the link supplied by Codex. Never send tokens in chat.", "Виконайте команду на сервері та відкрийте посилання самого Codex. Не надсилайте токени в чат."))
+                                .font(.caption)
+                            Text(verbatim: #"PATH="$HOME/.opened-chat/personal/node_modules/.bin:$PATH" codex mcp login "# + item.name)
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                        }.font(.caption)
+                    }
+                }
+            }
+            if let remote {
+                Text(verbatim: t("Сохранён агентом · доступ проверяется при вызове", "Agent-saved · access checked on use", "Збережено агентом · доступ перевіряється під час виклику"))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if !remote.description.isEmpty { Text(verbatim: remote.description).font(.caption).foregroundStyle(.secondary) }
+                IntegrationMetadataLines(metadata: .init(address: remote.detail,
+                    hashtags: remote.hasCredential ? ["#api", "#mcp"] : ["#mcp"]))
+                if open != nil || !codex.isEmpty {
+                    Button(role: .destructive) { requestRemoval(remote.id, kind: "mcp") } label: {
+                        Label(t("Удалить запись агента", "Remove agent record", "Видалити запис агента"), systemImage: "trash")
+                            .font(.caption)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }
+        .swipeActions(allowsFullSwipe: false) {
+            if let remote {
+                Button(role: .destructive) { requestRemoval(remote.id, kind: "mcp") } label: {
+                    Label(t("Удалить запись", "Remove record", "Видалити запис"), systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private struct MemoryEntry: Identifiable {
+        let id: String
+        let detail: String
+        let description: String
+        let hasCredential: Bool
+    }
+
+    private func entries(_ field: String, idKey: String) -> [MemoryEntry] {
+        (data[field] as? [CodexJSON] ?? []).compactMap { item in
             guard let id = item[idKey] as? String else { return nil }
             return MemoryEntry(id: id, detail: (item["url"] ?? item["host"] ?? item["description"]) as? String ?? "",
                                description: item["description"] as? String ?? "", hasCredential: item["service"] is String)
         }
+    }
+
+    private func rows(_ field: String, title: String, idKey: String, kind: String, symbol: String) -> some View {
+        let items = entries(field, idKey: idKey)
         return Section(title) {
-            if entries.isEmpty { Text(verbatim: CatalogLanguage.text("Пока пусто", "Nothing saved yet", "Поки порожньо")).foregroundStyle(.secondary) }
-            ForEach(entries) { item in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: item.id).font(.headline)
-                    if kind == "mcp" {
-                        if !item.description.isEmpty { Text(verbatim: item.description).font(.caption).foregroundStyle(.secondary) }
-                        IntegrationMetadataLines(metadata: .init(address: item.detail,
-                            hashtags: item.hasCredential ? ["#api", "#mcp"] : ["#mcp"]))
-                    } else {
-                        Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
+            if items.isEmpty && !loading && !failure {
+                Text(verbatim: t("Пока пусто", "Nothing saved yet", "Поки порожньо")).foregroundStyle(.secondary)
+            }
+            ForEach(items) { item in
+                HStack(spacing: 12) {
+                    IntegrationBrandBadge(name: item.id, symbol: symbol)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: item.id).font(.headline)
+                        Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
+                    Spacer(minLength: 0)
                 }
                 .swipeActions(allowsFullSwipe: false) {
-                    Button(role: .destructive) { deletion = item.id; deletionKind = kind; confirm = true } label: { Label("Удалить", systemImage: "trash") }
+                    Button(role: .destructive) { requestRemoval(item.id, kind: kind) } label: { Label("Удалить", systemImage: "trash") }
                 }
             }
         }.listRowBackground(AppTheme.cardBackground)
     }
-    private struct MemoryEntry: Identifiable { let id: String; let detail: String; let description: String; let hasCredential: Bool }
 
-    @MainActor private func reload() async {
+    private func requestRemoval(_ name: String, kind: String) {
+        deletion = name
+        deletionKind = kind
+        confirm = true
+    }
+
+    @MainActor private func reload(force: Bool = false) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
         do {
-            if let api {
-                data = try await api.call("custom/list")
-                if mcpOnly && api.engineID == "codex" && api.supportsPluginCatalog,
-                   let inventory = try? await api.call("plugin/catalog"), let section = inventory["mcp"] as? CodexJSON {
-                    nativeMCP = Array(Set((section["entries"] as? [CodexJSON] ?? []).compactMap { $0["name"] as? String }.filter { !$0.isEmpty })).sorted()
-                }
-            } else { data = try await store.agentMemoryList() }
+            if let api { data = try await api.call("custom/list") }
+            else { data = try await store.agentMemoryList() }
             failure = false
         } catch { failure = true }
+        await reloadNative(force: force)
+    }
+
+    @MainActor private func reloadNative(force: Bool = false) async {
+        nativeWarning = false
+        if let api {
+            guard api.engineID == "codex" else { nativeState = "notApplicable"; return }
+            guard api.supportsPluginCatalog else { nativeState = "unsupported"; return }
+            nativeState = "loading"
+            do {
+                for attempt in 0..<20 {
+                    let inventory = try await api.call("plugin/catalog", ["refresh": force && attempt == 0])
+                    guard !Task.isCancelled else { return }
+                    guard let section = inventory["mcp"] as? CodexJSON else { nativeState = "unsupported"; return }
+                    var unique: [String: NativeCodexMCP] = [:]
+                    for entry in (section["entries"] as? [CodexJSON] ?? []).compactMap(NativeCodexMCP.init) { unique[entry.id] = entry }
+                    nativeCodex = unique.values.sorted { $0.id < $1.id }
+                    nativeState = section["state"] as? String ?? "failed"
+                    nativeWarning = section["warning"] as? Bool == true
+                    if nativeState != "loading" && nativeState != "idle" { return }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+                nativeState = "timeout"
+            } catch { if !Task.isCancelled { nativeState = "failed" } }
+        } else {
+            nativeState = "loading"
+            do {
+                let catalog = try await OpenedNamedOpenCodePluginLookup.load(store: store, requireConfig: false)
+                nativeOpenCode = catalog.entries
+                activations = catalog.activations
+                nativeState = "ready"
+            } catch { nativeState = "failed" }
+        }
+    }
+
+    private func change(_ entry: MCPServerInfo, enabled: Bool) {
+        guard changing == nil, activations[entry.name]?.configured == true else { return }
+        changing = entry.name
+        confirmations[entry.name] = nil
+        Task { @MainActor in
+            defer { changing = nil }
+            do {
+                try await store.setCatalogMCPEnabled(entry.name, enabled: enabled)
+                await reloadNative()
+                if enabled, nativeOpenCode.contains(where: { $0.name == entry.name && $0.isConnected }),
+                   activations[entry.name]?.connected == true {
+                    confirmations[entry.name] = .init(kind: .connected)
+                }
+            } catch { nativeState = "failed" }
+        }
     }
 
     @MainActor private func remove() async {

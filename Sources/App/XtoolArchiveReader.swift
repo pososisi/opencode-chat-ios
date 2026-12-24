@@ -26,7 +26,7 @@ actor XtoolArchiveReader {
                                         .ubiquitousItemDownloadingErrorKey]
         let cloud = try? url.resourceValues(forKeys: keys)
         if cloud?.isUbiquitousItem == true,
-           cloud?.ubiquitousItemDownloadingStatus != .current {
+           cloud?.ubiquitousItemDownloadingStatus == .notDownloaded {
             try FileManager.default.startDownloadingUbiquitousItem(at: url)
             let deadline = Date().addingTimeInterval(3600)
             while true {
@@ -34,7 +34,7 @@ actor XtoolArchiveReader {
                 var refreshed = url
                 refreshed.removeAllCachedResourceValues()
                 let state = try refreshed.resourceValues(forKeys: keys)
-                if state.ubiquitousItemDownloadingStatus == .current { break }
+                if state.ubiquitousItemDownloadingStatus == .current || state.ubiquitousItemDownloadingStatus == .downloaded { break }
                 if let failure = state.ubiquitousItemDownloadingError { throw failure }
                 guard Date() < deadline else {
                     throw GatewayError("iCloud download did not finish. Download the XIP in Files and retry.")

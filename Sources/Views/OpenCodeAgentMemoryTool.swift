@@ -29,8 +29,10 @@ enum OpenCodeAgentMemoryTool {
         }
         const tools=[
           {name:'opened_list_actions',description:'Read available integration categories, a single category or a specific service and its commands. No credentials are included.',inputSchema:menuTools[0].inputSchema},
-          {name:'opened_custom',description:customToolDescription,inputSchema:customToolSchema}
+          {name:'opened_custom',description:customToolDescription,inputSchema:customToolSchema},
+          {name:'opened_open_ui',description:openUIToolDescription,inputSchema:openUIToolSchema}
         ]
+        let openUICalls=0,openUIWindow=Date.now()
         const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value
         async function dispatch(m){
           if(m.method==='initialize')return {protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'Opened Chat Catalog',version:'1.0'}}
@@ -41,6 +43,13 @@ enum OpenCodeAgentMemoryTool {
             const args=m.params.arguments||{}
             let result
             if(m.params.name==='opened_list_actions')result=openedMenuCatalogScoped('opencode',args,configured())
+            else if(m.params.name==='opened_open_ui'){
+              if(configured()['open-ui']!==true)throw Error('Enable Open UI in Settings first')
+              if(Date.now()-openUIWindow>=600000){openUICalls=0;openUIWindow=Date.now()}
+              if(openUICalls>=30)throw Error('Open UI lookup limit reached; try later')
+              openUICalls++
+              result=await openUIReference(args)
+            }
             else if(m.params.name==='opened_custom'){
               let allowPost=false
               if(args.action==='run'&&memory.commands?.[args.name]?.method==='POST'){

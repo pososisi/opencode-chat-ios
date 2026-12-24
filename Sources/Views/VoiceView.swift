@@ -8,7 +8,6 @@ struct VoiceView: View {
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var audio = VoiceAudioEngine()
@@ -29,6 +28,8 @@ struct VoiceView: View {
     @State private var hasSpeechInTurn = false
     @State private var expandedTranscript: ExpandedTranscript?
     @State private var speechPipeline = SpeechChunkPipeline()
+    @State private var speechTicket = UUID()
+    @State private var playbackTask: Task<Void, Never>?
     @State private var audioExport: VoiceShareFile?
     @State private var isExportingSpeech = false
     @State private var exportError: String?
@@ -110,39 +111,9 @@ struct VoiceView: View {
 
             VStack(spacing: 0) {
                 topBar
-
-                Spacer(minLength: 8)
-
-                answerBanner
-
-                Spacer(minLength: 6)
-
-                waveBlock
-
-                Spacer(minLength: 14)
-
-                conversationBlock
-
-                statusBlock
-                    .padding(.top, 8)
-
-                Spacer(minLength: 12)
-
+                answerBanner.padding(.top, 14)
+                VoiceOrb(mode: orbMode, level: phase == .speaking ? audio.agentLevel : audio.userLevel)
                 controls
-
-                if phase.isBusy {
-                    Button {
-                        stopTurn()
-                    } label: {
-                        Text("Остановить")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 6)
-                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -209,8 +180,10 @@ struct VoiceView: View {
             Spacer()
 
             Text("Голосовой диалог")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
             Spacer()
 
@@ -244,77 +217,40 @@ struct VoiceView: View {
     }
 
     private var answerBanner: some View {
-        VStack(spacing: 3) {
-            Text("ВАМ ОТВЕЧАЕТ")
-                .font(.system(size: 10, weight: .bold))
-                .tracking(1.2)
-                .foregroundStyle(.tertiary)
-
-            HStack(spacing: 4) {
-                Text(store.voiceSpeechModelTitle)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(LocalizedStringKey(store.voiceSpeechProviderTitle))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 4) {
-                Text("с агентом")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: modelRef == nil ? L10n.text(modelName) : modelName)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(verbatim: modelRef == nil ? L10n.text(providerName) : providerName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 6) {
+            VoiceSessionCaption(
+                model: modelRef == nil ? L10n.text(modelName) : modelName,
+                provider: store.voiceSpeechModelTitle,
+                status: L10n.text(statusTitle),
+                problem: statusDetail
+            )
+            // Preserve transcript and explicit export access without putting
+            // transcript cards back into the central voice surface.
+            if !lastUserText.isEmpty || !lastAgentText.isEmpty {
+                Menu {
+                    if !lastUserText.isEmpty {
+                        Button { openTranscript(lastUserText, isUser: true) } label: { Label("Ваша речь", systemImage: "mic") }
+                    }
+                    if !lastAgentText.isEmpty {
+                        Button { openTranscript(lastAgentText, isUser: false) } label: { Label("Ответ агента", systemImage: "bubble.left") }
+                    }
+                } label: {
+                    Image(systemName: "text.bubble").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                }
+                .accessibilityLabel(Text(verbatim: CatalogLanguage.text("История диалога", "Conversation history", "Історія розмови")))
             }
         }
-        .multilineTextAlignment(.center)
-        .lineLimit(1)
-        .minimumScaleFactor(0.65)
-        .frame(maxWidth: .infinity)
     }
 
-    private var waveBlock: some View {
-        VoiceWavePanel(
-            agentLevel: audio.agentLevel,
-            userLevel: audio.userLevel,
-            isAnimated: phase == .listening || phase == .speaking || phase.isBusy
-        )
-    }
-
-    private var conversationBlock: some View {
-        VStack(spacing: 8) {
-            if !lastUserText.isEmpty {
-                TranscriptBubble(
-                    text: lastUserText,
-                    isUser: true,
-                    colorScheme: colorScheme,
-                    onOpen: { openTranscript(lastUserText, isUser: true) }
-                )
-            }
-
-            if !lastAgentText.isEmpty {
-                TranscriptBubble(
-                    text: lastAgentText,
-                    isUser: false,
-                    colorScheme: colorScheme,
-                    onOpen: { openTranscript(lastAgentText, isUser: false) }
-                )
-            }
-
-            if lastUserText.isEmpty, lastAgentText.isEmpty, !isSetupPhase {
-                Text("Скажите что-нибудь — агент ответит голосом.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
+    private var orbMode: VoiceOrbMode {
+        switch phase {
+        case .preparing: return .connecting
+        case .listening: return .listening
+        case .transcribing, .thinking: return .thinking
+        case .speaking: return audio.isPlaying ? .speaking : .thinking
+        case .paused: return .idle
+        case .error, .needsSetup, .permissionDenied, .needsAttention: return .attention
         }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 96, alignment: .center)
     }
 
     private func downloadSpeech(_ text: String) {
@@ -354,60 +290,6 @@ struct VoiceView: View {
         }
     }
 
-    private var statusBlock: some View {
-        HStack(alignment: .top, spacing: 10) {
-            phaseIndicator
-                .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(LocalizedStringKey(statusTitle))
-                    .font(.footnote.weight(.medium))
-
-                if let detail = statusDetail {
-                    Text(verbatim: L10n.diagnostic(detail))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(JuiceCardBackground(cornerRadius: 16))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: phase)
-    }
-
-    @ViewBuilder
-    private var phaseIndicator: some View {
-        switch phase {
-        case .transcribing, .thinking, .preparing:
-            ProgressView()
-                .controlSize(.mini)
-        case .speaking:
-            Image(systemName: "speaker.wave.2.fill")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.accent)
-        case .listening:
-            Image(systemName: "mic.fill")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.working)
-        case .error, .permissionDenied, .needsSetup:
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.warning)
-        case .paused:
-            Image(systemName: "pause.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        case .needsAttention:
-            Image(systemName: "questionmark.bubble.fill")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.accent)
-        }
-    }
-
     private var controls: some View {
         VStack(spacing: 8) {
             Button {
@@ -425,11 +307,11 @@ struct VoiceView: View {
                         )
 
                     switch phase {
-                    case .preparing, .transcribing, .thinking:
+                    case .preparing:
                         ProgressView()
                             .controlSize(.regular)
                             .tint(.white)
-                    case .speaking:
+                    case .transcribing, .thinking, .speaking:
                         Image(systemName: "stop.fill")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.white)
@@ -453,7 +335,7 @@ struct VoiceView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(phase == .preparing || phase == .transcribing || phase == .thinking)
+            .disabled(phase == .preparing)
             .accessibilityLabel(Text(verbatim: L10n.text(primaryLabel)))
         }
     }
@@ -463,7 +345,7 @@ struct VoiceView: View {
         case .listening:
             return AppTheme.accent
         case .speaking:
-            return Color(red: 0.95, green: 0.36, blue: 0.10)
+            return AppTheme.accent
         case .paused, .needsAttention, .error, .needsSetup, .permissionDenied:
             return AppTheme.working
         case .preparing, .transcribing, .thinking:
@@ -476,7 +358,7 @@ struct VoiceView: View {
         case .listening:
             return AppTheme.accent.opacity(0.30)
         case .speaking:
-            return Color(red: 0.95, green: 0.36, blue: 0.10).opacity(0.28)
+            return AppTheme.accent.opacity(0.30)
         default:
             return AppTheme.working.opacity(0.22)
         }
@@ -488,12 +370,10 @@ struct VoiceView: View {
             return "Подготовка…"
         case .listening:
             return hasSpeechInTurn ? "Закончить и ответить" : "Пауза"
-        case .transcribing:
-            return "Распознаю…"
-        case .thinking:
-            return "Агент думает…"
+        case .transcribing, .thinking:
+            return "Остановить"
         case .speaking:
-            return "Перебить"
+            return "Остановить озвучивание"
         case .paused:
             return "Продолжить"
         case .needsAttention:
@@ -534,7 +414,9 @@ struct VoiceView: View {
                     await UIApplication.shared.open(url)
                 }
             }
-        case .preparing, .transcribing, .thinking:
+        case .transcribing, .thinking:
+            stopTurn()
+        case .preparing:
             break
         }
     }
@@ -789,6 +671,8 @@ struct VoiceView: View {
     ) async {
         guard !didTeardown, !Task.isCancelled else { return }
 
+        let ticket = UUID()
+        speechTicket = ticket
         phaseAfterSpeech = finishPhase
         let spoken = AgentActionMarker.speakRequests(in: rawText)
             .joined(separator: "\n\n")
@@ -802,17 +686,19 @@ struct VoiceView: View {
         phase = .speaking
 
         if let engine = speechEngine(for: text) {
-            await speakChunks(speechChunks(text), index: 0, engine: engine)
+            await speakChunks(speechChunks(text), index: 0, engine: engine, ticket: ticket)
             return
         }
 
         do {
             let data = try await audio.synthesizeSystemSpeech(text: text)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
             try audio.play(data: data) {
+                guard speechTicket == ticket, phase == .speaking else { return }
                 finishSpeaking()
             }
         } catch {
+            guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
             fail(error.localizedDescription)
         }
     }
@@ -843,8 +729,8 @@ struct VoiceView: View {
         }
     }
 
-    private func speakChunks(_ chunks: [String], index: Int, engine: SpeechEngine) async {
-        guard !didTeardown, !Task.isCancelled else { return }
+    private func speakChunks(_ chunks: [String], index: Int, engine: SpeechEngine, ticket: UUID) async {
+        guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
         guard index < chunks.count else {
             finishSpeaking()
             return
@@ -861,27 +747,30 @@ struct VoiceView: View {
                     try await self.synthesizeSpeech(text, engine: engine)
                 }
             )
-            guard !didTeardown, !Task.isCancelled else { return }
+            guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
 
             prefetchChunk(index + 1, chunks: chunks, engine: engine)
             prefetchChunk(index + 2, chunks: chunks, engine: engine)
 
             try audio.play(data: data) {
-                Task { @MainActor in
-                    await speakChunks(chunks, index: index + 1, engine: engine)
+                guard speechTicket == ticket, phase == .speaking else { return }
+                playbackTask = Task { @MainActor in
+                    await speakChunks(chunks, index: index + 1, engine: engine, ticket: ticket)
                 }
             }
         } catch {
+            guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
             speechPipeline.cancelAll()
-            guard !didTeardown, !Task.isCancelled, case .speaking = phase else { return }
             let remaining = chunks.dropFirst(index).joined(separator: " ")
             do {
                 let data = try await audio.synthesizeSystemSpeech(text: remaining)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
                 try audio.play(data: data) {
+                    guard speechTicket == ticket, phase == .speaking else { return }
                     finishSpeaking()
                 }
             } catch {
+                guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
                 fail(error.localizedDescription)
             }
         }
@@ -931,24 +820,42 @@ struct VoiceView: View {
     }
 
     private func interruptSpeech() {
+        // Invalidate before stopping so a late synthesis or queued chunk can
+        // never restart playback after the owner presses the square.
+        speechTicket = UUID()
+        turnTask?.cancel()
+        turnTask = nil
+        playbackTask?.cancel()
+        playbackTask = nil
         speechPipeline.cancelAll()
-        audio.stopPlayback()
-        AppHaptics.light()
-        startListening()
+        audio.stopAll()
+        if let next = phaseAfterSpeech {
+            phaseAfterSpeech = nil
+            phase = next
+        } else if autoLoop {
+            startListening()
+        } else {
+            phase = .paused
+        }
     }
 
     private func stopTurn() {
+        let wasThinking = phase == .thinking
         vadTask?.cancel()
         vadTask = nil
         turnTask?.cancel()
         turnTask = nil
         hasSpeechInTurn = false
+        speechTicket = UUID()
+        playbackTask?.cancel()
+        playbackTask = nil
+        phaseAfterSpeech = nil
         speechPipeline.cancelAll()
         audio.stopPlayback()
         _ = audio.stopRecording()
 
-        Task { @MainActor in
-            await store.interrupt(sessionID: sessionID)
+        if wasThinking {
+            Task { @MainActor in await store.interrupt(sessionID: sessionID) }
         }
 
         phase = .paused
@@ -980,6 +887,10 @@ struct VoiceView: View {
         turnTask?.cancel()
         turnTask = nil
         hasSpeechInTurn = false
+        speechTicket = UUID()
+        playbackTask?.cancel()
+        playbackTask = nil
+        phaseAfterSpeech = nil
         speechPipeline.cancelAll()
         audio.stopAll()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -1081,126 +992,6 @@ struct VoiceView: View {
         }
 
         return text
-    }
-}
-
-/// Shared waveform and label treatment for every voice panel.
-struct VoiceWavePanel: View {
-    let agentLevel: CGFloat
-    let userLevel: CGFloat
-    let isAnimated: Bool
-
-    var body: some View {
-        VStack(spacing: 8) {
-            VoiceWaveView(agentLevel: agentLevel, userLevel: userLevel, isAnimated: isAnimated)
-                .frame(height: 104)
-                .background(JuiceCardBackground(cornerRadius: 22))
-                .accessibilityHidden(true)
-            HStack {
-                Label("агент", systemImage: "waveform")
-                Spacer()
-                Label("вы", systemImage: "mic.fill")
-            }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-        }
-    }
-}
-
-private struct VoiceWaveView: View {
-    @Environment(\.paletteRevision) private var paletteRevision
-    let agentLevel: CGFloat
-    let userLevel: CGFloat
-    let isAnimated: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private let barCount = 26
-
-    var body: some View {
-        let _ = paletteRevision
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isAnimated)) { timeline in
-            let time = reduceMotion || !isAnimated ? 0 : timeline.date.timeIntervalSinceReferenceDate
-
-            HStack(spacing: 0) {
-                waveHalf(
-                    level: agentLevel,
-                    color: AppTheme.accent,
-                    phaseOffset: 0,
-                    mirrored: true,
-                    time: time
-                )
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(width: 1)
-                    .padding(.vertical, 14)
-
-                waveHalf(
-                    level: userLevel,
-                    color: AppTheme.working,
-                    phaseOffset: 1.7,
-                    mirrored: false,
-                    time: time
-                )
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func waveHalf(
-        level: CGFloat,
-        color: Color,
-        phaseOffset: Double,
-        mirrored: Bool,
-        time: TimeInterval
-    ) -> some View {
-        Canvas { context, size in
-            let count = barCount
-            let step = size.width / CGFloat(count)
-            let barWidth = max(2.5, step * 0.42)
-            let base = max(0.04, min(1, level))
-
-            for index in 0..<count {
-                let progress = CGFloat(index) / CGFloat(count)
-                let envelope = CGFloat(pow(Double(1 - progress), 0.52))
-                let wobble = CGFloat(
-                    0.50 + 0.50 * abs(
-                        sin(time * 3.1 + Double(index) * 0.52 + phaseOffset)
-                    )
-                )
-                let breathing = CGFloat(
-                    0.04 + 0.035 * abs(
-                        sin(time * 1.6 + Double(index) * 0.20 + phaseOffset)
-                    )
-                )
-                let height = size.height * (
-                    breathing + base * 0.88 * envelope * wobble
-                )
-                let ratio = max(0.05, min(1, height / size.height))
-
-                let center = size.height / 2
-                let barHeight = max(4, height)
-                let x = mirrored
-                    ? size.width - (CGFloat(index) + 0.5) * step
-                    : (CGFloat(index) + 0.5) * step
-                let rect = CGRect(
-                    x: x - barWidth / 2,
-                    y: center - barHeight / 2,
-                    width: barWidth,
-                    height: barHeight
-                )
-                let path = Path(
-                    roundedRect: rect,
-                    cornerRadius: barWidth / 2
-                )
-                context.fill(
-                    path,
-                    with: .color(color.opacity(0.28 + Double(ratio) * 0.68))
-                )
-            }
-        }
     }
 }
 

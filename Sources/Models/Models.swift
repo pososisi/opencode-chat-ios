@@ -343,7 +343,9 @@ struct Project: Decodable, Identifiable, Hashable {
 }
 
 struct SessionsResponse: Decodable {
+    struct Cursor: Decodable { let next: String? }
     let data: [SessionInfo]
+    let cursor: Cursor?
 }
 
 struct SessionInfo: Decodable, Identifiable, Hashable {
@@ -367,7 +369,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 
     var displayTitle: String {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "Новый чат" : trimmed
+        return ChatContextTitle.isPlaceholder(trimmed) ? L10n.text("Новый чат") : trimmed
     }
 
     var isDraft: Bool { id.hasPrefix("draft-") }
@@ -398,6 +400,11 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
         )
     }
 
+    func withTitle(_ title: String) -> SessionInfo {
+        SessionInfo(id: id, parentID: parentID, projectID: projectID, title: title,
+                    model: model, time: time, location: location)
+    }
+
     func withModel(_ model: ModelRef?) -> SessionInfo {
         SessionInfo(
             id: id,
@@ -416,7 +423,9 @@ struct SessionCreateResponse: Decodable {
 }
 
 struct MessagesResponse: Decodable {
+    struct Cursor: Decodable { let next: String? }
     let data: [OpenCodeMessage]
+    let cursor: Cursor?
 }
 
 struct MessageError: Decodable, Hashable {
@@ -442,10 +451,21 @@ struct MessageFile: Decodable, Hashable {
     let uri: String?
     let source: Source?
 
+    var inlineMediaURI: String? {
+        for value in [uri, source?.uri].compactMap({ $0 }) {
+            guard value.utf8.count <= 28 * 1024 * 1024,
+                  (value.hasPrefix("data:image/") || value.hasPrefix("data:video/")),
+                  let comma = value.firstIndex(of: ","),
+                  value[..<comma].hasSuffix(";base64") else { continue }
+            return value
+        }
+        return nil
+    }
+
     var displayName: String {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty { return trimmed }
-        if let uri, !uri.isEmpty {
+        if let uri, !uri.isEmpty, !uri.hasPrefix("data:") {
             return URL(string: uri)?.lastPathComponent ?? uri
         }
         return "Файл"
@@ -563,6 +583,8 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         let input: JSONValue?
         let error: JSONValue?
         let output: JSONValue?
+        let content: JSONValue?
+        let metadata: JSONValue?
     }
 
     struct ContentPart: Decodable, Hashable {
@@ -676,6 +698,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
             if !parts.isEmpty {
                 return parts.joined(separator: "\n\n")
             }
+            if let text, !text.isEmpty { return text }
             if let message = effectiveError?.message, !message.isEmpty {
                 return message
             }

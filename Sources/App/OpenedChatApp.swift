@@ -8,6 +8,8 @@ struct OpenedChatApp: App {
     @ObservedObject private var theme = ThemeStore.shared
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue
     @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
+    @AppStorage(ScreenshotBadgeStyle.storageKey) private var screenshotBadgeStyle = ScreenshotBadgeStyle.adaptive.rawValue
+    @AppStorage(ScreenshotBadgeStyle.enabledKey) private var screenshotBadgeEnabled = true
 
     private var preferredScheme: ColorScheme? {
         switch appearanceMode {
@@ -27,6 +29,14 @@ struct OpenedChatApp: App {
                 AppBackdrop()
                 RootView()
             }
+                .background {
+                    ScreenshotBrand(accent: theme.accent,
+                                    style: ScreenshotBadgeStyle(rawValue: screenshotBadgeStyle) ?? .adaptive,
+                                    enabled: screenshotBadgeEnabled)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .environment(\.paletteRevision, theme.revision)
                 .tint(theme.accent)
                 .preferredColorScheme(preferredScheme)

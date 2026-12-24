@@ -10,9 +10,9 @@ struct CloudflareSettingsView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var token = ""
     @State private var accountID = ""
-    @State private var showToken = false
     @State private var showForm = false
     @State private var isSaving = false
     @State private var isTesting = false
@@ -50,7 +50,7 @@ struct CloudflareSettingsView: View {
             infoSection
         }
         .integrationSurface()
-        .navigationTitle(Text("Изображения"))
+        .navigationTitle("Cloudflare")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Отключить Cloudflare?", isPresented: $showDeleteConfirm) {
             Button("Отключить", role: .destructive) {
@@ -72,59 +72,26 @@ struct CloudflareSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Cloudflare", detail: CatalogLanguage.text("Генерация изображений прямо в чате", "Generate images directly in chat", "Генерація зображень безпосередньо в чаті"),
-                                symbol: "cloud", metadata: .service("cloudflare"))
+                                symbol: "cloud", metadata: .service("cloudflare"), confirmation: isConnected && store.cloudflareIntegrationEnabled ? confirmation : nil)
     }
 
     private var credentialsSection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-
-                if showToken {
-                    TextField("API-токен", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("API-токен", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Button {
-                    showToken.toggle()
-                } label: {
-                    Image(systemName: showToken ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showToken ? "Скрыть токен" : "Показать токен")
+            IntegrationCredentialStatus(configured: isConnected)
+            IntegrationCredentialField(text: $token, token: true, saved: isConnected)
+            if let saved = SharedIntegrationCredentials.key("cloudflare"), !isConnected {
+                Button { token = saved; accountID = SharedIntegrationCredentials.account("cloudflare") ?? accountID } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
             }
 
-            HStack(spacing: 10) {
-                Image(systemName: "person.text.rectangle")
-                    .foregroundStyle(.secondary)
-                TextField("Account ID", text: $accountID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.callout.monospaced())
-            }
+            IntegrationCredentialTextField(title: "Account ID", symbol: "person.text.rectangle", text: $accountID)
 
             Button {
                 connect()
             } label: {
-                HStack {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Cloudflare"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: true), busy: isSaving)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.93, green: 0.45, blue: 0.10))
+            .tint(AppTheme.accent)
             .disabled(
                 isSaving
                     || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -147,9 +114,9 @@ struct CloudflareSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(LocalizedStringKey(isConnected ? "Новые данные" : "Доступ к Workers AI"))
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Токен хранится только в Keychain на iPhone. Account ID нужен, чтобы приложение обращалось к вашему аккаунту Cloudflare; на сервер OpenCode они не отправляются.")
+            IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Account ID определяет аккаунт Workers AI. Запросы отправляются напрямую Cloudflare.", "Account ID selects your Workers AI account. Requests go directly to Cloudflare.", "Account ID визначає обліковий запис Workers AI. Запити надсилаються напряму Cloudflare."))
         }
     }
 
@@ -294,12 +261,8 @@ struct CloudflareSettingsView: View {
 
     private var infoSection: some View {
         Section {
-            Link(destination: dashboardURL) {
-                Label("API-токены Cloudflare", systemImage: "key.horizontal")
-            }
-            Link(destination: aiURL) {
-                Label("Модели Workers AI", systemImage: "sparkles")
-            }
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Получить API-токен", "Get API token", "Отримати API-токен"), destination: dashboardURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Модели Workers AI", "Workers AI models", "Моделі Workers AI"), destination: aiURL)
         } header: {
             Text("Документация")
         } footer: {
@@ -309,12 +272,14 @@ struct CloudflareSettingsView: View {
 
     private func connect() {
         guard !isSaving else { return }
+        confirmation = nil
         isSaving = true
 
         Task { @MainActor in
             let ok = await store.connectCloudflare(token: token, accountID: accountID)
             isSaving = false
             if ok {
+                confirmation = .init(kind: .verified)
                 token = ""
                 accountID = store.cloudflareAccountID
                 showForm = false

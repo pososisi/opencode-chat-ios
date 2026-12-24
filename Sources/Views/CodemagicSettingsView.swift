@@ -6,8 +6,8 @@ struct CodemagicSettingsView: View {
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var tokenField = ""
-    @State private var showToken = false
 
     private let docsURL = URL(string: "https://codemagic.io/api/v3/schema")!
     private let appsURL = URL(string: "https://codemagic.io/apps")!
@@ -17,7 +17,7 @@ struct CodemagicSettingsView: View {
         let _ = paletteRevision
         List {
             Section {
-                IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", metadata: .service("codemagic"))
+                IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", metadata: .service("codemagic"), confirmation: codemagic.isConnected && codemagic.integrationEnabled ? confirmation : nil)
             }
             if codemagic.isConnected {
                 Section {
@@ -64,44 +64,21 @@ struct CodemagicSettingsView: View {
 
     private var tokenSection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-                if showToken {
-                    TextField(codemagic.isConnected ? "Вставьте новый токен, чтобы заменить" : "Codemagic API token", text: $tokenField)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField(codemagic.isConnected ? "Токен сохранён" : "Codemagic API token", text: $tokenField)
-                }
-                Button {
-                    showToken.toggle()
-                } label: {
-                    Image(systemName: showToken ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showToken ? "Скрыть токен" : "Показать токен")
-            }
+            IntegrationCredentialStatus(configured: codemagic.isConnected)
+            IntegrationCredentialField(text: $tokenField, token: true, saved: codemagic.isConnected)
 
 
             Button {
                 Task { @MainActor in
+                    confirmation = nil
                     if await codemagic.connect(token: tokenField) {
+                        confirmation = .init(kind: .verified)
                         tokenField = ""
                         await syncInstructions()
                     }
                 }
             } label: {
-                HStack {
-                    if codemagic.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(codemagic.isBusy ? "Проверяем…" : (codemagic.isConnected ? "Обновить токен" : "Подключить Codemagic"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: codemagic.isConnected, token: true), busy: codemagic.isBusy)
             }
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.accent)
@@ -116,13 +93,11 @@ struct CodemagicSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text("API token")
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Создайте токен в Codemagic → Account settings → API token. В разделе «Сборка приложений» выберите приложение, ветку и workflow.")
-                Link("Документация Codemagic API v3", destination: docsURL)
+                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Создайте токен в Account settings → API token. Сборки запускаются после подтверждения.", "Create a token in Account settings → API token. Builds require confirmation.", "Створіть токен в Account settings → API token. Збірки потребують підтвердження."))
             }
-            .font(.caption2)
         }
     }
 
@@ -179,23 +154,13 @@ struct CodemagicSettingsView: View {
 
     private var howItWorksSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Сборка в облаке", systemImage: "cloud")
-                Text("Codemagic компилирует приложение у себя на машине. Opened chat отправляет запросы к Codemagic с вашего устройства.")
-                Label("Ключ остаётся у вас", systemImage: "lock.shield")
-                Text("API-токен хранится в Keychain на устройстве. Агент не получает ваш ключ и не может запускать сборки от вашего имени.")
-                Label("Workflow из репозитория", systemImage: "doc.text")
-                Text("Список workflow берётся из codemagic.yaml (или codemagic.yml) в ветке GitHub по умолчанию.")
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 2)
-
-            Link(destination: appsURL) {
-                Label("Открыть приложения Codemagic", systemImage: "arrow.up.right.square")
-            }
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Документация API", "API documentation", "Документація API"), destination: docsURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Открыть приложения Codemagic", "Open Codemagic apps", "Відкрити застосунки Codemagic"), destination: appsURL)
         } header: {
-            Text("Как это работает")
+            Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
+        } footer: {
+            Text(verbatim: CatalogLanguage.text("Сборки выполняются в облаке Codemagic. Workflow берутся из codemagic.yaml выбранного репозитория.", "Builds run in Codemagic's cloud. Workflows come from the selected repository's codemagic.yaml.", "Збірки виконуються в хмарі Codemagic. Workflow беруться з codemagic.yaml вибраного репозиторію."))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

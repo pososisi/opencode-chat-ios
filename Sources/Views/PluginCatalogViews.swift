@@ -132,10 +132,38 @@ private struct CatalogPlugin: Identifiable {
     }
 }
 
+private func verifiedAppLink(_ raw: Any?) -> URL? {
+    guard let value = raw as? String, let c = URLComponents(string: value),
+          c.scheme == "https", c.host == "chatgpt.com", c.port == nil || c.port == 443,
+          c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+          c.path.range(of: "^/apps/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/?$", options: .regularExpression) != nil else { return nil }
+    return c.url
+}
+
+private struct PluginAuthorizationApp: Identifiable {
+    let id: String
+    let name: String
+    let link: URL?
+    let accessible: Bool?
+    let callable: Bool
+    let verified: Bool
+    init?(_ raw: CodexJSON) {
+        guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        let name = raw["name"] as? String ?? ""
+        self.name = name.isEmpty || name == id || name.hasPrefix("asdk_app_") ? "" : name
+        link = verifiedAppLink(raw["installUrl"])
+        accessible = raw["accessible"] as? Bool
+        callable = raw["callable"] as? Bool == true
+        verified = raw["verified"] as? Bool == true
+    }
+}
+
 private struct NativeCodexApp: Identifiable {
     let id: String
     let name: String
     let accessible: Bool?
+    let installURL: URL?
     let enabled: Bool
     let installed: Bool
     let callable: Bool
@@ -144,7 +172,8 @@ private struct NativeCodexApp: Identifiable {
     init?(_ raw: CodexJSON) {
         guard let id = raw["id"] as? String, let name = raw["name"] as? String else { return nil }
         self.id = id
-        self.name = name
+        self.name = name.hasPrefix("asdk_app_") ? pt("Приложение", "App", "Застосунок") : name
+        installURL = verifiedAppLink(raw["installUrl"])
         accessible = raw["accessible"] as? Bool
         enabled = raw["enabled"] as? Bool == true
         installed = raw["installed"] as? Bool == true
@@ -157,11 +186,12 @@ private struct NativeCodexApp: Identifiable {
         if callable && verified { return pt("Инструменты доступны в Codex", "Tools available in Codex", "Інструменти доступні в Codex") }
         if verified { return pt("Нет доступных инструментов", "No callable tools", "Немає доступних інструментів") }
         if accessible == true { return pt("Аккаунт имеет доступ · инструменты не проверены", "Account has access · tools unverified", "Обліковий запис має доступ · інструменти не перевірено") }
-        return pt("Нет доступа · требуется подключение", "No access · connection required", "Немає доступу · потрібне підключення")
+        if accessible == false { return pt("Требуется подключение", "Connection required", "Потрібне підключення") }
+        return pt("Доступ не проверен", "Access unverified", "Доступ не перевірено")
     }
 }
 
-private struct NativeCodexMCP: Identifiable {
+struct NativeCodexMCP: Identifiable {
     let name: String
     let pluginID: String
     let auth: String
@@ -197,17 +227,17 @@ struct CodexPlugins: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var pendingAppAuth = Set<String>()
+    @State private var appConfirmations: [String: IntegrationConfirmation] = [:]
     @State private var local: [CatalogPlugin] = []
     @State private var remote: [CatalogPlugin] = []
     @State private var localState = "loading"
     @State private var remoteState = "loading"
     @State private var apps: [NativeCodexApp] = []
-    @State private var mcp: [NativeCodexMCP] = []
     @State private var appState = "loading"
     @State private var runtimeState = "loading"
-    @State private var mcpState = "loading"
     @State private var appWarning = false
-    @State private var mcpWarning = false
     @State private var localWarning = false
     @State private var remoteWarning = false
     @State private var failure: String?
@@ -231,20 +261,17 @@ struct CodexPlugins: View {
     }
 
     private var visible: [CatalogPlugin] {
-        entries.filter { item in
-            search.isEmpty || ([item.title, item.about, item.developer, item.marketplace, item.category, item.source, item.status] + item.metadata.hashtags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search)
+        let query = CatalogQuery(search)
+        return entries.filter { item in
+            !item.installed && query.matches([item.title, item.about, item.developer, item.marketplace, item.category, item.source, item.status] + item.metadata.hashtags + item.keywords)
         }
     }
 
-    private func matches(_ value: String) -> Bool {
-        search.isEmpty || value.localizedCaseInsensitiveContains(search)
-    }
-
     private var activeAppRows: [NativeCodexApp] {
-        apps.filter { ($0.installed || $0.accessible == true) && matches($0.name) }
+        apps.filter { $0.installed || $0.accessible == true }
     }
     private var discoverableAppRows: [NativeCodexApp] {
-        apps.filter { !$0.installed && $0.accessible != true && matches($0.name) }
+        apps.filter { !$0.installed && $0.accessible != true }
     }
 
     var body: some View {
@@ -252,9 +279,7 @@ struct CodexPlugins: View {
         List {
             Section {
                 OfficialPluginDirectoryLink()
-                Text(verbatim: pt("Здесь показаны отдельно пакеты Codex, приложения аккаунта и обнаруженные MCP-инструменты. Плагин в ChatGPT или файл навыка ещё не означает, что у агента есть доступ к почте или другим данным. После подключения обновите список и откройте новый чат.",
-                                  "Codex packages, account apps and discovered MCP tools are shown separately. A plugin in ChatGPT or a skill file does not mean the agent has access to mail or other data. After connecting, refresh and open a new chat.",
-                                  "Тут окремо показані пакети Codex, застосунки облікового запису та виявлені MCP-інструменти. Плагін у ChatGPT або файл навички ще не означає доступ агента до пошти чи інших даних. Після підключення оновіть список і відкрийте новий чат."))
+                Text(verbatim: pt("Установите плагин, подключите его аккаунт и откройте новый чат.", "Install a plugin, connect its account, then open a new chat.", "Встановіть плагін, підключіть його обліковий запис і відкрийте новий чат."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let failure {
@@ -266,15 +291,15 @@ struct CodexPlugins: View {
                     catalogStatus(title: pt("Каталог OpenAI", "OpenAI catalog", "Каталог OpenAI"), state: remoteState, warning: remoteWarning)
                 }
             }
-            nativeSections
             packageSections
-            if [appState, runtimeState, mcpState].contains("unsupported") || !api.supportsPluginCatalog {
+            nativeSections
+            if [appState, runtimeState].contains("unsupported") || !api.supportsPluginCatalog {
                 upgradeSection
             }
         }
         .integrationSurface().navigationTitle(pt("GPT-плагины", "GPT plugins", "GPT-плагіни"))
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: Text(verbatim: pt("Название или категория", "Name or category", "Назва або категорія")))
+        .scrollDismissesKeyboard(.interactively)
         .toolbar { ToolbarItem(placement: .primaryAction) {
             Button { forceReload = true; reloadToken = UUID() } label: { Image(systemName: "arrow.clockwise").foregroundStyle(AppTheme.accent) }
                 .accessibilityLabel(pt("Обновить каталог", "Refresh catalog", "Оновити каталог"))
@@ -299,20 +324,25 @@ struct CodexPlugins: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        nativeAppsSection
-        nativeMcpSection
+        Section {
+            DisclosureGroup {
+                nativeAppsSection
+            } label: {
+                Label(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису") + " · " + String(activeAppRows.count), systemImage: "person.crop.circle")
+            }
+        } header: { Text(verbatim: pt("Дополнительно", "More", "Додатково")) }
     }
 
     private var nativeAppsSection: some View {
-        Section(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису")) {
-            if appState != "ready" || appWarning {
+        Group {
+            if (appState != "ready" || appWarning) && activeAppRows.isEmpty {
                 catalogStatus(title: pt("Каталог приложений", "App catalog", "Каталог застосунків"), state: appState, warning: appWarning)
             }
             if runtimeState != "ready" {
                 catalogStatus(title: pt("Инструменты Codex", "Codex runtime tools", "Інструменти Codex"), state: runtimeState, warning: false)
             }
             ForEach(activeAppRows) { app in nativeAppRow(app) }
-            if activeAppRows.isEmpty && appState == "ready" && runtimeState == "ready" && search.isEmpty {
+            if activeAppRows.isEmpty && appState == "ready" && runtimeState == "ready" {
                 Text(verbatim: pt("Подключённые приложения не обнаружены.", "No connected apps found.", "Підключені застосунки не виявлено.")).foregroundStyle(.secondary)
             }
             if !discoverableAppRows.isEmpty {
@@ -324,59 +354,57 @@ struct CodexPlugins: View {
         }
     }
 
-    private var nativeMcpSection: some View {
-        Section(pt("Инструменты MCP", "MCP tools", "Інструменти MCP")) {
-            if mcpState != "ready" || mcpWarning {
-                catalogStatus(title: pt("Серверы MCP", "MCP servers", "Сервери MCP"), state: mcpState, warning: mcpWarning)
-            }
-            ForEach(mcp.filter { matches($0.name + " " + $0.pluginID) }) { item in
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(item.name, systemImage: "server.rack")
-                    Text(verbatim: item.status).font(.caption).foregroundStyle(.secondary)
-                    if item.canLogin {
-                        DisclosureGroup(pt("Как авторизовать MCP", "How to authenticate MCP", "Як авторизувати MCP")) {
-                            Text(verbatim: pt("Выполните на своём сервере команду ниже, откройте предоставленную самим Codex ссылку и подтвердите OAuth. Не отправляйте токены в чат.", "Run this on your server, open only the link supplied by Codex and approve OAuth. Never send tokens to chat.", "Виконайте команду на своєму сервері, відкрийте посилання самого Codex і підтвердьте OAuth. Не надсилайте токени до чату.")).font(.caption)
-                            Text(verbatim: #"PATH="$HOME/.opened-chat/personal/node_modules/.bin:$PATH" codex mcp login "# + item.name).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        }
-                        .font(.caption)
-                    }
-                }
-            }
-            if mcp.isEmpty && mcpState == "ready" {
-                Text(verbatim: pt("Серверы MCP не обнаружены. Настройте доверенный MCP-сервер через Codex CLI (codex mcp add), при необходимости авторизуйте его и откройте новый чат.", "No MCP servers found. Configure a trusted MCP server with the Codex CLI (codex mcp add), authenticate if required, and open a new chat.", "Сервери MCP не виявлено. Налаштуйте довірений MCP-сервер через Codex CLI (codex mcp add), авторизуйте за потреби та відкрийте новий чат.")).foregroundStyle(.secondary).font(.caption)
-            }
-        }
-    }
-
     private func nativeAppRow(_ app: NativeCodexApp) -> some View {
         HStack(spacing: 10) {
             PluginBadge(name: app.name, category: "", size: 36)
+                .modifier(IntegrationSuccessPulse(event: app.callable && app.verified && !appWarning && runtimeState == "ready" ? appConfirmations[app.id] : nil, size: 36))
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: app.name)
                 Text(verbatim: app.status).font(.caption).foregroundStyle(.secondary)
+                if app.callable && app.verified && !appWarning && runtimeState == "ready", let confirmation = appConfirmations[app.id] { IntegrationConfirmationLabel(event: confirmation) }
             }
             Spacer()
             if app.callable && app.verified { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+            else if let link = app.installURL {
+                Button {
+                    pendingAppAuth.insert(app.id)
+                    appConfirmations[app.id] = nil
+                    openURL(link)
+                } label: { Image(systemName: "arrow.up.right.square").foregroundStyle(AppTheme.accent) }
+                    .buttonStyle(.borderless).accessibilityLabel(pt("Подключить", "Connect", "Підключити"))
+            }
         }
     }
 
     @ViewBuilder private var packageSections: some View {
         Section(pt("Установленные плагины", "Installed plugins", "Встановлені плагіни")) {
-            ForEach(visible.filter { $0.installed }) { plugin in row(plugin) }
-            if visible.filter({ $0.installed }).isEmpty && localState == "ready" && remoteState == "ready" && search.isEmpty {
+            ForEach(entries.filter { $0.installed }) { plugin in row(plugin) }
+            if entries.filter({ $0.installed }).isEmpty && localState == "ready" && remoteState == "ready" {
                 Text(verbatim: pt("Установленные пакеты не обнаружены.", "No installed packages found.", "Встановлені пакунки не виявлено.")).foregroundStyle(.secondary)
             }
         }
-        if !visible.filter({ !$0.installed }).isEmpty {
-            Section(pt("Каталоги плагинов", "Plugin marketplaces", "Каталоги плагінів")) {
-                ForEach(visible.filter { !$0.installed }) { plugin in
-                    NavigationLink { CodexPluginDetail(plugin: plugin) { reloadToken = UUID() } } label: {
-                        HStack {
-                            PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 36)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: plugin.title)
-                                Text(verbatim: plugin.status).font(.caption).foregroundStyle(.secondary)
-                            }
+        Section(pt("Каталоги плагинов", "Plugin catalog", "Каталоги плагінів")) {
+            CatalogSearchField(text: $search, placeholder: pt("Название или категория", "Name or category", "Назва або категорія"))
+                .padding(.bottom, 8)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            if visible.isEmpty {
+                if !CatalogQuery(search).isEmpty {
+                    Text(verbatim: pt("Ничего не найдено", "No matches", "Нічого не знайдено")).foregroundStyle(.secondary)
+                } else if localState == "loading" || remoteState == "loading" {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Text(verbatim: pt("Нет доступных плагинов", "No available plugins", "Немає доступних плагінів")).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(visible) { plugin in
+                NavigationLink { CodexPluginDetail(plugin: plugin) { reloadToken = UUID() } } label: {
+                    HStack {
+                        PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 36)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: plugin.title)
+                            Text(verbatim: plugin.status).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -445,7 +473,7 @@ struct CodexPlugins: View {
             failure = pt("Обновите сервер Opened Chat для каталога GPT.", "Update the Opened Chat server to use the GPT catalog.", "Оновіть сервер Opened Chat для каталогу GPT.")
             localState = "unsupported"
             remoteState = "unsupported"
-            appState = "unsupported"; runtimeState = "unsupported"; mcpState = "unsupported"
+            appState = "unsupported"; runtimeState = "unsupported"
             return
         }
         do {
@@ -467,20 +495,20 @@ struct CodexPlugins: View {
                     appState = appResults["state"] as? String ?? "failed"
                     runtimeState = appResults["runtimeState"] as? String ?? "failed"
                     appWarning = appResults["warning"] as? Bool == true
+                    if appState == "ready" && runtimeState == "ready" && !appWarning {
+                        for app in apps where app.callable && app.verified && app.accessible != false && pendingAppAuth.contains(app.id) {
+                            pendingAppAuth.remove(app.id)
+                            appConfirmations[app.id] = .init(kind: .authorized)
+                        }
+                    }
                 } else { appState = "unsupported"; runtimeState = "unsupported" }
-                if let mcpResults = response["mcp"] as? CodexJSON {
-                    mcp = (mcpResults["entries"] as? [CodexJSON] ?? []).compactMap(NativeCodexMCP.init)
-                    mcpState = mcpResults["state"] as? String ?? "failed"
-                    mcpWarning = mcpResults["warning"] as? Bool == true
-                } else { mcpState = "unsupported" }
-                if ![localState, remoteState, appState, runtimeState, mcpState].contains("loading") { return }
+                if ![localState, remoteState, appState, runtimeState].contains("loading") { return }
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if localState == "loading" { localState = "timeout" }
             if remoteState == "loading" { remoteState = "timeout" }
             if appState == "loading" { appState = "timeout" }
             if runtimeState == "loading" { runtimeState = "timeout" }
-            if mcpState == "loading" { mcpState = "timeout" }
         } catch {
             if !Task.isCancelled { failure = L10n.error(error) }
         }
@@ -508,16 +536,53 @@ private struct CodexPluginDetail: View {
     @State private var working = false
     @State private var status: String?
     @State private var complete = false
+    @State private var justInstalled = false
+    @State private var authApps: [PluginAuthorizationApp] = []
+    @State private var authRequired = false
+    @State private var authLoading = false
+    @State private var authUnknown = false
+    @State private var authConfirmation: IntegrationConfirmation?
+    @State private var awaitingAuth = Set<String>()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let _ = paletteRevision
         List {
             Section {
                 IntegrationDetailHeader(title: plugin.title,
-                    detail: plugin.fullDescription.isEmpty ? plugin.about : plugin.fullDescription,
+                    detail: String(plugin.about.prefix(140)) + (plugin.about.count > 140 ? "…" : ""),
                     symbol: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).symbol,
-                    metadata: plugin.metadata, status: plugin.status,
-                    colorOverride: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).color)
+                    metadata: plugin.metadata, status: justInstalled ? pt("Установлен", "Installed", "Встановлено") : plugin.status,
+                    colorOverride: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).color,
+                    confirmation: authUnknown ? nil : authConfirmation)
+            }
+            // Primary actions immediately follow the compact plugin header.
+            // Destructive removal remains below the informational details.
+            if plugin.installed || justInstalled {
+                authorizationSection
+            } else if plugin.canInstall {
+                Section {
+                    Button { confirm = true } label: {
+                        Label(pt("Установить", "Install", "Встановити"), systemImage: "arrow.down.circle")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }.disabled(working || complete)
+                    if working { ProgressView() }
+                    if let status { Text(verbatim: status).foregroundStyle(.secondary) }
+                }
+            } else {
+                Section {
+                    OfficialPluginDirectoryLink()
+                    Text(verbatim: pt("Найдите этот плагин в официальном каталоге. Установка на сервер Codex не гарантируется; после подключения проверьте статус.", "Find this plugin in the official directory. Installation on this Codex server is not guaranteed; verify its status afterward.", "Знайдіть цей плагін в офіційному каталозі. Встановлення на сервер Codex не гарантоване; після підключення перевірте стан."))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !plugin.fullDescription.isEmpty && plugin.fullDescription != plugin.about || plugin.about.count > 140 {
+                Section(pt("Описание", "Description", "Опис")) {
+                    Text(verbatim: plugin.fullDescription.isEmpty ? plugin.about : plugin.fullDescription)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             Section(pt("Сведения", "Details", "Відомості")) {
                 detailRow(pt("Автор", "Developer", "Автор"), plugin.developer, "person.crop.circle")
@@ -540,23 +605,23 @@ private struct CodexPluginDetail: View {
                     if let status { Text(verbatim: status).foregroundStyle(.secondary) }
                 }
             }
-            if (plugin.installed && plugin.canUninstall) || (!plugin.installed && plugin.canInstall) {
+            if plugin.installed && plugin.canUninstall {
                 Section {
-                    Button(role: plugin.installed ? .destructive : nil) { confirm = true } label: {
-                        Label(plugin.installed ? pt("Удалить", "Remove", "Видалити") : pt("Установить", "Install", "Встановити"), systemImage: plugin.installed ? "trash" : "arrow.down.circle")
+                    Button(role: .destructive) { confirm = true } label: {
+                        Label(pt("Удалить", "Remove", "Видалити"), systemImage: "trash")
                     }.disabled(working || complete)
                     if working { ProgressView() }
                     if let status { Text(verbatim: status).foregroundStyle(.secondary) }
                 }
-            } else if !plugin.installed {
-                Section {
-                    OfficialPluginDirectoryLink()
-                    Text(verbatim: pt("Найдите этот плагин в официальном каталоге. Установка на сервер Codex не гарантируется; после подключения проверьте статус.", "Find this plugin in the official directory. Installation on this Codex server is not guaranteed; verify its status afterward.", "Знайдіть цей плагін в офіційному каталозі. Встановлення на сервер Codex не гарантоване; після підключення перевірте стан."))
-                        .foregroundStyle(.secondary)
-                }
             }
         }
         .integrationSurface().navigationTitle(plugin.title).navigationBarTitleDisplayMode(.inline)
+        .task { if plugin.installed { await inspectAuthorization() } }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && (plugin.installed || justInstalled) {
+                Task { await inspectAuthorization(allowConfirmation: true); onChanged() }
+            }
+        }
         .alert(pt("Изменить состояние плагина?", "Change plugin activation?", "Змінити стан плагіна?"), isPresented: $confirmToggle) {
             Button(plugin.enabled ? pt("Выключить", "Disable", "Вимкнути") : pt("Включить", "Enable", "Увімкнути")) {
                 Task { await perform(action: plugin.enabled ? "disable" : "enable") }
@@ -573,6 +638,77 @@ private struct CodexPluginDetail: View {
         }
     }
 
+    @ViewBuilder private var authorizationSection: some View {
+        Section(pt("Подключение аккаунта", "Account connection", "Підключення облікового запису")) {
+            if authLoading { ProgressView() }
+            if authRequired {
+                Label(pt("Плагин установлен. Требуется авторизация.", "Plugin installed. Sign-in required.", "Плагін встановлено. Потрібна авторизація."), systemImage: "person.badge.key")
+                    .foregroundStyle(AppTheme.accent)
+            }
+            ForEach(authApps) { app in
+                let title = app.name.isEmpty ? plugin.title : app.name
+                if app.callable && app.verified && app.accessible != false && !authUnknown {
+                    Label(title + " · " + pt("Доступ есть", "Access available", "Доступ є"), systemImage: "checkmark.circle")
+                } else if let url = app.link {
+                    Button {
+                        awaitingAuth.insert(app.id)
+                        authConfirmation = nil
+                        openURL(url)
+                    } label: {
+                        Label(pt("Подключить ", "Connect ", "Підключити ") + title, systemImage: "arrow.up.right.square")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                } else {
+                    Text(verbatim: title + " · " + pt("Откройте каталог приложений", "Open the app directory", "Відкрийте каталог застосунків"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if authUnknown || authRequired || authApps.contains(where: { !$0.callable || !$0.verified || $0.accessible == false }) {
+                Button {
+                    awaitingAuth.formUnion(authApps.filter { !$0.verified || !$0.callable || $0.accessible == false }.map(\.id))
+                    authConfirmation = nil
+                    openURL(URL(string: "https://chatgpt.com/apps")!)
+                } label: {
+                    Label(pt("Подключить в ChatGPT", "Connect in ChatGPT", "Підключити в ChatGPT"), systemImage: "arrow.up.right.square")
+                }
+                Text(verbatim: pt("Войдите в тот же аккаунт ChatGPT, подключите приложение и вернитесь. Подключение проверяется отдельно от установки.", "Use the same ChatGPT account, connect the app and return. Connection is checked separately from installation.", "Увійдіть в той самий обліковий запис ChatGPT, підключіть застосунок і поверніться. Підключення перевіряється окремо від встановлення."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(pt("Проверить подключение", "Check connection", "Перевірити підключення")) {
+                    Task { await inspectAuthorization(allowConfirmation: true); onChanged() }
+                }.disabled(authLoading)
+            } else if authApps.isEmpty && !authLoading {
+                Text(verbatim: pt("Отдельные приложения не указаны.", "No separate apps listed.", "Окремі застосунки не вказані.")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @MainActor private func inspectAuthorization(allowConfirmation: Bool = false) async {
+        guard !authLoading else { return }
+        authLoading = true
+        defer { authLoading = false }
+        do {
+            let result = try await api.call("plugin/details", ["key": plugin.key])
+            guard let rows = result["apps"] as? [CodexJSON] else { throw GatewayError("App details unavailable") }
+            let fresh = rows.compactMap(PluginAuthorizationApp.init)
+            if !fresh.isEmpty || !authRequired { authApps = fresh }
+            // A missing or unverified runtime never clears a pending auth request.
+            let confirmed = !fresh.isEmpty && fresh.allSatisfy { $0.verified && $0.callable && $0.accessible != false }
+            if confirmed {
+                authRequired = false
+                if allowConfirmation && !awaitingAuth.isEmpty && awaitingAuth.isSubset(of: Set(fresh.map(\.id))) {
+                    authConfirmation = .init(kind: .authorized)
+                }
+                awaitingAuth.removeAll()
+            } else {
+                authConfirmation = nil
+                awaitingAuth.formUnion(fresh.filter { $0.accessible == false || ($0.verified && !$0.callable) }.map(\.id))
+                if !fresh.isEmpty { authRequired = true }
+            }
+            authUnknown = false
+        } catch { authUnknown = true; authConfirmation = nil }
+    }
+
     @ViewBuilder private func detailRow(_ title: String, _ value: String, _ icon: String) -> some View {
         if !value.isEmpty {
             HStack(alignment: .top, spacing: 12) {
@@ -587,6 +723,7 @@ private struct CodexPluginDetail: View {
 
     private func perform(action: String? = nil) async {
         working = true
+        authConfirmation = nil
         defer { working = false }
         status = pt("Выполняется…", "Working…", "Виконується…")
         do {
@@ -597,10 +734,15 @@ private struct CodexPluginDetail: View {
                 if state != "loading" {
                     if state == "ready" {
                         complete = true
-                        let apps = result["appsNeedingAuth"] as? [String] ?? []
-                        status = apps.isEmpty
-                            ? pt("Готово. Вернитесь в каталог, чтобы увидеть новое состояние.", "Done. Return to the catalog to see the updated state.", "Готово. Поверніться до каталогу, щоб побачити новий стан.")
-                            : pt("Установлен. Требуют авторизацию в Codex: ", "Installed. Authentication required in Codex: ", "Встановлено. Потребують авторизації в Codex: ") + apps.joined(separator: ", ")
+                        let actualAction = action ?? (plugin.installed ? "uninstall" : "install")
+                        if actualAction == "install" {
+                            justInstalled = true
+                            authApps = (result["authorizationApps"] as? [CodexJSON] ?? []).compactMap(PluginAuthorizationApp.init)
+                            authRequired = !authApps.isEmpty || !(result["appsNeedingAuth"] as? [String] ?? []).isEmpty
+                            awaitingAuth = Set(authApps.map(\.id))
+                            await inspectAuthorization()
+                            status = pt("Установлено", "Installed", "Встановлено")
+                        } else { status = pt("Готово. Вернитесь в каталог.", "Done. Return to the catalog.", "Готово. Поверніться до каталогу.") }
                         onChanged()
                     } else { status = pluginStateText(state) }
                     return

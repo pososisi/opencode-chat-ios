@@ -4,8 +4,8 @@ import SwiftUI
 struct GroqSettingsView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var key = ""
-    @State private var showKey = false
     @State private var isSaving = false
     @State private var showKeyForm = false
     @State private var errorText: String?
@@ -96,50 +96,21 @@ struct GroqSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Быстрый текст и голосовой диалог с агентом", "Fast text and voice conversations", "Швидкі текстові та голосові діалоги"),
-                                symbol: "bolt.fill", metadata: .service("groq"))
+                                symbol: "bolt.fill", metadata: .service("groq"), confirmation: store.groqKeyPresent ? confirmation : nil)
     }
 
     private var keySection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-
-                if showKey {
-                    TextField("gsk_…", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("gsk_…", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Button {
-                    showKey.toggle()
-                } label: {
-                    Image(systemName: showKey ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showKey ? "Скрыть ключ" : "Показать ключ")
-            }
+            IntegrationCredentialStatus(configured: isConnected)
+            IntegrationCredentialField(text: $key, saved: isConnected)
 
             Button {
                 connect()
             } label: {
-                HStack {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Groq"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.95, green: 0.36, blue: 0.10))
+            .tint(AppTheme.accent)
             .disabled(isSaving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             if isConnected {
@@ -157,9 +128,9 @@ struct GroqSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Groq"))
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Ключ проверяется напрямую в Groq и остаётся в Keychain на iPhone — он нужен для записи и озвучки. Для текстовых моделей тот же ключ отправляется на ваш сервер OpenCode. В логи и репозиторий ключ не попадает.")
+            IntegrationCredentialHint(storage: .deviceAndServer, note: CatalogLanguage.text("Аудио работает с iPhone. Текстовые модели используют сервер OpenCode.", "Audio runs from your iPhone. Text models use the OpenCode server.", "Аудіо працює з iPhone. Текстові моделі використовують сервер OpenCode."))
         }
     }
 
@@ -394,26 +365,10 @@ struct GroqSettingsView: View {
 
     private var infoSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Ключ остаётся на устройстве и на вашем сервере", systemImage: "lock.shield")
-                    .font(.footnote.weight(.semibold))
-
-                Text("Аудио (Whisper и Orpheus) вызывается с iPhone напрямую в Groq, поэтому ключ хранится в Keychain. Текстовые модели подключаются через ваш сервер OpenCode: ключ уходит только туда и не публикуется. При удалении ключа приложение удаляет и серверный credential Groq.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 2)
-
-            Link(destination: keysURL) {
-                Label("Получить ключ на console.groq.com", systemImage: "arrow.up.right.square")
-            }
-
-            Link(destination: docsURL) {
-                Label("Документация Orpheus TTS", systemImage: "book")
-            }
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Получить API-ключ", "Get API key", "Отримати API-ключ"), destination: keysURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Документация", "Documentation", "Документація"), destination: docsURL)
         } header: {
-            Text("Как это работает")
+            Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
         }
     }
 
@@ -436,6 +391,7 @@ struct GroqSettingsView: View {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !isSaving else { return }
 
+        confirmation = nil
         isSaving = true
         errorText = nil
 
@@ -444,6 +400,7 @@ struct GroqSettingsView: View {
             isSaving = false
 
             if success {
+                confirmation = .init(kind: .verified)
                 key = ""
                 showKeyForm = false
                 testStatus = "Ключ принят · моделей: \(store.groqModels.count)"

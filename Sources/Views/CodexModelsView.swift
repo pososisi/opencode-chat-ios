@@ -8,6 +8,7 @@ func codexReasoningTitle(_ value: String) -> String {
     case "medium": return L10n.text("Средний")
     case "high": return L10n.text("Сложный")
     case "xhigh": return L10n.text("Очень сложный")
+    case "max", "ultra": return ReasoningDepth.title(value)
     case "pro": return L10n.text("Профессиональный")
     default: return value
     }
@@ -92,9 +93,65 @@ struct CodexModelsView: View {
         }
     }
 
+    private var ensembleRoster: some View {
+        let members = [EngineKind.openCode, .claude, .codex, .hermes]
+        let catalog = api.catalog(for: api.engineID)
+        return Section {
+            ForEach(members, id: \.self) { member in
+                let program = member == .openCode ? "opencode" : member.rawValue
+                let presets = catalog.filter { ($0["openedEnsembleMembers"] as? [String] ?? []).contains(program) }
+                DisclosureGroup {
+                    if presets.isEmpty {
+                        Text(verbatim: member == .hermes
+                             ? CatalogLanguage.text("Нативный адаптер Hermes для Ensemble пока не подтверждён.", "A native Hermes adapter for Ensemble has not been verified.", "Нативний адаптер Hermes для Ensemble ще не підтверджено.")
+                             : CatalogLanguage.text("Настройте этого агента на том же сервере Ensemble.", "Configure this agent on the same Ensemble server.", "Налаштуйте цього агента на тому ж сервері Ensemble."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: CatalogLanguage.text("Модель задаётся в конфигурации агента на сервере.", "Its model is configured on the server.", "Модель задається в конфігурації агента на сервері."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        ForEach(presets.compactMap { item -> ModelEntry? in
+                            guard let id = item["model"] as? String else { return nil }
+                            return ModelEntry(id: id, title: item["displayName"] as? String ?? id)
+                        }) { preset in
+                            Button { api.select(preset.id) } label: {
+                                HStack {
+                                    Text(verbatim: preset.title)
+                                    Spacer()
+                                    if api.model == preset.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+                                }
+                            }
+                            .disabled(!api.visibleIDs.contains(preset.id))
+                        }
+                    }
+                    if member == .codex || member == .claude {
+                        Link(CatalogLanguage.text("Подключить на сервере", "Connect on server", "Підключити на сервері"),
+                             destination: URL(string: "https://michelhelsdingen.github.io/ensemble/getting-started")!)
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(member.title).font(.headline)
+                            Text(verbatim: presets.isEmpty
+                                 ? CatalogLanguage.text("Не настроен", "Not configured", "Не налаштовано")
+                                 : CatalogLanguage.text("В составе команды", "Team configuration", "У складі команди"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: member.symbol).foregroundStyle(AppTheme.accent) }
+                }
+                .listRowBackground(AppTheme.cardBackground)
+            }
+        } header: {
+            Text(verbatim: CatalogLanguage.text("Участники Ensemble", "Ensemble members", "Учасники Ensemble"))
+        } footer: {
+            Text(verbatim: CatalogLanguage.text("Команды доступны по конфигурации сервера; вход и модели каждого участника проверяются отдельно.", "Teams follow the server configuration; each member's login and model are managed separately.", "Команди доступні за конфігурацією сервера; вхід і моделі учасників перевіряються окремо."))
+        }
+    }
+
     var body: some View {
         let groups = filteredGroups
         ModelCatalogSurface(search: $search, refresh: refreshModels) {
+            if api.engineID == "ensemble" { ensembleRoster }
             if api.busy && modelIDs.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -326,44 +383,113 @@ struct CodexModelsView: View {
 
 struct CodexModelMenu: View {
     @EnvironmentObject private var api: CodexGateway
-    var onHistory: (() -> Void)? = nil
+    @State private var reasoningRequest: ReasoningSliderRequest?
     var canChooseProvider = false
-    var body: some View {
-        Menu {
-            if let onHistory {
-                Button(action: onHistory) { Label("История процессов", systemImage: "clock.arrow.circlepath") }
-                Divider()
-            }
-            if api.multiProviderSupported && canChooseProvider {
-                ForEach(api.providerIDs, id: \.self) { provider in
-                    let ids = api.IDs(for: provider, visibleOnly: true)
-                    if !ids.isEmpty {
-                        Menu(api.providerTitle(provider)) {
-                            ForEach(ids, id: \.self) { model in
-                                Button { api.selectProviderModel(provider: provider, model: model) } label: {
-                                    if provider == api.providerID && model == api.model { Label(model, systemImage: "checkmark") }
-                                    else { Text(model) }
-                                }
+    var turnRunning = false
+    var canManageChat = false
+    var onRename: () -> Void = {}
+    var onRemove: () -> Void = {}
+
+    private var locked: Bool { api.busy || turnRunning }
+    private var levels: [String] { ReasoningDepth.ordered(api.levels) }
+
+    private func openReasoningSlider() {
+        guard !locked, !api.model.isEmpty else { return }
+        let options = levels.map {
+            ReasoningSliderOption(value: $0, title: codexReasoningTitle($0))
+        }
+        guard !options.isEmpty else { return }
+        reasoningRequest = ReasoningSliderRequest(
+            modelID: api.model, providerID: api.providerID, scope: api.menuReceiptScope,
+            modelTitle: api.selected["displayName"] as? String ?? api.model,
+            options: options, selectedValue: api.effort
+        )
+    }
+
+    @ViewBuilder
+    private var modelChoices: some View {
+        if api.multiProviderSupported && canChooseProvider {
+            ForEach(api.providerIDs, id: \.self) { provider in
+                let ids = api.IDs(for: provider, visibleOnly: true)
+                if !ids.isEmpty {
+                    Menu(api.providerTitle(provider)) {
+                        ForEach(ids, id: \.self) { model in
+                            Button { api.selectProviderModel(provider: provider, model: model, allowRestoredChange: canChooseProvider) } label: {
+                                if provider == api.providerID && model == api.model {
+                                    Label(model, systemImage: "checkmark")
+                                } else { Text(model) }
                             }
                         }
                     }
                 }
-            } else {
-                Picker("Модель", selection: Binding(get: { api.model }, set: { api.select($0) })) {
-                    ForEach(api.visibleIDs, id: \.self) { Text($0).tag($0) }
+            }
+        } else {
+            ForEach(api.visibleIDs, id: \.self) { model in
+                Button { api.select(model) } label: {
+                    if model == api.model { Label(model, systemImage: "checkmark") }
+                    else { Text(model) }
                 }
             }
-            if !api.levels.isEmpty {
-                Picker("Рассуждение", selection: Binding(get: { api.effort }, set: { api.setEffort($0) })) {
-                    ForEach(api.levels, id: \.self) { Text(codexReasoningTitle($0)).tag($0) }
-                }
+        }
+    }
+
+    var body: some View {
+        Menu {
+            Menu {
+                modelChoices
+            } label: {
+                Label([api.providerName, api.model].filter { !$0.isEmpty }.joined(separator: " | "), systemImage: "cpu")
             }
-            if api.supportsFast { Toggle(isOn: Binding(get: { api.fast }, set: { api.setFast($0) })) { Label("Быстрый режим", systemImage: "bolt.fill") } }
+            .disabled(locked)
+            if !levels.isEmpty {
+                Menu {
+                    ForEach(levels, id: \.self) { level in
+                        Button { api.setEffort(level) } label: {
+                            if api.effort == level { Label(codexReasoningTitle(level), systemImage: "checkmark") }
+                            else { Text(codexReasoningTitle(level)) }
+                        }
+                    }
+                    Divider()
+                    Button(action: openReasoningSlider) {
+                        Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Label(api.effort.isEmpty ? ReasoningDepth.title : codexReasoningTitle(api.effort), systemImage: "brain")
+                }
+                .disabled(locked)
+            }
+            if api.supportsFast {
+                Menu {
+                    Toggle(isOn: Binding(get: { api.fast }, set: { api.setFast($0) })) {
+                        Label("Быстрый режим", systemImage: "bolt.fill")
+                    }
+                } label: {
+                    Label(api.fast ? L10n.text("Быстрый режим") : L10n.text("Обычная скорость"), systemImage: "bolt")
+                }
+                .disabled(locked)
+            }
+            Divider()
+            Button(action: onRename) {
+                Label("Переименовать чат", systemImage: "pencil")
+            }
+            .disabled(!canManageChat || locked)
+            Button(role: .destructive, action: onRemove) {
+                Label(api.engineID == "codex" ? L10n.text("Удалить чат") :
+                      CatalogLanguage.text("Архивировать чат", "Archive chat", "Архівувати чат"),
+                      systemImage: api.engineID == "codex" ? "trash" : "archivebox")
+            }
+            .disabled(!canManageChat || locked)
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold)).foregroundStyle(AppTheme.primaryInk)
-                .frame(width: 44, height: 44)
-                .background(ChromeCircleBackground(diameter: 44)).contentShape(Circle())
-        }.accessibilityLabel("Модель и режим").disabled(api.busy)
+            ChatHeaderButtonGlyph(symbol: "ellipsis")
+        }
+        .accessibilityLabel("Модель и режим")
+        .sheet(item: $reasoningRequest) { request in
+            ReasoningSliderSheet(request: request) { value in
+                guard request.scope == api.menuReceiptScope,
+                      request.providerID == api.providerID, request.modelID == api.model,
+                      !locked, let value, api.levels.contains(value) else { return }
+                if value != api.effort { api.setEffort(value) }
+            }
+        }
     }
 }

@@ -4,8 +4,8 @@ struct ExaSettingsView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var key = ""
-    @State private var showKey = false
     @State private var isSaving = false
     @State private var showKeyForm = false
     @State private var errorText: String?
@@ -89,47 +89,21 @@ struct ExaSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Exa", detail: CatalogLanguage.text("Веб-поиск для агента OpenCode", "Web search for the OpenCode agent", "Вебпошук для агента OpenCode"),
-                                symbol: "globe", metadata: .service("exa"))
+                                symbol: "globe", metadata: .service("exa"), confirmation: store.exaMCPConnected ? confirmation : nil)
     }
 
     private var keySection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-
-                if showKey {
-                    TextField("exa_…", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("exa_…", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Button {
-                    showKey.toggle()
-                } label: {
-                    Image(systemName: showKey ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showKey ? "Скрыть ключ" : "Показать ключ")
+            IntegrationCredentialStatus(configured: isConnected)
+            IntegrationCredentialField(text: $key, saved: isConnected)
+            if !isConnected, let saved = SharedIntegrationCredentials.key("exa") {
+                Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
             }
 
             Button {
                 connect()
             } label: {
-                HStack {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(isSaving ? "Подключаем…" : "Подключить Exa"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
             .buttonStyle(.borderedProminent)
             .tint(AppTheme.accent)
@@ -150,9 +124,9 @@ struct ExaSettingsView: View {
                     .foregroundStyle(AppTheme.danger)
             }
         } header: {
-            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Exa"))
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Ключ отправляется на сервер OpenCode: он сохраняется в credential интеграции и в глобальном opencode.json, чтобы агент мог пользоваться Exa. На iPhone ключ не сохраняется.")
+            IntegrationCredentialHint(storage: .server, note: CatalogLanguage.text("Ключ сохраняется в настройках MCP Exa на OpenCode; поиск может быть платным.", "The key is stored in Exa MCP settings on OpenCode; searches may be billed.", "Ключ зберігається в налаштуваннях MCP Exa на OpenCode; пошук може бути платним."))
         }
     }
 
@@ -331,26 +305,10 @@ struct ExaSettingsView: View {
 
     private var infoSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Ключ остаётся на сервере", systemImage: "lock.shield")
-                    .font(.footnote.weight(.semibold))
-
-                Text("Приложение отправляет ключ только на ваш сервер OpenCode. Там он хранится в credential интеграции Exa и в глобальном opencode.json как MCP-сервер Exa, чтобы агент мог искать и читать страницы. На iPhone ключ не сохраняется.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 2)
-
-            Link(destination: keysURL) {
-                Label("Получить ключ на dashboard.exa.ai", systemImage: "arrow.up.right.square")
-            }
-
-            Link(destination: docsURL) {
-                Label("Документация Exa", systemImage: "book")
-            }
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Получить API-ключ", "Get API key", "Отримати API-ключ"), destination: keysURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Документация", "Documentation", "Документація"), destination: docsURL)
         } header: {
-            Text("Как это работает")
+            Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
         }
     }
 
@@ -358,6 +316,7 @@ struct ExaSettingsView: View {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !isSaving else { return }
 
+        confirmation = nil
         isSaving = true
         errorText = nil
 
@@ -366,6 +325,7 @@ struct ExaSettingsView: View {
             isSaving = false
 
             if success {
+                if store.exaMCPConnected { confirmation = .init(kind: .connected) }
                 key = ""
                 errorText = nil
                 showKeyForm = false

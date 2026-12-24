@@ -103,6 +103,8 @@ struct ChatsView: View {
     @State private var refreshing = false
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
+    @State private var pendingChatDeletion: SessionInfo?
+    @State private var confirmChatDeletion = false
     @State private var deleteSummary: String?
     @State private var pinnedOnly = false
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.sort") ?? "openedchat.chat.sort") private var chatSort: WorkspaceChatSort = .activity
@@ -183,11 +185,10 @@ struct ChatsView: View {
                     }
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
-                    WorkspaceBrandHeader()
                 }
 
                 ToolbarItem(placement: .principal) {
-                    WorkspaceEngineHeader(name: engines.activeProfile?.name ?? "OpenCode")
+                    WorkspaceBrandHeader()
                 }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -216,6 +217,15 @@ struct ChatsView: View {
                     showNewProject = false
                     createProject(at: directory)
                 }.environmentObject(store)
+            }
+            .confirmationDialog("Удалить чат", isPresented: $confirmChatDeletion, titleVisibility: .visible, presenting: pendingChatDeletion) { session in
+                Button("Удалить чат", role: .destructive) {
+                    pendingChatDeletion = nil
+                    delete(session)
+                }
+                Button("Отмена", role: .cancel) { pendingChatDeletion = nil }
+            } message: { session in
+                Text(session.displayTitle)
             }
             .alert(
                 deleteTitle,
@@ -337,15 +347,16 @@ struct ChatsView: View {
                                       systemImage: pinnedIDs.contains(session.id) ? "pin.slash" : "pin")
                             }
                             Button(role: .destructive) {
-                                delete(session)
+                                requestChatDeletion(session)
                             } label: {
                                 Label("Удалить чат", systemImage: "trash")
                             }
                         }
-                    }
-                    .onDelete { offsets in
-                        let visible = visibleSessions
-                        for index in offsets where visible.indices.contains(index) { delete(visible[index]) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) { requestChatDeletion(session) } label: {
+                                Label("Удалить чат", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             } header: {
@@ -564,6 +575,11 @@ struct ChatsView: View {
         router.chatsPath.append(.session(store.draftSession(project: selectedProject)))
     }
 
+    private func requestChatDeletion(_ session: SessionInfo) {
+        pendingChatDeletion = session
+        confirmChatDeletion = true
+    }
+
     private func delete(_ session: SessionInfo) {
         Task { @MainActor in
             if await store.deleteSession(session), pinnedIDs.contains(session.id) { togglePin(session.id) }
@@ -696,30 +712,10 @@ private enum ChatAge {
 
 struct WorkspaceBrandHeader: View {
     var body: some View {
-        VStack(spacing: 0) {
-            Text("Opened Chat")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(verbatim: CatalogLanguage.text("на базе", "powered by", "на базі"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-
-struct WorkspaceEngineHeader: View {
-    let name: String
-
-    var body: some View {
-        Text(verbatim: name)
-            .font(.headline.weight(.bold))
+        Text(verbatim: "Opened Chat")
+            .font(.title2.weight(.bold))
             .lineLimit(1)
-            .minimumScaleFactor(0.65)
-            .truncationMode(.tail)
+            .minimumScaleFactor(0.75)
             .accessibilityAddTraits(.isHeader)
     }
 }

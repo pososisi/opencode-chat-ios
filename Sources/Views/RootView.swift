@@ -60,7 +60,11 @@ private struct EngineWorkspace: View {
     @StateObject private var store: AppStore
     @StateObject private var gateway: CodexGateway
     @ObservedObject private var engines = EngineRegistry.shared
+    private let autoBackup = AutomaticCloudBackup.shared
+    @AppStorage("opened.cloud.autosave.enabled.v1") private var autoBackupEnabled = false
     @Environment(\.scenePhase) private var phase
+    @State private var backupScheduled = false
+    @State private var connecting = false
     @State private var opened = false
     @State private var connectionError: String?
 
@@ -102,23 +106,43 @@ private struct EngineWorkspace: View {
         .task(id: Lifecycle(active: canConnect, retry: engines.retryGeneration)) {
             store.setNetworkActive(canConnect)
             gateway.setNetworkActive(canConnect)
-            guard canConnect else { return }
+            guard canConnect else {
+                backupScheduled = false
+                autoBackup.disconnect(profileID: profile.id)
+                return
+            }
             await connect()
         }
         .onDisappear {
+            autoBackup.disconnect(profileID: profile.id)
             store.setNetworkActive(false)
             gateway.setNetworkActive(false)
+        }
+        .onChange(of: autoBackupEnabled) { enabled in
+            if enabled { scheduleBackupOnce() }
+            else { backupScheduled = false }
         }
         .onChange(of: store.connectionQuality) { quality in
             guard profile.kind == .openCode else { return }
             guard canConnect else { return }
             engines.measure(quality, latency: store.latencyMilliseconds, for: profile.id)
-            if opened, quality == .offline { engines.report(.offline, for: profile.id) }
-            else if opened, engines.wakeStatus == .offline { engines.report(.idle, for: profile.id) }
+            if opened, quality == .offline {
+                backupScheduled = false
+                autoBackup.disconnect(profileID: profile.id)
+                engines.report(.offline, for: profile.id)
+            } else if opened, engines.wakeStatus == .offline {
+                engines.report(.idle, for: profile.id)
+                if !connecting { scheduleBackupOnce() }
+            }
         }
         .onChange(of: store.latencyMilliseconds) { latency in
             guard profile.kind == .openCode else { return }
             engines.measure(store.connectionQuality, latency: latency, for: profile.id)
+        }
+        .onChange(of: gateway.ready) { ready in
+            guard canConnect, profile.kind != .openCode, ready, gateway.reachable, !connecting else { return }
+            engines.report(.idle, for: profile.id)
+            scheduleBackupOnce()
         }
         .onChange(of: gateway.reachable) { reachable in
             guard canConnect, profile.kind != .openCode else { return }
@@ -126,8 +150,11 @@ private struct EngineWorkspace: View {
             if reachable, gateway.ready, engines.wakeStatus == .offline {
                 engines.measure(.unknown, latency: nil, for: profile.id)
                 engines.report(.idle, for: profile.id)
+                if !connecting { scheduleBackupOnce() }
             }
             if !reachable, gateway.ready, engines.wakeStatus != .pinging {
+                backupScheduled = false
+                autoBackup.disconnect(profileID: profile.id)
                 engines.measure(.offline, latency: nil, for: profile.id)
                 engines.report(.offline, for: profile.id)
             }
@@ -164,6 +191,7 @@ private struct EngineWorkspace: View {
                             gateway.run {
                                 guard try await gateway.check() else { throw GatewayError("Вход ещё не завершён") }
                                 engines.report(.idle, for: profile.id)
+                                scheduleBackupOnce()
                             }
                         }
                     }
@@ -176,14 +204,27 @@ private struct EngineWorkspace: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { WorkspaceBrandHeader() }
-                ToolbarItem(placement: .principal) { WorkspaceEngineHeader(name: profile.name) }
+                ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
             }
         }
     }
 
+    private func scheduleBackupOnce() {
+        guard canConnect, autoBackup.enabled, !backupScheduled,
+              engines.wakeStatus == .idle else { return }
+        if profile.kind == .openCode {
+            guard opened, store.connectionQuality != .offline else { return }
+        } else {
+            guard gateway.ready, gateway.reachable else { return }
+        }
+        backupScheduled = true
+        autoBackup.schedule(profile: profile, store: store, api: profile.kind == .openCode ? nil : gateway)
+    }
+
     private func connect() async {
         guard canConnect, !Task.isCancelled else { return }
+        connecting = true
+        defer { connecting = false }
         connectionError = nil
         engines.report(.pinging, for: profile.id)
         do {
@@ -213,8 +254,11 @@ private struct EngineWorkspace: View {
                 engines.measure(quality, latency: latency, for: profile.id)
             }
             engines.report(.idle, for: profile.id)
+            scheduleBackupOnce()
         } catch {
             guard canConnect, !Task.isCancelled else { return }
+            backupScheduled = false
+            autoBackup.disconnect(profileID: profile.id)
             connectionError = L10n.error(error)
             engines.measure(.offline, latency: nil, for: profile.id)
             engines.report(.offline, for: profile.id)

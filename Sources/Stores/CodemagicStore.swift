@@ -392,7 +392,6 @@ final class CodemagicStore: ObservableObject {
 
     func backupJSON() -> [String: Any] {
         [
-            "token": token ?? "",
             "connections": connections.values.map { connection in
                 [
                     "projectKey": connection.projectKey,

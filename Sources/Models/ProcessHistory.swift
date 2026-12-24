@@ -1,16 +1,16 @@
 import Foundation
 import CryptoKit
 
-/// Process archives store only generated labels, counts and timestamps. The
-/// transcript stays on its own server: no requests, arguments, outputs or
-/// reasoning text are copied into this device's process archive.
+/// Process archives store generated labels, validated tool/model names,
+/// outcome flags and counts. Full input/output previews are derived in memory
+/// from the authorized server transcript, never copied to the local archive.
 enum ProcessHistory {
     private static let archiveQueue = DispatchQueue(label: "openedchat.process-history", qos: .utility)
 
     static func archiveOpenCode(messages: [OpenCodeMessage], live: SessionProgress?, server: String,
                                 sessionID: String, storageID: String) {
         archiveQueue.async {
-            var fresh = openCode(sessionID: sessionID, messages: messages)
+            var fresh = openCode(sessionID: sessionID, messages: messages, includeDetails: false)
             if let live, !live.isRunning,
                let id = live.assistantMessageID,
                let index = fresh.lastIndex(where: { $0.assistantMessageID == id }),
@@ -18,7 +18,7 @@ enum ProcessHistory {
                 fresh[index].finish(state: live.state, now: live.finishedAt ?? live.updatedAt)
             }
             let old = load(backend: "opencode", server: server, sessionID: storageID)
-            let merged = merge(old: old, fresh: fresh)
+            let merged = merge(old: old, fresh: fresh).map(metadataOnly)
             if merged != old { save(merged, backend: "opencode", server: server, sessionID: storageID) }
         }
     }
@@ -33,11 +33,29 @@ enum ProcessHistory {
 
     static func saveQueued(_ history: [SessionProgress], backend: String, server: String, sessionID: String) {
         archiveQueue.async {
-            save(history, backend: backend, server: server, sessionID: sessionID)
+            let metadata = history.map(metadataOnly)
+            if metadata != load(backend: backend, server: server, sessionID: sessionID) {
+                save(metadata, backend: backend, server: server, sessionID: sessionID)
+            }
         }
     }
 
-    static func openCode(sessionID: String, messages: [OpenCodeMessage]) -> [SessionProgress] {
+    static func loadDetailedOpenCodeQueued(messages: [OpenCodeMessage], live: SessionProgress?, backend: String, server: String, sessionID: String, storageID: String) async -> [SessionProgress] {
+        await withCheckedContinuation { continuation in
+            archiveQueue.async {
+                let old = load(backend: backend, server: server, sessionID: storageID)
+                var fresh = openCode(sessionID: sessionID, messages: messages)
+                if let live, !live.isRunning, let assistant = live.assistantMessageID,
+                   let index = fresh.lastIndex(where: { $0.assistantMessageID == assistant }),
+                   live.state == .interrupted || live.state == .failed {
+                    fresh[index].finish(state: live.state, errorText: live.errorText, now: live.finishedAt ?? live.updatedAt)
+                }
+                continuation.resume(returning: merge(old: old, fresh: fresh))
+            }
+        }
+    }
+
+    static func openCode(sessionID: String, messages: [OpenCodeMessage], includeDetails: Bool = true) -> [SessionProgress] {
         var result: [SessionProgress] = []
         var group: [OpenCodeMessage] = []
         var request: OpenCodeMessage?
@@ -54,10 +72,10 @@ enum ProcessHistory {
             var summary = SessionProgress(sessionID: sessionID, baselineIDs: [], startedAt: start ?? .distantPast)
             summary.turnID = identity
             summary.timingKnown = start != nil && end != nil
-            summary.update(messages: group, waitingForPermission: false, now: end ?? start ?? .distantPast)
+            summary.update(messages: group, waitingForPermission: false, now: end ?? start ?? .distantPast, includeDetails: includeDetails)
             summary.assistantMessageID = assistants.last(where: { $0.isVisible })?.id ?? last.id
             let finished = final != nil || (last.isFinished && last.finish != "tool-calls")
-            if last.isTerminalError || final?.outcome == "failed" {
+            if final?.outcome == "failed" || last.error != nil || last.finish == "error" {
                 summary.finish(state: .failed, now: end ?? .distantPast)
             } else if final?.outcome == "interrupted" || final?.outcome == "aborted" {
                 summary.finish(state: .interrupted, now: end ?? .distantPast)
@@ -84,13 +102,19 @@ enum ProcessHistory {
         return result
     }
 
+    static func codexQueued(sessionID: String, turns: [CodexJSON]) async -> [SessionProgress] {
+        await withCheckedContinuation { continuation in
+            archiveQueue.async { continuation.resume(returning: codex(sessionID: sessionID, turns: turns)) }
+        }
+    }
+
     static func codex(sessionID: String, turns: [CodexJSON]) -> [SessionProgress] {
         turns.enumerated().map { index, turn in
             let identity = turn["id"] as? String ?? "turn:" + String(index)
             let items = turn["items"] as? [CodexJSON] ?? []
             let started = date(turn["startedAt"]) ?? date(turn["createdAt"])
             let ended = date(turn["completedAt"]) ?? date(turn["finishedAt"])
-            let running = turn["status"] as? String == "inProgress"
+            let running = ["inProgress", "running", "pending", "queued", "stopping"].contains(turn["status"] as? String ?? "")
             let failed = turn["status"] as? String == "failed" || (turn["error"] as? CodexJSON) != nil
             let interrupted = ["interrupted", "cancelled", "aborted"].contains(turn["status"] as? String ?? "")
             var summary = SessionProgress(sessionID: sessionID, baselineIDs: [], startedAt: started ?? .distantPast)
@@ -98,14 +122,19 @@ enum ProcessHistory {
             summary.timingKnown = started != nil && (running || ended != nil)
             summary.updatedAt = ended ?? started ?? .distantPast
             summary.steps = []
+            summary.reportedModel = ProcessTrace.name(turn["model"] as? String)
+            summary.outcomeKnown = running || failed || interrupted || ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")
             for (itemIndex, item) in items.enumerated() {
                 let key = item["id"] as? String ?? identity + ":" + String(itemIndex)
                 let type = item["type"] as? String ?? ""
                 let status = item["status"] as? String ?? ""
                 let itemStart = date(item["startedAt"]) ?? date(item["createdAt"])
                 let itemEnd = date(item["completedAt"]) ?? date(item["finishedAt"])
-                let executing = running && ["inProgress", "running"].contains(status)
-                let itemFailed = ["failed", "error", "declined"].contains(status)
+                let executing = running && ["inProgress", "running", "pending", "queued", "streaming"].contains(status)
+                let itemFailed = ["failed", "error", "declined", "denied", "rejected"].contains(status) || item["success"] as? Bool == false
+                let toolName = item["tool"] as? String ?? item["name"] as? String ?? type
+                if summary.reportedModel == nil { summary.reportedModel = ProcessTrace.name(item["model"] as? String) }
+                let fields = ProcessTrace.codexFields(item: item, type: type, tool: toolName)
                 let kind: SessionProgress.Step.Kind
                 let title: String
                 let icon: String
@@ -113,17 +142,21 @@ enum ProcessHistory {
                 case "userMessage":
                     kind = .request; title = "Запрос отправлен"; icon = "paperplane.fill"
                 case "agentMessage":
-                    kind = .answer; title = running ? "Пишу ответ…" : "Ответ готов"; icon = "text.bubble"
+                    if item["phase"] as? String == "commentary" {
+                        kind = .event; title = "Сообщение о ходе работы"; icon = "bubble.left"
+                    } else {
+                        kind = .answer; title = running && itemIndex == items.count - 1 ? "Пишу ответ…" : "Ответ агента"; icon = "text.bubble"
+                    }
                     summary.answerCharacters += (item["text"] as? String ?? "").count
                     summary.assistantMessageID = key
                 case "reasoning":
-                    kind = .reasoning; title = "Размышление"; icon = "brain.head.profile"
+                    kind = .reasoning; title = "Анализ модели"; icon = "brain.head.profile"
                     summary.reasoningCount += 1
                 case "commandExecution":
-                    kind = .tool; title = "Выполняю команду"; icon = "terminal"
+                    kind = .tool; title = "Команда терминала"; icon = "terminal"
                     summary.toolCount += 1
                 case "fileChange":
-                    kind = .tool; title = "Редактирую код"; icon = "square.and.pencil"
+                    kind = .tool; title = "Изменения файлов"; icon = "square.and.pencil"
                     summary.toolCount += 1
                 case "webSearch":
                     kind = .tool; title = "Поиск в интернете"; icon = "globe"
@@ -134,22 +167,49 @@ enum ProcessHistory {
                     case "opened_generate_image": title = "Генерация изображения"; icon = "photo"
                     case "opened_web_search", "opened_research_search": title = "Поиск в интернете"; icon = "globe"
                     case "opened_browser", "mcp__steel__opened_browser": title = "Браузер Steel"; icon = "safari"
+                    case "opened_open_ui": title = "Open UI"; icon = "rectangle.on.rectangle.angled"
                     case "opened_design": title = "Генерация дизайна"; icon = "paintbrush"
                     case "xtool_build": title = "Сборка приложений"; icon = "hammer"
                     default: title = "Инструмент"; icon = "wrench.and.screwdriver"
                     }
                     summary.toolCount += 1
                 case "mcpToolCall", "collabAgentToolCall", "imageView", "imageGeneration", "toolCall":
-                    kind = .tool; title = "Инструмент"; icon = "wrench.and.screwdriver"
+                    kind = .tool
+                    switch type {
+                    case "mcpToolCall": title = "MCP-инструмент"; icon = "puzzlepiece.extension"
+                    case "collabAgentToolCall": title = "Подзадача агента"; icon = "person.2"
+                    case "imageView": title = "Просмотр изображения"; icon = "photo"
+                    case "imageGeneration": title = "Генерация изображения"; icon = "photo.badge.plus"
+                    default:
+                        switch toolName.lowercased() {
+                        case "read", "read_file", "list", "list_files": title = "Чтение файлов"; icon = "doc.text.magnifyingglass"
+                        case "glob", "grep", "search": title = "Поиск в проекте"; icon = "magnifyingglass"
+                        case "bash", "shell", "terminal": title = "Команда терминала"; icon = "terminal"
+                        case "write", "edit", "patch": title = "Изменения файлов"; icon = "square.and.pencil"
+                        default: title = "Инструмент"; icon = "wrench.and.screwdriver"
+                        }
+                    }
                     summary.toolCount += 1
-                case "plan", "enteredReviewMode", "exitedReviewMode", "contextCompaction":
-                    kind = .event; title = "Событие"; icon = "checklist"
+                case "agentCommentary": kind = .event; title = "Сообщение о ходе работы"; icon = "bubble.left"
+                case "teamStart": kind = .event; title = "Команда агентов запущена"; icon = "person.2"
+                case "plan": kind = .event; title = "План работы"; icon = "checklist"
+                case "enteredReviewMode", "exitedReviewMode": kind = .event; title = "Проверка кода"; icon = "checkmark.seal"
+                case "contextCompaction": kind = .event; title = "Сжатие контекста"; icon = "arrow.down.right.and.arrow.up.left"
                 default:
                     continue
                 }
-                summary.steps.append(.init(id: key, kind: kind, title: title, subtitle: nil, detail: nil,
+                let state: ProcessTrace.Outcome
+                if type == "userMessage" { state = .completed }
+                else if type == "agentMessage" { state = failed ? .failed : (interrupted ? .interrupted : (running && itemIndex == items.count - 1 ? .running : .completed)) }
+                else { state = ProcessTrace.outcome(status, executing: executing, failed: itemFailed) }
+                summary.steps.append(.init(id: key, kind: kind, title: title, subtitle: ProcessTrace.preview(fields), detail: nil,
                     icon: icon, startedAt: itemStart, finishedAt: itemEnd,
-                    isRunning: executing, isFailed: itemFailed))
+                    isRunning: state == .running, isFailed: state == .failed, fields: fields, outcome: state))
+            }
+            if let error = turn["error"], let field = ProcessTrace.field(.error, ProcessTrace.display(error)) {
+                summary.steps.append(.init(id: identity + ":failure", kind: .event, title: "Ошибка модели",
+                    subtitle: nil, detail: nil, icon: "exclamationmark.triangle", startedAt: nil, finishedAt: nil,
+                    isRunning: false, isFailed: true, fields: [field], outcome: .failed))
             }
             if summary.steps.isEmpty && running {
                 summary.steps.append(.init(id: identity + ":request", kind: .request,
@@ -187,7 +247,7 @@ enum ProcessHistory {
     static func merge(old: [SessionProgress], fresh: [SessionProgress]) -> [SessionProgress] {
         var merged = old
         for summary in fresh {
-            var incoming = metadataOnly(summary)
+            var incoming = summary
             let match = merged.firstIndex {
                 $0.id == summary.id || (summary.assistantMessageID != nil && $0.assistantMessageID == summary.assistantMessageID)
             }
@@ -202,7 +262,15 @@ enum ProcessHistory {
                 // final history later reports only a completed tool/answer.
                 if existing.state == .interrupted && incoming.state == .finished {
                     incoming.finish(state: .interrupted, now: existing.finishedAt ?? existing.updatedAt)
-                    incoming = metadataOnly(incoming)
+                }
+                // If the later payload lacks detail fields, keep the prior
+                // observed record of the same event, never fabricate data.
+                for index in incoming.steps.indices {
+                    let prior = existing.steps.first { $0.id == incoming.steps[index].id }
+                    if incoming.steps[index].evidence.allSatisfy(\.isArchiveSafe), let prior,
+                       prior.evidence.contains(where: { !$0.isArchiveSafe }) {
+                        incoming.steps[index].fields = prior.fields
+                    }
                 }
                 merged[match] = incoming
             } else {
@@ -217,13 +285,16 @@ enum ProcessHistory {
         copy.baselineIDs = []
         copy.errorText = nil
         copy.detail = nil
+        copy.reportedModel = ProcessTrace.name(summary.reportedModel)
         copy.steps = summary.steps.map { step in
             // No text from prompts, commands, tool args/output, reasoning or errors.
             SessionProgress.Step(id: step.id, kind: step.kind, title: step.title,
                 subtitle: nil, detail: nil, icon: step.icon,
                 startedAt: step.startedAt == Date.distantPast ? nil : step.startedAt,
                 finishedAt: step.finishedAt == Date.distantPast ? nil : step.finishedAt,
-                isRunning: step.isRunning, isFailed: step.isFailed)
+                isRunning: step.isRunning, isFailed: step.isFailed,
+                fields: step.evidence.filter(\.isArchiveSafe),
+                outcome: step.outcome)
         }
         return copy
     }

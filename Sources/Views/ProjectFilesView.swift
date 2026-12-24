@@ -35,7 +35,9 @@ struct ProjectFilesView: View {
                          ask: { entry, data in
                              let type = UTType(filenameExtension: (entry.name as NSString).pathExtension)
                              onAskAgent(PromptAttachment(name: entry.name, mimeType: type?.preferredMIMEType ?? "application/octet-stream", data: data))
-                         }, onRootBack: onRootBack)
+                         }, onRootBack: onRootBack, trash: { entry in
+                             try await store.trashWorkspaceItem(directory: project.canonical, path: entry.path, isDirectory: entry.isDirectory)
+                         })
     }
 }
 

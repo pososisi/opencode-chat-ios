@@ -97,13 +97,14 @@ test('every enabled or disabled integration is described before connection, with
   }
 })
 
-test('all engines request a contextual title only in the successful first reply', () => {
+test('all engines request a contextual title and retry a missing title marker', () => {
   for (const engine of ['codex','claude','hermes','opencode']) {
     const instructions=buildAgentInstructions({engine})
     assert.match(instructions,/first successful final answer/)
     assert.match(instructions,/\[\[opened-title:/)
     assert.match(instructions,/do not copy or concatenate messages/i)
-    assert.match(instructions,/failed, incomplete, or subsequent replies/)
+    assert.match(instructions,/failed or incomplete replies/)
+    assert.match(instructions,/retry on the next successful final answer/)
   }
 })
 

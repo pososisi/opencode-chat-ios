@@ -13,6 +13,7 @@ struct MegaLoginView: View {
     init(controller: MegaCloudController) {
         self.controller = controller
         _email = State(initialValue: controller.rememberedEmail)
+        _password = State(initialValue: KeychainStore.read("mega.account.password") ?? "")
     }
 
     var body: some View {
@@ -53,7 +54,7 @@ struct MegaLoginView: View {
                     }
                     .disabled(!canSubmit)
                 } footer: {
-                    Text("Пароль не сохраняется в приложении. Для доступа к MEGA используется встроенный megajs (неофициальный JS SDK).")
+                    Text(verbatim: CatalogLanguage.text("Пароль сохраняется в защищённой связке ключей iCloud. Код 2FA не сохраняется. Для MEGA используется встроенный megajs.", "The password is stored in iCloud Keychain; the 2FA code is never saved. MEGA uses embedded megajs.", "Пароль зберігається у захищеній В’язці ключів iCloud. Код 2FA не зберігається. Для MEGA використовується вбудований megajs."))
                 }
             }
             .settingsSurface()

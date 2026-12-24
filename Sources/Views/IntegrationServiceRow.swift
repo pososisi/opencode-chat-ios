@@ -64,6 +64,85 @@ enum IntegrationBrand {
     }
 }
 
+/// A success event is issued by an explicit, completed action only; never by
+/// loading an existing configuration or showing a catalog badge.
+struct IntegrationConfirmation: Equatable {
+    enum Kind: Equatable {
+        case verified, connected, enabled, authorized
+
+        var title: String {
+            switch self {
+            case .verified: return CatalogLanguage.text("Ключ проверен", "Key verified", "Ключ перевірено")
+            case .connected: return CatalogLanguage.text("Подключено", "Connected", "Підключено")
+            case .enabled: return CatalogLanguage.text("Включено", "Enabled", "Увімкнено")
+            case .authorized: return CatalogLanguage.text("Доступ подтверждён", "Access verified", "Доступ підтверджено")
+            }
+        }
+    }
+
+    let id = UUID()
+    let createdAt = Date()
+    let kind: Kind
+}
+
+/// One bounded, decorative pulse around the service icon; existing actions
+/// remain immediately available. Reduce Motion preserves just the text.
+struct IntegrationSuccessPulse: ViewModifier {
+    let event: IntegrationConfirmation?
+    let size: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var progress: CGFloat = 1
+    @State private var played: UUID?
+
+    func body(content: Content) -> some View {
+        content.background {
+            if !reduceMotion {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.accent.opacity(Double(1 - progress) * 0.24))
+                        .blur(radius: 9)
+                    Circle()
+                        .strokeBorder(AppTheme.accent.opacity(Double(1 - progress) * 0.40), lineWidth: 1)
+                }
+                .frame(width: size, height: size)
+                .scaleEffect(1 + progress * 0.52)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .task(id: event?.id) {
+            progress = 1
+            guard let event, Date().timeIntervalSince(event.createdAt) < 1.5, played != event.id else { return }
+            played = event.id
+            guard !reduceMotion else { return }
+            progress = 0
+            // Commit the initial frame before beginning the single expansion.
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.85)) { progress = 1 }
+        }
+    }
+}
+
+struct IntegrationConfirmationLabel: View {
+    let event: IntegrationConfirmation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
+
+    var body: some View {
+        Label(event.kind.title, systemImage: "checkmark.circle.fill")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AppTheme.accent)
+            .opacity(reduceMotion || visible ? 1 : 0)
+            .offset(y: reduceMotion || visible ? 0 : 3)
+            .task(id: event.id) {
+                if reduceMotion || Date().timeIntervalSince(event.createdAt) >= 1.5 { visible = true; return }
+                visible = false
+                withAnimation(.easeOut(duration: 0.26).delay(0.12)) { visible = true }
+            }
+    }
+}
+
 struct IntegrationBrandBadge: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let name: String
@@ -125,9 +204,11 @@ struct IntegrationMetadata {
         case "groq": return .init(address: "api.groq.com", hashtags: ["#api", tts, stt])
         case "speechmatics": return .init(address: "speechmatics.com", hashtags: ["#api", stt])
         case "deepgram": return .init(address: "api.deepgram.com", hashtags: ["#api", tts, stt])
+        case "open-ui": return .init(address: "github.com/21ar/open-ui", hashtags: ["#ui", design, "#motion", t("#бесплатно", "#free", "#безкоштовно")])
         case "juice": return .init(address: "api.tryjuice.ai", hashtags: ["#api", design, "#ui"])
         case "github": return .init(address: "api.github.com", hashtags: ["#api/token", "#git", "#ci/cd"])
         case "codemagic": return .init(address: "api.codemagic.io", hashtags: ["#api/token", "#ci/cd", builds, "#ipa"])
+        case "context-mode": return .init(address: "github.com/mksglu/context-mode", hashtags: ["#mcp", "#context", "#local"])
         case "xtool": return .init(address: "github.com/xtool-org/xtool", hashtags: ["#swift", builds, "#ios"])
         default: return .init()
         }
@@ -165,6 +246,7 @@ struct IntegrationServiceRow<Detail: View>: View {
     let canToggle: Bool
     var busy = false
     var colorOverride: Color? = nil
+    var confirmation: IntegrationConfirmation? = nil
     var onClose: () -> Void = {}
     @ViewBuilder var destination: () -> Detail
     @State private var showing = false
@@ -175,6 +257,7 @@ struct IntegrationServiceRow<Detail: View>: View {
             Button { showing = true } label: {
                 HStack(alignment: .top, spacing: 12) {
                     IntegrationBrandBadge(name: title, symbol: symbol, colorOverride: colorOverride)
+                        .modifier(IntegrationSuccessPulse(event: confirmation, size: 44))
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 5) {
                             Text(verbatim: title).font(.body.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
@@ -185,6 +268,7 @@ struct IntegrationServiceRow<Detail: View>: View {
                         Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                         IntegrationMetadataLines(metadata: metadata)
+                        if let confirmation { IntegrationConfirmationLabel(event: confirmation) }
                     }
                     Spacer(minLength: 0)
                 }
@@ -247,6 +331,7 @@ struct IntegrationDetailHeader: View {
     var metadata = IntegrationMetadata()
     var status: String? = nil
     var colorOverride: Color? = nil
+    var confirmation: IntegrationConfirmation? = nil
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -254,6 +339,7 @@ struct IntegrationDetailHeader: View {
         let _ = paletteRevision
         VStack(alignment: .leading, spacing: 12) {
             IntegrationBrandBadge(name: title, symbol: symbol, colorOverride: colorOverride, size: 62)
+                .modifier(IntegrationSuccessPulse(event: confirmation, size: 62))
                 .background {
                     GlassRoundedBackground(cornerRadius: 17)
                 }
@@ -267,7 +353,8 @@ struct IntegrationDetailHeader: View {
             VStack(alignment: .leading, spacing: 4) {
                 IntegrationMetadataLines(metadata: metadata)
             }
-            if let status {
+            if let confirmation { IntegrationConfirmationLabel(event: confirmation) }
+            else if let status {
                 Text(verbatim: status)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)

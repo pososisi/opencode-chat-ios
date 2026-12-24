@@ -213,7 +213,6 @@ final class GitHubStore: ObservableObject {
     func backupJSON() -> [String: Any] {
         let formatter = ISO8601DateFormatter()
         return [
-            "token": token ?? "",
             "tokenLabel": tokenLabel,
             "login": login ?? "",
             "projectRepos": projectRepos,

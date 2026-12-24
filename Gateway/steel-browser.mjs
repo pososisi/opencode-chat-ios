@@ -154,7 +154,7 @@ export class SteelBrowser {
   }
 }
 
-export async function runSteelBridge({endpoint,token,mode,customSchema,customDescription,catalogSchema}){
+export async function runSteelBridge({endpoint,token,mode,customSchema,customDescription,catalogSchema,openUISchema,openUIDescription}){
   const call=async (args,tool="opened_browser")=>{
     const response=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({tool,arguments:args}),redirect:'error',signal:AbortSignal.timeout(110000)})
     const result=await response.json()
@@ -164,7 +164,7 @@ export async function runSteelBridge({endpoint,token,mode,customSchema,customDes
   if(mode==='cli'){
     try{
       const flag=process.argv[2]
-      const tool=flag==='--custom'?'opened_custom':flag==='--catalog'?'opened_list_actions':'opened_browser'
+      const tool=flag==='--custom'?'opened_custom':flag==='--catalog'?'opened_list_actions':flag==='--open-ui'?'opened_open_ui':'opened_browser'
       const args=JSON.parse(process.argv[tool==='opened_browser'?2:3]||'{}')
       const result=await call(args,tool)
       process.stdout.write(JSON.stringify(result)+'\n')
@@ -174,7 +174,7 @@ export async function runSteelBridge({endpoint,token,mode,customSchema,customDes
   }
   const {createInterface}=await import('node:readline')
   const tool={name:'opened_browser',description:steelBrowserDescription,inputSchema:steelBrowserSchema}
-  const tools=[tool,...(customSchema?[{name:'opened_custom',description:customDescription,inputSchema:customSchema}]:[]),...(catalogSchema?[{name:'opened_list_actions',description:'Read only one integration category or service on demand.',inputSchema:catalogSchema}]:[])]
+  const tools=[tool,...(customSchema?[{name:'opened_custom',description:customDescription,inputSchema:customSchema}]:[]),...(catalogSchema?[{name:'opened_list_actions',description:'Read only one integration category or service on demand.',inputSchema:catalogSchema}]:[]),...(openUISchema?[{name:'opened_open_ui',description:openUIDescription,inputSchema:openUISchema}]:[])]
   async function dispatch(m){
     if(m.method==='initialize')return {protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'Opened Chat Steel',version:'1.0'}}
     if(m.method==='ping')return {}

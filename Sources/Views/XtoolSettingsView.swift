@@ -65,8 +65,8 @@ struct XtoolSettingsView: View {
                     }, onBusyChanged: { importing = $0 })
                 }
                 Button { confirmation = .install } label: {
-                    Label("Установить / проверить xtool", systemImage: "arrow.down.circle")
-                }.disabled(busy || !availability || lostJob)
+                    IntegrationCredentialActionLabel(title: L10n.text("Установить / проверить xtool"), busy: busy)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(busy || !availability || lostJob)
                 Button { watch = UUID() } label: {
                     Label("Проверить состояние", systemImage: "arrow.clockwise")
                 }.disabled(working || importing || !availability)
@@ -98,12 +98,10 @@ struct XtoolSettingsView: View {
                                                     "Builds are started from chats, with separate confirmation for the selected project.",
                                                     "Збірки запускаються з чатів із окремим підтвердженням для вибраного проєкту."))
                     .font(.footnote).foregroundStyle(.secondary)
-                Link(destination: URL(string: "https://www.swift.org/install/linux/")!) {
-                    Label("Swift", systemImage: "book")
-                }
-                Link(destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!) {
-                    Label("Xcode", systemImage: "arrow.up.right")
-                }
+                IntegrationDocumentationLink(title: "Swift", destination: URL(string: "https://www.swift.org/install/linux/")!)
+                IntegrationDocumentationLink(title: "Xcode", destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!)
+            } header: {
+                Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
             }
         }
         .integrationSurface()

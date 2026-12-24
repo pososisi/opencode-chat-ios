@@ -59,11 +59,15 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var nativeAccessRequired = false
     @Published private(set) var nativeToolsAvailable = false
     @Published private(set) var supportsImages = true
+    @Published private(set) var supportsVideoAttachments = false
+    @Published private(set) var supportsThreadManagement = false
+    @Published private(set) var supportsWorkspaceTrash = false
     @Published private(set) var confirmedIntegrations = false
     var engineName: String {
         switch engineID {
         case "claude": return "Claude Code"
         case "hermes": return "Hermes Agent"
+        case "ensemble": return "Ensemble"
         default: return "Codex"
         }
     }
@@ -100,7 +104,7 @@ final class CodexGateway: ObservableObject {
         warming?.cancel()
         warming = nil
         wakeGeneration = UUID()
-        ready = false; reachable = false; code = ""
+        ready = false; reachable = false; code = ""; supportsVideoAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
     }
     func setNetworkActive(_ active: Bool) {
         guard isNetworkActive != active else { return }
@@ -180,6 +184,21 @@ final class CodexGateway: ObservableObject {
             UserDefaults.standard.set(data, forKey: preferenceKey + suffix)
         }
     }
+    // A depth selection belongs to this exact model and provider scope, not
+    // merely the most recently selected model. Bound the cache and validate
+    // every restored choice against the current catalogue before applying it.
+    private var savedModelChoices: [CodexModelChoice] {
+        guard let data = UserDefaults.standard.data(forKey: preferenceKey + ".byModel") else { return [] }
+        return (try? JSONDecoder().decode([CodexModelChoice].self, from: data)) ?? []
+    }
+
+    private func saveModelChoice(_ choice: CodexModelChoice) {
+        var values = savedModelChoices.filter { $0.model != choice.model }
+        values.insert(choice, at: 0)
+        if let data = try? JSONEncoder().encode(Array(values.prefix(128))) {
+            UserDefaults.standard.set(data, forKey: preferenceKey + ".byModel")
+        }
+    }
 
     var visibleModels: [CodexJSON] {
         models.filter { item in
@@ -217,6 +236,7 @@ final class CodexGateway: ObservableObject {
         if !thread.isEmpty { saveChoice(candidate, suffix: ".thread." + thread) }
         lastUsedChoice = candidate
         saveChoice(candidate, suffix: ".lastUsed")
+        saveModelChoice(candidate)
         if multiProviderSupported { UserDefaults.standard.set(providerID, forKey: lastProviderKey) }
     }
     private var threadChoice: CodexModelChoice {
@@ -300,8 +320,8 @@ final class CodexGateway: ObservableObject {
     func setProviderVisible(_ id: String, _ visible: Bool) {
         for model in IDs(for: id) { setModelVisible(model, provider: id, visible) }
     }
-    func selectProviderModel(provider id: String, model: String) {
-        guard multiProviderSupported, currentThreadID.isEmpty || providerID == id,
+    func selectProviderModel(provider id: String, model: String, allowRestoredChange: Bool = false) {
+        guard multiProviderSupported, currentThreadID.isEmpty || providerID == id || (currentThreadID.hasPrefix("restored-") && allowRestoredChange),
               IDs(for: id, visibleOnly: true).contains(model) else { return }
         switchProviderLocally(id)
         if self.model == model { persistSelection(choice) } else { select(model) }
@@ -340,6 +360,57 @@ final class CodexGateway: ObservableObject {
     private var base: URL?
     private var secret = ""
     private(set) var featherAvailable = false
+
+    func uploadChatMovie(data: Data, ext: String, frames: [Data], directory: String,
+                         stillSelected: () -> Bool, progress: (Int, Int) -> Void) async throws -> (id: String, frameCount: Int) {
+        guard ready, supportsVideoAttachments, isNetworkActive,
+              ["mp4", "mov", "m4v"].contains(ext), data.count <= 20 * 1024 * 1024,
+              (1...4).contains(frames.count), frames.allSatisfy({ $0.count <= 40000 }) else {
+            throw GatewayError(CatalogLanguage.text("Обновите сервер или выберите видео до 20 МБ.", "Update the server or choose a video up to 20 MB.", "Оновіть сервер або виберіть відео до 20 МБ."))
+        }
+        let expected = connectionID, address = serverAddress
+        func verifyConnection() throws {
+            try Task.checkCancellation()
+            guard isNetworkActive, connectionID == expected, serverAddress == address, ready, stillSelected() else {
+                throw CancellationError()
+            }
+        }
+        try verifyConnection()
+        let start = try await call("workspace/mediaStart", ["project": directory, "size": data.count, "extension": ext])
+        guard let id = start["id"] as? String, id.count == 32,
+              id.unicodeScalars.allSatisfy({ "0123456789abcdef".unicodeScalars.contains($0) }),
+              let chunk = start["chunkSize"] as? Int, (4096...1048576).contains(chunk) else {
+            throw GatewayError("Invalid media upload receipt")
+        }
+        do {
+            var offset = 0
+            while offset < data.count {
+                try verifyConnection()
+                let end = min(data.count, offset + chunk)
+                let result = try await call("workspace/mediaChunk", ["id": id, "offset": offset,
+                    "dataBase64": data.subdata(in: offset..<end).base64EncodedString()])
+                try verifyConnection()
+                guard result["offset"] as? Int == end else { throw GatewayError("Unexpected media upload offset") }
+                offset = end
+                progress(offset, data.count)
+            }
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            try verifyConnection()
+            let receipt = try await call("workspace/mediaFinish", ["id": id, "sha256": hash,
+                "frames": frames.map { $0.base64EncodedString() }])
+            guard receipt["id"] as? String == id, receipt["frameCount"] as? Int == frames.count,
+                  receipt["path"] as? String == "OpenedChatMedia/\(id)/video.\(ext)" else {
+                throw GatewayError("Media upload was not confirmed")
+            }
+            try verifyConnection()
+            return (id, frames.count)
+        } catch {
+            if isNetworkActive, expected == connectionID, address == serverAddress {
+                _ = try? await Task { @MainActor in try await call("workspace/mediaCancel", ["id": id]) }.value
+            }
+            throw error
+        }
+    }
 
     func importXcodeArchive(
         reader: XtoolArchiveReader, size: Int64,
@@ -521,16 +592,34 @@ final class CodexGateway: ObservableObject {
     func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         var params = params
-        if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "turn/start", "turn/interrupt", "model/list"].contains(method) {
+        if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "thread/name/set", "thread/delete", "thread/archive", "turn/start", "turn/interrupt", "model/list"].contains(method) {
             params["openedProvider"] = params["openedProvider"] ?? (method == "thread/list" ? "all" : providerID)
         }
-        do { return try await callOnce(method, params) }
+        do {
+            let result = try await callOnce(method, params)
+            if method == "integration/save", let name = params["name"] as? String,
+               result[name] as? Bool == true, let key = params["key"] as? String {
+                SharedIntegrationCredentials.save(key, name: name, account: params["account"] as? String)
+            }
+            if ["custom/key/save", "custom/key/delete"].contains(method), params["confirmed"] as? Bool == true,
+               let id = params["id"] as? String {
+                let slot = "opened.agent.keys." + profileScope
+                var keys: CodexJSON = [:]
+                if let raw = KeychainStore.read(slot), let old = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? CodexJSON { keys = old }
+                if method == "custom/key/save" {
+                    var value = params; value.removeValue(forKey: "confirmed"); value.removeValue(forKey: "id")
+                    keys[id] = value
+                } else { keys.removeValue(forKey: id) }
+                if let bytes = try? JSONSerialization.data(withJSONObject: keys) { KeychainStore.save(String(decoding: bytes, as: UTF8.self), for: slot) }
+            }
+            return result
+        }
         catch {
             guard Self.transient(error), !Task.isCancelled else { throw error }
             reachable = false
             let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
-                "thread/list", "thread/read", "workspace/list", "workspace/read", "workspace/directory", "fs/readDirectory", "fs/readFile",
-                "terminal/status", "plugin/catalog", "plugin/actionStatus", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
+                "thread/list", "thread/read", "workspace/list", "workspace/read", "workspace/video", "workspace/mediaThumbnail", "workspace/directory", "workspace/backupRead", "workspace/backupList", "workspace/backupReadInfo", "workspace/backupReadChunk", "fs/readDirectory", "fs/readFile",
+                "terminal/status", "plugin/catalog", "plugin/actionStatus", "plugin/details", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
             guard retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
@@ -574,7 +663,8 @@ final class CodexGateway: ObservableObject {
         }
         let submittedScope = loadedModelScope
         let submittedConnection = connectionID
-        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: local ? 25 : 60, diagnosticMethod: method)
+        let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history")
+        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60), diagnosticMethod: method)
         if submittedConnection == connectionID { observeLiveWork(method: method, parameters: params, result: result) }
         if method == "turn/start", submittedScope == loadedModelScope,
            (!multiProviderSupported || (params["openedProvider"] as? String) == providerID),
@@ -662,7 +752,7 @@ final class CodexGateway: ObservableObject {
 
     func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true) async throws {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
-        guard ["codex", "claude", "hermes"].contains(engine) else { throw GatewayError("Unknown engine") }
+        guard ["codex", "claude", "hermes", "ensemble"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
         engineID = engine
         warming?.cancel(); warming = nil; wakeGeneration = UUID(); reachable = false
@@ -741,6 +831,7 @@ final class CodexGateway: ObservableObject {
         }
         if try await check() == false {
             guard engine == "codex" else {
+                if engine == "ensemble" { throw GatewayError("Ensemble: start the configured local service on 127.0.0.1:23000.") }
                 throw GatewayError(L10n.text("Войдите в аккаунт выбранного агента на сервере и повторите подключение."))
             }
             let login = try await call("login")
@@ -760,6 +851,9 @@ final class CodexGateway: ObservableObject {
         nativeAccessRequired = status["nativeAccessRequired"] as? Bool == true
         nativeToolsAvailable = status["nativeTools"] as? Bool == true
         supportsImages = status["images"] as? Bool ?? (actual == "codex")
+        supportsVideoAttachments = status["mediaAttachments"] as? Bool == true
+        supportsThreadManagement = status["threadManagement"] as? Bool == true
+        supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
         guard status["loggedIn"] as? Bool == true else { return false }
         LiveWork.clear(prefix: "gateway.")
@@ -808,12 +902,21 @@ final class CodexGateway: ObservableObject {
     func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String) async throws {
         var params: CodexJSON = ["name":name,"model":model,"baseURL":baseURL,"key":key]
         if multiProviderSupported { params["id"] = id ?? "new" }
-        applyProvider(try await call("provider/save", params))
+        let result = try await call("provider/save", params)
+        applyProvider(result)
+        if !key.isEmpty, let match = customProviders.first(where: {
+            ($0["name"] as? String) == name && ($0["model"] as? String) == model &&
+            ($0["baseURL"] as? String) == baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }), let savedID = match["id"] as? String, let endpoint = match["baseURL"] as? String {
+            ProviderKeyVault.save(scope: profileScope, record: .init(id: savedID, name: name, baseURL: endpoint, models: [model], key: key))
+        }
         try await loadModels()
     }
     func deleteProvider(id: String? = nil) async throws {
-        let params: CodexJSON = multiProviderSupported ? ["id": id ?? providerID] : [:]
+        let deletedID = id ?? (multiProviderSupported ? providerID : "custom")
+        let params: CodexJSON = multiProviderSupported ? ["id": deletedID] : [:]
         applyProvider(try await call("provider/delete", params))
+        ProviderKeyVault.remove(scope: profileScope, id: deletedID)
         try await loadModels()
     }
     func chooseProvider(_ id: String) async throws {
@@ -896,7 +999,8 @@ final class CodexGateway: ObservableObject {
     func select(_ id: String) {
         guard visibleIDs.contains(id) else { applyChoice(choice); return }
         if id == model { return }
-        applyChoice(id == lastUsedChoice.model ? lastUsedChoice : CodexModelChoice(model: id))
+        let remembered = savedModelChoices.first { $0.model == id }
+        applyChoice(remembered ?? (id == lastUsedChoice.model ? lastUsedChoice : CodexModelChoice(model: id)))
         persistSelection(choice)
     }
 

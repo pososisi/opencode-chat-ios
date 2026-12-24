@@ -145,6 +145,16 @@ struct ServicePicker: View {
                     row(.claude)
                     Divider().padding(.leading, 74)
                     row(.hermes)
+                    Divider().padding(.leading, 74)
+                    row(.ensemble)
+                    Divider().padding(.leading, 74)
+                    Button {
+                        do { _ = try engines.restoreKeychainBackup(); if isAdding { dismiss() } }
+                        catch { registrationError = error.localizedDescription }
+                    } label: {
+                        Label(CatalogLanguage.text("Восстановить из Keychain", "Restore from Keychain", "Відновити з Keychain"), systemImage: "key.icloud")
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    }
                 }
             }
             .toolbar {
@@ -274,6 +284,10 @@ struct ServicePicker: View {
                 Text(verbatim: "API_SERVER_ENABLED=true · API_SERVER_HOST=127.0.0.1 · API_SERVER_PORT=8642")
                     .font(.caption.monospaced())
                 Text("Команда ниже предложит запустить локальный Hermes вместе с Opened Chat или подключиться к уже работающему API. Для инструментов потребуется ваше подтверждение.")
+            }
+            if destination == .ensemble {
+                Text(verbatim: CatalogLanguage.text("Настройте Ensemble и агенты на выделенном сервере. API Ensemble должен слушать только 127.0.0.1:23000. Разрешения задаются в самом Ensemble; каждый запуск команды требует отдельного подтверждения.", "Configure Ensemble and its agents on a dedicated server. Its API must listen only on 127.0.0.1:23000. Permissions are configured in Ensemble; every team launch requires separate confirmation.", "Налаштуйте Ensemble та агентів на виділеному сервері. API має слухати лише 127.0.0.1:23000. Дозволи задаються в Ensemble; кожен запуск команди потребує окремого підтвердження."))
+                Link("Ensemble Docs", destination: URL(string: "https://michelhelsdingen.github.io/ensemble/getting-started")!)
             }
             SetupCommand(display: quickStart(destination), command: quickStart(destination))
             Text("Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне; повторный запуск покажет меню управления.")

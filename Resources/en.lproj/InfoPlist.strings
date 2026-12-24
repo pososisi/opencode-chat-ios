@@ -3,3 +3,4 @@
 "NSCameraUsageDescription" = "Camera photos are attached to chat messages.";
 "NSSpeechRecognitionUsageDescription" = "Dictation converts speech into Codex request text on device.";
 "NSMicrophoneUsageDescription" = "The microphone enables voice conversations with the agent.";
+"NSMotionUsageDescription" = "iPhone motion is only used to animate the icon on the About screen.";

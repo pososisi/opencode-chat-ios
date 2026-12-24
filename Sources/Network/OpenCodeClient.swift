@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum OpenCodeError: LocalizedError {
@@ -43,6 +44,15 @@ final class OpenCodeNetworkLease: @unchecked Sendable {
         lock.lock()
         enabled = false
         lock.unlock()
+    }
+}
+
+final class ProjectVideoNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -233,8 +243,9 @@ struct OpenCodeClient {
         return response.data.filter { $0.parentID == nil }
     }
 
-    func createSession(directory: String?, title: String, model: ModelRef? = nil) async throws -> SessionInfo {
-        var body: [String: Any] = ["title": title]
+    func createSession(directory: String?, title: String? = nil, model: ModelRef? = nil) async throws -> SessionInfo {
+        var body: [String: Any] = [:]
+        if let title { body["title"] = title }
         if let directory {
             body["location"] = ["directory": directory]
         }
@@ -260,15 +271,27 @@ struct OpenCodeClient {
         )
     }
 
-    func fetchAllSessions() async throws -> [SessionInfo] {
-        let response: SessionsResponse = try await get(
-            "/api/session",
-            query: [
-                URLQueryItem(name: "limit", value: "1000"),
-                URLQueryItem(name: "order", value: "desc")
-            ]
-        )
-        return response.data.filter { $0.parentID == nil }
+    func fetchAllSessions(includeChildren: Bool = false) async throws -> [SessionInfo] {
+        var all: [SessionInfo] = [], seenIDs = Set<String>(), seenCursors = Set<String>()
+        var cursor: String?
+        repeat {
+            var query = [URLQueryItem(name: "limit", value: "200")]
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            else { query.append(URLQueryItem(name: "order", value: "desc")) }
+            let response: SessionsResponse = try await get("/api/session", query: query)
+            for session in response.data where seenIDs.insert(session.id).inserted { all.append(session) }
+            guard !response.data.isEmpty else { break }
+            if response.cursor == nil && response.data.count >= 200 && cursor == nil {
+                let larger: SessionsResponse = try await get("/api/session", query: [URLQueryItem(name: "limit", value: "1000"), URLQueryItem(name: "order", value: "desc")])
+                for session in larger.data where seenIDs.insert(session.id).inserted { all.append(session) }
+                if larger.cursor == nil && larger.data.count >= 1000 {
+                    throw GatewayError("This OpenCode server does not expose a history cursor. Upgrade the server before backing up all chats.")
+                }
+                cursor = larger.cursor?.next
+            } else { cursor = response.cursor?.next }
+            if let cursor, !seenCursors.insert(cursor).inserted { throw MemoryError.invalidFile }
+        } while cursor != nil
+        return includeChildren ? all : all.filter { $0.parentID == nil }
     }
 
     func fetchPermissions(sessionID: String) async throws -> [PermissionRequest] {
@@ -363,6 +386,23 @@ struct OpenCodeClient {
             query: [],
             body: payload
         )
+    }
+
+    func fetchProcessMessages(sessionID: String) async throws -> [OpenCodeMessage] {
+        var messages: [OpenCodeMessage] = [], ids = Set<String>(), cursors = Set<String>()
+        var cursor: String?
+        repeat {
+            try Task.checkCancellation()
+            var query = [URLQueryItem(name: "limit", value: "200")]
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            else { query.append(URLQueryItem(name: "order", value: "desc")) }
+            let page: MessagesResponse = try await get("/api/session/\(sessionID)/message", query: query)
+            for message in page.data where ids.insert(message.id).inserted { messages.append(message) }
+            guard !page.data.isEmpty else { break }
+            cursor = page.cursor?.next
+            if let cursor, !cursors.insert(cursor).inserted { throw OpenCodeError.decoding }
+        } while cursor != nil
+        return Array(messages.reversed())
     }
 
     func fetchMessages(sessionID: String) async throws -> [OpenCodeMessage] {
@@ -887,7 +927,7 @@ struct OpenCodeClient {
             home=$(realpath -e -- "$HOME") || return 1
             uid=$(id -u) || return 1
             test "$uid" != 0 || return 1
-            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
+            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ensemble "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
                 case "$p/" in "$private/"*) return 1;; esac
                 canonical=$(realpath -e -- "$private" 2>/dev/null) || continue
                 case "$p/" in "$canonical/"*) return 1;; esac
@@ -914,6 +954,49 @@ struct OpenCodeClient {
         return output
     }
 
+    /// Owner-initiated MP4 load. Use the existing authenticated project read
+    /// transport, but preflight the canonical parent and file size, and
+    /// bound the actual response stream independently of its Content-Length.
+    func readProjectVideo(directory: String, path: String) async throws -> Data {
+        guard ProjectVideoRequest.validPath(path), directory != "/" else { throw WorkspaceError.invalidPath }
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        let quoted = workspaceQuote(absolute)
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        let exact = "; actual=$(realpath -e -- " + quoted + ") || exit 1; test \"$actual\" = \"${root%/}/\""+workspaceQuote(path)+" || exit 1"
+        _ = try await workspaceShell(directory: directory, command: check + exact + "; test -f " + quoted +
+            " || exit 1; size=$(stat -c %s -- " + quoted + ") || exit 1; test \"$size\" -gt 0 && test \"$size\" -le " + String(ProjectVideoRequest.maximumBytes))
+        let safeCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))
+        let encoded = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: safeCharacters) ?? "" }.joined(separator: "/")
+        guard let url = makeURL(path: "/api/fs/read/" + encoded,
+                                query: [URLQueryItem(name: "location[directory]", value: directory)]),
+              lease?.isActive != false, !Task.isCancelled else { throw WorkspaceError.unavailable }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
+        request.setValue("video/mp4, application/octet-stream", forHTTPHeaderField: "Accept")
+        request.setValue("OpenedChat/0.9.48", forHTTPHeaderField: "User-Agent")
+        let (stream, response) = try await transport.bytes(for: request, delegate: ProjectVideoNoRedirect())
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              response.url?.host == url.host, response.url?.scheme == url.scheme,
+              response.expectedContentLength <= Int64(ProjectVideoRequest.maximumBytes),
+              ["video/mp4", "application/octet-stream"].contains(response.mimeType?.lowercased() ?? "") else {
+            throw WorkspaceError.unavailable
+        }
+        var data = Data()
+        for try await byte in stream {
+            guard data.count < ProjectVideoRequest.maximumBytes else { throw WorkspaceError.tooLarge }
+            data.append(byte)
+            if data.count % 65536 == 0 {
+                try Task.checkCancellation()
+                guard lease?.isActive != false else { throw CancellationError() }
+            }
+        }
+        guard lease?.isActive != false, !Task.isCancelled else { throw CancellationError() }
+        guard ProjectVideoRequest.validMP4(data) else { throw WorkspaceError.unavailable }
+        return data
+    }
+
     func readWorkspaceFile(directory: String, path: String, serverBrowsing: Bool = false) async throws -> Data {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty else { throw WorkspaceError.invalidPath }
@@ -927,6 +1010,108 @@ struct OpenCodeClient {
         "case \"$folder/\" in \"${root%/}/\"*) ;; *) exit 1;; esac"
     }
 
+    func backupProjectsRoot() async throws -> String {
+        let root = try await projectsRoot()
+        let command = "home=$(realpath -e -- \"$HOME\") || exit 1; root=" + workspaceQuote(root) +
+            "; case \"$home/\" in \"$root/\"*) exit 1;; esac; case \"$root/\" in /etc/*|/proc/*|/sys/*|/dev/*|/run/*|/usr/*|/bin/*|/lib/*) exit 1;; esac; printf '%s' \"$root\""
+        let verified = try await workspaceShell(directory: "/", command: command)
+        guard verified == root else { throw MemoryError.invalidFile }
+        return root
+    }
+
+    func backupFileInfo(directory: String, path: String) async throws -> PortableFileInfo {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        let name = workspaceQuote(absolute)
+        let result = try await workspaceShell(directory: directory, command: check + "; test -f " + name + " && stat -c '%s|%a|%d:%i:%s:%y:%z' -- " + name)
+        let fields = result.split(separator: "|", maxSplits: 2).map(String.init)
+        guard fields.count == 3, let size = Int64(fields[0]), size >= 0, let mode = Int(fields[1], radix: 8) else { throw MemoryError.invalidFile }
+        return .init(size: size, version: fields[2], mode: mode & 0o777)
+    }
+
+    func backupFileChunk(directory: String, path: String, info: PortableFileInfo, offset: Int64, count: Int) async throws -> Data {
+        guard offset >= 0, offset <= info.size, count > 0, count <= 1024 * 1024 else { throw MemoryError.invalidFile }
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        let name = workspaceQuote(absolute)
+        let stageName = ".opened-backup-" + UUID().uuidString.lowercased()
+        let stage = try workspaceAbsolutePath(root: directory, relative: stageName)
+        let qStage = workspaceQuote(stage), chunk = workspaceQuote(stage + "/chunk")
+        let expected = workspaceQuote(info.version)
+        let stat = "stat -c '%d:%i:%s:%y:%z' -- " + name
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        let length = min(Int64(count), info.size - offset)
+        let command = "set -eu; " + check + "; test -f " + name + "; test \"$(" + stat + ")\" = " + expected +
+            "; (umask 077; mkdir -- " + qStage + "); dd if=" + name + " of=" + chunk +
+            " iflag=skip_bytes,count_bytes,nofollow skip=" + String(offset) + " count=" + String(length) + " status=none; test \"$(" + stat + ")\" = " + expected
+        do {
+            _ = try await workspaceShell(directory: directory, command: command)
+            let data = try await readFileData(directory: directory, path: stageName + "/chunk")
+            guard Int64(data.count) == length else { throw MemoryError.invalidFile }
+            _ = try? await workspaceShell(directory: directory, command: "rm -f -- " + chunk + "; rmdir -- " + qStage)
+            return data
+        } catch {
+            _ = try? await workspaceShell(directory: directory, command: "rm -f -- " + chunk + "; rmdir -- " + qStage)
+            throw error
+        }
+    }
+
+    func restoreBackupStream(directory: String, path: String, reference: PortableStreamRef,
+                             next: @escaping @MainActor (Int) async throws -> Data) async throws {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        let parent = (absolute as NSString).deletingLastPathComponent
+        let stage = parent + "/.opened-restore-" + UUID().uuidString.lowercased()
+        let qStage = workspaceQuote(stage), target = workspaceQuote(absolute)
+        let part = stage + "/part", chunk = stage + "/chunk"
+        let qPart = workspaceQuote(part), qChunk = workspaceQuote(chunk)
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        _ = try await workspaceShell(directory: directory, command: "set -eu; " + check + "; test ! -e " + target + "; (umask 077; mkdir -- " + qStage + "; : > " + qPart + ")")
+        do {
+            var offset: Int64 = 0
+            var hash = SHA256()
+            for index in 0..<reference.parts {
+                try Task.checkCancellation()
+                let data = try await next(index)
+                guard !data.isEmpty, offset + Int64(data.count) <= reference.size else { throw MemoryError.invalidFile }
+                hash.update(data: data)
+                try await writeFileData(path: chunk, data: data)
+                let append = "set -eu; test ! -L " + qStage + "; test ! -L " + qPart + "; test ! -L " + qChunk +
+                    "; test $(wc -c < " + qPart + ") -eq " + String(offset) + "; test $(wc -c < " + qChunk + ") -eq " + String(data.count) +
+                    "; cat -- " + qChunk + " >> " + qPart + "; rm -- " + qChunk
+                _ = try await workspaceShell(directory: directory, command: append)
+                offset += Int64(data.count)
+            }
+            let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+            guard offset == reference.size, digest == reference.sha256 else { throw MemoryError.invalidFile }
+            let mode = String(reference.mode & 0o777, radix: 8)
+            let finish = "set -eu; " + check + "; test ! -L " + qStage + "; test ! -L " + qPart +
+                "; test $(wc -c < " + qPart + ") -eq " + String(reference.size) +
+                "; test \"$(sha256sum < " + qPart + " | cut -d ' ' -f 1)\" = " + workspaceQuote(digest) +
+                "; chmod " + mode + " -- " + qPart + "; ln -- " + qPart + " " + target +
+                "; rm -- " + qPart + "; rmdir -- " + qStage
+            _ = try await workspaceShell(directory: directory, command: finish, timeout: 600)
+        } catch {
+            _ = try? await workspaceShell(directory: directory, command: "rm -f -- " + qChunk + " " + qPart + "; rmdir -- " + qStage)
+            throw error
+        }
+    }
+
+    func restoreBackupFile(directory: String, path: String, data: Data) async throws {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        guard !path.isEmpty, data.count <= 16 * 1024 * 1024 else { throw WorkspaceError.tooLarge }
+        let parent = (absolute as NSString).deletingLastPathComponent
+        let temporary = parent + "/.opened-restore-" + UUID().uuidString.lowercased()
+        let temp = workspaceQuote(temporary), destination = workspaceQuote(absolute)
+        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        _ = try await workspaceShell(directory: directory, command: check + "; test ! -e " + destination + " && (umask 077; set -C; : > " + temp + ")")
+        do {
+            try await writeFileData(path: temporary, data: data)
+            _ = try await workspaceShell(directory: directory, command: check + "; test -f " + temp + " && test ! -L " + temp + " && ln -- " + temp + " " + destination + " && rm -- " + temp)
+        } catch {
+            _ = try? await workspaceShell(directory: directory, command: "rm -f -- " + temp)
+            throw error
+        }
+    }
+
     func createWorkspaceItem(directory: String, path: String, isDirectory: Bool, serverBrowsing: Bool = false) async throws {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty else { throw WorkspaceError.invalidPath }
@@ -935,6 +1120,78 @@ struct OpenCodeClient {
         let operation = isDirectory ? "mkdir -- \(quote)" : "(set -C; : > \(quote))"
         let check = ownerBrowseCheck((absolute as NSString).deletingLastPathComponent, enabled: serverBrowsing) + workspaceParentCheck(root: directory, absolute: absolute)
         _ = try await workspaceShell(directory: directory, command: check + "; " + operation)
+    }
+
+    /// Move one owner-selected project entry to a private server trash.
+    /// Python's rename is atomic and cannot silently fall back to copying
+    /// then deleting a directory tree across filesystem boundaries.
+    func trashWorkspaceItem(directory: String, path: String, isDirectory: Bool) async throws -> String {
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        guard !path.isEmpty, directory != "/", absolute != directory else { throw WorkspaceError.invalidPath }
+        let script = #"""
+        import base64, json, os, stat, sys, tempfile, time
+        root, source, kind = sys.argv[1:]
+        uid = os.getuid()
+        home = os.path.realpath(os.path.expanduser("~"))
+        workspace = os.path.realpath(os.environ.get("OPENED_PROJECTS_ROOT") or os.path.join(home, "work"))
+        def within(parent, child):
+            return os.path.commonpath((parent, child)) == parent
+        def private_dir(path, require_private=True):
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass
+            s = os.lstat(path)
+            if not stat.S_ISDIR(s.st_mode) or s.st_uid != uid or os.path.realpath(path) != path or (require_private and s.st_mode & 0o077):
+                raise ValueError("Invalid private trash folder")
+        if uid == 0 or workspace == "/" or within(workspace, home):
+            raise ValueError("Choose a dedicated workspace")
+        if os.path.realpath(root) != root or os.path.realpath(source) != source or not within(workspace, root) or source == root or not within(root, source):
+            raise ValueError("Choose a workspace entry without symlinks")
+        before = os.lstat(source)
+        if before.st_uid != uid or not (stat.S_ISREG(before.st_mode) or stat.S_ISDIR(before.st_mode)) or stat.S_ISDIR(before.st_mode) != (kind == "d"):
+            raise ValueError("File or folder changed or is not owned by the server user")
+        state = os.path.join(home, ".opened-chat")
+        private_dir(state, False)
+        trash = os.path.join(state, "file-trash")
+        if within(workspace, trash) or within(source, trash):
+            raise ValueError("Trash must be outside the workspace")
+        private_dir(trash)
+        box = tempfile.mkdtemp(dir=trash)
+        payload = os.path.join(box, "payload")
+        metadata = os.path.join(box, "original.json")
+        target = os.path.join(payload, os.path.basename(source))
+        try:
+            os.mkdir(payload, 0o700)
+            with open(metadata, "x", encoding="utf-8") as f:
+                json.dump({"originalPath": source, "createdAt": time.time()}, f)
+            os.chmod(metadata, 0o600)
+            parent = os.path.dirname(source)
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if os.path.realpath("/proc/self/fd/" + str(fd)) != parent:
+                    raise ValueError("Folder changed")
+                current = os.stat(os.path.basename(source), dir_fd=fd, follow_symlinks=False)
+                if (before.st_dev, before.st_ino, before.st_mtime_ns) != (current.st_dev, current.st_ino, current.st_mtime_ns):
+                    raise ValueError("File or folder changed")
+                os.rename(os.path.basename(source), target, src_dir_fd=fd)
+            finally:
+                os.close(fd)
+        except Exception:
+            for p, fn in ((metadata, os.unlink), (payload, os.rmdir), (box, os.rmdir)):
+                try:
+                    fn(p)
+                except OSError:
+                    pass
+            raise
+        print(base64.b64encode(target.encode()).decode())
+        """#
+        let check = ownerBrowsePolicy + "; owner_browse " + workspaceQuote(absolute) + " || exit 1; "
+        let command = check + "python3 -c " + workspaceQuote(script) + " " + workspaceQuote(directory) + " " + workspaceQuote(absolute) + " " + workspaceQuote(isDirectory ? "d" : "f")
+        let output = try await workspaceShell(directory: directory, command: "bash -c " + workspaceQuote(command))
+        guard let bytes = Data(base64Encoded: output), let destination = String(data: bytes, encoding: .utf8),
+              destination.hasPrefix("/"), !destination.isEmpty else { throw WorkspaceError.unavailable }
+        return destination
     }
 
     func saveWorkspaceFile(directory: String, path: String, previous: Data, data: Data, serverBrowsing: Bool = false) async throws {
@@ -966,6 +1223,24 @@ struct OpenCodeClient {
               !relative.contains("\0"), !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
         else { throw WorkspaceError.invalidPath }
         return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
+    }
+
+    func integrationNodePath(contextMode: Bool = false) async throws -> String? {
+        let command = "bash -c " + workspaceQuote(IntegrationNodeRuntime.checkCommand(contextMode: contextMode))
+        let output = try await workspaceShell(directory: "/", command: command)
+        if output == "OPENED_NODE_MISSING" { return nil }
+        guard output.hasPrefix("OPENED_NODE:"), !output.contains("\n") else { throw WorkspaceError.unavailable }
+        let node = String(output.dropFirst("OPENED_NODE:".count))
+        guard node.hasPrefix("/"), !node.contains("\0"), ["node", "nodejs"].contains((node as NSString).lastPathComponent) else { throw WorkspaceError.unavailable }
+        return node
+    }
+
+    func installIntegrationNode(contextMode: Bool = false) async throws {
+        let command = "bash -c " + workspaceQuote(IntegrationNodeRuntime.ensureScript(contextMode: contextMode))
+        _ = try await workspaceShell(directory: "/", command: command, timeout: 300)
+        guard try await integrationNodePath(contextMode: contextMode) != nil else {
+            throw GatewayError("Node.js could not be verified after installation")
+        }
     }
 
     private func workspaceShell(directory: String, command: String, timeout: TimeInterval = 20) async throws -> String {

@@ -34,6 +34,7 @@ final class EngineRegistry: ObservableObject {
     func retryActive() { retryGeneration = UUID() }
 
     private let storageKey = "opened.engine.profiles.v1"
+    private let backupKey = "opened.engine.profiles.backup.v1"
     private let measurementKey = "opened.engine.measurements.v1"
 
     var activeProfile: EngineProfile? { entries.activeProfile }
@@ -52,9 +53,10 @@ final class EngineRegistry: ObservableObject {
                let decoded = try? JSONDecoder().decode([UUID: EngineMeasurement].self, from: values) {
                 measurements = decoded.filter { id, _ in saved.profiles.contains { $0.id == id } }
             }
+            if !entries.profiles.isEmpty { persist() }
             return
         }
-        migrateLegacy()
+        if !hasKeychainBackup { migrateLegacy() }
     }
 
     private func migrateLegacy() {
@@ -77,7 +79,51 @@ final class EngineRegistry: ObservableObject {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: storageKey) }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+            // On a clean install preserve an existing cloud snapshot until
+            // the user restores it or explicitly creates a connection.
+            if !entries.profiles.isEmpty {
+                if let value = String(data: data, encoding: .utf8) { KeychainStore.save(value, for: backupKey) }
+            }
+        }
+    }
+
+    var hasKeychainBackup: Bool {
+        guard let raw = KeychainStore.read(backupKey),
+              let saved = try? JSONDecoder().decode(EngineProfileList.self, from: Data(raw.utf8)) else { return false }
+        return !saved.profiles.isEmpty
+    }
+
+    func saveKeychainBackup() throws -> Int {
+        let count = try KeychainStore.migratePortableItems()
+        if !entries.profiles.isEmpty {
+            let data = try JSONEncoder().encode(entries)
+            guard let value = String(data: data, encoding: .utf8), KeychainStore.save(value, for: backupKey) else {
+                throw GatewayError("Could not save engine profiles to Keychain.")
+            }
+        }
+        return count
+    }
+
+    @discardableResult
+    func restoreKeychainBackup() throws -> Int {
+        guard let raw = KeychainStore.read(backupKey),
+              let saved = try? JSONDecoder().decode(EngineProfileList.self, from: Data(raw.utf8)) else {
+            throw GatewayError("No Keychain profile backup yet. Enable iCloud Passwords & Keychain and try again.")
+        }
+        var merged = entries
+        for profile in saved.profiles where !merged.profiles.contains(where: { $0.id == profile.id }) {
+            guard credentials(for: profile.id) != nil else { continue }
+            merged.profiles.append(profile)
+        }
+        guard !merged.profiles.isEmpty else { throw GatewayError("Keychain credentials have not arrived yet.") }
+        if merged.activeID == nil { merged.activeID = saved.activeID.flatMap { id in merged.profiles.contains { $0.id == id } ? id : nil } ?? merged.profiles.first?.id }
+        entries = merged
+        resetNavigation()
+        persist()
+        retryActive()
+        return merged.profiles.count
     }
 
     @discardableResult
@@ -123,6 +169,7 @@ final class EngineRegistry: ObservableObject {
         measurements.removeValue(forKey: id)
         persistMeasurements()
         if wasActive { resetNavigation() }
+        if entries.profiles.isEmpty { KeychainStore.delete(backupKey) }
         persist()
     }
 

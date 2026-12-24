@@ -157,9 +157,11 @@
             folder = next;
             continue;
           }
-          if (!create) throw new Error("Папка не найдена: " + part);
-          if (next && !next.directory) {
-            await next.delete(true);
+          if (next && !next.directory) throw new Error("MEGA: путь занят файлом: " + part);
+          if (!create) {
+            const error = new Error("Папка не найдена: " + part);
+            error.openedMissing = true;
+            throw error;
           }
           folder = await folder.mkdir(part);
         }
@@ -172,18 +174,24 @@
         if (parts.length < 2) throw new Error("Некорректный путь: " + path);
         const name = parts.pop();
         const folder = await resolveFolder(parts, true);
-        const tempName = name + ".tmp";
+        const suffix = Date.now() + "-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+        const tempName = name + ".pending-" + suffix;
         const existing = folder.find(name);
-        const staleTemp = folder.find(tempName);
-        if (staleTemp) await staleTemp.delete(true);
+        if (existing && existing.directory) throw new Error("MEGA: путь занят папкой: " + path);
         const payload = payloadBytes(text);
         const uploaded = await withTimeout(
           folder.upload(tempName, payload).complete,
           100000,
           "MEGA не приняла файл вовремя: " + path
         );
-        if (existing) await existing.delete(true);
-        await uploaded.rename(name);
+        // Never delete the previous recovery index or backup pointer before
+        // the replacement is confirmed. A prior pointer remains recoverable.
+        if (existing) await existing.rename(name + ".prior-" + suffix);
+        try { await uploaded.rename(name); }
+        catch (error) {
+          if (existing) { try { await existing.rename(name); } catch (_) {} }
+          throw error;
+        }
         return { path: path, size: uploaded.size || payload.length };
       }
 
@@ -192,9 +200,17 @@
         const parts = pathParts(path);
         if (parts.length < 2) throw new Error("Некорректный путь: " + path);
         const name = parts.pop();
-        const folder = await resolveFolder(parts, false);
-        const file = folder.find(name);
-        if (!file) throw new Error("Файл не найден в MEGA: " + path);
+        let folder;
+        try { folder = await resolveFolder(parts, false); }
+        catch (error) { if (error.openedMissing) return { missing: true }; throw error; }
+        let file = folder.find(name);
+        if (!file && (name === "backups-index.json" || name === "latest.json")) {
+          // Recover the previous complete pointer after an interrupted rename.
+          file = (folder.children || []).filter(node => !node.directory && typeof node.name === "string" && node.name.startsWith(name + ".prior-"))
+            .sort((a,b) => b.name.localeCompare(a.name))[0];
+        }
+        if (!file) return { missing: true };
+        if (file.directory) throw new Error("MEGA: путь занят папкой: " + path);
         const buffer = await withTimeout(
           file.downloadBuffer(),
           120000,

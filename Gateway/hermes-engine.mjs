@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { safeProcessPreview, processSensitivePath } from './agent-instructions.mjs'
 
 const uuid = () => randomUUID()
 const now = () => Math.floor(Date.now()/1000)
@@ -11,7 +12,7 @@ const clean = (thread, includeTurns = false) => {
   const { id, cwd, name, preview, createdAt, updatedAt, turns } = thread
   return {id,cwd,name,preview,createdAt,updatedAt,...(includeTurns?{turns:turns.map(({runId,submissionKey,...turn})=>({...turn,status:turn.status==='stopping'?'inProgress':turn.status}))}:{})}
 }
-export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstructions=''}) {
+export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstructions='',redactProcess=String}) {
   const root=realpathSync(cwd)
   const base=new URL(env.OPENED_HERMES_API_URL||'http://127.0.0.1:8642')
   if(base.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(base.hostname)||base.username||base.password||base.pathname!=='/'||base.search||base.hash)
@@ -67,7 +68,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     else if(['cancelled','interrupted'].includes(status))turn.status='interrupted'
     else if(status==='unknown'){turn.error={message:'Hermes cannot confirm this run after a restart. Check the Hermes server before retrying.'};turn.status='failed';thread.uncertain=true}
     else if(status==='stopping')turn.status='stopping'
-    if(!active.has(turn.status)){thread.updatedAt=now();for(const item of turn.items)if(item.type==='dynamicToolCall'&&item.status==='inProgress')item.status='failed'}
+    if(!active.has(turn.status)){thread.updatedAt=now();for(const item of turn.items)if(item.type==='dynamicToolCall'&&item.status==='inProgress')item.status='unknown'}
     save()
   }
   const eventReaders=new Map()
@@ -87,14 +88,35 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
           const lines=frame.split(/\r?\n/);const raw=lines.filter(x=>x.startsWith('data:')).map(x=>x.slice(5).trimStart()).join('\n');if(!raw)continue
           let e;try{e=JSON.parse(raw)}catch{continue}
           const type=lines.find(x=>x.startsWith('event:'))?.slice(6).trim()||e.type||e.event
-          if(!['tool.started','tool.completed'].includes(type))continue
+          if(type==='message.interim'&&typeof e.text==='string'){
+            const preview=safeProcessPreview(e.text,x=>redactProcess(safe(x)),1200)
+            if(preview){
+              const id=typeof e.seq==='number'?'interim-'+String(e.seq):'interim-'+uuid()
+              if(!turn.items.some(i=>i.id===id||i.type==='agentCommentary'&&i.text===preview)){
+                turn.items.push({id,type:'agentCommentary',text:preview,status:'completed'});save()
+              }
+            }
+            continue
+          }
+          if(!['tool.started','tool.completed','tool.failed'].includes(type))continue
           if(typeof e.tool!=='string')continue
           const id=typeof e.tool_call_id==='string'?`hermes-${e.tool_call_id}`:null
           let target=id?turn.items.find(i=>i.id===id):null
-          if(type==='tool.completed'&&!target&&!id)target=turn.items.find(i=>i.type==='dynamicToolCall'&&i.tool===safe(e.tool)&&i.status==='inProgress')
+          if(type!=='tool.started'&&!target&&!id)target=turn.items.find(i=>i.type==='dynamicToolCall'&&i.tool===safe(e.tool)&&i.status==='inProgress')
           if(!target){target={id:id||uuid(),type:'dynamicToolCall',tool:safe(e.tool).slice(0,128),status:'inProgress'};turn.items.push(target)}
-          if(type==='tool.completed')target.status=e.error?'failed':'completed'
-          // Tool arguments/results can include secrets. Persist only the name and result status.
+          const trace=target.openedTrace??{}
+          if(type==='tool.started'){
+            if(typeof e.preview==='string'&&processSensitivePath(e.preview))trace.sensitive=true
+            const preview=trace.sensitive?undefined:safeProcessPreview(e.preview,x=>redactProcess(safe(x)),500)
+            if(preview)trace.request=preview
+          }else{
+            target.status=type==='tool.failed'||e.error?'failed':'completed'
+            const preview=trace.sensitive?undefined:safeProcessPreview(e.preview,x=>redactProcess(safe(x)),500)
+            if(preview)trace[target.status==='failed'?'errorPreview':'resultPreview']=preview
+            delete trace.sensitive
+          }
+          target.openedTrace=trace
+          // Do not retain raw arguments or unbounded tool results.
           save()
         }
       }
@@ -116,11 +138,14 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     switch(method){
       case 'status':case 'account/read':return status()
       case 'model/list':return {data:(await models()).map(({providerModel,provider,...item})=>item),nextCursor:null}
-      case 'thread/list':{const data=Object.values(threads).sort((a,b)=>b.updatedAt-a.updatedAt).filter(t=>!params.cwd||t.cwd===directory(params.cwd)).map(t=>clean(t));return {data,nextCursor:null}}
+      case 'thread/list':{const data=Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).filter(t=>!params.cwd||t.cwd===directory(params.cwd)).map(t=>clean(t));return {data,nextCursor:null}}
       case 'thread/start':{const t={id:uuid(),cwd:directory(params.cwd),name:'',preview:'',createdAt:now(),updatedAt:now(),turns:[]};threads[t.id]=t;save();return {thread:clean(t,true)}}
+      case 'thread/name/set':{const t=get(params.threadId);if(t.archived||t.turns.some(x=>active.has(x.status)))throw Error('Chat is archived or running');t.name=safe(params.name);save();return {}}
+      case 'thread/archive':{const t=get(params.threadId);if(t.uncertain||t.turns.some(x=>active.has(x.status)))throw Error('Check the current run before archiving');t.archived=true;save();return {}}
       case 'thread/resume':case 'thread/read':{const t=get(params.threadId);if(params.cwd&&directory(params.cwd)!==t.cwd)throw Error('Hermes project does not match chat');await update(t);return {thread:clean(t,true)}}
       case 'turn/start':{
         const t=get(params.threadId)
+        if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('Hermes project does not match chat')
         if(!nativeTools||params.sandboxPolicy?.type!=='dangerFullAccess')throw Error('Hermes requires explicit native tool access; Codex read-only/workspace sandbox is not supported')
         if(t.uncertain)throw Error('A previous Hermes execution is uncertain. Confirm its outcome directly in Hermes before starting another chat.');if(t.turns.some(x=>active.has(x.status)))throw Error('An existing Hermes turn is still active')

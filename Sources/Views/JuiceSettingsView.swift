@@ -3,8 +3,8 @@ import SwiftUI
 struct JuiceSettingsView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var token = ""
-    @State private var showToken = false
     @State private var showForm = false
     @State private var isSaving = false
     @State private var isVerifying = false
@@ -51,50 +51,24 @@ struct JuiceSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Juice", detail: CatalogLanguage.text("Дизайн экранов и страниц", "Screen and page design", "Дизайн екранів та сторінок"),
-                                symbol: "paintpalette.fill", metadata: .service("juice"))
+                                symbol: "paintpalette.fill", metadata: .service("juice"), confirmation: isConnected && store.juiceIntegrationEnabled ? confirmation : nil)
     }
 
     private var credentialsSection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-
-                if showToken {
-                    TextField("API-ключ", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("API-ключ", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Button {
-                    showToken.toggle()
-                } label: {
-                    Image(systemName: showToken ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showToken ? "Скрыть ключ" : "Показать ключ")
+            IntegrationCredentialStatus(configured: isConnected)
+            IntegrationCredentialField(text: $token, saved: isConnected)
+            if let saved = SharedIntegrationCredentials.key("juice"), !isConnected {
+                Button { token = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
             }
 
             Button {
                 connect()
             } label: {
-                HStack {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить tryjuice.ai"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.50, green: 0.32, blue: 0.86))
+            .tint(AppTheme.accent)
             .disabled(
                 isSaving || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
@@ -114,9 +88,9 @@ struct JuiceSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ"))
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Ключ ms_live_… хранится только в Keychain на iPhone. На сервер OpenCode он не отправляется: запросы к tryjuice.ai делает приложение.")
+            IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Запросы дизайна отправляются напрямую tryjuice.ai.", "Design requests go directly to tryjuice.ai.", "Запити дизайну надсилаються напряму tryjuice.ai."))
         }
     }
 
@@ -191,12 +165,8 @@ struct JuiceSettingsView: View {
 
     private var infoSection: some View {
         Section {
-            Link(destination: siteURL) {
-                Label("tryjuice.ai", systemImage: "safari")
-            }
-            Link(destination: docsURL) {
-                Label("Документация Juice API", systemImage: "book")
-            }
+            IntegrationDocumentationLink(title: "tryjuice.ai", destination: siteURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Документация API", "API documentation", "Документація API"), destination: docsURL)
         } header: {
             Text("Документация")
         } footer: {
@@ -206,12 +176,14 @@ struct JuiceSettingsView: View {
 
     private func connect() {
         guard !isSaving else { return }
+        confirmation = nil
         isSaving = true
 
         Task { @MainActor in
             let ok = await store.connectJuice(key: token)
             isSaving = false
             if ok {
+                confirmation = .init(kind: .verified)
                 token = ""
                 showForm = false
             }

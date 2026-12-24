@@ -40,12 +40,12 @@ struct OpenedMenuCard: View {
         case "github-bind": return tr("Привязать GitHub", "Link GitHub", "Прив'язати GitHub")
         case "codemagic-bind": return tr("Подключить проект к Codemagic", "Connect project to Codemagic", "Підключити проєкт до Codemagic")
         default: return [
-            "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "exa": "Exa", "brave": "Brave Search",
+            "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
             "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
             "speechmatics": "Speechmatics", "deepgram": "Deepgram", "models": tr("Модели", "Models", "Моделі"),
-            "integrations": tr("Интеграции", "Integrations", "Інтеграції"),
+            "integrations": tr("Интеграции", "Integrations", "Інтеграції"), "mcp": tr("Инструменты MCP", "MCP tools", "Інструменти MCP"),
             "plugins": api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), "voice": tr("Голос", "Voice", "Голос"),
             "search": tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер"), "images": tr("Изображения", "Images", "Зображення"),
             "design": tr("Дизайн", "Design", "Дизайн"), "development": tr("Разработка", "Development", "Розробка")

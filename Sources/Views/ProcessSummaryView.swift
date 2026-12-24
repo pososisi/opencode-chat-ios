@@ -1,343 +1,276 @@
 import SwiftUI
 import UIKit
 
+// Expandable action timeline based on the layout principles of AI Elements
+// Tool/Task and LangSmith trajectory views. Rendering is local SwiftUI.
+private enum ProcessSummaryPresentation {
+    static func status(_ progress: SessionProgress) -> String {
+        if progress.outcomeKnown == false { return CatalogLanguage.text("Итог не сообщён", "Outcome unavailable", "Підсумок невідомий") }
+        switch progress.state {
+        case .running: return CatalogLanguage.text("В работе", "In progress", "У роботі")
+        case .finished: return CatalogLanguage.text("Ответ получен", "Response received", "Відповідь отримано")
+        case .failed: return CatalogLanguage.text("Ошибка", "Error", "Помилка")
+        case .interrupted: return CatalogLanguage.text("Остановлено", "Stopped", "Зупинено")
+        }
+    }
+
+    static func color(_ progress: SessionProgress) -> Color {
+        if progress.outcomeKnown == false { return .secondary }
+        switch progress.state {
+        case .running: return AppTheme.working
+        case .finished: return AppTheme.success
+        case .failed: return AppTheme.warning
+        case .interrupted: return .secondary
+        }
+    }
+
+    static func icon(_ progress: SessionProgress) -> String {
+        if progress.outcomeKnown == false { return "questionmark.circle" }
+        switch progress.state {
+        case .running: return "bolt.horizontal"
+        case .finished: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .interrupted: return "stop.circle.fill"
+        }
+    }
+
+    static func status(_ step: SessionProgress.Step) -> String {
+        switch step.reportedOutcome {
+        case .running: return CatalogLanguage.text("В работе", "Running", "У роботі")
+        case .completed: return CatalogLanguage.text("Готово", "Done", "Готово")
+        case .failed: return CatalogLanguage.text("Ошибка", "Error", "Помилка")
+        case .interrupted: return CatalogLanguage.text("Остановлено", "Stopped", "Зупинено")
+        case .unknown: return CatalogLanguage.text("Нет статуса", "Status unavailable", "Немає статусу")
+        }
+    }
+
+    static func color(_ step: SessionProgress.Step) -> Color {
+        switch step.reportedOutcome {
+        case .running: return AppTheme.working
+        case .completed: return AppTheme.success
+        case .failed: return AppTheme.warning
+        case .interrupted, .unknown: return .secondary
+        }
+    }
+
+    static func label(_ kind: ProcessTrace.FieldKind) -> String {
+        switch kind {
+        case .tool: return CatalogLanguage.text("Инструмент", "Tool", "Інструмент")
+        case .model: return CatalogLanguage.text("Модель", "Model", "Модель")
+        case .target: return CatalogLanguage.text("Цель действия", "Target", "Ціль дії")
+        case .request: return CatalogLanguage.text("Запрос", "Input", "Запит")
+        case .response: return CatalogLanguage.text("Результат", "Output", "Результат")
+        case .error: return CatalogLanguage.text("Ошибка", "Error", "Помилка")
+        case .exitCode: return CatalogLanguage.text("Код выхода", "Exit code", "Код виходу")
+        case .plan: return CatalogLanguage.text("План", "Plan", "План")
+        case .summary: return CatalogLanguage.text("Сводка модели", "Model summary", "Стислий висновок моделі")
+        case .attachments: return CatalogLanguage.text("Вложения", "Attachments", "Вкладення")
+        case .agent: return CatalogLanguage.text("Агент / сервер", "Agent / server", "Агент / сервер")
+        case .resultSize: return CatalogLanguage.text("Символов в результате", "Output characters", "Символів у результаті")
+        case .changeCount: return CatalogLanguage.text("Изменённых файлов", "Changed files", "Змінених файлів")
+        case .status: return CatalogLanguage.text("Попытка", "Attempt", "Спроба")
+        case .tokens: return CatalogLanguage.text("Токены", "Tokens", "Токени")
+        case .diff: return CatalogLanguage.text("Фрагмент изменений", "Change preview", "Фрагмент змін")
+        }
+    }
+
+    static func request(_ progress: SessionProgress) -> SessionProgress.Step? { progress.steps.first { $0.kind == .request } }
+    static func response(_ progress: SessionProgress) -> SessionProgress.Step? { progress.steps.last { $0.kind == .answer } }
+
+    static func actions(_ progress: SessionProgress) -> [SessionProgress.Step] {
+        let finalID = response(progress)?.id
+        return progress.steps.filter { step in
+            if step.kind == .request || step.id == finalID { return false }
+            // An undisclosed reasoning block is not a reportable action.
+            if step.kind == .reasoning && step.evidence.isEmpty && !step.isRunning { return false }
+            return true
+        }
+    }
+
+    static func preview(_ step: SessionProgress.Step?) -> String? {
+        guard let step else { return nil }
+        return ProcessTrace.preview(step.evidence) ?? step.subtitle
+    }
+}
+
 struct ProcessSummaryView: View {
     @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.dismiss) private var dismiss
     let progress: SessionProgress?
     var onStop: (() -> Void)? = nil
-
-    @Environment(\.dismiss) private var dismiss
+    var loadingDetails = false
 
     var body: some View {
         let _ = paletteRevision
         NavigationStack {
             Group {
                 if let progress {
-                    content(progress)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            overview(progress)
+                            if loadingDetails {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(verbatim: CatalogLanguage.text("Загружаем детали процесса…", "Loading action details…", "Завантажуємо деталі дії…"))
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }.frame(maxWidth: .infinity).padding(10).processCard()
+                            }
+                            if let request = ProcessSummaryPresentation.request(progress),
+                               let preview = ProcessSummaryPresentation.preview(request) {
+                                evidenceCard(request, heading: CatalogLanguage.text("Задача", "Task", "Завдання"), preview: preview)
+                            }
+                            actionTimeline(progress)
+                            if let answer = ProcessSummaryPresentation.response(progress),
+                               let preview = ProcessSummaryPresentation.preview(answer) {
+                                evidenceCard(answer, heading: CatalogLanguage.text("Ответ агента", "Agent response", "Відповідь агента"), preview: preview)
+                            }
+                        }
+                        .padding(16)
+                        .padding(.bottom, 20)
+                    }
+                    .scrollIndicators(.hidden)
                 } else {
-                    ContentUnavailableViewCompat(
-                        title: "Нет данных",
-                        subtitle: "Сводка появится, когда модель начнёт отвечать."
-                    )
+                    VStack(spacing: 10) {
+                        Image(systemName: "list.bullet.rectangle").font(.system(size: 32)).foregroundStyle(.secondary)
+                        Text("Нет данных").font(.headline)
+                        Text(verbatim: CatalogLanguage.text("Действия появятся, когда сервер начнёт передавать результаты.", "Actions appear when the server reports them.", "Дії з’являться, коли сервер почне передавати результати."))
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background { AppBackdrop().ignoresSafeArea() }
             .navigationTitle(Text("Сводка процессов"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
-                        dismiss()
-                    }
-                }
-
+                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    if progress?.isRunning == true, let onStop {
-                        Button("Остановить", role: .destructive, action: onStop)
+                    if progress?.isRunning == true, let onStop { Button("Остановить", role: .destructive, action: onStop) }
+                }
+            }
+        }
+    }
+
+    private func overview(_ progress: SessionProgress) -> some View {
+        let color = ProcessSummaryPresentation.color(progress)
+        let tools = progress.steps.filter { $0.kind == .tool }
+        let completed = tools.filter { $0.reportedOutcome == .completed }.count
+        let failed = tools.filter { $0.reportedOutcome == .failed }.count
+        let files = tools.flatMap(\.evidence).filter { $0.kind == .changeCount }.compactMap { Int($0.value) }.reduce(0, +)
+        return VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    Circle().fill(color.opacity(0.15))
+                    if progress.isRunning { ThinkingGlyph(size: 27) }
+                    else {
+                        Image(systemName: ProcessSummaryPresentation.icon(progress))
+                            .font(.system(size: 24, weight: .semibold)).foregroundStyle(color)
+                    }
+                }.frame(width: 46, height: 46).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: ProcessSummaryPresentation.status(progress))
+                        .font(.title3.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
+                    if let model = progress.reportedModel {
+                        Text(verbatim: model).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    } else if progress.isRunning {
+                        Text(verbatim: L10n.text(progress.phase)).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                Spacer(minLength: 0)
             }
-        }
+            if !tools.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        metric(String(tools.count), CatalogLanguage.text("вызовов", "calls", "викликів"), "wrench.and.screwdriver", AppTheme.accent)
+                        if completed > 0 { metric(String(completed), CatalogLanguage.text("завершено", "done", "завершено"), "checkmark", AppTheme.success) }
+                        if failed > 0 { metric(String(failed), CatalogLanguage.text("с ошибкой", "errors", "з помилкою"), "exclamationmark.triangle", AppTheme.warning) }
+                        if files > 0 { metric(String(files), CatalogLanguage.text("изменений файлов", "file changes", "змін файлів"), "doc.badge.gearshape", AppTheme.accent) }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+        }.padding(16).processCard()
     }
 
-    private func content(_ progress: SessionProgress) -> some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                header(progress)
-                metrics(progress)
-                steps(progress)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 28)
-        }
+    private func metric(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(color)
+            Text(value).font(.caption.weight(.bold)).monospacedDigit()
+            Text(verbatim: label).font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal, 9).padding(.vertical, 8)
+            .background(color.opacity(0.09), in: Capsule())
     }
 
-    private func header(_ progress: SessionProgress) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.working.opacity(0.18), AppTheme.workingWarm.opacity(0.22)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    ThinkingGlyph(size: 26)
-                }
-                .frame(width: 48, height: 48)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: L10n.text(progress.phase))
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
-                    Text(verbatim: L10n.text(progress.detail ?? statusDetail(progress)))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 4)
-
-                Text(LocalizedStringKey(statusTitle(progress)))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(statusColor(progress))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(statusColor(progress).opacity(0.12)))
-            }
-
-            if progress.timingKnown {
-            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                HStack(spacing: 8) {
-                    Image(systemName: "timer")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(AppFormat.elapsed(progress.elapsed(at: context.date)))
-                        .font(.system(.title3, design: .rounded).weight(.semibold))
-                        .monospacedDigit()
-                    Text(LocalizedStringKey(progress.isRunning ? "выполняется" : "затрачено"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private func evidenceCard(_ step: SessionProgress.Step, heading: String, preview: String) -> some View {
+        NavigationLink {
+            ProcessStepDetailView(step: step)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(verbatim: heading).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                 }
-            }
-            }
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 1)
-        )
+                Text(verbatim: preview).font(.body).foregroundStyle(AppTheme.primaryInk).lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(14).processCard()
+        }.buttonStyle(.plain)
     }
 
-    private func metrics(_ progress: SessionProgress) -> some View {
-        HStack(spacing: 10) {
-            metric(
-                icon: "wrench.and.screwdriver",
-                value: "\(progress.toolCount)",
-                title: "инструментов",
-                tint: AppTheme.working
-            )
-            metric(
-                icon: "brain.head.profile",
-                value: "\(progress.reasoningCount)",
-                title: "размышлений",
-                tint: AppTheme.workingWarm
-            )
-            metric(
-                icon: "textformat",
-                value: "\(progress.answerCharacters)",
-                title: "символов",
-                tint: AppTheme.success
-            )
-        }
-    }
-
-    private func metric(icon: String, value: String, title: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value)
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                Text(verbatim: L10n.text(title))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 1)
-        )
-    }
-
-    private func steps(_ progress: SessionProgress) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func actionTimeline(_ progress: SessionProgress) -> some View {
+        let actions = ProcessSummaryPresentation.actions(progress)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Сводка процессов")
-                    .font(.headline)
+                Text(verbatim: CatalogLanguage.text("Действия агента", "Agent actions", "Дії агента"))
+                    .font(.headline).foregroundStyle(AppTheme.primaryInk)
                 Spacer()
-                if progress.isRunning {
-                    ThinkingGlyph(size: 16)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+                if !actions.isEmpty { Text(String(actions.count)).font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.secondary) }
+            }.padding(14)
 
-            if progress.steps.isEmpty {
-                Text("Пока нет шагов.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 16)
+            if actions.isEmpty {
+                Text(verbatim: progress.isRunning
+                     ? CatalogLanguage.text("Ожидаем действия от сервера.", "Waiting for actions from the server.", "Очікуємо дій від сервера.")
+                     : CatalogLanguage.text("Сервер не передал отдельных действий для этого ответа.", "The server reported no separate actions for this response.", "Сервер не передав окремих дій для цієї відповіді."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.bottom, 16)
             } else {
-                ForEach(Array(progress.steps.enumerated()), id: \.element.id) { index, step in
+                ForEach(Array(actions.enumerated()), id: \.element.id) { index, step in
                     NavigationLink {
                         ProcessStepDetailView(step: step)
                     } label: {
-                        stepRow(step, isLast: index == progress.steps.count - 1)
-                    }
-                    .buttonStyle(.plain)
+                        actionRow(step, last: index == actions.count - 1)
+                    }.buttonStyle(.plain)
                 }
             }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 1)
-        )
+        }.processCard()
     }
 
-    private func stepRow(_ step: SessionProgress.Step, isLast: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 0) {
+    private func actionRow(_ step: SessionProgress.Step, last: Bool) -> some View {
+        let color = ProcessSummaryPresentation.color(step)
+        return HStack(alignment: .top, spacing: 11) {
+            VStack(spacing: 3) {
                 ZStack {
-                    Circle()
-                        .fill(stepColor(step).opacity(0.13))
-                    Image(systemName: step.isFailed ? "exclamationmark" : step.icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(stepColor(step))
-                }
-                .frame(width: 28, height: 28)
-
-                if !isLast {
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.16))
-                        .frame(width: 1.5)
-                        .frame(maxHeight: .infinity)
-                        .padding(.vertical, 3)
-                }
+                    Circle().fill(color.opacity(0.12))
+                    if step.reportedOutcome == .running { ProgressView().controlSize(.mini).tint(color) }
+                    else { Image(systemName: step.isFailed ? "exclamationmark" : step.icon).font(.caption.weight(.semibold)).foregroundStyle(color) }
+                }.frame(width: 32, height: 32)
+                if !last { Rectangle().fill(AppTheme.glassStroke).frame(width: 1.5).frame(maxHeight: .infinity) }
             }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(verbatim: L10n.text(step.title))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
-                    Spacer(minLength: 4)
-                    if step.isRunning {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else if step.isFailed {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.warning)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(verbatim: L10n.text(step.title)).font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
+                    Spacer(minLength: 3)
+                    Text(verbatim: ProcessSummaryPresentation.status(step)).font(.caption2.weight(.medium)).foregroundStyle(color)
                 }
-
-                if let subtitle = step.subtitle, !subtitle.isEmpty {
-                    Text(verbatim: L10n.text(subtitle))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let preview = ProcessSummaryPresentation.preview(step) {
+                    Text(verbatim: preview).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                } else if let tool = step.evidence.first(where: { $0.kind == .tool }) {
+                    Text(verbatim: tool.value).font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
-
-                if let startedAt = step.startedAt {
-                    Text(timeText(startedAt, finishedAt: step.finishedAt))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.bottom, isLast ? 2 : 14)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 7)
+            }.padding(.vertical, 4).padding(.bottom, last ? 0 : 12)
+            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary).padding(.top, 10)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 14).padding(.bottom, last ? 14 : 0)
         .contentShape(Rectangle())
-    }
-
-    private func timeText(_ start: Date, finishedAt: Date?) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = L10n.locale
-        formatter.setLocalizedDateFormatFromTemplate("jms")
-        let startText = formatter.string(from: start)
-
-        if let finishedAt {
-            let seconds = max(0, Int(finishedAt.timeIntervalSince(start).rounded()))
-            if seconds < 1 {
-                return startText
-            }
-            return "\(startText) · \(AppFormat.elapsed(TimeInterval(seconds)))"
-        }
-        return startText
-    }
-
-    private func stepColor(_ step: SessionProgress.Step) -> Color {
-        if step.isFailed { return AppTheme.warning }
-        if step.isRunning { return AppTheme.working }
-        switch step.kind {
-        case .tool:
-            return AppTheme.accent
-        case .reasoning:
-            return AppTheme.workingWarm
-        case .answer:
-            return AppTheme.success
-        case .event:
-            return AppTheme.workingWarm
-        case .request:
-            return Color.secondary
-        }
-    }
-
-    private func statusTitle(_ progress: SessionProgress) -> String {
-        switch progress.state {
-        case .running:
-            return "Выполняется"
-        case .finished:
-            return "Готово"
-        case .failed:
-            return "Ошибка"
-        case .interrupted:
-            return "Остановлено"
-        }
-    }
-
-    private func statusColor(_ progress: SessionProgress) -> Color {
-        switch progress.state {
-        case .running:
-            return AppTheme.working
-        case .finished:
-            return AppTheme.success
-        case .failed:
-            return AppTheme.warning
-        case .interrupted:
-            return Color.secondary
-        }
-    }
-
-    private func statusDetail(_ progress: SessionProgress) -> String {
-        switch progress.state {
-        case .running:
-            return "Модель обрабатывает запрос"
-        case .finished:
-            return "Ответ получен"
-        case .failed:
-            return "Не удалось получить ответ"
-        case .interrupted:
-            return "Генерация остановлена"
-        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -345,169 +278,100 @@ struct ProcessStepDetailView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let step: SessionProgress.Step
 
-    private var kindTitle: String {
-        switch step.kind {
-        case .request:
-            return "Запрос"
-        case .reasoning:
-            return "Размышление"
-        case .tool:
-            return "Инструмент"
-        case .answer:
-            return "Ответ"
-        case .event:
-            return "Событие клиента"
-        }
+    private var fields: [ProcessTrace.Field] {
+        // De-duplicate matching native and adapter fields without removing the
+        // original order or constructing an imaginary result.
+        var seen = Set<ProcessTrace.Field>()
+        return step.evidence.filter { seen.insert($0).inserted }
     }
 
-    private var statusTitle: String {
-        if step.isFailed { return "Ошибка" }
-        if step.isRunning { return "Выполняется" }
-        return "Завершён"
-    }
-
-    private var statusColor: Color {
-        if step.isFailed { return AppTheme.warning }
-        if step.isRunning { return AppTheme.working }
-        return AppTheme.success
-    }
-
-    private var durationText: String? {
-        guard let startedAt = step.startedAt,
-              let end = step.finishedAt ?? (step.isRunning ? Date() : nil) else { return nil }
-        return AppFormat.elapsed(max(0, end.timeIntervalSince(startedAt)))
+    private var copyText: String {
+        fields.map { ProcessSummaryPresentation.label($0.kind) + ":\n" + $0.value }.joined(separator: "\n\n")
     }
 
     var body: some View {
         let _ = paletteRevision
-        List {
-            Section {
-                HStack(alignment: .top, spacing: 12) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    let tint = ProcessSummaryPresentation.color(step)
                     ZStack {
-                        Circle()
-                            .fill(statusColor.opacity(0.14))
-                        Image(systemName: step.isFailed ? "exclamationmark" : step.icon)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(statusColor)
+                        Circle().fill(tint.opacity(0.14))
+                        Image(systemName: step.isFailed ? "exclamationmark.triangle" : step.icon)
+                            .font(.system(size: 19, weight: .semibold)).foregroundStyle(tint)
+                    }.frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: L10n.text(step.title)).font(.headline).foregroundStyle(AppTheme.primaryInk)
+                        Text(verbatim: ProcessSummaryPresentation.status(step)).font(.footnote.weight(.medium)).foregroundStyle(tint)
                     }
-                    .frame(width: 44, height: 44)
+                    Spacer(minLength: 0)
+                }.padding(14).processCard()
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: L10n.text(step.title))
+                if fields.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: CatalogLanguage.text("Подробности недоступны", "Details unavailable", "Подробиці недоступні"))
                             .font(.headline)
-                            .foregroundStyle(step.isFailed ? AppTheme.warning : .primary)
-                        Text(LocalizedStringKey(kindTitle))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Text(LocalizedStringKey(statusTitle))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(statusColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(statusColor.opacity(0.12)))
-                }
-                .padding(.vertical, 4)
-            }
-
-            if let detail = step.detail ?? step.subtitle, !detail.isEmpty {
-                Section("Что произошло") {
-                    detailView(detail)
-                }
-            }
-
-            Section("Время") {
-                if let startedAt = step.startedAt {
-                    LabeledContent("Начало") {
-                        Text(startedAt, style: .time)
-                            .foregroundStyle(.secondary)
+                        Text(verbatim: step.kind == .reasoning
+                             ? CatalogLanguage.text("Движок не предоставил публичную сводку анализа.", "The engine did not expose a reasoning summary.", "Рушій не надав публічної сводки аналізу.")
+                             : CatalogLanguage.text("Старые или ограниченные серверы передают только вид действия и его состояние.", "Older or limited servers report only the action and its state.", "Старі або обмежені сервери передають лише вид дії та її стан."))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14).processCard()
+                } else {
+                    ForEach(fields) { field in
+                        fieldCard(field)
                     }
                 }
-                if let finishedAt = step.finishedAt {
-                    LabeledContent("Конец") {
-                        Text(finishedAt, style: .time)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if let durationText {
-                    LabeledContent("Длительность") {
-                        Text(durationText)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-                LabeledContent("Состояние") {
-                    Text(step.isRunning ? "Ещё выполняется" : (step.isFailed ? "Завершён с ошибкой" : "Завершён успешно"))
-                        .foregroundStyle(.secondary)
-                }
-            }
+            }.padding(16)
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle(step.kind == .event ? "Событие" : "Процесс")
+        .scrollIndicators(.hidden)
+        .background { AppBackdrop().ignoresSafeArea() }
+        .navigationTitle(Text(verbatim: CatalogLanguage.text("Детали действия", "Action details", "Деталі дії")))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if let detail = step.detail ?? step.subtitle, !detail.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = detail
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                    }
-                    .accessibilityLabel("Скопировать")
+                if !copyText.isEmpty {
+                    Button { UIPasteboard.general.string = copyText } label: { Image(systemName: "doc.on.doc") }
+                        .accessibilityLabel("Скопировать")
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private func detailView(_ text: String) -> some View {
-        if step.kind == .tool {
-            ScrollView(.vertical, showsIndicators: true) {
-                Text(text)
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+    private func fieldCard(_ field: ProcessTrace.Field) -> some View {
+        let code = field.kind.monospace || (step.kind == .tool && [.request, .response, .error].contains(field.kind))
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(verbatim: ProcessSummaryPresentation.label(field.kind)).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = field.value
+                } label: {
+                    Image(systemName: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }.buttonStyle(.plain).accessibilityLabel("Скопировать")
             }
-            .frame(maxHeight: 440)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
-        } else {
-            Text(text)
-                .font(step.kind == .answer || step.kind == .event ? .body : .system(.body, design: .monospaced))
+            Text(verbatim: field.value)
+                .font(code ? .system(.subheadline, design: .monospaced) : .body)
+                .foregroundStyle(field.kind == .error ? AppTheme.warning : AppTheme.primaryInk)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-        }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(code ? 10 : 0)
+                .background {
+                    if code { RoundedRectangle(cornerRadius: 10).fill(AppTheme.cardBackground) }
+                }
+        }.padding(14).processCard()
     }
 }
 
-private struct ContentUnavailableViewCompat: View {
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.headline)
-            Text(subtitle)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(30)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+private extension View {
+    func processCard() -> some View {
+        self.background(
+            RoundedRectangle(cornerRadius: 19, style: .continuous).fill(AppTheme.cardBackground)
+        ).overlay(
+            RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 1)
+        )
     }
 }
-
 
 struct ProcessHistoryMenu: View {
     let history: [SessionProgress]
@@ -517,44 +381,41 @@ struct ProcessHistoryMenu: View {
     var body: some View {
         NavigationStack {
             List {
-                if history.isEmpty {
-                    Text(verbatim: L10n.text("Нет данных")).foregroundStyle(.secondary)
-                }
+                if history.isEmpty { Text("Нет данных").foregroundStyle(.secondary) }
                 ForEach(Array(history.reversed())) { progress in
                     Button {
                         onSelect(progress.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Image(systemName: progress.state == .failed ? "exclamationmark.triangle" : "clock.arrow.circlepath")
-                                Text(verbatim: L10n.text(progress.phase))
-                                    .font(.subheadline.weight(.medium))
-                                Spacer()
-                                if progress.timingKnown {
-                                    Text(AppFormat.elapsed(progress.elapsed()))
-                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: ProcessSummaryPresentation.icon(progress))
+                                .font(.title3).foregroundStyle(ProcessSummaryPresentation.color(progress))
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(verbatim: ProcessSummaryPresentation.preview(ProcessSummaryPresentation.request(progress))
+                                     ?? ProcessSummaryPresentation.status(progress))
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.primaryInk).lineLimit(2)
+                                if let preview = ProcessSummaryPresentation.preview(ProcessSummaryPresentation.response(progress)) {
+                                    Text(verbatim: preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 }
+                                HStack(spacing: 9) {
+                                    Text(verbatim: ProcessSummaryPresentation.status(progress))
+                                        .foregroundStyle(ProcessSummaryPresentation.color(progress))
+                                    if progress.toolCount > 0 {
+                                        Label(String(progress.toolCount), systemImage: "wrench.and.screwdriver")
+                                    }
+                                    if let model = progress.reportedModel { Text(verbatim: model).lineLimit(1) }
+                                }.font(.caption2).foregroundStyle(.secondary)
                             }
-                            HStack(spacing: 12) {
-                                Label(String(progress.toolCount), systemImage: "wrench.and.screwdriver")
-                                Label(String(progress.reasoningCount), systemImage: "brain.head.profile")
-                                if progress.startedAt != .distantPast {
-                                    Spacer()
-                                    Text(verbatim: L10n.dateTime(progress.startedAt))
-                                }
-                            }
-                            .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .foregroundStyle(.primary)
-                    }.buttonStyle(.plain)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        }.padding(.vertical, 5)
+                    }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
                 }
             }
+            .settingsSurface()
             .navigationTitle(Text(verbatim: L10n.text("История процессов")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
             }
         }
     }

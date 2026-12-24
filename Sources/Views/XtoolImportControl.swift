@@ -1,6 +1,26 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private final class XtoolPickerReceipt {
+    let url: URL
+    private var access: Bool
+
+    init(url: URL) {
+        self.url = url
+        self.access = url.startAccessingSecurityScopedResource()
+    }
+
+    func takeAccess() -> Bool {
+        let result = access
+        access = false
+        return result
+    }
+
+    deinit {
+        if access { url.stopAccessingSecurityScopedResource() }
+    }
+}
+
 struct XtoolImportControl: View {
     let host: BuildHost
     let disabled: Bool
@@ -9,6 +29,7 @@ struct XtoolImportControl: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var theme = ThemeStore.shared
     @State private var choosing = false
+    @State private var pickerReceipt: XtoolPickerReceipt?
     @State private var candidate: URL?
     @State private var candidateAccess = false
     @State private var task: Task<Void, Never>?
@@ -41,6 +62,10 @@ struct XtoolImportControl: View {
         default: return L10n.error(error)
         }
     }
+    private var xipContentType: UTType {
+        UTType(filenameExtension: "xip") ?? UTType(importedAs: "com.apple.xip-archive", conformingTo: .archive)
+    }
+
     private var unsupported: Bool {
         if case .codex(let api) = host { return !api.supportsXtoolImport }
         return false
@@ -94,26 +119,40 @@ struct XtoolImportControl: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            if let errorText { Text(verbatim: errorText).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-        }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "xip") ?? .data, .archive, .data]) { result in
-            switch result {
-            case .success(let url):
-                guard url.pathExtension.lowercased() == "xip" else {
-                    errorText = tr("Выберите исходный архив Xcode.xip.", "Select an original Xcode.xip archive.", "Оберіть оригінальний архів Xcode.xip.")
-                    return
-                }
-                clearCandidate()
-                // Claim the provider URL before leaving the picker callback.
-                // The reader owns this claim once confirmation occurs.
-                candidateAccess = url.startAccessingSecurityScopedResource()
-                candidate = url
-            case .failure(let error): errorText = error.localizedDescription
+            if let errorText {
+                Text(verbatim: errorText).font(.caption).foregroundStyle(AppTheme.danger).textSelection(.enabled)
             }
         }
+        .sheet(isPresented: $choosing, onDismiss: finishPicker) {
+            DocumentPicker(allowsMultipleSelection: true,
+                           contentTypes: [xipContentType],
+                           asCopy: false) { urls in
+                if urls.count > 1 {
+                    errorText = tr("Выберите только один XIP-архив.", "Select only one XIP archive.", "Оберіть лише один архів XIP.")
+                } else if let url = urls.first {
+                    pickerReceipt = XtoolPickerReceipt(url: url)
+                }
+                choosing = false
+            }
+            .ignoresSafeArea()
+        }
         .onDisappear {
-            task?.cancel()
-            clearCandidate()
+            if !choosing && pickerReceipt == nil {
+                task?.cancel()
+                clearCandidate()
+            }
+        }
+    }
+
+    private func finishPicker() {
+        guard let receipt = pickerReceipt else { return }
+        pickerReceipt = nil
+        clearCandidate()
+        if receipt.url.pathExtension.lowercased() == "xip" {
+            candidateAccess = receipt.takeAccess()
+            candidate = receipt.url
+        } else {
+            errorText = receipt.url.lastPathComponent + " · " + tr("Поддерживаются только исходные архивы Xcode.xip.", "Only original Xcode.xip archives are supported.", "Підтримуються лише оригінальні архіви Xcode.xip.")
         }
     }
 

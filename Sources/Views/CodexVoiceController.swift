@@ -69,7 +69,10 @@ final class CodexVoiceController: ObservableObject {
                 let data: Data
                 if store.voiceUsesRemoteTTS(for: text) {
                     do { data = try await store.voiceSpeech(text: text) }
-                    catch { data = try await audio.synthesizeSystemSpeech(text: text) }
+                    catch {
+                        guard !Task.isCancelled, ticket == token else { return }
+                        data = try await audio.synthesizeSystemSpeech(text: text)
+                    }
                 } else { data = try await audio.synthesizeSystemSpeech(text: text) }
                 guard !Task.isCancelled, ticket == token else { return }
                 try audio.play(data: data) { [weak self] in
@@ -109,6 +112,7 @@ struct CodexVoicePanel: View {
     let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var title: String {
+        if voice.phase == .speaking { return "Агент говорит" }
         if waiting { return "Агент отвечает…" }
         switch voice.phase {
         case .idle: return "Готов слушать"
@@ -118,84 +122,51 @@ struct CodexVoicePanel: View {
         case .speaking: return "Агент говорит"
         }
     }
+    private var orbMode: VoiceOrbMode {
+        if voice.phase == .speaking { return audio.isPlaying ? .speaking : .thinking }
+        if waiting { return .thinking }
+        if voice.problem != nil { return .attention }
+        switch voice.phase {
+        case .idle: return .idle
+        case .preparing: return .connecting
+        case .recording: return .listening
+        case .transcribing: return .thinking
+        case .speaking: return .speaking
+        }
+    }
+
     var body: some View {
         let _ = paletteRevision
         VStack(spacing: 0) {
             topBar
-            Spacer(minLength: 18)
-
-            VStack(spacing: 4) {
-                Text("ВАМ ОТВЕЧАЕТ")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(1.2)
-                    .foregroundStyle(.tertiary)
-                Text(model + " · " + provider)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                Text("Синтезированный голос · по очереди")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-
-            Spacer(minLength: 18)
-
-            VoiceWavePanel(
-                agentLevel: audio.agentLevel,
-                userLevel: audio.userLevel,
-                isAnimated: waiting || voice.busy
-            )
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    phaseIndicator
-                    Text(verbatim: L10n.text(title))
-                        .font(.footnote.weight(.medium))
-                    Spacer(minLength: 0)
-                }
-                if let problem = voice.problem {
-                    Text(verbatim: L10n.diagnostic(problem))
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(12)
-            .background(JuiceCardBackground(cornerRadius: 16))
-            .padding(.top, 14)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: voice.phase)
-
-            Spacer(minLength: 18)
-
+            VoiceSessionCaption(model: model, provider: provider, status: L10n.text(title), problem: voice.problem)
+                .padding(.top, 14)
+            VoiceOrb(mode: orbMode, level: voice.phase == .speaking ? audio.agentLevel : audio.userLevel)
             Button {
                 AppHaptics.light()
-                record()
+                if voice.phase == .speaking { voice.stop() }
+                else { record() }
             } label: {
                 ZStack {
                     Circle()
                         .fill(AppTheme.actionGradient)
                         .frame(width: 68, height: 68)
-                    if waiting || voice.phase == .preparing || voice.phase == .transcribing {
+                    if voice.phase == .speaking || voice.recording {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if waiting || voice.phase == .preparing || voice.phase == .transcribing {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: voice.recording ? "stop.fill" : "mic.fill")
+                        Image(systemName: "mic.fill")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(.white)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .disabled(waiting || (voice.busy && !voice.recording))
-            .opacity(voice.phase == .speaking ? 0.45 : 1)
-            .accessibilityLabel(Text(verbatim: L10n.text(voice.recording ? "Отправить запись" : "Начать запись")))
-
-            if voice.phase == .speaking {
-                Button("Остановить озвучивание") { voice.stop() }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-            }
+            .disabled(voice.phase != .speaking && (waiting || (voice.busy && !voice.recording)))
+            .accessibilityLabel(Text(verbatim: L10n.text(voice.phase == .speaking ? "Остановить озвучивание" : voice.recording ? "Отправить запись" : "Начать запись")))
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
@@ -218,24 +189,14 @@ struct CodexVoicePanel: View {
             .accessibilityLabel("Закрыть голосовой диалог")
             Spacer()
             Text("Голосовой диалог")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer()
             Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
         }
         .frame(height: 44)
     }
 
-    @ViewBuilder
-    private var phaseIndicator: some View {
-        if waiting || voice.phase == .preparing || voice.phase == .transcribing {
-            ProgressView().controlSize(.mini)
-        } else {
-            Image(systemName: voice.phase == .speaking ? "speaker.wave.2.fill"
-                  : (voice.recording ? "mic.fill" : "pause.circle.fill"))
-                .font(.caption2)
-                .foregroundStyle(voice.phase == .speaking ? AppTheme.accent
-                    : (voice.recording ? AppTheme.working : .secondary))
-        }
-    }
 }

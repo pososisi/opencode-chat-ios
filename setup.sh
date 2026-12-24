@@ -5,17 +5,18 @@ umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 base=https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/Gateway
-for file in install.sh server.mjs agent-instructions.mjs claude-engine.mjs hermes-engine.mjs steel-browser.mjs agent-memory.mjs; do
+for file in install.sh server.mjs agent-instructions.mjs claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs steel-browser.mjs agent-memory.mjs; do
   curl -fsS "$base/$file" -o "$tmp/$file"
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
-fd98fac0bad3a2a0f3324e40d310f6bb42eb2d35d62ca760adb48a96520a25be  install.sh
-7fbb070d4b212119a87fb71b5d5e66854dd8dd36b7cc198efa183f794f75034b  server.mjs
-4e2db8d15732fa1ffc4af6e3d93cd8186b2ca812fd8159022362d04bdb3c4d71  agent-instructions.mjs
-380ae5d914077f00ea0aca167dcdfeffd5cbb252f5183e11cf5dcc29c929f2d9  claude-engine.mjs
-17cd6d2ab447c28a58a29ce6ed18e5915f136d9d6c752fa50345f94482bf6e30  hermes-engine.mjs
-8d30b19aa19c1e7fb969ed85c33706e18eb2685ee34db90127d5de0ab8854698  steel-browser.mjs
+81b5d481361f587881ee3bbd6821d407293f58bf874c050a1933497b1d7409dd  install.sh
+77e30ea4d3c7958dc0e572d0093d2be9b92a42234dc176b3c4ab4b3f57304860  server.mjs
+040af6998e9ae3c1c9060361a763e784d529f082bc32678f1e22f8421c8cbef3  agent-instructions.mjs
+27d0587d91144211f61e7a488f84de41a723b361a7a7b159f3ff236f55610d81  claude-engine.mjs
+7d336d372604d8d4e0f5b4a3156466fbc996f23c516bd71e30c821f9abaac645  hermes-engine.mjs
+3220944ee0d326a9a02dbd944c090b21d83747e11f6971511745eafd53745dd1  steel-browser.mjs
 53ecd7dc7bd4899ebf2cb845fe073a7711288d3eeefa107fb8605237f60e5105  agent-memory.mjs
+6b8210c15949c1e8971fcd0071399963c3083d41c01916abbeb84a43b84ee38b  ensemble-engine.mjs
 HASHES
 )
 bash "$tmp/install.sh" </dev/null

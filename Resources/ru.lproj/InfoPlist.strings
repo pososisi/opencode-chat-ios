@@ -3,3 +3,4 @@
 "NSCameraUsageDescription" = "Снимок с камеры прикрепляется к сообщению в чате.";
 "NSSpeechRecognitionUsageDescription" = "Диктовка преобразует речь в текст запроса Codex на устройстве.";
 "NSMicrophoneUsageDescription" = "Микрофон нужен для голосового диалога с агентом.";
+"NSMotionUsageDescription" = "Движение iPhone используется только для анимации иконки на странице о приложении.";

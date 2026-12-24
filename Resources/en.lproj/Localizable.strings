@@ -1161,3 +1161,25 @@
 "таймаут" = "timeout";
 "• Fine-grained tokens — рекомендуем" = "• Fine-grained tokens — recommended";
 "• Personal access tokens (classic) — не рекомендуем" = "• Personal access tokens (classic) — not recommended";
+
+
+/* Process timeline */
+"Повтор запроса" = "Retry request";
+"Анализ модели" = "Model analysis";
+"Ошибка модели" = "Model error";
+"Ожидается разрешение" = "Awaiting permission";
+"Команда терминала" = "Terminal command";
+"Изменения файлов" = "File changes";
+"MCP-инструмент" = "MCP tool";
+"Подзадача агента" = "Agent subtask";
+"Просмотр изображения" = "Viewing image";
+"Чтение файлов" = "Reading files";
+"Поиск в проекте" = "Project search";
+"План работы" = "Work plan";
+"Проверка кода" = "Code review";
+"Сжатие контекста" = "Context compaction";
+"Сообщение о ходе работы" = "Progress update";
+"Команда агентов запущена" = "Agent team launched";
+
+"Подготовка запроса" = "Preparing request";
+"Вложения в ответе" = "Attachments in response";

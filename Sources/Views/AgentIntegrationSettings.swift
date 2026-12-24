@@ -8,53 +8,66 @@ struct CodexAgentIntegrationSettings: View {
     @State private var key = ""
     @State private var account = ""
     @State private var connected = false
+    @State private var confirmation: IntegrationConfirmation?
     @State private var saving = false
     @State private var error: String?
 
     var body: some View {
         let _ = paletteRevision
-        Form {
+        List {
             Section {
-                IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), metadata: .service(name))
+                IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), metadata: .service(name), confirmation: connected ? confirmation : nil)
             }
             Section {
-                Label(connected ? "Ключ сохранён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
-                    .foregroundStyle(connected ? AppTheme.accent : .secondary)
-                HStack(spacing: 12) {
-                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
-                    SecureField("API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                IntegrationCredentialStatus(configured: connected)
+                IntegrationCredentialField(text: $key, token: name == "cloudflare", saved: connected)
+                if !connected, let saved = SharedIntegrationCredentials.key(name) {
+                    Button { key = saved; account = SharedIntegrationCredentials.account(name) ?? account } label: {
+                        Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud")
+                    }
                 }
                 if name == "cloudflare" {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle").foregroundStyle(AppTheme.accent).frame(width: 24)
-                        TextField("Account ID", text: $account).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
+                    IntegrationCredentialTextField(title: "Account ID", symbol: "person.text.rectangle", text: $account)
                 }
                 Button {
                     let secret = key, accountID = account
                     key = ""
-                    perform {
+                    perform(enabling: true) {
                         try await api.call("integration/save", ["name": name, "key": secret, "account": accountID])
                     }
-                } label: { Label("Подключить", systemImage: "link").foregroundStyle(AppTheme.accent) }.disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } label: {
+                    IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    .disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (name == "cloudflare" && account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if connected {
                     Button("Отключить", role: .destructive) {
                         perform { try await api.call("integration/delete", ["name": name]) }
                     }.disabled(saving)
                 }
+            } header: {
+                Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
+            } footer: {
+                IntegrationCredentialHint(storage: .deviceAndServer, note: CatalogLanguage.text("Запросы могут быть платными. После настройки может потребоваться новый чат.", "Requests may be billed. A new chat may be needed after setup.", "Запити можуть бути платними. Після налаштування може знадобитися новий чат."))
             }
-            Section {
-                Text("Ключ хранится на вашем сервере отдельно от ChatGPT. При включении агент может делать платные запросы по вашим задачам. Начните новый чат после изменения интеграций; интеграция требует обновлённого сервера.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if name == "openai" || name == "cloudflare" {
-                    Text("Агент сохраняет результат как файл проекта. Скрытый предпросмотр не скрывает статус и расходы.")
-                        .font(.footnote).foregroundStyle(.secondary)
+            if let docs = documentationURL {
+                Section {
+                    IntegrationDocumentationLink(title: CatalogLanguage.text("Документация и ключи", "Documentation and keys", "Документація та ключі"), destination: docs)
+                } header: {
+                    Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .integrationSurface().navigationTitle(title)
         .task { await refresh() }
+    }
+
+    private var documentationURL: URL? {
+        let urls = ["exa": "https://exa.ai/docs", "juice": "https://tryjuice.ai/platform/docs",
+                    "cloudflare": "https://developers.cloudflare.com/workers-ai/models/",
+                    "openai": "https://platform.openai.com/docs"]
+        return urls[name].flatMap { URL(string: $0) }
     }
 
     private func refresh() async {
@@ -65,12 +78,16 @@ struct CodexAgentIntegrationSettings: View {
         catch { self.error = L10n.error(error) }
     }
 
-    private func perform(_ action: @escaping @MainActor () async throws -> CodexJSON) {
+    private func perform(enabling: Bool = false, _ action: @escaping @MainActor () async throws -> CodexJSON) {
+        confirmation = nil
         saving = true
         error = nil
         Task {
             defer { saving = false }
-            do { connected = try await action()[name] as? Bool == true }
+            do {
+                connected = try await action()[name] as? Bool == true
+                if enabling && connected { confirmation = .init(kind: .enabled) }
+            }
             catch { self.error = L10n.error(error) }
         }
     }
@@ -81,37 +98,50 @@ struct OpenCodeImageToolsView: View {
     @EnvironmentObject private var store: AppStore
     @State private var key = ""
     @State private var connected = false
+    @State private var confirmation: IntegrationConfirmation?
     @State private var saving = false
     @State private var error: String?
+    @StateObject private var dependency = IntegrationDependencyGate()
 
     var body: some View {
         let _ = paletteRevision
-        Form {
+        List {
             Section {
-                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", metadata: .service("openai"))
+                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", metadata: .service("openai"), confirmation: connected ? confirmation : nil)
             }
             Section {
-                Label(connected ? "Инструмент подключён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
-                HStack(spacing: 12) {
-                    Image(systemName: "key.fill").foregroundStyle(AppTheme.accent).frame(width: 24)
-                    SecureField("OpenAI API-ключ", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                IntegrationCredentialStatus(configured: connected)
+                IntegrationCredentialField(text: $key, saved: connected)
+                if !connected, let saved = SharedIntegrationCredentials.key("openai") {
+                    Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
                 }
                 Button {
                     let secret = key
-                    key = ""
-                    configure(secret)
-                } label: { Label("Подключить инструмент", systemImage: "link").foregroundStyle(AppTheme.accent) }.disabled(saving || key.isEmpty)
+                    dependency.request(store: store, name: "OpenAI · " + L10n.text("Изображения")) {
+                        key = ""
+                        configure(secret)
+                    }
+                } label: {
+                    IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    .disabled(saving || dependency.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     Button("Отключить", role: .destructive) { configure(nil) }.disabled(saving)
                 }
+            } header: {
+                Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
+            } footer: {
+                IntegrationCredentialHint(storage: .deviceAndServer, note: CatalogLanguage.text("Генерация файлов может быть платной. Требуется Node.js; скрытие превью не скрывает расходы.", "File generation may be billed. Node.js is required; hiding previews does not hide costs.", "Генерація файлів може бути платною. Потрібен Node.js; приховування прев’ю не приховує витрати."))
             }
             Section {
-                Text("Отдельный ключ OpenAI сохраняется в конфигурации вашего OpenCode-сервера. Агент отправляет платные запросы на создание файлов в текущем проекте; hide скрывает только предпросмотр. Требуется установленный Node.js.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                IntegrationDocumentationLink(title: CatalogLanguage.text("Документация и ключи", "Documentation and keys", "Документація та ключі"), destination: URL(string: "https://platform.openai.com/docs")!)
+            } header: {
+                Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .integrationSurface().navigationTitle(Text("OpenAI · изображения"))
+        .integrationDependencyCard(dependency)
         .task {
             if let states = try? await store.catalogMCPActivations() {
                 connected = states["opened_images"]?.configured == true
@@ -120,11 +150,15 @@ struct OpenCodeImageToolsView: View {
     }
 
     private func configure(_ key: String?) {
+        confirmation = nil
         saving = true
         error = nil
         Task {
             defer { saving = false }
-            do { connected = try await store.configureOpenCodeImageTool(key: key) }
+            do {
+                connected = try await store.configureOpenCodeImageTool(key: key)
+                if key != nil && connected { confirmation = .init(kind: .connected) }
+            }
             catch { self.error = L10n.error(error) }
         }
     }

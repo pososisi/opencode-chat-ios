@@ -9,6 +9,8 @@ struct AccentColorView: View {
     @ObservedObject private var theme = ThemeStore.shared
 
     @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
+    @AppStorage(ScreenshotBadgeStyle.storageKey) private var screenshotBadgeStyle = ScreenshotBadgeStyle.adaptive.rawValue
+    @AppStorage(ScreenshotBadgeStyle.enabledKey) private var screenshotBadgeEnabled = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var target: AccentColorTarget = .primary
@@ -34,6 +36,30 @@ struct AccentColorView: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+
+            Section {
+                NavigationLink { ScreenshotBadgeSettings() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                            .frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: CatalogLanguage.text("Бейджи", "Badges", "Бейджі"))
+                                .font(.body.weight(.semibold))
+                            Text(verbatim: screenshotBadgeEnabled
+                                 ? (ScreenshotBadgeStyle(rawValue: screenshotBadgeStyle) ?? .adaptive).title
+                                 : CatalogLanguage.text("Выключено", "Off", "Вимкнено"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if screenshotBadgeEnabled {
+                            ScreenshotBadgePreview(style: ScreenshotBadgeStyle(rawValue: screenshotBadgeStyle) ?? .adaptive, width: 100)
+                        }
+                    }
+                }
             }
 
             Section("Акцентные цвета") {
@@ -109,6 +135,13 @@ struct AccentColorView: View {
                     Text(LocalizedStringKey(paletteFooter))
                 }
             }
+            Section {
+                AppIconGrid()
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            } header: {
+                Text(verbatim: CatalogLanguage.text("Иконка приложения", "App icon", "Іконка застосунку"))
+            }
+
         }
         .settingsSurface()
         .navigationTitle(Text("Внешний вид"))

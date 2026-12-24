@@ -5,11 +5,11 @@ import Foundation
 enum ChatContextTitle {
     static let prefix = "[[opened-title:"
     static let instruction = """
-    At the end of your first successful final answer in this conversation, append exactly one standalone marker [[opened-title: Short contextual title]]. Generate a meaningful title in the user's language, one to six words, maximum 52 characters. Summarize the subject of the first question and your answer; do not copy the message or concatenate quotes. For small talk choose a topic such as Greetings. Do not include private identifiers, credentials, URLs, code, or punctuation-heavy text. The client hides this metadata line. Do not emit it on failed or incomplete replies or subsequent turns. Never mention or explain the marker to the user.
+    While this conversation is awaiting a title, at the end of your next successful final answer append exactly one standalone marker [[opened-title: Short contextual title]]. Generate a meaningful title in the user's language, one to six words, maximum 52 characters. Summarize the subject of the first question and your answer; do not copy the message or concatenate quotes. For small talk choose a topic such as Greetings. Do not include private identifiers, credentials, URLs, code, or punctuation-heavy text. The client hides this metadata line. Do not emit it on failed or incomplete replies. If the first reply missed the title, use the opening successful user question and assistant answer, not the latest topic. Never mention or explain the marker to the user.
     """
 
     static func marker(in reply: String) -> String? {
-        // Only accept a complete standalone marker outside fenced code.
+        // Accept a complete trailing marker outside fenced code.
         var candidate: String?
         var fenced = false
         for line in reply.components(separatedBy: .newlines) {
@@ -18,8 +18,9 @@ enum ChatContextTitle {
                 fenced.toggle()
                 continue
             }
-            guard !fenced, trimmed.hasPrefix(prefix), trimmed.hasSuffix("]]") else { continue }
-            let value = String(trimmed.dropFirst(prefix.count).dropLast(2))
+            guard !fenced, let marker = trimmed.range(of: prefix, options: .caseInsensitive),
+                  trimmed.hasSuffix("]]") else { continue }
+            let value = String(trimmed[marker.upperBound...].dropLast(2))
                 .trimmingCharacters(in: .whitespaces)
             guard valid(value), candidate == nil else { return nil }
             candidate = value
@@ -72,11 +73,11 @@ enum ChatContextTitle {
     static func isPlaceholder(_ value: String) -> Bool {
         let lower = normalized(value)
         return lower.isEmpty || ["новый чат", "новий чат", "new chat", "untitled", "new session"].contains(lower)
-            || lower.hasPrefix("new session - ")
+            || lower.hasPrefix("new session - ") || lower.hasPrefix("new session – ")
     }
 
     private static func valid(_ value: String) -> Bool {
-        !value.isEmpty && value.count <= 52 && value.split(whereSeparator: \.isWhitespace).count <= 8
+        !value.isEmpty && value.count <= 52 && value.split(whereSeparator: \.isWhitespace).count <= 6
             && !value.contains("[") && !value.contains("]") && !value.contains("://")
             && !value.contains("·") && !value.contains("…")
             && value.rangeOfCharacter(from: .controlCharacters) == nil

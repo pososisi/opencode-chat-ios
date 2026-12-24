@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 enum DiagnosticsEngine: String, Codable, CaseIterable, Identifiable, Sendable {
-    case opencode, codex, claude, hermes
+    case opencode, codex, claude, hermes, ensemble
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum DiagnosticsEngine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .codex: return "Codex"
         case .claude: return "Claude Code"
         case .hermes: return "Hermes Agent"
+        case .ensemble: return "Ensemble"
         }
     }
 }
@@ -28,7 +29,7 @@ enum DiagnosticsOperation {
         "turn/start", "turn/interrupt", "project/create", "provider/status",
         "provider/save", "provider/delete", "provider/select", "command/exec",
         "workspace/list", "workspace/read", "workspace/write", "workspace/createDirectory",
-        "workspace/directory", "fs/readDirectory", "fs/readFile",
+        "workspace/directory", "workspace/video", "workspace/mediaStart", "workspace/mediaChunk", "workspace/mediaFinish", "workspace/mediaCancel", "workspace/mediaThumbnail", "fs/readDirectory", "fs/readFile",
         "terminal/start", "terminal/status", "terminal/write", "terminal/stop",
         "plugin/list", "plugin/catalog", "plugin/action", "plugin/actionStatus",
         "integration/status", "integration/configuration", "integration/save",

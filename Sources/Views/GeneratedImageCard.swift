@@ -19,7 +19,6 @@ struct GeneratedImageCard: View {
     @State private var isLoading = false
     @State private var errorText: String?
     @State private var shareItem: ImageShareItem?
-    @State private var isFullScreen = false
 
     private var cacheKey: String {
         CloudflareImageStore.key(prompt: prompt, model: store.cloudflareModel)
@@ -35,19 +34,8 @@ struct GeneratedImageCard: View {
             header
 
             if let image {
-                Button {
-                    AppHaptics.light()
-                    isFullScreen = true
-                } label: {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .frame(maxHeight: 300)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Открыть изображение")
+                InteractiveImagePreview(image: image, maxHeight: 300,
+                                        shareURL: images.cachedURL(prompt: prompt))
 
                 actions
             } else if isGenerating {
@@ -80,9 +68,6 @@ struct GeneratedImageCard: View {
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
-        }
-        .fullScreenCover(isPresented: $isFullScreen) {
-            viewer
         }
     }
 
@@ -217,51 +202,6 @@ struct GeneratedImageCard: View {
             .disabled(isGenerating)
 
             Spacer(minLength: 0)
-        }
-    }
-
-    private var viewer: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(12)
-            }
-
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        isFullScreen = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(16)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Закрыть")
-                }
-                Spacer()
-                HStack {
-                    Spacer()
-                    Button {
-                        download()
-                    } label: {
-                        Label("Скачать", systemImage: "square.and.arrow.down")
-                            .font(.callout.weight(.semibold))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.accent)
-                    .padding(20)
-                }
-            }
         }
     }
 

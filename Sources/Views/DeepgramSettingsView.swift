@@ -4,8 +4,8 @@ import SwiftUI
 struct DeepgramSettingsView: View {
     @EnvironmentObject private var store: AppStore
 
+    @State private var confirmation: IntegrationConfirmation?
     @State private var key = ""
-    @State private var showKey = false
     @State private var showKeyForm = false
     @State private var isSaving = false
     @State private var isTesting = false
@@ -58,50 +58,21 @@ struct DeepgramSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Deepgram", detail: CatalogLanguage.text("Распознавание речи и озвучка", "Speech recognition and synthesis", "Розпізнавання та синтез мовлення"),
-                                symbol: "waveform", metadata: .service("deepgram"))
+                                symbol: "waveform", metadata: .service("deepgram"), confirmation: store.deepgramKeyPresent ? confirmation : nil)
     }
 
     private var keySection: some View {
         Section {
-            HStack(spacing: 10) {
-                Image(systemName: "key")
-                    .foregroundStyle(.secondary)
-
-                if showKey {
-                    TextField("API-ключ", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("API-ключ", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Button {
-                    showKey.toggle()
-                } label: {
-                    Image(systemName: showKey ? "eye.slash" : "eye")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showKey ? "Скрыть ключ" : "Показать ключ")
-            }
+            IntegrationCredentialStatus(configured: isConnected)
+            IntegrationCredentialField(text: $key, saved: isConnected)
 
             Button {
                 connect()
             } label: {
-                HStack {
-                    if isSaving {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(LocalizedStringKey(isSaving ? "Проверяем…" : "Подключить Deepgram"))
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
+                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.10, green: 0.62, blue: 0.46))
+            .tint(AppTheme.accent)
             .disabled(isSaving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             if isConnected {
@@ -119,9 +90,9 @@ struct DeepgramSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text(LocalizedStringKey(isConnected ? "Новый ключ" : "API-ключ Deepgram"))
+            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
         } footer: {
-            Text("Ключ проверяется напрямую в Deepgram и хранится только в Keychain на iPhone. На сервер OpenCode и в репозиторий он не отправляется.")
+            IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Аудиозапросы идут напрямую Deepgram, не на OpenCode.", "Audio requests go directly to Deepgram, not OpenCode.", "Аудіозапити йдуть напряму Deepgram, не на OpenCode."))
         }
     }
 
@@ -333,26 +304,10 @@ struct DeepgramSettingsView: View {
 
     private var infoSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Ключ остаётся на iPhone", systemImage: "lock.shield")
-                    .font(.footnote.weight(.semibold))
-
-                Text("Запись и текст ответа отправляются с iPhone напрямую в Deepgram и не проходят через ваш сервер OpenCode. При удалении ключа приложение стирает его из Keychain.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 2)
-
-            Link(destination: consoleURL) {
-                Label("Получить ключ в консоли Deepgram", systemImage: "arrow.up.right.square")
-            }
-
-            Link(destination: docsURL) {
-                Label("Документация Deepgram", systemImage: "book")
-            }
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Получить API-ключ", "Get API key", "Отримати API-ключ"), destination: consoleURL)
+            IntegrationDocumentationLink(title: CatalogLanguage.text("Документация", "Documentation", "Документація"), destination: docsURL)
         } header: {
-            Text("Как это работает")
+            Text(verbatim: CatalogLanguage.text("Документация", "Documentation", "Документація"))
         }
     }
 
@@ -375,6 +330,7 @@ struct DeepgramSettingsView: View {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !isSaving else { return }
 
+        confirmation = nil
         isSaving = true
         testStatus = nil
 
@@ -383,6 +339,7 @@ struct DeepgramSettingsView: View {
             isSaving = false
 
             if success {
+                confirmation = .init(kind: .verified)
                 key = ""
                 showKeyForm = false
                 testStatus = "Ключ принят · Nova-3 · \(store.deepgramLanguage.title)"

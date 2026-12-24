@@ -84,7 +84,9 @@ struct FilesTabView: View {
                             },
                             create: { relative, isDirectory in
                                 try await store.createWorkspaceItem(directory: root, path: relative, isDirectory: isDirectory, serverBrowsing: serverBrowsing)
-                            }, onRootBack: rootBack).id(root + String(describing: scope))
+                            }, onRootBack: rootBack, trash: serverBrowsing ? nil : { entry in
+                                try await store.trashWorkspaceItem(directory: root, path: entry.path, isDirectory: entry.isDirectory)
+                            }).id(root + String(describing: scope))
                     }
                 } else if let failure {
                     VStack(spacing: 12) {

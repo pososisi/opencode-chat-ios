@@ -4,6 +4,7 @@ import Foundation
 final class SpeechChunkPipeline {
     private var tasks: [Int: Task<Data, Error>] = [:]
     private var buffers: [Int: Data] = [:]
+    private var generation = UUID()
 
     func schedule(
         _ index: Int,
@@ -28,14 +29,20 @@ final class SpeechChunkPipeline {
         }
 
         if let task = tasks[index] {
-            tasks[index] = nil
-            return try await task.value
+            // Keep the current synthesis cancellable until it really returns.
+            let captured = generation
+            defer { if generation == captured { tasks[index] = nil } }
+            let data = try await task.value
+            try Task.checkCancellation()
+            guard generation == captured else { throw CancellationError() }
+            return data
         }
 
         return try await synthesize(text)
     }
 
     func cancelAll() {
+        generation = UUID()
         for task in tasks.values {
             task.cancel()
         }

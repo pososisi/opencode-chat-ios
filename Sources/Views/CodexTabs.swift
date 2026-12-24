@@ -65,12 +65,19 @@ struct CodexSettings: View {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
                 LanguageSettingsRow()
+                NavigationLink { EnginePermissionsSettings(api: api) } label: {
+                    SettingsRow(title: CatalogLanguage.text("Запрос разрешений", "Permission requests", "Запити дозволів"),
+                                subtitle: CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента"), symbol: "hand.raised")
+                }
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 if api.supportsLimits {
                     NavigationLink { CodexLimitsView() } label: {
                         SettingsRow(title: "Лимиты Codex", subtitle: "Использование и время сброса", symbol: "gauge")
                     }
+                }
+                NavigationLink { CloudMemorySettings(api: api) } label: {
+                    SettingsRow(title: "Облачная память", subtitle: CatalogLanguage.text("Keychain, проекты и чаты", "Keychain, projects and chats", "Keychain, проєкти й чати"), symbol: "icloud")
                 }
                 NavigationLink { CodexIntegrations(directory: directory) } label: {
                     SettingsRow(title: "Интеграции", subtitle: api.engineID == "codex" ? L10n.text("GPT-плагины, сборка приложений") : L10n.text("Инструменты агента и сборка приложений"), symbol: "square.grid.2x2")
@@ -168,4 +175,42 @@ struct CodexSettings: View {
         }
     }
 
+}
+
+
+struct EnginePermissionsSettings: View {
+    let api: CodexGateway?
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.permission.readOnly") ?? "openedchat.permission.readOnly") private var readOnly = false
+
+    var body: some View {
+        List {
+            Section {
+                if let api, api.nativeAccessRequired {
+                    LabeledContent(CatalogLanguage.text("Подтверждение запуска", "Launch confirmation", "Підтвердження запуску")) {
+                        Image(systemName: "checkmark.shield.fill").foregroundStyle(AppTheme.accent)
+                    }
+                    LabeledContent(CatalogLanguage.text("Нативный доступ", "Native access", "Нативний доступ")) {
+                        Text(verbatim: api.nativeToolsAvailable
+                             ? CatalogLanguage.text("Разрешён на сервере", "Enabled on server", "Дозволено на сервері")
+                             : CatalogLanguage.text("Запрещён на сервере", "Disabled on server", "Заборонено на сервері"))
+                        .foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: CatalogLanguage.text("Каждый запуск требует подтверждения. Отдельные разрешения инструментов и изоляция задаются на сервере.", "Every launch requires confirmation. Individual tool permissions and isolation are configured on the server.", "Кожен запуск потребує підтвердження. Окремі дозволи інструментів та ізоляція задаються на сервері."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if api != nil {
+                    Toggle(CatalogLanguage.text("Только чтение по умолчанию", "Read-only by default", "Лише читання за замовчуванням"), isOn: $readOnly)
+                        .tint(AppTheme.accent)
+                    Text(verbatim: CatalogLanguage.text("В режиме записи действуют ограничения рабочего пространства. Режим можно изменить в чате. Нативные запросы разрешений этого сервера не подтверждаются автоматически.", "Workspace restrictions apply in write mode. Change mode in chat. Native permission prompts are not approved automatically.", "У режимі запису діють обмеження робочого простору. Режим можна змінити в чаті. Нативні запити дозволів не підтверджуються автоматично."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Label(CatalogLanguage.text("Запросы OpenCode в чате", "OpenCode requests in chat", "Запити OpenCode в чаті"), systemImage: "hand.raised.fill")
+                    Text(verbatim: CatalogLanguage.text("Приложение показывает запросы, которые присылает OpenCode. Политики инструментов настраиваются на сервере.", "The app displays permission requests sent by OpenCode. Tool policies are configured on the server.", "Застосунок показує запити, які надсилає OpenCode. Політики інструментів налаштовуються на сервері."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .listRowBackground(AppTheme.cardBackground)
+        }
+        .settingsSurface()
+        .navigationTitle(Text(verbatim: CatalogLanguage.text("Запрос разрешений", "Permission requests", "Запити дозволів")))
+    }
 }

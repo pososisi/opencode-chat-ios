@@ -12,7 +12,8 @@ case "$engine" in
   codex) dir="$HOME/.opened-chat/personal"; default_port=8787 ;;
   claude) dir="$HOME/.opened-chat/personal-claude"; default_port=8788 ;;
   hermes) dir="$HOME/.opened-chat/personal-hermes"; default_port=8789 ;;
-  *) die "Выберите OPENED_ENGINE=codex, claude или hermes." ;;
+  ensemble) dir="$HOME/.opened-chat/personal-ensemble"; default_port=8790 ;;
+  *) die "Выберите OPENED_ENGINE=codex, claude, hermes или ensemble." ;;
 esac
 export OPENED_ENGINE="$engine"
 if [[ "$engine" == codex && ! "${OPENED_CODEX_UPDATE:-0}" =~ ^[01]$ ]]; then
@@ -131,7 +132,7 @@ printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
-for module in claude-engine.mjs hermes-engine.mjs agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
+for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done
@@ -151,6 +152,23 @@ fi
 export PATH="$dir/node_modules/.bin:$HOME/.local/bin:$HOME/bin:$PATH"
 if [[ "$engine" == claude ]] && ! command -v claude >/dev/null; then
   die "Установите Claude Code и войдите в свой аккаунт: https://code.claude.com/docs/en/setup"
+fi
+if [[ "$engine" == ensemble ]]; then
+  OPENED_ENSEMBLE_PROGRAMS="${OPENED_ENSEMBLE_PROGRAMS:-$(cat "$dir/ensemble-programs" 2>/dev/null || echo codex,claude)}"
+  [[ "$OPENED_ENSEMBLE_PROGRAMS" =~ ^(codex|claude|opencode)(,(codex|claude|opencode)){1,2}$ ]] || die "Select explicit local Ensemble programs: codex,claude,opencode."
+  OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS="${OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:-$(cat "$dir/ensemble-native" 2>/dev/null || echo 0)}"
+  [[ "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" =~ ^[01]$ ]] || die "Invalid Ensemble permission setting."
+  if [[ "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" == 0 ]] && (true </dev/tty) 2>/dev/null; then
+    echo "Ensemble starts native agents using its own server-side permissions. Opened Chat cannot enforce per-tool approvals for Ensemble."
+    echo "Enable only on a dedicated non-root server after configuring restricted local agent profiles. Every launch is separately confirmed on iPhone."
+    read -r -p "Allow native Ensemble launches from Opened Chat? [y/N]: " ensemble_consent </dev/tty
+    case "$ensemble_consent" in y|Y|д|Д) OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS=1 ;; esac
+  fi
+  command -v curl >/dev/null || die "Install curl."
+  curl -fsS --max-time 5 http://127.0.0.1:23000/api/v1/health | grep -q 'healthy' || die "Start your configured local Ensemble service on 127.0.0.1:23000 first: https://michelhelsdingen.github.io/ensemble/getting-started"
+  printf '%s' "$OPENED_ENSEMBLE_PROGRAMS" > "$dir/ensemble-programs"
+  printf '%s' "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" > "$dir/ensemble-native"
+  export OPENED_ENSEMBLE_PROGRAMS OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS
 fi
 if [[ "$engine" == hermes ]]; then
   OPENED_HERMES_MANAGE_GATEWAY="${OPENED_HERMES_MANAGE_GATEWAY:-$(cat "$dir/hermes-manage" 2>/dev/null || true)}"

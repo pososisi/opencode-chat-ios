@@ -26,17 +26,20 @@ struct ChatView: View {
     @State private var showDocumentPicker = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
-    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showAttachmentIntegrations = false
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var sessionModels: [ModelInfo] = []
     @State private var switchingVariant = false
+    @State private var reasoningRequest: ReasoningSliderRequest?
     @State private var showProcess = false
     @State private var showProcessHistory = false
     @State private var selectedProcessID: String?
     @State private var processHistory: [SessionProgress] = []
     @State private var archiveScope = ""
     @State private var historyTask: Task<Void, Never>?
+    @State private var processDetailTask: Task<Void, Never>?
+    @State private var loadingProcessDetails = false
     @State private var showGit = false
     @State private var showCodemagicConnect = false
     @State private var codemagicReceiptScope = ""
@@ -361,6 +364,32 @@ struct ChatView: View {
         return (sessionModelInfo?.variants ?? []).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
     }
 
+    // Keep arbitrary server-defined variants (including fast modes) in the
+    // existing mode menu. Only actual named reasoning levels belong on a
+    // depth axis; no synthetic high/low settings are submitted.
+    private var reasoningVariants: [ModelVariant] {
+        let ordered = ReasoningDepth.ordered(availableModelVariants.filter {
+            !$0.isFast && ReasoningDepth.rank($0.id) != nil
+        }.map(\.id))
+        return ordered.compactMap { id in availableModelVariants.first { $0.id == id } }
+    }
+
+    private var otherVariants: [ModelVariant] {
+        let depths = Set(reasoningVariants.map(\.id))
+        return availableModelVariants.filter { !depths.contains($0.id) }
+    }
+
+    private func openReasoningSlider() {
+        guard !switchingVariant, !isBusy, let model = currentSession.model,
+              !reasoningVariants.isEmpty else { return }
+        let options = [ReasoningSliderOption(value: nil, title: ReasoningDepth.automatic)]
+            + reasoningVariants.map { ReasoningSliderOption(value: $0.id, title: ReasoningDepth.title($0.id)) }
+        reasoningRequest = ReasoningSliderRequest(
+            modelID: model.id, providerID: model.providerID, scope: store.storageKey(activeID),
+            modelTitle: modelName, options: options, selectedValue: model.variant
+        )
+    }
+
     private var selectedVariantName: String? {
         guard let id = currentSession.model?.variant, !id.isEmpty else {
             return availableModelVariants.isEmpty ? nil : L10n.text("Авто")
@@ -458,12 +487,20 @@ struct ChatView: View {
                     showDocuments: $showDocumentPicker,
                     showCamera: $showCamera,
                     showPhotos: $showPhotoPicker,
-                    photoItems: $photoItems,
+                    remainingMediaSlots: remainingMediaSlots,
                     onPickURLs: handlePickedURLs,
                     onCameraImage: handleCameraImage,
                     onPhotos: loadPhotos
                 )
             )
+            .sheet(isPresented: $showAttachmentIntegrations) {
+                NavigationStack {
+                    OpenedMenuDestination(service: "integrations", api: nil, directory: sessionDirectory)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) {
+                            Button("Закрыть") { showAttachmentIntegrations = false }
+                        } }
+                }
+            }
             .task {
                 if isDraft {
                     store.prepareDraftMessages(sessionID: activeID)
@@ -475,6 +512,14 @@ struct ChatView: View {
             .task(id: activeID) { reloadProcessHistory() }
             .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
+            .onChange(of: selectedProcessID) { key in
+                processDetailTask?.cancel()
+                loadingProcessDetails = false
+                if let key { loadSelectedProcessDetails(key) }
+            }
+            .onChange(of: showProcess) { visible in
+                if !visible { processDetailTask?.cancel(); loadingProcessDetails = false }
+            }
             .task(id: sessionDirectory) {
                 let loaded = await store.fetchCommands(directory: sessionDirectory)
                 if !loaded.isEmpty {
@@ -511,6 +556,7 @@ struct ChatView: View {
             }
             .onDisappear {
                 historyTask?.cancel()
+                processDetailTask?.cancel()
                 fileSearchTask?.cancel()
                 flushDraft()
                 guard registeredInChat else { return }
@@ -569,19 +615,23 @@ struct ChatView: View {
     }
 
     private var mainContent: some View {
-        scrollingMessages
-            .background(AppBackdrop())
+        // A single full-screen backdrop continues under the status bar and
+        // header. Keep the transcript in its own bounded viewport so a
+        // transparent header never exposes scrolling text behind the buttons.
+        VStack(spacing: 0) {
+            topInset
+            scrollingMessages
+                .clipped()
+                .safeAreaInset(edge: .bottom) {
+                    bottomInset
+                }
+        }
+            .background { AppBackdrop() }
             .background(
                 InteractivePopGesture()
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
             )
-            .safeAreaInset(edge: .top, spacing: 0) {
-                topInset
-            }
-            .safeAreaInset(edge: .bottom) {
-                bottomInset
-            }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .alert("Название чата", isPresented: $isRenaming) {
@@ -589,6 +639,17 @@ struct ChatView: View {
                 Button("Отмена", role: .cancel) {}
                 Button("Сохранить") {
                     rename()
+                }
+            }
+            .sheet(item: $reasoningRequest) { request in
+                ReasoningSliderSheet(request: request) { value in
+                    guard request.scope == store.storageKey(activeID),
+                          currentSession.model?.id == request.modelID,
+                          currentSession.model?.providerID == request.providerID,
+                          !isBusy, !switchingVariant else { return }
+                    if value == nil || reasoningVariants.contains(where: { $0.id == value }) {
+                        if currentSession.model?.variant != value { selectVariant(value) }
+                    }
                 }
             }
             .sheet(isPresented: $showProcess) {
@@ -751,7 +812,7 @@ struct ChatView: View {
         ForEach(outgoing.filter { item in
             !messages.contains { item.matches($0) }
         }) { item in
-            OutgoingBubble(message: item)
+            MessageBubble(isUser: true, files: item.files.map(\.name), text: item.text)
                 .id(item.id)
         }
     }
@@ -782,13 +843,16 @@ struct ChatView: View {
             ? OpenedMenuRequest.extract(displayText) : (text: displayText, requests: [])
         let memory = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
+        let videos = message.isAssistant && message.isFinished && message.effectiveError == nil
+            ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
         let text = message.isUser ? displayText
-            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: memory.text)
-                ? AgentActionMarker.stripping(from: memory.text) : memory.text)
+            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: videos.text)
+                ? AgentActionMarker.stripping(from: videos.text) : videos.text)
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasContent = hasText || !(message.files ?? []).isEmpty
+        let inlineMedia = message.isUser ? (message.files ?? []).filter { $0.inlineMediaURI != nil } : []
+        let hasContent = hasText || (message.files ?? []).contains { !message.isUser || $0.inlineMediaURI == nil }
         let workflowRequest = message.isUser
             ? nil
             : AgentActionMarker.githubWorkflowRequest(in: displayText)
@@ -817,6 +881,17 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if !inlineMedia.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(Array(inlineMedia.enumerated()), id: \.offset) { _, file in
+                            OpenCodeSentMediaTile(file: file)
+                        }
+                    }
+                }
+                .frame(maxWidth: 320, alignment: .trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
             if hasContent {
                 MessageBubble(
                     message: message,
@@ -880,6 +955,13 @@ struct ChatView: View {
                     composerFocused = true
                 }
                 .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            ForEach(videos.requests, id: \.self) { request in
+                if request.reference != nil || project != nil {
+                    ProjectVideoCard(request: request, directory: project?.canonical ?? "", api: nil)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
             }
 
             if !message.isUser, message.isFinished, let project,
@@ -1006,7 +1088,6 @@ struct ChatView: View {
                 }
             }
         }
-        .background(AppTheme.chatBackground.ignoresSafeArea(edges: .top))
     }
 
     private var topBar: some View {
@@ -1442,18 +1523,27 @@ struct ChatView: View {
             .disabled(switchingVariant || isBusy)
         }
 
-        if !availableModelVariants.isEmpty {
+        if !reasoningVariants.isEmpty {
+            Button(action: openReasoningSlider) {
+                Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
+            }
+            .disabled(switchingVariant || isBusy)
+        }
+
+        if !otherVariants.isEmpty {
             Menu {
-                Button { selectVariant(nil) } label: {
-                    Label("Авто", systemImage: currentSession.model?.variant == nil ? "checkmark" : "slider.horizontal.3")
+                if reasoningVariants.isEmpty {
+                    Button { selectVariant(nil) } label: {
+                        Label("Авто", systemImage: currentSession.model?.variant == nil ? "checkmark" : "slider.horizontal.3")
+                    }
                 }
-                ForEach(availableModelVariants) { variant in
+                ForEach(otherVariants) { variant in
                     Button { selectVariant(variant.id) } label: {
                         Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : (variant.isFast ? "bolt.fill" : "brain"))
                     }
                 }
             } label: {
-                Label(selectedVariantName ?? L10n.text("Режим модели"), systemImage: "brain")
+                Label(reasoningVariants.isEmpty ? (selectedVariantName ?? L10n.text("Режим модели")) : L10n.text("Режим модели"), systemImage: "brain")
             }
             .disabled(switchingVariant || isBusy)
         }
@@ -1504,10 +1594,6 @@ struct ChatView: View {
                 .padding(.horizontal, 12)
             }
 
-            if activeAgentForm == nil, !attachments.isEmpty {
-                attachmentStrip
-            }
-
             if activeAgentForm == nil, let attachmentError {
                 Text(attachmentError)
                     .font(.caption2)
@@ -1540,128 +1626,143 @@ struct ChatView: View {
                 .transition(.composerPanel)
             }
 
-            HStack(alignment: .bottom, spacing: 9) {
-                if activeAgentForm != nil {
-                    Image(systemName: "questionmark.bubble.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(controlCircleFill))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50),
-                                    lineWidth: 0.7
-                                )
-                        )
-                        .accessibilityHidden(true)
-                } else {
-                    Menu {
-                        Button {
-                            showPhotoPicker = true
-                        } label: {
-                            Label("Фото", systemImage: "photo.on.rectangle")
-                        }
-
-                        Button {
-                            showDocumentPicker = true
-                        } label: {
-                            Label("Файлы", systemImage: "folder")
-                        }
-
-                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                            Button {
-                                showCamera = true
-                            } label: {
-                                Label("Камера", systemImage: "camera")
-                            }
-                        }
-
-                        Divider()
-
+            VStack(spacing: 4) {
+                if activeAgentForm == nil, !attachments.isEmpty {
+                    attachmentStrip
+                        .padding(.top, 6)
+                }
+                HStack(alignment: .bottom, spacing: 9) {
+                    if activeAgentForm != nil {
+                        Image(systemName: "questionmark.bubble.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(controlCircleFill))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50),
+                                        lineWidth: 0.7
+                                    )
+                            )
+                            .accessibilityHidden(true)
+                    } else {
                         Menu {
-                            Button {
-                                insertComposerSymbol("@")
-                            } label: {
-                                Label("@ — файл проекта", systemImage: "at")
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                Button {
+                                    composerFocused = false
+                                    showCamera = true
+                                } label: {
+                                    Label("Камера", systemImage: "camera")
+                                }
                             }
 
                             Button {
-                                insertComposerSymbol("/")
+                                composerFocused = false
+                                showPhotoPicker = true
                             } label: {
-                                Label("/ — команды", systemImage: "terminal")
+                                Label(CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео"), systemImage: "photo.on.rectangle")
                             }
+                            .disabled(remainingMediaSlots == 0 || isLoadingAttachments)
 
                             Button {
-                                insertComposerSymbol("!")
+                                composerFocused = false
+                                showDocumentPicker = true
                             } label: {
-                                Label("! — терминал проекта", systemImage: "chevron.left.forwardslash.chevron.right")
+                                Label("Файлы", systemImage: "folder")
+                            }
+
+                            Divider()
+
+                            Button {
+                                composerFocused = false
+                                showAttachmentIntegrations = true
+                            } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
+
+                            Menu {
+                                Button {
+                                    insertComposerSymbol("@")
+                                } label: {
+                                    Label("@ — файл проекта", systemImage: "at")
+                                }
+
+                                Button {
+                                    insertComposerSymbol("/")
+                                } label: {
+                                    Label("/ — команды", systemImage: "terminal")
+                                }
+
+                                Button {
+                                    insertComposerSymbol("!")
+                                } label: {
+                                    Label("! — терминал проекта", systemImage: "chevron.left.forwardslash.chevron.right")
+                                }
+                            } label: {
+                                Label("Команды", systemImage: "command")
                             }
                         } label: {
-                            Label("Команды", systemImage: "command")
+                            ChatComposerGlyph(symbol: "plus")
+                        }
+                        .menuIndicator(.hidden)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Прикрепить файл или команду")
+                    }
+
+                    TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
+                        .font(.body)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...6)
+                        .keyboardType(composerKeyboardType)
+                        .focused($composerFocused)
+                        .disabled(activeAgentForm != nil && !(activeAgentField.map { fieldAllowsCustom($0) } ?? false))
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 40, alignment: .center)
+
+                    Button {
+                        if activeAgentForm != nil {
+                            submitAgentForm()
+                        } else if isBusy {
+                            stop()
+                        } else if canSend {
+                            send()
+                        } else if voiceButtonVisible {
+                            openVoice()
                         }
                     } label: {
-                        ChatComposerGlyph(symbol: "paperclip")
-                    }
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Прикрепить файл или команду")
-                }
+                        ZStack {
+                            Circle()
+                                .fill(sendCircleFill)
+                                .frame(width: 40, height: 40)
+                                .shadow(color: sendCircleShadow, radius: 9, x: 0, y: 3)
 
-                TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
-                    .font(.body)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...6)
-                    .keyboardType(composerKeyboardType)
-                    .focused($composerFocused)
-                    .disabled(activeAgentForm != nil && !(activeAgentField.map { fieldAllowsCustom($0) } ?? false))
-                    .padding(.vertical, 9)
-                    .frame(minHeight: 40, alignment: .center)
-
-                Button {
-                    if activeAgentForm != nil {
-                        submitAgentForm()
-                    } else if isBusy {
-                        stop()
-                    } else if canSend {
-                        send()
-                    } else if voiceButtonVisible {
-                        openVoice()
-                    }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(sendCircleFill)
-                            .frame(width: 40, height: 40)
-                            .shadow(color: sendCircleShadow, radius: 9, x: 0, y: 3)
-
-                        if isPreparingSession {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Color.black.opacity(0.65))
-                        } else if activeAgentForm != nil && agentSubmitting {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Color.black.opacity(0.65))
-                        } else if activeAgentForm == nil && isBusy {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Color.black.opacity(0.76))
-                                .frame(width: 12, height: 12)
-                        } else if voiceButtonVisible {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(sendArrowColor)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(sendArrowColor)
+                            if isPreparingSession {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(Color.black.opacity(0.65))
+                            } else if activeAgentForm != nil && agentSubmitting {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(Color.black.opacity(0.65))
+                            } else if activeAgentForm == nil && isBusy {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(Color.black.opacity(0.76))
+                                    .frame(width: 12, height: 12)
+                            } else if voiceButtonVisible {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 17, weight: .bold))
+                                    .foregroundStyle(sendArrowColor)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(sendArrowColor)
+                            }
                         }
+                        .opacity(composerSendOpacity)
                     }
-                    .opacity(composerSendOpacity)
+                    .buttonStyle(.plain)
+                    .disabled(composerSendDisabled)
+                    .accessibilityLabel(composerSendLabel)
                 }
-                .buttonStyle(.plain)
-                .disabled(composerSendDisabled)
-                .accessibilityLabel(composerSendLabel)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 6)
@@ -1734,7 +1835,13 @@ struct ChatView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { attachment in
-                    attachmentChip(attachment)
+                    if isComposerMedia(attachment) {
+                        ComposerMediaTile(data: attachment.data, identity: attachment.id,
+                                          mimeType: attachment.mimeType, name: attachment.name,
+                                          onRemove: { attachments.removeAll { $0.id == attachment.id } })
+                    } else {
+                        attachmentChip(attachment)
+                    }
                 }
                 if !attachments.isEmpty {
                     Button {
@@ -1754,6 +1861,14 @@ struct ChatView: View {
             .padding(.horizontal, 3)
             .padding(.vertical, 2)
         }
+    }
+
+    private func isComposerMedia(_ attachment: PromptAttachment) -> Bool {
+        attachment.mimeType.hasPrefix("image/") || attachment.mimeType.hasPrefix("video/")
+    }
+
+    private var remainingMediaSlots: Int {
+        max(0, 20 - attachments.filter(isComposerMedia).count)
     }
 
     private func attachmentChip(_ attachment: PromptAttachment) -> some View {
@@ -1808,7 +1923,7 @@ struct ChatView: View {
                 showProcessHistory = false
             }
         } else {
-            ProcessSummaryView(progress: selectedProgress, onStop: processStopAction)
+            ProcessSummaryView(progress: selectedProgress, onStop: processStopAction, loadingDetails: loadingProcessDetails)
         }
     }
 
@@ -1833,10 +1948,32 @@ struct ChatView: View {
             processHistory = []
         }
         historyTask = Task { @MainActor in
-            let history = await ProcessHistory.loadQueued(backend: "opencode", server: endpoint, sessionID: storageID)
+            let history = await ProcessHistory.loadDetailedOpenCodeQueued(
+                messages: store.messagesBySession[sessionID] ?? [], live: store.progressBySession[sessionID],
+                backend: "opencode", server: endpoint, sessionID: sessionID, storageID: storageID)
             guard !Task.isCancelled, archiveScope == scope, activeID == sessionID,
                   store.connection?.baseURL == endpoint, store.storageKey(sessionID) == storageID else { return }
-            if processHistory != history { processHistory = history }
+            let merged = ProcessHistory.merge(old: processHistory, fresh: history)
+            if processHistory != merged { processHistory = merged }
+        }
+    }
+
+    /// Only fetch earlier history when the owner opens an old cached process.
+    /// Keep its raw, redacted details in memory, not the on-disk archive.
+    private func loadSelectedProcessDetails(_ key: String) {
+        guard !isDraft, let endpoint = store.connection?.baseURL,
+              let selected = processHistory.first(where: { $0.id == key }),
+              !selected.steps.contains(where: { $0.evidence.contains(where: { !$0.isArchiveSafe }) }) else { return }
+        let sessionID = activeID, storageID = store.storageKey(sessionID)
+        let scope = endpoint + "|" + storageID
+        loadingProcessDetails = true
+        processDetailTask = Task { @MainActor in
+            defer { if selectedProcessID == key && archiveScope == scope { loadingProcessDetails = false } }
+            guard let messages = try? await store.fetchProcessMessages(sessionID: sessionID), !Task.isCancelled else { return }
+            let history = await ProcessHistory.loadDetailedOpenCodeQueued(messages: messages, live: nil,
+                backend: "opencode", server: endpoint, sessionID: sessionID, storageID: storageID)
+            guard !Task.isCancelled, archiveScope == scope, activeID == sessionID, selectedProcessID == key else { return }
+            processHistory = ProcessHistory.merge(old: processHistory, fresh: history)
         }
     }
 
@@ -2322,13 +2459,19 @@ struct ChatView: View {
         var currentBytes = attachments.reduce(0) { $0 + $1.byteCount }
         var accepted: [PromptAttachment] = []
         var messages = errors
+        var slots = remainingMediaSlots
 
         for item in newItems {
+            if isComposerMedia(item), slots == 0 {
+                messages.append(CatalogLanguage.text("Не более 20 медиафайлов.", "At most 20 media files.", "Не більше 20 медіафайлів."))
+                continue
+            }
             if currentBytes + item.byteCount > maxAttachmentBytes {
                 messages.append("«\(item.name)» не поместился: лимит вложений 20 МБ.")
                 continue
             }
             currentBytes += item.byteCount
+            if isComposerMedia(item) { slots -= 1 }
             accepted.append(item)
         }
 
@@ -2364,31 +2507,48 @@ struct ChatView: View {
     }
 
     private func loadPhotos(_ items: [PhotosPickerItem]) {
+        guard !isLoadingAttachments, remainingMediaSlots > 0 else { return }
+        composerFocused = true
         isLoadingAttachments = true
-        photoItems = []
-
         Task { @MainActor in
+            defer { isLoadingAttachments = false }
             var loaded: [PromptAttachment] = []
             var errors: [String] = []
+            var remaining = max(0, maxAttachmentBytes - attachments.reduce(0) { $0 + $1.byteCount })
 
-            for (index, item) in items.enumerated() {
-                guard let data = try? await item.loadTransferable(type: Data.self) else {
-                    errors.append("Не удалось прочитать фото №\(index + 1).")
-                    continue
+            for (index, item) in items.prefix(remainingMediaSlots).enumerated() {
+                guard remaining > 0 else {
+                    errors.append(CatalogLanguage.text("Достигнут лимит вложений 20 МБ.", "The 20 MB attachment limit has been reached.", "Досягнуто ліміт вкладень 20 МБ."))
+                    break
                 }
-                let type = item.supportedContentTypes.first
-                let ext = type?.preferredFilenameExtension ?? "jpg"
-                loaded.append(
-                    PromptAttachment(
-                        name: "photo-\(index + 1).\(ext)",
-                        mimeType: type?.preferredMIMEType ?? "image/jpeg",
-                        data: data
-                    )
-                )
-            }
 
+                do {
+                    let attachment: PromptAttachment
+                    if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                        guard let movie = try await item.loadTransferable(type: ComposerPickedMovie.self) else {
+                            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
+                        }
+                        attachment = PromptAttachment(name: movie.name, mimeType: movie.mimeType, data: movie.data)
+                    } else {
+                        guard let data = try await item.loadTransferable(type: Data.self),
+                              let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) }),
+                              UIImage(data: data) != nil else {
+                            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать фото.", "Could not read photo.", "Не вдалося прочитати фото."))
+                        }
+                        attachment = PromptAttachment(name: "photo-\(index + 1).\(type.preferredFilenameExtension ?? "jpg")",
+                                                      mimeType: type.preferredMIMEType ?? "image/jpeg", data: data)
+                    }
+                    guard attachment.byteCount <= remaining else {
+                        errors.append(CatalogLanguage.text("Медиа превышает остаток лимита 20 МБ.", "Media exceeds the remaining 20 MB limit.", "Медіа перевищує залишок ліміту 20 МБ."))
+                        continue
+                    }
+                    remaining -= attachment.byteCount
+                    loaded.append(attachment)
+                } catch {
+                    errors.append(CatalogLanguage.text("Не удалось добавить медиа: \(error.localizedDescription)", "Could not add media: \(error.localizedDescription)", "Не вдалося додати медіа: \(error.localizedDescription)"))
+                }
+            }
             appendAttachments(loaded, errors: errors)
-            isLoadingAttachments = false
         }
     }
 
@@ -2501,65 +2661,6 @@ private struct FailedMessage: Identifiable {
     let text: String
     let attachments: [PromptAttachment]
     let message: String
-}
-
-private struct OutgoingBubble: View {
-    @Environment(\.paletteRevision) private var paletteRevision
-    let message: OutgoingMessage
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let _ = paletteRevision
-        HStack(alignment: .top) {
-            Spacer(minLength: 50)
-
-            VStack(alignment: .leading, spacing: 8) {
-                if !message.text.isEmpty {
-                    Text(message.text)
-                        .font(.body)
-                        .foregroundStyle(.white)
-                        .textSelection(.enabled)
-                }
-
-                if !message.files.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(message.files) { file in
-                            HStack(spacing: 5) {
-                                Image(systemName: "paperclip")
-                                    .font(.system(size: 9, weight: .semibold))
-                                Text(file.name)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(Color.white.opacity(0.82))
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-                if #available(iOS 26.0, *) {
-                    shape
-                        .fill(.clear)
-                        .glassEffect(
-                            .regular.tint(AppTheme.accent.opacity(0.55)),
-                            in: shape
-                        )
-                } else {
-                    shape
-                        .fill(AppTheme.userBubbleGradient)
-                        .opacity(0.78)
-                }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.24 : 0.34), lineWidth: 0.8)
-            )
-        }
-    }
 }
 
 private struct FailedBubble: View {
@@ -3527,7 +3628,7 @@ struct MessageBubble: View {
     init(message: OpenCodeMessage, text: String, typing: Bool = false) {
         self.init(isUser: message.isUser, isError: message.isError,
                   modelLabel: message.model.map { "opencode / " + $0.id },
-                  files: (message.files ?? []).map(\.displayName), text: text, typing: typing)
+                  files: (message.files ?? []).filter { !message.isUser || $0.inlineMediaURI == nil }.map(\.displayName), text: text, typing: typing)
     }
 
     init(isUser: Bool, isError: Bool = false, modelLabel: String? = nil,
@@ -3851,11 +3952,9 @@ struct ChatHeaderChrome<Trailing: View>: View {
                 trailing()
             }
             .padding(.horizontal, 16)
-            Rectangle().fill(AppTheme.glassStroke).frame(height: 0.7)
-                .accessibilityHidden(true)
         }
         .padding(.top, 6)
-        .padding(.bottom, 2)
+        .padding(.bottom, 9)
     }
 }
 

@@ -20,14 +20,15 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static let services = [
-        "github", "codemagic", "xtool", "exa", "brave", "tavily", "perplexity",
+        "github", "codemagic", "xtool", "context-mode", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
-        "openrouter-images", "juice", "openai-voice", "groq", "speechmatics", "deepgram"
+        "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
     // Public capabilities only; mirrored by Gateway/agent-instructions.mjs. No account state.
     static let descriptions: [String: String] = [
         "github": "Browse repositories and GitHub Actions, associate an accessible repository with the current project, run configured CI and retrieve artifacts.",
         "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
+        "context-mode": "Optional local Context Mode plugin for reducing large tool outputs. Install through the owner-confirmed settings on supported engines; restart and check actual availability.",
         "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
         "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
         "brave": "Independent web index; general web discovery, documentation links and current public information.",
@@ -41,6 +42,7 @@ struct OpenedMenuRequest: Hashable {
         "recraft": "Generate visual assets and project illustrations with Recraft.",
         "gemini": "Generate raster images using Google Gemini image generation.",
         "openrouter-images": "Generate image assets through OpenRouter's supported image model.",
+        "open-ui": "Free public Open UI design references and recorded interactions; no account or API key. Search and inspect guides only when enabled.",
         "juice": "Generate UI and web-page designs as HTML; useful for layout, prototypes and visual design.",
         "openai-voice": "Speech input and spoken replies in the app; separate from image and chat model settings.",
         "groq": "Whisper speech recognition for voice input; useful for dictation and transcription.",
@@ -52,7 +54,7 @@ struct OpenedMenuRequest: Hashable {
         services.map { "\($0): \(descriptions[$0] ?? "")" }.joined(separator: "\n")
     }
 
-    static let settings = ["models", "integrations", "plugins", "voice", "search", "images", "design", "development"]
+    static let settings = ["models", "integrations", "mcp", "plugins", "voice", "search", "images", "design", "development"]
 
     static func repoSlug(_ value: String) -> String? {
         let slug: String

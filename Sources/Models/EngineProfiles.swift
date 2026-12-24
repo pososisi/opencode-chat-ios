@@ -1,7 +1,7 @@
 import Foundation
 
 enum EngineKind: String, Codable, CaseIterable, Hashable {
-    case openCode, codex, claude, hermes
+    case openCode, codex, claude, hermes, ensemble
 
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
         case .codex: return "Codex"
         case .claude: return "Claude Code"
         case .hermes: return "Hermes Agent"
+        case .ensemble: return "Ensemble"
         }
     }
 
@@ -18,10 +19,11 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
         case .codex: return "terminal"
         case .claude: return "sparkle"
         case .hermes: return "brain.head.profile"
+        case .ensemble: return "person.3.sequence.fill"
         }
     }
 
-    var port: Int { self == .claude ? 8788 : self == .hermes ? 8789 : 8787 }
+    var port: Int { self == .claude ? 8788 : self == .hermes ? 8789 : self == .ensemble ? 8790 : 8787 }
 }
 
 struct EngineProfile: Codable, Hashable, Identifiable {

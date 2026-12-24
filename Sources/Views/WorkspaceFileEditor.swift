@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import QuickLook
 
 /// Both server modes use the same project-scoped browser and editor. Paths
 /// passed to the backend are relative to the selected project, never to "/".
@@ -8,6 +9,7 @@ struct WorkspaceEntry: Identifiable, Hashable {
     let path: String
     let isDirectory: Bool
     let size: Int?
+    var modifiedAt: Double? = nil
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
@@ -35,6 +37,21 @@ struct WorkspaceSnapshot {
     }
 }
 
+private struct WorkspaceFilesLoading: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            ProgressView()
+                .tint(AppTheme.accent)
+                .accessibilityHidden(true)
+            Text("Читаем файлы…")
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct WorkspaceBrowser: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let root: String
@@ -48,6 +65,7 @@ struct WorkspaceBrowser: View {
     // A parent may grant a broader browsing scope explicitly. Keeping this
     // callback here means the same Up control also works at the initial folder.
     var onRootBack: (() -> Void)? = nil
+    var trash: ((WorkspaceEntry) async throws -> String)? = nil
 
     @State private var history: [String] = [""]
     @State private var entries: [WorkspaceEntry] = []
@@ -61,6 +79,10 @@ struct WorkspaceBrowser: View {
     @State private var loadedPath: String?
     @State private var newName = ""
     @State private var busy = false
+    @State private var pendingTrash: WorkspaceEntry?
+    @State private var showTrashConfirmation = false
+    @State private var trashReceipt: String?
+
 
     private var current: String { history.last ?? "" }
     private var absolute: String { current.isEmpty ? root : (root as NSString).appendingPathComponent(current) }
@@ -85,7 +107,7 @@ struct WorkspaceBrowser: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(AppTheme.accent)
-                    .disabled(history.count <= 1 && onRootBack == nil)
+                    .disabled(busy || (history.count <= 1 && onRootBack == nil))
                     .accessibilityLabel("Назад")
                     Image(systemName: "folder.fill").foregroundStyle(AppTheme.accent)
                     VStack(alignment: .leading, spacing: 3) {
@@ -111,7 +133,7 @@ struct WorkspaceBrowser: View {
                 }
             }
             if loadedPath != current || (loading && entries.isEmpty) {
-                ProgressView("Читаем файлы…")
+                WorkspaceFilesLoading()
             } else if entries.isEmpty && problem == nil {
                 Text("Папка пустая").foregroundStyle(.secondary)
             } else if filtered.isEmpty {
@@ -140,7 +162,22 @@ struct WorkspaceBrowser: View {
                                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
+                            .disabled(busy)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if trash != nil {
+                                    Button(role: .destructive) { requestTrash(entry) } label: {
+                                        Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
+                                    }
+                                    .disabled(busy || loading)
+                                }
+                            }
                             .contextMenu {
+                                if trash != nil {
+                                    Button(role: .destructive) { requestTrash(entry) } label: {
+                                        Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
+                                    }
+                                    .disabled(busy || loading)
+                                }
                                 if !entry.isDirectory {
                                     Button {
                                         Task { await share(entry) }
@@ -184,6 +221,28 @@ struct WorkspaceBrowser: View {
                 Task { await addItem(directory: directory) }
             }
             Button("Отмена", role: .cancel) {}
+        }
+        .confirmationDialog(CatalogLanguage.text("Удалить объект?", "Delete item?", "Видалити об’єкт?"),
+                            isPresented: $showTrashConfirmation, titleVisibility: .visible, presenting: pendingTrash) { entry in
+            Button(CatalogLanguage.text("В корзину", "Move to Trash", "До кошика"), role: .destructive) {
+                pendingTrash = nil
+                Task { await moveToTrash(entry) }
+            }
+            Button("Отмена", role: .cancel) { pendingTrash = nil }
+        } message: { entry in
+            Text(entry.name + "\n" + (entry.isDirectory
+                ? CatalogLanguage.text("Папка со всем содержимым будет перемещена в корзину на сервере.", "The folder and all its contents will be moved to the server trash.", "Папку з усім вмістом буде переміщено до кошика на сервері.")
+                : CatalogLanguage.text("Файл будет перемещён в корзину на сервере.", "The file will be moved to the server trash.", "Файл буде переміщено до кошика на сервері.")))
+        }
+        .alert(CatalogLanguage.text("Перемещено в корзину", "Moved to Trash", "Переміщено до кошика"),
+               isPresented: Binding(get: { trashReceipt != nil }, set: { if !$0 { trashReceipt = nil } })) {
+            Button(CatalogLanguage.text("Скопировать путь", "Copy path", "Копіювати шлях")) {
+                if let trashReceipt { UIPasteboard.general.string = trashReceipt }
+                trashReceipt = nil
+            }
+            Button("OK", role: .cancel) { trashReceipt = nil }
+        } message: {
+            Text(verbatim: trashReceipt ?? "")
         }
         .sheet(item: $opened) { entry in
             WorkspaceFileEditor(entry: entry, read: { try await read(entry.path) },
@@ -260,6 +319,24 @@ struct WorkspaceBrowser: View {
         } catch { problem = L10n.error(error) }
     }
 
+    private func requestTrash(_ entry: WorkspaceEntry) {
+        guard trash != nil, !busy, !loading, loadedPath == current, entries.contains(entry) else { return }
+        pendingTrash = entry
+        showTrashConfirmation = true
+    }
+
+    @MainActor private func moveToTrash(_ entry: WorkspaceEntry) async {
+        guard let trash, !busy, !loading, loadedPath == current, entries.contains(entry) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let destination = try await trash(entry)
+            entries.removeAll { $0.id == entry.id }
+            await load()
+            trashReceipt = destination
+        } catch { problem = L10n.error(error) }
+    }
+
     @MainActor private func share(_ entry: WorkspaceEntry) async {
         busy = true
         defer { busy = false }
@@ -321,6 +398,8 @@ struct WorkspaceFileEditor: View {
     @State private var saving = false
     @State private var confirming = false
     @State private var export: FileSharePayload?
+    @State private var nativePreview: WorkspacePreviewPayload?
+    @State private var previewFolder: URL?
     @State private var editable = false
     @State private var textReadable = false
     @State private var showingSearch = false
@@ -346,7 +425,7 @@ struct WorkspaceFileEditor: View {
                     Text(problem).font(.caption).foregroundStyle(.red).padding()
                 }
                 if loading {
-                    ProgressView("Читаем файлы…").frame(maxHeight: .infinity)
+                    WorkspaceFilesLoading().frame(maxHeight: .infinity)
                 } else if textReadable {
                     if !editable { Text("Только чтение").font(.caption).foregroundStyle(.secondary).padding(6) }
                     if showingSearch { searchBar }
@@ -362,7 +441,7 @@ struct WorkspaceFileEditor: View {
                 } else if let snapshot {
                     VStack(spacing: 16) {
                         if let image = UIImage(data: snapshot.data) {
-                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 250)
+                            InteractiveImagePreview(image: image, maxHeight: 250)
                         } else {
                             Image(systemName: entry.symbol).font(.system(size: 45)).foregroundStyle(AppTheme.accent)
                         }
@@ -371,6 +450,11 @@ struct WorkspaceFileEditor: View {
                             .foregroundStyle(.secondary)
                         Text("Файл доступен для скачивания, но не для текстового редактирования.")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        if NativeWorkspacePreview.supportedName(entry.name) {
+                            Button { openNativePreview() } label: {
+                                Label(CatalogLanguage.text("Открыть файл", "Preview file", "Відкрити файл"), systemImage: "eye")
+                            }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                        }
                         Button { share() } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
                             .buttonStyle(.bordered)
                     }.padding().frame(maxHeight: .infinity)
@@ -411,6 +495,10 @@ struct WorkspaceFileEditor: View {
                 Button("Отмена", role: .cancel) {}
             }
             .sheet(item: $export) { value in ActivityView(items: [value.url]) }
+            .sheet(item: $nativePreview, onDismiss: {
+                if let previewFolder { try? FileManager.default.removeItem(at: previewFolder) }
+                previewFolder = nil
+            }) { value in NativeWorkspacePreview(payload: value) }
             .interactiveDismissDisabled(dirty || loading || saving)
             .task { await load() }
         }
@@ -471,6 +559,25 @@ struct WorkspaceFileEditor: View {
             self.snapshot = try await write(snapshot, data)
             original = new
             problem = nil
+        } catch { problem = L10n.error(error) }
+    }
+
+    private func openNativePreview() {
+        guard let snapshot, !dirty, NativeWorkspacePreview.supportedName(entry.name) else { return }
+        let isVideo = (entry.name as NSString).pathExtension.lowercased() == "mp4"
+        if isVideo && !ProjectVideoRequest.validMP4(snapshot.data) {
+            problem = CatalogLanguage.text("Не удалось открыть MP4 до 16 МБ.", "Could not open MP4 up to 16 MB.", "Не вдалося відкрити MP4 до 16 МБ.")
+            return
+        }
+        do {
+            let payload = try workspaceExport(name: entry.name, data: snapshot.data)
+            guard isVideo || QLPreviewController.canPreview(payload.url as NSURL) else {
+                try? FileManager.default.removeItem(at: payload.url.deletingLastPathComponent())
+                problem = CatalogLanguage.text("Этот формат не поддерживает предпросмотр.", "This format cannot be previewed.", "Цей формат не підтримує передперегляд.")
+                return
+            }
+            previewFolder = payload.url.deletingLastPathComponent()
+            nativePreview = WorkspacePreviewPayload(url: payload.url, isVideo: isVideo)
         } catch { problem = L10n.error(error) }
     }
 

@@ -97,7 +97,7 @@ struct CodexFiles: View {
                                        entry["isDirectory"] as? Bool == true || entry["isFile"] as? Bool != false else { return nil }
                                  let child = relative.isEmpty ? name : (relative as NSString).appendingPathComponent(name)
                                  return WorkspaceEntry(path: child, isDirectory: entry["isDirectory"] as? Bool == true,
-                                                       size: entry["size"] as? Int)
+                                                       size: entry["size"] as? Int, modifiedAt: (entry["modifiedAt"] as? NSNumber)?.doubleValue)
                              }
                          },
                          read: { relative in
@@ -123,7 +123,15 @@ struct CodexFiles: View {
                              }
                          },
                          creationAvailable: api.workspaceToolsSupported,
-                         onRootBack: rootBack)
+                         onRootBack: rootBack,
+                         trash: fullAccess ? nil : { entry in
+                             guard api.supportsWorkspaceTrash else { throw WorkspaceError.upgradeRequired }
+                             var params: CodexJSON = ["root":root, "path":try absolute(entry.path), "isDirectory":entry.isDirectory]
+                             if let modifiedAt = entry.modifiedAt { params["modifiedAt"] = modifiedAt }
+                             let receipt = try await api.call("workspace/trash", params)
+                             guard let destination = receipt["trashPath"] as? String, !destination.isEmpty else { throw WorkspaceError.unavailable }
+                             return destination
+                         })
         .id(root + (fullAccess ? ":server" : ":project"))
         .onChange(of: path) { _ in resetAccess() }
         .onChange(of: api.serverAddress) { _ in resetAccess() }

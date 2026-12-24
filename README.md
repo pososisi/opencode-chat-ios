@@ -69,3 +69,6 @@ In Codex, open **Models** to add custom public HTTPS Responses API endpoints, mo
 ---
 
 [Linux prerequisites and TLS](Gateway/README.md) · Linux x64 / ARM64 (glibc) · Bash · curl · OpenSSL · flock · tar · gzip · sha256sum · awk · grep
+
+
+**Experimental Ensemble.** Use an already configured, loopback-only Ensemble server on a dedicated non-root Linux account. Then run the integrity-checked [Ensemble installer](ensemble-setup.sh). Team presets reflect the explicitly configured server roster; a native run requires server opt-in and separate confirmation in the app. Individual model authentication and tool permissions remain server-side; Hermes as an Ensemble participant is not verified.

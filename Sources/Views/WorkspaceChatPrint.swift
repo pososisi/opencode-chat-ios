@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct WorkspaceChatPrintItem: Identifiable {
     let id: String
@@ -44,12 +43,14 @@ struct WorkspaceChatPrintState {
         state.wrappedValue.printing = true
         do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
         guard !Task.isCancelled, state.wrappedValue.generation == generation else { return }
-        withAnimation(.timingCurve(0.22, 0.65, 0.27, 1, duration: 0.64)) {
+        withAnimation(.timingCurve(0.22, 0.65, 0.27, 1, duration: 0.46)) {
             state.wrappedValue.progress = 1
         }
-        do { try await Task.sleep(nanoseconds: 640_000_000) } catch { return }
+        do { try await Task.sleep(nanoseconds: 460_000_000) } catch { return }
         guard !Task.isCancelled, state.wrappedValue.generation == generation else { return }
-        withAnimation(.easeOut(duration: 0.12)) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             state.wrappedValue.revealed = true
             state.wrappedValue.printing = false
         }
@@ -89,35 +90,23 @@ struct WorkspaceChatPrintOverlay: ViewModifier {
             if state.printing && !reduceMotion && !rows.isEmpty {
                 GeometryReader { geometry in
                     let global = geometry.frame(in: .global)
-                    let top = launchEdge - global.minY
                     let target = state.firstRow.offsetBy(dx: -global.minX, dy: -global.minY)
-                    if target.minY > top, target.minY < geometry.size.height {
-                        WorkspacePrintedChatSheet(rows: rows, target: target, launchY: max(0, top),
+                    if target.minY >= 0, target.minY < geometry.size.height {
+                        WorkspacePrintedChatSheet(rows: rows, target: target,
                                                   viewport: geometry.size, progress: state.progress)
                     }
                 }
-                .ignoresSafeArea(.container, edges: .top)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-                .transition(.opacity)
+                .transition(.identity)
             }
         }
-    }
-
-    private var launchEdge: CGFloat {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
-            .first { $0.isKeyWindow }
-        return max(0, (window?.safeAreaInsets.top ?? 24) - 4)
     }
 }
 
 private struct WorkspacePrintedChatSheet: View {
     let rows: [WorkspaceChatPrintItem]
     let target: CGRect
-    let launchY: CGFloat
     let viewport: CGSize
     let progress: CGFloat
 
@@ -129,8 +118,7 @@ private struct WorkspacePrintedChatSheet: View {
         return Array(rows.prefix(count))
     }
     private var height: CGFloat { CGFloat(visibleRows.count) * rowHeight }
-    private var y: CGFloat { launchY + (targetY - launchY) * progress }
-    private var scale: CGFloat { min(1, 134 / max(1, width)) + (1 - min(1, 134 / max(1, width))) * progress }
+    private var y: CGFloat { viewport.height + (targetY - viewport.height) * progress }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,12 +135,8 @@ private struct WorkspacePrintedChatSheet: View {
             }
         }
         .frame(width: width, height: height)
-        .background(JuiceCardBackground(cornerRadius: 24))
+        .background(AppTheme.cardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .mask(alignment: .top) {
-            Rectangle().frame(height: max(1, height * progress))
-        }
-        .scaleEffect(x: scale, y: 0.42 + 0.58 * progress, anchor: .top)
         .offset(x: target.midX - viewport.width / 2, y: y)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()

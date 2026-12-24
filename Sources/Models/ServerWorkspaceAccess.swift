@@ -21,7 +21,7 @@ enum ServerWorkspaceAccess {
     }
 
     static func restartCommand(engine: String) -> String {
-        let name = ["codex", "claude", "hermes"].contains(engine) ? engine : "codex"
+        let name = ["codex", "claude", "hermes", "ensemble"].contains(engine) ? engine : "codex"
         return #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/"# + name + #"-setup.sh)" -- restart"#
     }
 }

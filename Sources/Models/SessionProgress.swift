@@ -27,6 +27,13 @@ struct SessionProgress: Identifiable, Equatable, Codable {
         let finishedAt: Date?
         let isRunning: Bool
         let isFailed: Bool
+        var fields: [ProcessTrace.Field]? = nil
+        var outcome: ProcessTrace.Outcome? = nil
+
+        var evidence: [ProcessTrace.Field] { fields ?? [] }
+        var reportedOutcome: ProcessTrace.Outcome {
+            outcome ?? (isFailed ? .failed : (isRunning ? .running : .unknown))
+        }
     }
 
     let sessionID: String
@@ -45,6 +52,8 @@ struct SessionProgress: Identifiable, Equatable, Codable {
     var reasoningCount: Int
     var answerCharacters: Int
     var errorText: String?
+    var reportedModel: String? = nil
+    var outcomeKnown: Bool? = nil
 
     var id: String { turnID ?? sessionID }
     var isRunning: Bool { state == .running }
@@ -61,14 +70,15 @@ struct SessionProgress: Identifiable, Equatable, Codable {
             Step(
                 id: "request",
                 kind: .request,
-                title: "Запрос отправлен",
-                subtitle: "OpenCode принял сообщение",
-                detail: "OpenCode принял сообщение и начал обработку.",
+                title: "Подготовка запроса",
+                subtitle: nil,
+                detail: nil,
                 icon: "paperplane.fill",
                 startedAt: startedAt,
-                finishedAt: startedAt,
-                isRunning: false,
-                isFailed: false
+                finishedAt: nil,
+                isRunning: true,
+                isFailed: false,
+                fields: [], outcome: .running
             )
         ]
         self.assistantMessageID = nil
@@ -86,7 +96,8 @@ struct SessionProgress: Identifiable, Equatable, Codable {
     mutating func update(
         messages: [OpenCodeMessage],
         waitingForPermission: Bool,
-        now: Date = Date()
+        now: Date = Date(),
+        includeDetails: Bool = true
     ) {
         let newMessages = messages.filter { message in
             guard message.isAssistant, !baselineIDs.contains(message.id) else { return false }
@@ -94,19 +105,20 @@ struct SessionProgress: Identifiable, Equatable, Codable {
             return created >= startedAt.addingTimeInterval(-5)
         }
 
+        let request = messages.last { message in
+            message.isUser && !message.isAgentEvent && !baselineIDs.contains(message.id) &&
+            (message.createdAt.map { $0 >= startedAt.addingTimeInterval(-5) } ?? true)
+        }
+        var requestFields: [ProcessTrace.Field] = []
+        if includeDetails, let request {
+            if let field = ProcessTrace.field(.request, request.displayText, limit: 1000) { requestFields.append(field) }
+            if let count = request.files?.count, count > 0 { requestFields.append(.init(kind: .attachments, value: String(count))) }
+        }
         var steps: [Step] = [
-            Step(
-                id: "request",
-                kind: .request,
-                title: "Запрос отправлен",
-                subtitle: "OpenCode принял сообщение",
-                detail: "OpenCode принял сообщение и начал обработку.",
-                icon: "paperplane.fill",
-                startedAt: startedAt,
-                finishedAt: startedAt.addingTimeInterval(0.2),
-                isRunning: false,
-                isFailed: false
-            )
+            Step(id: "request", kind: .request, title: "Запрос отправлен",
+                subtitle: ProcessTrace.preview(requestFields), detail: nil, icon: "paperplane.fill",
+                startedAt: request?.createdAt ?? startedAt, finishedAt: nil, isRunning: false, isFailed: false,
+                fields: requestFields, outcome: .completed)
         ]
 
         var toolCount = 0
@@ -119,6 +131,15 @@ struct SessionProgress: Identifiable, Equatable, Codable {
 
         for message in newMessages {
             lastAssistant = message
+            if let model = message.model?.id { reportedModel = ProcessTrace.name(model) ?? reportedModel }
+            if let retry = message.retry {
+                var trace: [ProcessTrace.Field] = []
+                if let attempt = retry.attempt { trace.append(.init(kind: .status, value: String(attempt))) }
+                if includeDetails, let field = ProcessTrace.field(.error, retry.error?.message) { trace.append(field) }
+                steps.append(.init(id: message.id + "-retry", kind: .event, title: "Повтор запроса", subtitle: nil,
+                    detail: nil, icon: "arrow.clockwise", startedAt: nil, finishedAt: nil, isRunning: false, isFailed: false,
+                    fields: trace, outcome: .unknown))
+            }
             let parts = message.content ?? []
             for (index, part) in parts.enumerated() {
                 lastPart = part
@@ -133,14 +154,15 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                         Step(
                             id: "\(message.id)-reasoning-\(index)",
                             kind: .reasoning,
-                            title: running ? "Размышляю…" : "Размышление",
-                            subtitle: running ? "Анализ задачи и контекста" : durationText(created, completed),
+                            title: "Анализ модели",
+                            subtitle: nil,
                             detail: nil,
                             icon: "brain.head.profile",
                             startedAt: created,
                             finishedAt: completed,
                             isRunning: running,
-                            isFailed: false
+                            isFailed: false,
+                            fields: [], outcome: running ? .running : (completed != nil || message.isFinished ? .completed : .unknown)
                         )
                     )
 
@@ -152,8 +174,10 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                     let completed = date(from: part.time?.completed)
                     let running = part.isRunningTool
                         || (part.state?.status == nil && !message.isFinished)
+                    let trace = includeDetails ? ProcessTrace.openCodeFields(part) : [ProcessTrace.field(.tool, name)].compactMap { $0 }
+                    let preview = includeDetails ? ProcessTrace.preview(trace) : nil
                     if running, lastRunningTool == nil {
-                        lastRunningTool = (part, presentation.phase, presentation.detail)
+                        lastRunningTool = (part, presentation.phase, preview)
                     }
                     if ["write", "edit", "patch", "apply_patch"].contains(name.lowercased()) {
                         hasCodeActivity = true
@@ -163,13 +187,15 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                             id: "\(message.id)-tool-\(index)-\(part.id ?? name)",
                             kind: .tool,
                             title: presentation.title,
-                            subtitle: presentation.detail,
+                            subtitle: preview,
                             detail: nil,
                             icon: presentation.icon,
                             startedAt: created,
                             finishedAt: completed,
                             isRunning: running,
-                            isFailed: part.isFailedTool
+                            isFailed: part.isFailedTool,
+                            fields: trace,
+                            outcome: ProcessTrace.outcome(part.state?.status, executing: running, failed: part.isFailedTool)
                         )
                     )
 
@@ -178,18 +204,22 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                     if part.isTool { continue }
                     answerCharacters += text.count
                     let finished = message.isFinished
+                    let visible = ChatContextTitle.stripping(from: text)
+                    let trace: [ProcessTrace.Field] = includeDetails ? [ProcessTrace.field(.response, visible, limit: 2000), ProcessTrace.field(.model, message.model?.id)].compactMap { $0 } : [ProcessTrace.field(.model, message.model?.id)].compactMap { $0 }
                     steps.append(
                         Step(
                             id: "\(message.id)-answer-\(index)",
                             kind: .answer,
                             title: finished ? "Ответ готов" : "Пишу ответ…",
-                            subtitle: "\(text.count) симв.",
+                            subtitle: includeDetails ? ProcessTrace.preview(trace) : nil,
                             detail: nil,
                             icon: "text.bubble",
                             startedAt: message.createdAt,
                             finishedAt: message.completedAt,
                             isRunning: !finished,
-                            isFailed: message.isTerminalError
+                            isFailed: message.error != nil || message.finish == "error",
+                            fields: trace,
+                            outcome: (message.error != nil || message.finish == "error") ? .failed : (finished ? .completed : .running)
                         )
                     )
 
@@ -197,8 +227,36 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                     continue
                 }
             }
+            if !parts.contains(where: { $0.type == "text" && !($0.text ?? "").isEmpty }),
+               let text = message.text, !text.isEmpty {
+                answerCharacters += text.count
+                let fields = includeDetails ? [ProcessTrace.field(.response, ChatContextTitle.stripping(from: text), limit: 2000),
+                                               ProcessTrace.field(.model, message.model?.id)].compactMap { $0 } : []
+                steps.append(.init(id: message.id + "-answer-text", kind: .answer,
+                    title: "Ответ агента", subtitle: ProcessTrace.preview(fields), detail: nil, icon: "text.bubble",
+                    startedAt: message.createdAt, finishedAt: message.completedAt,
+                    isRunning: !message.isFinished, isFailed: message.error != nil, fields: fields,
+                    outcome: message.error != nil ? .failed : (message.isFinished ? .completed : .running)))
+            }
+            if let files = message.files, !files.isEmpty {
+                let fields: [ProcessTrace.Field] = [.init(kind: .attachments, value: String(files.count))]
+                steps.append(.init(id: message.id + "-attachments", kind: .event, title: "Вложения в ответе",
+                    subtitle: nil, detail: nil, icon: "paperclip", startedAt: nil, finishedAt: nil,
+                    isRunning: false, isFailed: false, fields: fields, outcome: .completed))
+            }
         }
 
+        if let assistant = lastAssistant, (assistant.error != nil || assistant.finish == "error"), let error = assistant.errorText {
+            steps.append(.init(id: assistant.id + "-error", kind: .event, title: "Ошибка модели",
+                subtitle: nil, detail: nil, icon: "exclamationmark.triangle", startedAt: nil, finishedAt: nil,
+                isRunning: false, isFailed: true,
+                fields: includeDetails ? [ProcessTrace.field(.error, error)].compactMap { $0 } : [], outcome: .failed))
+        }
+        if waitingForPermission {
+            steps.append(.init(id: "permission", kind: .event, title: "Ожидается разрешение",
+                subtitle: nil, detail: nil, icon: "hand.raised", startedAt: nil, finishedAt: nil,
+                isRunning: true, isFailed: false, fields: [], outcome: .running))
+        }
         self.steps = steps
         self.updatedAt = now
         self.toolCount = toolCount
@@ -295,7 +353,9 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                 startedAt: step.startedAt,
                 finishedAt: state == .finished ? now : step.finishedAt,
                 isRunning: false,
-                isFailed: state == .failed || step.isFailed
+                isFailed: state == .failed || step.isFailed,
+                fields: step.fields,
+                outcome: state == .failed ? .failed : (state == .interrupted ? .interrupted : (step.kind == .answer ? .completed : .unknown))
             )
         }
         switch state {
@@ -311,25 +371,6 @@ struct SessionProgress: Identifiable, Equatable, Codable {
         case .running:
             phase = "Думаю…"
         }
-    }
-
-    private func durationText(_ start: Date?, _ finish: Date?) -> String? {
-        guard let start else { return nil }
-        let end = finish ?? updatedAt
-        let seconds = max(0, Int(end.timeIntervalSince(start).rounded()))
-        if seconds < 1 {
-            return "мгновенно"
-        }
-        return formatDuration(seconds)
-    }
-
-    private func formatDuration(_ seconds: Int) -> String {
-        if seconds < 60 {
-            return L10n.format("%d с", seconds)
-        }
-        let minutes = seconds / 60
-        let rest = seconds % 60
-        return rest == 0 ? L10n.format("%d мин", minutes) : L10n.format("%d мин %d с", minutes, rest)
     }
 
     private func date(from milliseconds: Double?) -> Date? {

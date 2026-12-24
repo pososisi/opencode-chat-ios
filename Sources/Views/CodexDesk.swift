@@ -21,6 +21,67 @@ private struct DeskLibrary: Codable {
     var contextualTitles: [String: String]? = nil
 }
 
+private struct DeskMovieReference: Equatable {
+    let id: String
+    let ext: String
+    let frameCount: Int
+
+    var instruction: String {
+        "[Opened Chat video attachment: OpenedChatMedia/\(id)/video.\(ext); JPEG previews: frame-01.jpg through frame-0\(frameCount).jpg in the same directory. Do not commit or share the local attachment without owner instruction.]"
+    }
+
+    static func extract(_ text: String) -> (text: String, movie: DeskMovieReference?) {
+        let pattern = #"^\[Opened Chat video attachment: OpenedChatMedia/([a-f0-9]{32})/video\.(mp4|mov|m4v); JPEG previews: frame-01\.jpg through frame-0([1-4])\.jpg in the same directory\. Do not commit or share the local attachment without owner instruction\.\]$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]),
+              let match = regex.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).last,
+              let full = Range(match.range, in: text),
+              let id = Range(match.range(at: 1), in: text),
+              let ext = Range(match.range(at: 2), in: text),
+              let count = Range(match.range(at: 3), in: text),
+              let frameCount = Int(text[count]) else { return (text, nil) }
+        let movie = Self(id: String(text[id]), ext: String(text[ext]), frameCount: frameCount)
+        var remaining = text
+        remaining.removeSubrange(full)
+        return (remaining.trimmingCharacters(in: .whitespacesAndNewlines), movie)
+    }
+}
+
+private struct DeskSentMovieTile: View {
+    @EnvironmentObject private var api: CodexGateway
+    let project: String
+    let reference: DeskMovieReference?
+    let initialPoster: Data?
+    @State private var poster: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let poster {
+                InteractiveImagePreview(image: poster, maxHeight: 120, squareThumbnailSize: 120)
+            } else {
+                RoundedRectangle(cornerRadius: 14).fill(AppTheme.controlFill)
+                Image(systemName: "film").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Label(CatalogLanguage.text("Видео", "Video", "Відео"), systemImage: "film")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(6)
+                .background(.black.opacity(0.68), in: Capsule())
+                .padding(5)
+        }
+        .frame(width: 120, height: 120)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .task(id: reference?.id) {
+            if let initialPoster { poster = UIImage(data: initialPoster); return }
+            guard api.supportsVideoAttachments, let reference else { return }
+            guard let result = try? await api.call("workspace/mediaThumbnail", ["project": project, "id": reference.id]),
+                  let raw = result["dataBase64"] as? String, raw.count <= 53336,
+                  let bytes = Data(base64Encoded: raw), bytes.count <= 40000,
+                  !Task.isCancelled else { return }
+            poster = UIImage(data: bytes)
+        }
+    }
+}
+
 private struct DeskMessage: Identifiable, Equatable {
     enum Kind: Equatable { case user, assistant, tool, command, error, browser }
     let id: String
@@ -31,6 +92,8 @@ private struct DeskMessage: Identifiable, Equatable {
     var toolSymbol: String? = nil
     var toolStatus: ChatIntegrationStatus? = nil
     var browser: SteelBrowserSession? = nil
+    var movie: DeskMovieReference? = nil
+    var moviePoster: Data? = nil
 }
 
 struct CodexDesk: View {
@@ -64,17 +127,32 @@ struct CodexDesk: View {
     @State private var creating = false
     @State private var name = ""
     @State private var choosePhoto = false
+    @State private var chooseCamera = false
+    @State private var showAttachmentIntegrations = false
+    @State private var attachmentImportToken = UUID()
+    @State private var loadingPhotoAttachment = false
     @State private var unsent: [String:String] = [:]
     @Environment(\.scenePhase) private var phase
     @State private var showFile = false
     @State private var photo: PhotosPickerItem?
     @State private var image: Data?
+    @State private var movie: ComposerPickedMovie?
+    @State private var movieFrames: [Data] = []
+    @State private var movieReceipt: DeskMovieReference?
+    @State private var mediaUploadProgress: Double?
     @State private var fileText = ""
     @State private var filename = ""
-    @State private var readOnly = false
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.permission.readOnly") ?? "openedchat.permission.readOnly") private var readOnly = false
     @State private var confirmNativeTurn = false
     @State private var id = ""
     @State private var threadTitle = ""
+    @State private var restoredCanChooseProvider = false
+    @State private var renameDraft = ""
+    @State private var showRenameChat = false
+    @State private var showRemoveChat = false
+    @State private var pendingListRemoval: DeskEntry?
+    @State private var showListRemoval = false
+
     @State private var draft = ""
     @State private var active = ""
     @State private var resumed = false
@@ -141,10 +219,9 @@ struct CodexDesk: View {
                     Button { open(nil, at: currentFolder) } label: {
                         Image(systemName: "plus.bubble")
                     }.disabled(api.busy).accessibilityLabel("Новый чат")
-                    WorkspaceBrandHeader()
                 }
                 ToolbarItem(placement: .principal) {
-                    WorkspaceEngineHeader(name: engines.activeProfile?.name ?? api.engineName)
+                    WorkspaceBrandHeader()
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
@@ -153,16 +230,32 @@ struct CodexDesk: View {
                 }
             }
             .navigationDestination(isPresented: $showingThread) {
-                transcript
-                .background(AppBackdrop())
-                .background(InteractivePopGesture().frame(width: 0, height: 0).allowsHitTesting(false))
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    header.background(AppTheme.chatBackground.ignoresSafeArea(edges: .top))
+                // Match OpenCode: one continuous app backdrop, no opaque
+                // top slab, and a transcript that can't overlap the header.
+                VStack(spacing: 0) {
+                    header
+                    transcript
+                        .clipped()
+                        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                .background { AppBackdrop() }
+                .background(InteractivePopGesture().frame(width: 0, height: 0).allowsHitTesting(false))
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
+                .alert("Переименовать чат", isPresented: $showRenameChat) {
+                    TextField("Название", text: $renameDraft)
+                    Button("Сохранить") { renameCurrentChat() }
+                    Button("Отмена", role: .cancel) {}
+                }
+                .confirmationDialog(removeChatTitle, isPresented: $showRemoveChat, titleVisibility: .visible) {
+                    Button(removeChatTitle, role: .destructive) { removeCurrentChat() }
+                    Button("Отмена", role: .cancel) {}
+                } message: {
+                    Text(api.engineID == "codex"
+                         ? CatalogLanguage.text("История этого чата будет удалена с сервера Codex. Файлы проекта останутся.", "This chat's history will be deleted from the Codex server. Project files will remain.", "Історію цього чату буде видалено із сервера Codex. Файли проєкту залишаться.")
+                         : CatalogLanguage.text("Чат исчезнет из списка Opened Chat. История на сервере сохранится.", "The chat will disappear from Opened Chat. Its server history will be retained.", "Чат зникне зі списку Opened Chat. Історія на сервері залишиться."))
+                }
                 .sheet(isPresented: $showProcess) {
                     processSheet
                         .presentationDetents([.medium, .large])
@@ -221,14 +314,48 @@ struct CodexDesk: View {
                     send()
                 } }, close: { showVoiceMode = false })
         }
-        .photosPicker(isPresented: $choosePhoto, selection: $photo, matching: .images)
+        .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: 1,
+                                               allowsVideos: api.supportsVideoAttachments, allowsImages: api.supportsImages) { items in
+            guard (api.supportsImages || api.supportsVideoAttachments), let item = items.first else { return }
+            focus = true
+            photo = item
+        })
+        .sheet(isPresented: $chooseCamera) {
+            CameraPicker(onCancel: { chooseCamera = false }) { captured in
+                chooseCamera = false
+                importCamera(captured)
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showAttachmentIntegrations) {
+            NavigationStack {
+                CodexIntegrations(directory: currentFolder)
+                    .environmentObject(api)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { showAttachmentIntegrations = false }
+                    } }
+            }
+        }
         .onChange(of: phase) { next in
             if next == .active { Task { await api.loadLimits() } }
             if next == .background { voice.stop(); speakNextReply = false }
         }
-        .fileImporter(isPresented: $showFile, allowedContentTypes: [.text, .json, .sourceCode]) { importText($0) }
+        .fileImporter(isPresented: $showFile, allowedContentTypes: api.supportsVideoAttachments ? [.text, .json, .sourceCode, .movie] : [.text, .json, .sourceCode]) { importText($0) }
         .onChange(of: photo) { item in
             if let item { Task { await importPhoto(item) } }
+        }
+        .confirmationDialog(
+            Text(verbatim: CatalogLanguage.text("Подтвердить запуск", "Confirm launch", "Підтвердити запуск")),
+            isPresented: $confirmNativeTurn, titleVisibility: .visible
+        ) {
+            Button(CatalogLanguage.text("Разрешить один запуск", "Allow one launch", "Дозволити один запуск")) {
+                send(confirmedNative: true)
+            }
+            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+        } message: {
+            Text(verbatim: api.engineID == "ensemble"
+                 ? CatalogLanguage.text("Ensemble запустит несколько агентов с нативными разрешениями сервера. Каждый использует свой тариф. Opened Chat не управляет отдельными разрешениями инструментов.", "Ensemble will launch multiple agents with native server permissions. Each uses its own plan. Opened Chat cannot enforce per-tool approvals.", "Ensemble запустить кілька агентів із нативними дозволами сервера. Кожен використовує свій тариф. Opened Chat не керує окремими дозволами інструментів.")
+                 : CatalogLanguage.text("Hermes использует разрешения своего сервера, не изолированную песочницу проекта.", "Hermes uses its server permissions, not an isolated project sandbox.", "Hermes використовує дозволи свого сервера, а не ізольовану пісочницю проєкту."))
         }
         .onChange(of: voice.problem) { if let issue = $0 { api.error = issue } }
         .onDisappear {
@@ -373,6 +500,14 @@ struct CodexDesk: View {
                                       systemImage: library.pins.contains(entry.id) ? "pin.slash" : "pin")
                             }
                             Button("Скопировать название") { UIPasteboard.general.string = entry.title }
+                            Button(role: .destructive) { requestListRemoval(entry) } label: {
+                                Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) { requestListRemoval(entry) } label: {
+                                Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
+                            }
                         }
                     }
                 }
@@ -385,6 +520,50 @@ struct CodexDesk: View {
             .scrollIndicators(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
             .refreshable { await refresh() }
+            .confirmationDialog(removeChatTitle, isPresented: $showListRemoval, titleVisibility: .visible, presenting: pendingListRemoval) { entry in
+                Button(removeChatTitle, role: .destructive) { removeListedChat(entry) }
+                Button("Отмена", role: .cancel) { pendingListRemoval = nil }
+            } message: { entry in
+                Text(entry.title + "\n" + (api.engineID == "codex"
+                    ? CatalogLanguage.text("История чата будет удалена. Файлы проекта останутся.", "Chat history will be deleted. Project files will remain.", "Історію чату буде видалено. Файли проєкту залишаться.")
+                    : CatalogLanguage.text("Чат будет скрыт из списка. История на сервере сохранится.", "The chat will be removed from the list. Server history will be retained.", "Чат буде приховано зі списку. Історія на сервері залишиться.")))
+            }
+    }
+
+    private func requestListRemoval(_ entry: DeskEntry) {
+        guard !api.busy, !(entry.id == id && !active.isEmpty) else { return }
+        guard api.supportsThreadManagement else {
+            api.error = CatalogLanguage.text("Обновите сервер для управления чатами.", "Update the server to manage chats.", "Оновіть сервер для керування чатами.")
+            return
+        }
+        pendingListRemoval = entry
+        showListRemoval = true
+    }
+
+    private func removeListedChat(_ entry: DeskEntry) {
+        pendingListRemoval = nil
+        guard !api.busy, api.supportsThreadManagement, !(entry.id == id && !active.isEmpty),
+              recent.contains(where: { $0.id == entry.id && $0.provider == entry.provider }) else { return }
+        let server = api.serverAddress, profile = api.profileScope
+        let provider = entry.provider ?? api.providerID
+        let method = api.engineID == "codex" ? "thread/delete" : "thread/archive"
+        var params: CodexJSON = ["threadId": entry.id]
+        if api.multiProviderSupported { params["openedProvider"] = provider }
+        api.run {
+            _ = try await api.call(method, params)
+            guard server == api.serverAddress, profile == api.profileScope else { return }
+            listRefreshID = UUID()
+            listLoading = false
+            recent.removeAll { $0.id == entry.id && $0.provider == entry.provider }
+            library.pins.removeAll { $0 == entry.id }
+            library.contextualTitles?.removeValue(forKey: titleKey(entry.id, provider: provider))
+            if id == entry.id && provider == api.providerID {
+                draft = ""
+                resetThread(at: currentFolder)
+            }
+            unsent.removeValue(forKey: entry.id)
+            persist()
+        }
     }
 
     @MainActor
@@ -421,7 +600,66 @@ struct CodexDesk: View {
             onBack: { showingThread = false }
         ) {
             if api.supportsLimits { CodexQuotaButton() }
-            CodexModelMenu(canChooseProvider: id.isEmpty)
+            CodexModelMenu(canChooseProvider: id.isEmpty || restoredCanChooseProvider, turnRunning: !active.isEmpty,
+                           canManageChat: !id.isEmpty && !loading && !retry,
+                           onRename: { if checkChatManagement() { renameDraft = threadTitle; showRenameChat = true } },
+                           onRemove: { if checkChatManagement() { showRemoveChat = true } })
+        }
+    }
+
+    private var removeChatTitle: String {
+        api.engineID == "codex" ? L10n.text("Удалить чат") :
+            CatalogLanguage.text("Архивировать чат", "Archive chat", "Архівувати чат")
+    }
+
+    private func checkChatManagement() -> Bool {
+        guard !id.isEmpty, !api.busy, !loading, active.isEmpty, !retry else { return false }
+        guard api.supportsThreadManagement else {
+            api.error = CatalogLanguage.text("Обновите сервер для управления чатами.", "Update the server to manage chats.", "Оновіть сервер для керування чатами.")
+            return false
+        }
+        return true
+    }
+
+    private func renameCurrentChat() {
+        guard checkChatManagement() else { return }
+        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 160 else {
+            api.error = CatalogLanguage.text("Введите название до 160 символов.", "Enter a title up to 160 characters.", "Введіть назву до 160 символів.")
+            return
+        }
+        let target = id, opening = selection, provider = api.providerID, scope = api.menuReceiptScope
+        api.run {
+            _ = try await api.call("thread/name/set", ["threadId":target, "name":title])
+            guard id == target, selection == opening, provider == api.providerID, scope == api.menuReceiptScope else { return }
+            var titles = library.contextualTitles ?? [:]
+            titles[titleKey(target, provider: provider)] = title
+            library.contextualTitles = titles
+            threadTitle = title
+            if let index = recent.firstIndex(where: { $0.id == target && ($0.provider ?? provider) == provider }) {
+                recent[index].title = title
+            }
+            persist()
+        }
+    }
+
+    private func removeCurrentChat() {
+        guard checkChatManagement() else { return }
+        let target = id, opening = selection, provider = api.providerID, scope = api.menuReceiptScope
+        let method = api.engineID == "codex" ? "thread/delete" : "thread/archive"
+        api.run {
+            _ = try await api.call(method, ["threadId":target])
+            guard id == target, selection == opening, provider == api.providerID, scope == api.menuReceiptScope else { return }
+            listRefreshID = UUID()
+            listLoading = false
+            recent.removeAll { $0.id == target && ($0.provider ?? provider) == provider }
+            library.pins.removeAll { $0 == target }
+            library.contextualTitles?.removeValue(forKey: titleKey(target, provider: provider))
+            persist()
+            draft = ""
+            resetThread(at: currentFolder)
+            unsent.removeValue(forKey: target)
+            showingThread = false
         }
     }
 
@@ -539,12 +777,19 @@ struct CodexDesk: View {
     private func transcriptRow(_ item: DeskMessage) -> some View {
         switch item.kind {
         case .user:
-            MessageBubble(isUser: true, text: item.text)
+            VStack(alignment: .trailing, spacing: 6) {
+                if item.movie != nil || item.moviePoster != nil {
+                    DeskSentMovieTile(project: currentFolder, reference: item.movie, initialPoster: item.moviePoster)
+                }
+                if !item.text.isEmpty { MessageBubble(isUser: true, text: item.text) }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
             let visibleText = ChatContextTitle.stripping(from: item.text)
             let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
             let memory = item.complete ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
-            let rawText = XtoolChatRequest.stripping(from: memory.text)
+            let videos = item.complete ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
+            let rawText = XtoolChatRequest.stripping(from: videos.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
@@ -556,11 +801,6 @@ struct CodexDesk: View {
                 }
                 if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     MessageBubble(isUser: false, modelLabel: item.model.map { api.engineName + " / " + $0 }, text: content)
-                    if item.complete {
-                        Button { voice.speak(content, store: store) } label: {
-                            Label("Озвучить", systemImage: "speaker.wave.2").font(.caption)
-                        }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
-                    }
                 }
                 if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(visibleText) {
                     ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
@@ -588,6 +828,10 @@ struct CodexDesk: View {
                         focus = true
                     }
                     .frame(maxWidth: 320, alignment: .leading)
+                }
+                ForEach(videos.requests, id: \.self) { request in
+                    ProjectVideoCard(request: request, directory: currentFolder, api: api)
+                        .frame(maxWidth: 320, alignment: .leading)
                 }
                 if item.complete, let request = XtoolChatRequest.in(text: visibleText) {
                     XtoolChatCard(host: .codex(api), directory: currentFolder, request: request, messageID: id + ":" + item.id)
@@ -629,75 +873,126 @@ struct CodexDesk: View {
                     .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !filename.isEmpty {
-                HStack(spacing: 8) {
-                    Label(filename, systemImage: image == nil ? "doc.text" : "photo").lineLimit(1)
-                    Button { clearAttachment() } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 32, height: 32)
-                    }.accessibilityLabel(Text(verbatim: L10n.text("Удалить вложение")))
-                }.font(.caption)
-                .padding(.horizontal, 8).background(JuiceCardBackground(cornerRadius: 14))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let progress = mediaUploadProgress {
+                HStack(spacing: 10) {
+                    ProgressView(value: progress).tint(AppTheme.accent)
+                    Text(verbatim: "\(Int(progress * 100))%").font(.caption.monospacedDigit())
+                }
+                .padding(.horizontal, 10)
             }
-
-            HStack(alignment: .bottom, spacing: 9) {
-                Menu {
-                    if api.supportsImages { Button { choosePhoto = true } label: { Label("Фото", systemImage: "photo.on.rectangle") } }
-                    Button { showFile = true } label: { Label("Файлы", systemImage: "folder") }
-                    Divider()
-                    Button {
-                        focus = false
-                        voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
-                    } label: { Label("Записать голосовое сообщение", systemImage: "mic") }
-                    .disabled(voice.busy || api.busy || !active.isEmpty)
-                    Button { voice.stop(); showVoiceMode = true } label: {
-                        Label("Голосовой режим", systemImage: "waveform")
+            if loadingPhotoAttachment {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: CatalogLanguage.text("Прикрепляю медиа…", "Adding media…", "Прикріплюю медіа…"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            VStack(spacing: 4) {
+                if !filename.isEmpty {
+                    if let movie {
+                        ComposerMediaTile(data: movie.data, identity: attachmentImportToken,
+                                          mimeType: movie.mimeType, name: filename,
+                                          onRemove: clearAttachment)
+                            .disabled(api.busy)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 4)
+                            .padding(.top, 6)
+                    } else if let image {
+                        ComposerMediaTile(data: image, identity: attachmentImportToken,
+                                          mimeType: "image/jpeg", name: filename,
+                                          onRemove: clearAttachment)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 4)
+                            .padding(.top, 6)
+                    } else {
+                        HStack(spacing: 8) {
+                            Label(filename, systemImage: "doc.text").lineLimit(1)
+                            Button { clearAttachment() } label: {
+                                Image(systemName: "xmark.circle.fill").frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(verbatim: L10n.text("Удалить вложение")))
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8).background(JuiceCardBackground(cornerRadius: 14))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Divider()
-                    if !api.nativeAccessRequired { Toggle(isOn: $readOnly) { Label("Только чтение", systemImage: "hand.raised") } }
-                } label: { ChatComposerGlyph(symbol: "paperclip") }
-                .buttonStyle(.plain).menuIndicator(.hidden)
-                .accessibilityLabel(Text(verbatim: L10n.text("Добавить вложение")))
-
-                TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
-                    .font(.body).textFieldStyle(.plain)
-                    .lineLimit(1...6).focused($focus).disabled(voice.recording)
-                    .padding(.vertical, 9).frame(minHeight: 40, alignment: .center)
-
-                if voice.recording {
-                    Button {
-                        voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
-                    } label: {
-                        ChatComposerGlyph(symbol: "waveform.circle.fill", tint: .red)
-                    }.accessibilityLabel(Text(verbatim: L10n.text("Завершить запись")))
                 }
 
-                Button {
-                    if !active.isEmpty {
-                        voice.stop()
-                        api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
-                    } else if canSend {
-                        voice.stop()
-                        send()
-                    } else if voiceShortcut {
-                        voice.stop()
-                        showVoiceMode = true
-                    }
-                } label: {
-                    ZStack {
-                        Circle().fill(canSend || voiceShortcut ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
-                            .frame(width: 40, height: 40)
-                            .shadow(color: (canSend || voiceShortcut) ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
-                        if api.busy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: !active.isEmpty ? "stop.fill" : (voiceShortcut ? "waveform" : "arrow.up"))
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(canSend || voiceShortcut ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
+                HStack(alignment: .bottom, spacing: 9) {
+                    Menu {
+                        if api.supportsImages {
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                Button { focus = false; chooseCamera = true } label: { Label("Камера", systemImage: "camera") }
+                            }
                         }
+                        if api.supportsImages || api.supportsVideoAttachments {
+                            Button { focus = false; choosePhoto = true } label: {
+                                Label(api.supportsVideoAttachments
+                                      ? (api.supportsImages ? CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео") : CatalogLanguage.text("Видео", "Videos", "Відео"))
+                                      : CatalogLanguage.text("Фотографии", "Photos", "Фотографії"),
+                                      systemImage: "photo.on.rectangle")
+                            }
+                        }
+                        Button { focus = false; showFile = true } label: { Label("Файлы", systemImage: "folder") }
+                        Divider()
+                        Button { focus = false; showAttachmentIntegrations = true } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
+                        Divider()
+                        Button {
+                            focus = false
+                            voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
+                        } label: { Label("Записать голосовое сообщение", systemImage: "mic") }
+                        .disabled(voice.busy || api.busy || !active.isEmpty)
+                        Button { voice.stop(); showVoiceMode = true } label: {
+                            Label("Голосовой режим", systemImage: "waveform")
+                        }
+                        Divider()
+                        if !api.nativeAccessRequired { Toggle(isOn: $readOnly) { Label("Только чтение", systemImage: "hand.raised") } }
+                    } label: { ChatComposerGlyph(symbol: "plus") }
+                    .buttonStyle(.plain).menuIndicator(.hidden)
+                    .disabled(api.busy || loadingPhotoAttachment)
+                    .accessibilityLabel(Text(verbatim: L10n.text("Добавить вложение")))
+
+                    TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
+                        .font(.body).textFieldStyle(.plain)
+                        .lineLimit(1...6).focused($focus).disabled(voice.recording)
+                        .padding(.vertical, 9).frame(minHeight: 40, alignment: .center)
+
+                    if voice.recording {
+                        Button {
+                            voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
+                        } label: {
+                            ChatComposerGlyph(symbol: "waveform.circle.fill", tint: .red)
+                        }.accessibilityLabel(Text(verbatim: L10n.text("Завершить запись")))
                     }
-                }.buttonStyle(.plain).disabled((!canSend && !voiceShortcut) || voice.recording)
-                .accessibilityLabel(Text(verbatim: L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
+
+                    Button {
+                        if !active.isEmpty {
+                            voice.stop()
+                            api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
+                        } else if canSend {
+                            voice.stop()
+                            send()
+                        } else if voiceShortcut {
+                            voice.stop()
+                            showVoiceMode = true
+                        }
+                    } label: {
+                        ZStack {
+                            Circle().fill(canSend || voiceShortcut ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
+                                .frame(width: 40, height: 40)
+                                .shadow(color: (canSend || voiceShortcut) ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
+                            if api.busy {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: !active.isEmpty ? "stop.fill" : (voiceShortcut ? "waveform" : "arrow.up"))
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(canSend || voiceShortcut ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
+                            }
+                        }
+                    }.buttonStyle(.plain).disabled((!canSend && !voiceShortcut) || voice.recording)
+                    .accessibilityLabel(Text(verbatim: L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
+                }
             }
             .padding(.horizontal, 7).padding(.vertical, 6)
             .background(GlassRoundedBackground(cornerRadius: 28))
@@ -708,18 +1003,24 @@ struct CodexDesk: View {
     }
 
     private var voiceShortcut: Bool {
-        !api.busy && !loading && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil
+        !api.busy && !loading && !loadingPhotoAttachment && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil && movie == nil
     }
 
     private var prepared: String {
         [draft.trimmingCharacters(in: .whitespacesAndNewlines), fileText].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     private var canSend: Bool {
-        !api.busy && !loading && (!active.isEmpty || (!api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil)))
+        !api.busy && !loading && (!active.isEmpty || (!loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil)))
     }
 
     private func clearAttachment() {
+        attachmentImportToken = UUID()
+        loadingPhotoAttachment = false
         image = nil
+        movie = nil
+        movieFrames = []
+        movieReceipt = nil
+        mediaUploadProgress = nil
         photo = nil
         filename = ""
         fileText = ""
@@ -730,6 +1031,19 @@ struct CodexDesk: View {
             let url = try result.get()
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
+            if api.supportsVideoAttachments, UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+                let picked = try ComposerPickedMovie.readFile(url)
+                let token = UUID()
+                attachmentImportToken = token
+                let threadSelection = selection
+                loadingPhotoAttachment = true
+                Task { @MainActor in
+                    defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
+                    do { try await applyMovie(picked, token: token, threadSelection: threadSelection) }
+                    catch { if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription } }
+                }
+                return
+            }
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             guard let data = try handle.read(upToCount: 48001), data.count <= 48000,
@@ -743,17 +1057,70 @@ struct CodexDesk: View {
     }
 
     private func importPhoto(_ item: PhotosPickerItem) async {
+        let token = UUID()
+        attachmentImportToken = token
+        let threadSelection = selection
+        loadingPhotoAttachment = true
+        defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
         do {
-            guard let data = try await item.loadTransferable(type: Data.self),
-                  let original = UIImage(data: data), let thumbnail = await original.byPreparingThumbnail(ofSize: CGSize(width: 900, height: 900)),
-                  let jpg = thumbnail.jpegData(compressionQuality: 0.62), jpg.count <= 155000 else {
-                throw GatewayError("Выберите изображение меньшего размера")
+            if api.supportsVideoAttachments, item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                guard let picked = try await item.loadTransferable(type: ComposerPickedMovie.self) else {
+                    throw GatewayError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
+                }
+                try await applyMovie(picked, token: token, threadSelection: threadSelection)
+                return
             }
-            guard photo == item else { return }
-            fileText = ""
-            filename = "Фото.jpg"
-            image = jpg
-        } catch { api.error = error.localizedDescription }
+            guard api.supportsImages, let data = try await item.loadTransferable(type: Data.self),
+                  let original = UIImage(data: data) else {
+                throw GatewayError(CatalogLanguage.text("Не удалось прочитать фото", "Could not read the photo", "Не вдалося прочитати фото"))
+            }
+            try await applyPhoto(original, name: "Фото.jpg", token: token, threadSelection: threadSelection)
+        } catch {
+            if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription }
+        }
+    }
+
+    private func applyMovie(_ picked: ComposerPickedMovie, token: UUID, threadSelection: UUID) async throws {
+        let frames = try await picked.agentFrames()
+        guard token == attachmentImportToken, threadSelection == selection, api.supportsVideoAttachments else { return }
+        image = nil
+        fileText = ""
+        movie = picked
+        movieFrames = frames
+        movieReceipt = nil
+        filename = picked.name
+        focus = true
+    }
+
+    private func importCamera(_ original: UIImage) {
+        guard api.supportsImages else { return }
+        photo = nil
+        let token = UUID()
+        attachmentImportToken = token
+        let threadSelection = selection
+        loadingPhotoAttachment = true
+        Task { @MainActor in
+            defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
+            do {
+                try await applyPhoto(original, name: "camera.jpg", token: token, threadSelection: threadSelection)
+            } catch {
+                if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func applyPhoto(_ original: UIImage, name: String, token: UUID, threadSelection: UUID) async throws {
+        guard let thumbnail = await original.byPreparingThumbnail(ofSize: CGSize(width: 900, height: 900)),
+              let jpg = thumbnail.jpegData(compressionQuality: 0.62), jpg.count <= 155000 else {
+            throw GatewayError("Выберите изображение меньшего размера")
+        }
+        guard token == attachmentImportToken, threadSelection == selection, api.supportsImages else { return }
+        fileText = ""
+        movie = nil
+        movieFrames = []
+        movieReceipt = nil
+        filename = name
+        image = jpg
     }
 
     private func open(_ entry: DeskEntry?, at path: String) {
@@ -768,6 +1135,7 @@ struct CodexDesk: View {
         folder = path
         draftFolder = path
         id = entry?.id ?? ""
+        restoredCanChooseProvider = false
         processHistory = []
         showProcess = false
         showProcessHistory = false
@@ -809,8 +1177,8 @@ struct CodexDesk: View {
     }
 
     private func displayTitle(for key: String, serverName: String, preview: String, provider: String? = nil) -> String {
-        if let title = library.contextualTitles?[titleKey(key, provider: provider)] {
-            return title.isEmpty ? L10n.text("Новый чат") : title
+        if let title = library.contextualTitles?[titleKey(key, provider: provider)], !title.isEmpty {
+            return title
         }
         return ChatContextTitle.isNativeTitle(serverName, preview: preview) ? serverName : L10n.text("Новый чат")
     }
@@ -831,28 +1199,40 @@ struct CodexDesk: View {
             threadTitle = current
             return
         }
-        guard let first = turns.first, first["status"] as? String == "completed",
-              first["error"] == nil || first["error"] is NSNull,
-              let items = first["items"] as? [CodexJSON],
-              let user = items.first(where: { $0["type"] as? String == "userMessage" }),
-              let parts = user["content"] as? [CodexJSON] else {
-            threadTitle = L10n.text("Новый чат")
-            return
-        }
-        let reply = items.compactMap { item -> String? in
-            guard item["type"] as? String == "agentMessage" else { return nil }
-            return item["text"] as? String
-        }.joined(separator: "\n")
-        guard !ChatContextTitle.stripping(from: reply).isEmpty else { return }
-        let question = parts.compactMap { part in
-            part["text"] as? String ?? (part["type"] as? String == "image" ? L10n.text("Фото") : nil)
-        }.joined(separator: "\n")
-        let answer = ConfirmedToolRequest.stripping(XtoolChatRequest.stripping(from: reply))
+        var openingQuestion: String?
+        var openingAnswer: String?
+        var resolvedTitle: String?
         let nativeName = thread["name"] as? String
         let nativePreview = thread["preview"] as? String
-        guard let title = ChatContextTitle.make(question: question, answer: answer,
-                                                completed: first["status"] as? String == "completed", nativeTitle: nativeName, nativePreview: nativePreview) else {
-            threadTitle = L10n.text("Новый чат")
+        for turn in turns {
+            guard turn["status"] as? String == "completed",
+                  turn["error"] == nil || turn["error"] is NSNull,
+                  let items = turn["items"] as? [CodexJSON],
+                  let user = items.first(where: { $0["type"] as? String == "userMessage" }),
+                  let parts = user["content"] as? [CodexJSON] else { continue }
+            let reply = items.compactMap { item -> String? in
+                guard item["type"] as? String == "agentMessage" else { return nil }
+                return item["text"] as? String
+            }.joined(separator: "\n")
+            let answer = ConfirmedToolRequest.stripping(XtoolChatRequest.stripping(from: reply))
+            guard !ChatContextTitle.stripping(from: answer).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let question = parts.compactMap { part in
+                part["text"] as? String ?? (part["type"] as? String == "image" ? L10n.text("Фото") : nil)
+            }.joined(separator: "\n")
+            if openingQuestion == nil {
+                openingQuestion = question
+                openingAnswer = answer
+            }
+            if let title = ChatContextTitle.make(question: openingQuestion ?? question, answer: answer,
+                                                 completed: true, nativeTitle: nativeName, nativePreview: nativePreview),
+               ChatContextTitle.isNativeTitle(title, preview: nativePreview,
+                                                question: openingQuestion ?? question, answer: openingAnswer ?? answer) {
+                resolvedTitle = title
+                break
+            }
+        }
+        guard let title = resolvedTitle else {
+            threadTitle = displayTitle(for: key, serverName: nativeName ?? "", preview: nativePreview ?? "")
             return
         }
         titles[index] = title
@@ -928,7 +1308,7 @@ struct CodexDesk: View {
     private func send(confirmedNative: Bool = false) {
         if api.nativeAccessRequired {
             guard api.nativeToolsAvailable else {
-                api.error = L10n.text("Настройте разрешения Hermes на сервере.")
+                api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches for this engine on the server.", "Дозвольте нативні запуски вибраного рушія на сервері.")
                 return
             }
             guard confirmedNative else { confirmNativeTurn = true; return }
@@ -937,7 +1317,14 @@ struct CodexDesk: View {
         let original = draft
         let wasNew = id.isEmpty
         let jpg = api.supportsImages ? image : nil
+        let pickedMovie = movie
+        let frames = movieFrames
+        let pickedToken = attachmentImportToken
         let directory = currentFolder
+        if pickedMovie != nil && !api.supportsVideoAttachments {
+            api.error = CatalogLanguage.text("Обновите сервер для отправки видео.", "Update the server to send video.", "Оновіть сервер для надсилання відео.")
+            return
+        }
         let policy = api.nativeAccessRequired ? "dangerFullAccess" : (readOnly ? "readOnly" : "workspaceWrite")
         let model = api.model
         let effort = api.effort
@@ -946,7 +1333,7 @@ struct CodexDesk: View {
             api.error = "Включите хотя бы одну доступную модель."
             return
         }
-        guard !api.busy, active.isEmpty else { return }
+        guard !api.busy, !loadingPhotoAttachment, active.isEmpty else { return }
         let opening = selection
         let optimisticText = text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
@@ -956,10 +1343,12 @@ struct CodexDesk: View {
         chatScroll.follow()
         // The user's first message must be visible immediately, even while
         // the gateway creates the thread or waits for turn/start.
-        messages.append(DeskMessage(id: optimisticID, kind: .user, text: optimisticText))
+        messages.append(DeskMessage(id: optimisticID, kind: .user, text: optimisticText,
+                                    moviePoster: pickedMovie == nil ? nil : frames.first))
         api.run {
             var submitted = false
             defer {
+                if opening == selection { mediaUploadProgress = nil }
                 if !submitted, opening == selection {
                     messages.removeAll { $0.id == optimisticID }
                 }
@@ -976,8 +1365,26 @@ struct CodexDesk: View {
                 if wasNew { markNewTitle(key) }
                 api.bindThread(key)
             }
+            var reference: DeskMovieReference?
+            if let pickedMovie {
+                guard opening == selection, pickedToken == attachmentImportToken else { return }
+                if let receipt = movieReceipt {
+                    reference = receipt
+                } else {
+                    mediaUploadProgress = 0
+                    let receipt = try await api.uploadChatMovie(data: pickedMovie.data, ext: pickedMovie.fileExtension,
+                                                               frames: frames, directory: directory,
+                                                               stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
+                                                               progress: { sent, total in mediaUploadProgress = Double(sent) / Double(total) })
+                    guard opening == selection, pickedToken == attachmentImportToken else { return }
+                    let uploaded = DeskMovieReference(id: receipt.id, ext: pickedMovie.fileExtension, frameCount: receipt.frameCount)
+                    reference = uploaded
+                    movieReceipt = uploaded
+                }
+            }
+            let prompt = [text, reference?.instruction ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
             var input: [CodexJSON] = []
-            if !text.isEmpty { input.append(["type":"text","text":text,"text_elements":[String]()]) }
+            if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
             if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
             var params: CodexJSON = ["threadId":id,"model":model,"input":input,
                                       "cwd":directory,"sandboxPolicy":["type":policy]]
@@ -991,13 +1398,15 @@ struct CodexDesk: View {
             else { throw GatewayError("Нет идентификатора ответа") }
             guard opening == selection else { return }
             submitted = true
+            restoredCanChooseProvider = false
             active = key
             let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
             processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
             // Convert the temporary echo to the active turn identity.
             // Keep it until the authoritative history includes the user item.
             if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
-                messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText)
+                messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
+                                              movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first)
             }
             if wasNew { unsent.removeValue(forKey: "new." + directory) }
             if draft == original { draft = "" }
@@ -1013,6 +1422,7 @@ struct CodexDesk: View {
         guard expected == id, opening == selection else { return }
         guard let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
+        restoredCanChooseProvider = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
         updateContextualTitle(for: expected, turns: turns, thread: thread)
         var history: [DeskMessage] = []
         let browsers = (result["openedBrowsers"] as? [CodexJSON] ?? []).compactMap { SteelBrowserSession($0) }
@@ -1035,8 +1445,11 @@ struct CodexDesk: View {
                 switch item["type"] as? String {
                 case "userMessage":
                     let content = item["content"] as? [CodexJSON] ?? []
-                    history.append(DeskMessage(id: messageKey, kind: .user,
-                        text: content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")))
+                    let raw = content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")
+                    let parsed = DeskMovieReference.extract(raw)
+                    let poster = parsed.movie.flatMap { reference in messages.first(where: { $0.movie?.id == reference.id })?.moviePoster }
+                    history.append(DeskMessage(id: messageKey, kind: .user, text: parsed.text,
+                                               movie: parsed.movie, moviePoster: poster))
                 case "agentMessage":
                     history.append(DeskMessage(id: messageKey, kind: .assistant, text: ChatContextTitle.stripping(from: item["text"] as? String ?? ""),
                         model: item["model"] as? String ?? turn["model"] as? String,
@@ -1082,7 +1495,8 @@ struct CodexDesk: View {
             history.append(DeskMessage(id: "steel:" + browser.id, kind: .browser, text: "", browser: browser))
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
-        let fresh = ProcessHistory.codex(sessionID: expected, turns: turns)
+        let fresh = await ProcessHistory.codexQueued(sessionID: expected, turns: turns)
+        guard !Task.isCancelled, expected == id, opening == selection else { return }
         let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
         if merged != processHistory {
             processHistory = merged

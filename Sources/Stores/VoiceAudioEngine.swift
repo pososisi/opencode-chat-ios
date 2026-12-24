@@ -32,6 +32,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
     private var meterTimer: Timer?
     private var recordingURL: URL?
     private var speechSynthesizer: AVSpeechSynthesizer?
+    private var speechRenderer: SpeechRenderer?
     private var playbackCompletion: (() -> Void)?
 
     func requestPermission() async -> Bool {
@@ -137,6 +138,10 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
     func stopAll() {
         stopPlayback()
         _ = stopRecording()
+        // The write callback need not deliver a terminal buffer when stopped.
+        // Cancel the pending continuation as well as the synthesizer.
+        speechRenderer?.cancel()
+        speechRenderer = nil
         speechSynthesizer?.stopSpeaking(at: .immediate)
         speechSynthesizer = nil
         playbackCompletion = nil
@@ -148,7 +153,8 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         )
     }
 
-    func synthesizeSystemSpeech(text: String) async throws -> Data {
+    @MainActor func synthesizeSystemSpeech(text: String) async throws -> Data {
+        try Task.checkCancellation()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("openedchat-tts-\(UUID().uuidString).caf")
         let synthesizer = AVSpeechSynthesizer()
@@ -161,15 +167,23 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         utterance.postUtteranceDelay = 0
 
         let renderer = SpeechRenderer(url: url)
+        speechRenderer = renderer
+        defer {
+            if speechRenderer === renderer {
+                speechRenderer = nil
+                speechSynthesizer = nil
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            renderer.continuation = continuation
+            guard renderer.begin(continuation) else { return }
             synthesizer.write(utterance) { buffer in
                 renderer.consume(buffer)
             }
         }
 
-        defer { try? FileManager.default.removeItem(at: url) }
+        try Task.checkCancellation()
         let data = try Data(contentsOf: url)
         guard !data.isEmpty else { throw VoiceAudioError.speechFailed }
         return data
@@ -244,13 +258,30 @@ private final class SpeechRenderer {
     private let url: URL
     private var file: AVAudioFile?
     private var finished = false
-    var continuation: CheckedContinuation<Void, Error>?
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
 
     init(url: URL) {
         self.url = url
     }
 
+    func begin(_ value: CheckedContinuation<Void, Error>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { value.resume(throwing: CancellationError()); return false }
+        continuation = value
+        return true
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        finish(CancellationError())
+    }
+
     func consume(_ buffer: AVAudioBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
         guard !finished, let pcm = buffer as? AVAudioPCMBuffer else { return }
 
         if pcm.frameLength == 0 {

@@ -15,6 +15,11 @@ enum LiveWork {
     static func clear(prefix: String) {
         if #available(iOS 16.2, *) { LiveWorkCoordinator.shared.clear(prefix: prefix) }
     }
+    static var hasActiveWork: Bool {
+        if #available(iOS 16.2, *) { return LiveWorkCoordinator.shared.hasActiveWork }
+        return false
+    }
+
     static func reconcile() {
         if #available(iOS 16.2, *) { LiveWorkCoordinator.shared.reconcile() }
     }
@@ -30,6 +35,7 @@ private final class LiveWorkCoordinator {
         let observed: Date
     }
     private var sources: [String: Source] = [:]
+    var hasActiveWork: Bool { sources.values.contains { Date().timeIntervalSince($0.observed) < 180 && $0.count > 0 } }
     private var activity: Activity<OpenedWorkAttributes>?
     private var job: Task<Void, Never>?
     private var lastState: OpenedWorkAttributes.ContentState?

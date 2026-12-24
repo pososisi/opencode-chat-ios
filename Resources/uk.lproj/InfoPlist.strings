@@ -3,3 +3,4 @@
 "NSCameraUsageDescription" = "Знімки з камери прикріплюються до повідомлень у чаті.";
 "NSSpeechRecognitionUsageDescription" = "Диктування перетворює мовлення на текст запиту Codex на пристрої.";
 "NSMicrophoneUsageDescription" = "Мікрофон потрібен для голосового діалогу з агентом.";
+"NSMotionUsageDescription" = "Рух iPhone використовується лише для анімації іконки на сторінці про застосунок.";

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -174,6 +175,21 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal((await call('workspace/write',{path:project+'/hello.txt',dataBase64:Buffer.from('edited').toString('base64'),modifiedAt:read.modifiedAt})).status,200)
   assert.equal((await call('workspace/read',{path:stored})).status,400)
   assert.equal((await call('workspace/write',{path:dir+'/escaped.txt',dataBase64:'',create:true})).status,400)
+  assert.equal(advertised.mediaAttachments,true)
+  const movieBytes=Buffer.concat([Buffer.from([0,0,0,16]),Buffer.from('ftypisom0000')])
+  const fixtureFrame=Buffer.from([255,216,255,217])
+  const media=await(await call('workspace/mediaStart',{project,size:movieBytes.length,extension:'mp4'})).json()
+  assert.match(media.id,/^[a-f0-9]{32}$/)
+  assert.equal((await call('workspace/mediaChunk',{id:media.id,offset:1,dataBase64:movieBytes.toString('base64')})).status,400)
+  assert.equal((await call('workspace/mediaChunk',{id:media.id,offset:0,dataBase64:movieBytes.toString('base64')})).status,200)
+  assert.equal((await call('workspace/mediaFinish',{id:media.id,sha256:'bad',frames:[fixtureFrame.toString('base64')]})).status,400)
+  const mediaFinish=await(await call('workspace/mediaFinish',{id:media.id,sha256:createHash('sha256').update(movieBytes).digest('hex'),frames:[fixtureFrame.toString('base64')]})).json()
+  assert.equal(mediaFinish.path,'OpenedChatMedia/'+media.id+'/video.mp4')
+  assert.deepEqual(readFileSync(project+'/'+mediaFinish.path),movieBytes)
+  assert.equal((await(await call('workspace/mediaThumbnail',{project,id:media.id})).json()).dataBase64,fixtureFrame.toString('base64'))
+  assert.equal((await call('workspace/mediaThumbnail',{project:dir,id:media.id})).status,400)
+  assert.equal((await call('workspace/mediaStart',{project,size:21*1024*1024,extension:'mp4'})).status,400)
+  assert.equal((await call('workspace/mediaStart',{project:dir,size:movieBytes.length,extension:'mp4'})).status,400)
   assert.equal((await call('workspace/createDirectory',{path:project+'/newfolder'})).status,200)
   const nested=project+'/newfolder'
   const hidden=nested+'/.profile'

@@ -9,7 +9,7 @@ struct ConfirmedToolRequest {
     let encoded: String
 
     private static let supported = Set(["opened_web_search", "opened_research_search",
-                                         "opened_generate_image", "opened_design", "opened_browser"])
+                                         "opened_generate_image", "opened_design", "opened_browser", "opened_open_ui"])
 
     private static func fromLine(_ source: String) -> Self? {
         let line = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,6 +36,7 @@ struct ConfirmedToolRequest {
         case "opened_web_search": return "Exa"
         case "opened_research_search", "opened_generate_image": return arguments["provider"] as? String ?? L10n.text("Инструмент агента")
         case "opened_design": return "Juice"
+        case "opened_open_ui": return "Open UI"
         case "opened_browser": return "Steel"
         default: return L10n.text("Инструмент агента")
         }
@@ -131,7 +132,11 @@ struct ConfirmedIntegrationCard: View {
             Button("Выполнить") { Task { await start() } }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Параметры выше будут отправлены выбранному API. Вызов может быть платным. Файл будет сохранён только внутри выбранного проекта.")
+            if request.tool == "opened_open_ui" {
+                Text(verbatim: CatalogLanguage.text("Бесплатный поиск по открытому каталогу GitHub. Ключи не нужны, файлы проекта не изменяются.", "Free lookup in the public GitHub catalog. No API keys or project file changes.", "Безкоштовний пошук у відкритому каталозі GitHub. Ключі не потрібні, файли проєкту не змінюються."))
+            } else {
+                Text("Параметры выше будут отправлены выбранному API. Вызов может быть платным. Файл будет сохранён только внутри выбранного проекта.")
+            }
         }
         .task {
             requestID = UserDefaults.standard.string(forKey: storageKey) ?? ""
