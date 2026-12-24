@@ -9,7 +9,7 @@ struct ConfirmedToolRequest {
     let encoded: String
 
     private static let supported = Set(["opened_web_search", "opened_research_search",
-                                         "opened_generate_image", "opened_design"])
+                                         "opened_generate_image", "opened_design", "opened_browser"])
 
     private static func fromLine(_ source: String) -> Self? {
         let line = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -36,6 +36,7 @@ struct ConfirmedToolRequest {
         case "opened_web_search": return "Exa"
         case "opened_research_search", "opened_generate_image": return arguments["provider"] as? String ?? L10n.text("Инструмент агента")
         case "opened_design": return "Juice"
+        case "opened_browser": return "Steel"
         default: return L10n.text("Инструмент агента")
         }
     }
@@ -44,6 +45,7 @@ struct ConfirmedToolRequest {
         switch tool {
         case "opened_web_search", "opened_research_search": return "magnifyingglass"
         case "opened_generate_image": return "photo.badge.plus"
+        case "opened_browser": return "safari"
         default: return "paintbrush.pointed"
         }
     }
@@ -83,10 +85,10 @@ struct ConfirmedIntegrationCard: View {
         VStack(alignment: .leading, spacing: 10) {
             ChatIntegrationHeader(title: request.title, symbol: request.symbol, status: cardStatus)
             if requestID.isEmpty {
-                Text("Инструмент ожидает подтверждения владельца.").font(.caption).foregroundStyle(.secondary)
+                ChatWordText(L10n.text("Инструмент ожидает подтверждения владельца."), field: "integration.description").font(.caption).foregroundStyle(.secondary)
             }
             if let prompt = (request.arguments["prompt"] ?? request.arguments["query"]) as? String {
-                Text(verbatim: prompt).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                ChatWordText(prompt, field: "integration.prompt").font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             if let path = request.arguments["path"] as? String {
                 Label(path, systemImage: "doc").font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -102,7 +104,7 @@ struct ConfirmedIntegrationCard: View {
                     ProgressView().controlSize(.small)
                 }
                 if !result.isEmpty {
-                    Text(verbatim: result).font(.caption).textSelection(.enabled)
+                    ChatWordText(result, field: "integration.result").font(.caption).textSelection(.enabled)
                         .lineLimit(resultExpanded ? nil : 6)
                     if result.count > 240 {
                         Button {
@@ -229,7 +231,7 @@ struct ChatIntegrationHeader: View {
                 .background(status.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: title).font(.subheadline.weight(.semibold))
+                ChatWordText(title, field: "integration.header." + title).font(.subheadline.weight(.semibold))
                 Label(status.title, systemImage: status.icon)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(status.color)

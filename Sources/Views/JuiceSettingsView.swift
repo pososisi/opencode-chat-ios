@@ -51,7 +51,7 @@ struct JuiceSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Juice", detail: CatalogLanguage.text("Дизайн экранов и страниц", "Screen and page design", "Дизайн екранів та сторінок"),
-                                symbol: "paintpalette.fill", tags: ["api.tryjuice.ai", "API"])
+                                symbol: "paintpalette.fill", metadata: .service("juice"))
     }
 
     private var credentialsSection: some View {

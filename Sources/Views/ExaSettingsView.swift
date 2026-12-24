@@ -89,7 +89,7 @@ struct ExaSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Exa", detail: CatalogLanguage.text("Веб-поиск для агента OpenCode", "Web search for the OpenCode agent", "Вебпошук для агента OpenCode"),
-                                symbol: "globe", tags: ["api.exa.ai", "API"])
+                                symbol: "globe", metadata: .service("exa"))
     }
 
     private var keySection: some View {

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject private var engines = EngineRegistry.shared
 
     @State private var confirmDisconnect = false
+    @State private var checkingConnection = false
     @State private var showMegaLogin = false
     @State private var confirmRestore = false
     @State private var cloudBusy = false
@@ -51,7 +52,7 @@ struct SettingsView: View {
                 }
             }.listRowBackground(AppTheme.cardBackground)
             Section {
-                NavigationLink { DiagnosticsView(engine: .opencode) } label: {
+                NavigationLink { DiagnosticsView(engine: .opencode, profileID: store.diagnosticsProfileID) } label: {
                     SettingsRow(title: CatalogLanguage.text("Логи", "Logs", "Журнали"),
                                 subtitle: CatalogLanguage.text("Диагностика запросов", "Request diagnostics", "Діагностика запитів"),
                                 symbol: "doc.text.magnifyingglass")
@@ -62,6 +63,20 @@ struct SettingsView: View {
             }
         }
         .settingsSurface()
+        .refreshable {
+            await measureConnection()
+            await engines.refreshInactiveConnections()
+        }
+    }
+
+    private func measureConnection() async {
+        guard !checkingConnection, let profile = engines.activeProfile, profile.kind == .openCode else { return }
+        checkingConnection = true
+        defer { checkingConnection = false }
+        let reachable = await store.wakeForUse()
+        guard !Task.isCancelled, engines.activeProfile?.id == profile.id else { return }
+        engines.measure(store.connectionQuality, latency: store.latencyMilliseconds, for: profile.id)
+        engines.report(reachable ? .idle : .offline, for: profile.id)
     }
 
     private var memorySettings: some View {
@@ -79,6 +94,9 @@ struct SettingsView: View {
     private var serverSettings: some View {
         List {
             Section("Сервер OpenCode") {
+                if let profile = engines.activeProfile {
+                    EngineRenameRow(profileID: profile.id)
+                }
                 if let connection = store.connection {
                     LabeledContent("Адрес") {
                         Text(connection.baseURL)
@@ -96,11 +114,10 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Button {
-                    Task { _ = await store.wakeForUse() }
-                } label: {
-                    Label("Проверить подключение", systemImage: "waveform.path")
-                }
+                SettingsConnectionStatus(
+                    name: CatalogLanguage.text("Статус", "Status", "Статус"),
+                    quality: store.connectionQuality, latency: store.latencyMilliseconds
+                )
                 Button(role: .destructive) {
                     confirmDisconnect = true
                 } label: {
@@ -112,6 +129,7 @@ struct SettingsView: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await measureConnection() }
         .alert("Отключиться от OpenCode?", isPresented: $confirmDisconnect) {
             Button("Отключиться", role: .destructive) { if let id = engines.activeProfile?.id { engines.remove(id) } }
             Button("Отмена", role: .cancel) {}
@@ -318,9 +336,148 @@ struct SettingsIdentityCard: View {
 
 struct SettingsAbout: View {
     var body: some View {
+        NavigationLink { AboutOpenedChatView() } label: {
+            SettingsRow(title: CatalogLanguage.text("О приложении", "About", "Про застосунок"),
+                        subtitle: "Opened Chat · " + AboutOpenedChatView.version, symbol: "info.circle.fill")
+        }
+        .listRowBackground(AppTheme.cardBackground)
+    }
+}
+
+/// Compact, single-screen overview shared by all engines. The background is the
+/// actual workspace backdrop, rather than a different theme for the About page.
+private struct AboutOpenedChatView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    static var version: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        LabeledContent("Opened Chat", value: "\(version) (\(build))")
+        return "\(version) (\(build))"
+    }
+
+    private func t(_ ru: String, _ en: String, _ uk: String) -> String {
+        CatalogLanguage.text(ru, en, uk)
+    }
+
+    private func accentGradient(_ opacity: Double) -> LinearGradient {
+        LinearGradient(colors: [AppTheme.accentSecondary.opacity(opacity), AppTheme.accent.opacity(opacity)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    private var introduction: some View {
+        VStack(spacing: 7) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 25, style: .continuous)
+                    .fill(accentGradient(reduceTransparency ? 0.2 : 0.12))
+                RoundedRectangle(cornerRadius: 25, style: .continuous)
+                    .strokeBorder(accentGradient(0.55), lineWidth: 1)
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(AppTheme.actionGradient)
+            }
+            .frame(width: 82, height: 82)
+            .shadow(color: reduceTransparency ? .clear : AppTheme.accent.opacity(0.26), radius: 18, y: 4)
+            .accessibilityHidden(true)
+            Text("Opened Chat")
+                .font(.system(.largeTitle, design: .rounded).weight(.heavy))
+                .foregroundStyle(AppTheme.primaryInk)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: t("Версия", "Version", "Версія") + " " + Self.version)
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(verbatim: t("Открытый вайбкодинг на iPhone. Твои идеи, твой сервер, твои правила.",
+                             "Open vibe coding on iPhone. Your ideas, your server, your rules.",
+                             "Відкритий вайбкодинг на iPhone. Твої ідеї, твій сервер, твої правила."))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.accentBright)
+                .padding(.top, 7)
+                .fixedSize(horizontal: false, vertical: true)
+        }.multilineTextAlignment(.center).frame(maxWidth: .infinity)
+    }
+
+    private func feature(_ title: String, _ description: String, symbol: String) -> some View {
+        HStack(alignment: .top, spacing: 13) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(AppTheme.accentBright)
+                .frame(width: 36, height: 36)
+                .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: title).font(.headline.weight(.semibold)).foregroundStyle(AppTheme.accentBright)
+                Text(verbatim: description).font(.subheadline).foregroundStyle(AppTheme.primaryInk.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(AppTheme.cardBackground)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(accentGradient(0.055))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(accentGradient(0.40), lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var features: some View {
+        VStack(spacing: 10) {
+            feature(t("Четыре движка. Твой выбор.", "Four engines. Your choice.", "Чотири рушії. Твій вибір."),
+                    t("OpenCode, Codex, Claude Code и Hermes Agent. Выбирай модели и продолжай диалог на своём сервере.",
+                      "OpenCode, Codex, Claude Code and Hermes Agent. Choose models and continue the conversation on your server.",
+                      "OpenCode, Codex, Claude Code та Hermes Agent. Обирай моделі й продовжуй діалог на своєму сервері."), symbol: "cpu")
+            feature(t("От идеи до приложения", "From idea to app", "Від ідеї до застосунку"),
+                    t("Файлы, проекты и терминал в Workspace. Сборки через GitHub, Codemagic и xtool.",
+                      "Files, projects and terminal in Workspace. Build with GitHub, Codemagic and xtool.",
+                      "Файли, проєкти й термінал у Workspace. Збірки через GitHub, Codemagic та xtool."), symbol: "hammer.fill")
+            feature(t("Агент без границ", "More than a chat", "Агент без меж"),
+                    t("MCP-инструменты, браузер, веб-поиск, голос и изображения. Подключай сервисы и подтверждай действия.",
+                      "MCP tools, browser, web search, voice and images. Connect services and approve actions.",
+                      "MCP-інструменти, браузер, вебпошук, голос і зображення. Підключай сервіси й підтверджуй дії."), symbol: "puzzlepiece.extension.fill")
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 5) {
+            Link(destination: URL(string: "https://github.com/pososisi/opencode-chat-ios")!) {
+                Label(t("Открытый проект на GitHub", "Open project on GitHub", "Відкритий проєкт на GitHub"), systemImage: "arrow.up.right.square")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(AppTheme.accentBright)
+                    .frame(minHeight: 30)
+            }
+            Text(verbatim: t("Внешние сервисы и API могут оплачиваться отдельно.",
+                             "External services and APIs may have separate costs.",
+                             "Зовнішні сервіси й API можуть оплачуватися окремо."))
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.frame(maxWidth: .infinity)
+    }
+
+    var body: some View {
+        let _ = paletteRevision
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 17) {
+                    introduction
+                    features
+                    footer
+                }
+                .frame(maxWidth: 480)
+                .padding(.horizontal, 19)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 22 : 14)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .center)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(AppBackdrop())
+        .navigationTitle(t("О приложении", "About", "Про застосунок"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
     }
 }
 

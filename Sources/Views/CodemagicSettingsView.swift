@@ -17,7 +17,7 @@ struct CodemagicSettingsView: View {
         let _ = paletteRevision
         List {
             Section {
-                IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", tags: ["api.codemagic.io", "API"])
+                IntegrationDetailHeader(title: "Codemagic", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "hammer.fill", metadata: .service("codemagic"))
             }
             if codemagic.isConnected {
                 Section {

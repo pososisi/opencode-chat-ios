@@ -16,7 +16,7 @@ struct GitHubSettingsView: View {
         let _ = paletteRevision
         List {
             Section {
-                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", tags: ["api.github.com", "API"])
+                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", metadata: .service("github"))
             }
             if github.isConnected {
                 Section {

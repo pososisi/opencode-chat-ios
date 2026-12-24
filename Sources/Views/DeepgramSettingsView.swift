@@ -58,7 +58,7 @@ struct DeepgramSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Deepgram", detail: CatalogLanguage.text("Распознавание речи и озвучка", "Speech recognition and synthesis", "Розпізнавання та синтез мовлення"),
-                                symbol: "waveform", tags: ["api.deepgram.com", "API"])
+                                symbol: "waveform", metadata: .service("deepgram"))
     }
 
     private var keySection: some View {

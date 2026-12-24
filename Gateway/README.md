@@ -27,6 +27,14 @@ bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-io
 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)" -- stop
 ```
 
+Для обновления кода шлюза после новой версии IPA используйте явное `-- restart` от того же пользователя и с прежними параметрами запуска. Перезапуск останавливает активные серверные задачи, поэтому дождитесь их окончания. Если текущий Codex CLI не поддерживает обнаружение приложений и MCP, можно отдельно обновить установленный менеджером CLI:
+
+```bash
+OPENED_CODEX_UPDATE=1 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)" -- restart
+```
+
+Обычный перезапуск не меняет версию CLI. Опция обновления не очищает учётные данные Codex или историю чатов. Подключение приложения (например Gmail) в другом интерфейсе ChatGPT не означает, что оно доступно инструментам именно этого серверного Codex: это проверяется по нативному каталогу и фактическому состоянию инструментов. Пользовательские Responses API запускаются в отдельных профилях и не наследуют облачную авторизацию основного Codex.
+
 Claude Code: заранее установите [официальный CLI](https://code.claude.com/docs/en/setup) и авторизуйтесь (`claude auth login`). Разрешите нужный порт (по умолчанию 8788).
 
 ```bash

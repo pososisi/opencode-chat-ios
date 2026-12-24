@@ -13,14 +13,14 @@ struct CodexTabs: View {
                 .modifier(TabContentFade(index: 0, selection: selectedTab))
                 .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
                 .tag(0)
-            NavigationStack { CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentFade(index: 2, selection: selectedTab))
-                .tabItem { Label("Файлы", systemImage: "folder").symbolVariant(.fill) }
-                .tag(2)
-            NavigationStack { CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder) }
-                .modifier(TabContentFade(index: 3, selection: selectedTab))
-                .tabItem { Label("Терминал", systemImage: "terminal").symbolVariant(.fill) }
-                .tag(3)
+            WorkspaceSections {
+                CodexFiles(path: projectFolder.isEmpty ? api.cwd : projectFolder)
+            } terminal: {
+                CodexConsole(directory: projectFolder.isEmpty ? api.cwd : projectFolder)
+            }
+            .modifier(TabContentFade(index: 2, selection: selectedTab))
+            .tabItem { WorkspaceTabLabel() }
+            .tag(2)
             NavigationStack {
                 CodexSettings(directory: projectFolder.isEmpty ? api.cwd : projectFolder, disconnect: disconnect)
             }.modifier(TabContentFade(index: 4, selection: selectedTab))
@@ -78,7 +78,7 @@ struct CodexSettings: View {
             }.listRowBackground(AppTheme.cardBackground)
             Section {
                 NavigationLink {
-                    DiagnosticsView(engine: DiagnosticsEngine(rawValue: api.engineID) ?? .codex, api: api)
+                    DiagnosticsView(engine: DiagnosticsEngine(rawValue: api.engineID) ?? .codex, api: api, profileID: api.diagnosticsProfileID)
                 } label: {
                     SettingsRow(title: CatalogLanguage.text("Логи", "Logs", "Журнали"),
                                 subtitle: CatalogLanguage.text("Диагностика запросов", "Request diagnostics", "Діагностика запитів"),
@@ -89,6 +89,10 @@ struct CodexSettings: View {
         }
         .settingsSurface()
         .navigationTitle(Text("Настройки"))
+        .refreshable {
+            await measureConnection()
+            await engines.refreshInactiveConnections()
+        }
     }
 
     private func measureConnection() async {
@@ -106,13 +110,19 @@ struct CodexSettings: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            if let id = profileID, id == engines.activeProfile?.id { engines.measure(.offline, latency: nil, for: id) }
+            if let id = profileID, id == engines.activeProfile?.id {
+                engines.measure(.offline, latency: nil, for: id)
+                engines.report(.offline, for: id)
+            }
         }
     }
 
     private var connectionSettings: some View {
         List {
             Section("Аккаунт") {
+                if let profile = engines.activeProfile {
+                    EngineRenameRow(profileID: profile.id)
+                }
                 LabeledContent("Адрес") {
                     Text(api.serverAddress).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -121,10 +131,12 @@ struct CodexSettings: View {
                 if !api.projectsEnabled {
                     Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
                 }
+                SettingsConnectionStatus(
+                    name: CatalogLanguage.text("Статус", "Status", "Статус"),
+                    quality: quality, latency: latency
+                )
             }.listRowBackground(AppTheme.cardBackground)
             Section {
-                Button { Task { await measureConnection() } } label: { Label("Проверить подключение", systemImage: "waveform.path") }
-                    .disabled(checking)
                 Button("Отключиться", role: .destructive) { confirmDisconnect = true }
                 if api.engineID == "codex" {
                     Button("Выйти из ChatGPT на сервере", role: .destructive) { confirmLogout = true }
@@ -135,6 +147,7 @@ struct CodexSettings: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await measureConnection() }
         .alert(confirmLogout ? L10n.text("Выйти из ChatGPT на сервере?") : L10n.text("Отключиться от сервера?"),
                isPresented: Binding(get: { confirmLogout || confirmDisconnect }, set: { shown in
                    if !shown { confirmLogout = false; confirmDisconnect = false }

@@ -22,7 +22,7 @@ private struct DeskLibrary: Codable {
 }
 
 private struct DeskMessage: Identifiable, Equatable {
-    enum Kind: Equatable { case user, assistant, tool, command, error }
+    enum Kind: Equatable { case user, assistant, tool, command, error, browser }
     let id: String
     let kind: Kind
     let text: String
@@ -30,6 +30,7 @@ private struct DeskMessage: Identifiable, Equatable {
     var complete = true
     var toolSymbol: String? = nil
     var toolStatus: ChatIntegrationStatus? = nil
+    var browser: SteelBrowserSession? = nil
 }
 
 struct CodexDesk: View {
@@ -49,17 +50,17 @@ struct CodexDesk: View {
     @State private var recent: [DeskEntry] = []
     @Binding var folder: String
     @State private var showingThread = false
+    @State private var returnRefreshTask: Task<Void, Never>?
     @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
     @State private var projectsExpanded = false
     @State private var pendingProjectCreation = false
     @State private var draftFolder = ""
     @State private var listLoading = false
-    @State private var chatRowsRevealed = false
+    @State private var chatPrint = WorkspaceChatPrintState()
     @State private var listRefreshID = UUID()
-    @State private var search = ""
     @State private var pinnedOnly = false
-    @State private var ascending = false
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.sort") ?? "openedchat.chat.sort") private var chatSort: WorkspaceChatSort = .activity
     @State private var creating = false
     @State private var name = ""
     @State private var choosePhoto = false
@@ -83,6 +84,8 @@ struct CodexDesk: View {
     @State private var showProcess = false
     @State private var selectedProcessID: String?
     @State private var chatScroll = ChatScrollState()
+    @State private var wordLedger = ChatWordLedger()
+    @State private var wordBaseline: Set<String>?
     @State private var loading = false
     @State private var selection = UUID()
     @State private var initial = true
@@ -102,14 +105,17 @@ struct CodexDesk: View {
         currentFolder == home ? "Среда по умолчанию" : (currentFolder as NSString).lastPathComponent
     }
     private var filtered: [DeskEntry] {
-        let result = entries.filter {
-            ($0.folder == currentFolder) && (!pinnedOnly || library.pins.contains($0.id))
-            && (search.isEmpty || ($0.title + " " + $0.body).localizedCaseInsensitiveContains(search))
-        }
-        let sorted = ascending ? Array(result.reversed()) : result
-        return sorted.filter { library.pins.contains($0.id) } + sorted.filter { !library.pins.contains($0.id) }
+        chatSort.ordered(entries.filter { $0.folder == currentFolder }, id: { $0.id }, title: { $0.title },
+                         created: { $0.created }, updated: { $0.updated }, pinned: Set(library.pins), pinnedOnly: pinnedOnly)
     }
     private var canRevealChats: Bool { engines.wakeStatus == .idle && !filtered.isEmpty }
+    private var printRows: [WorkspaceChatPrintItem] {
+        filtered.prefix(8).map { entry in
+            WorkspaceChatPrintItem(id: entry.id, title: entry.title,
+                                   reference: "cod_" + String(entry.id.suffix(4)),
+                                   updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+        }
+    }
     private var storage: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(api.profileScope.isEmpty ? "codex-thread-pins.json" : "codex-thread-pins-\(api.profileScope).json")
@@ -127,15 +133,19 @@ struct CodexDesk: View {
             .background(AppBackdrop())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .tabBar)
             .task(id: canRevealChats) { await revealChats() }
 
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItemGroup(placement: .navigationBarLeading) {
                     Button { open(nil, at: currentFolder) } label: {
                         Image(systemName: "plus.bubble")
                     }.disabled(api.busy).accessibilityLabel("Новый чат")
+                    WorkspaceBrandHeader()
                 }
-                ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
+                ToolbarItem(placement: .principal) {
+                    WorkspaceEngineHeader(name: engines.activeProfile?.name ?? api.engineName)
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
                         .accessibilityLabel("Модели")
@@ -165,11 +175,19 @@ struct CodexDesk: View {
                 Button("Отмена", role: .cancel) { name = "" }
             } message: { Text("Папка будет создана на сервере") }
         }
+        .modifier(WorkspaceChatPrintOverlay(state: chatPrint, rows: showingThread ? [] : printRows))
         .onChange(of: showingThread) { visible in
+            returnRefreshTask?.cancel()
+            returnRefreshTask = nil
             if !visible {
                 focus = false
                 voice.stop()
-                Task { await refresh() }
+                returnRefreshTask = Task {
+                    do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 350_000_000) }
+                    catch { return }
+                    guard !Task.isCancelled, !showingThread else { return }
+                    await refresh()
+                }
             }
         }
         .onChange(of: api.providerID) { _ in
@@ -213,7 +231,10 @@ struct CodexDesk: View {
             if let item { Task { await importPhoto(item) } }
         }
         .onChange(of: voice.problem) { if let issue = $0 { api.error = issue } }
-        .onDisappear { voice.stop() }
+        .onDisappear {
+            returnRefreshTask?.cancel()
+            voice.stop()
+        }
         .task {
             if initial {
                 if let data = try? Data(contentsOf: storage) {
@@ -249,8 +270,7 @@ struct CodexDesk: View {
 
     private var mainMenu: some View {
         Menu {
-            Toggle("Закреплённые", isOn: $pinnedOnly)
-            Toggle("Сначала старые", isOn: $ascending)
+            WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
             Divider()
             ProjectIntegrationMenu(project: selectedIntegrationProject, bindRepo: { repo in
                 guard let project = selectedIntegrationProject else { return }
@@ -311,7 +331,6 @@ struct CodexDesk: View {
         List {
             Section {
                 VStack(spacing: 6) {
-                    WorkspaceEngineHeading(name: engines.activeProfile?.name ?? api.engineName)
                     if engines.wakeStatus != .idle { EngineWakeBanner() }
                     else if listLoading && folders.isEmpty && recent.isEmpty { EngineWakeBanner(overrideStatus: .loading) }
                     else { projectSelector }
@@ -325,6 +344,8 @@ struct CodexDesk: View {
                     EmptyView()
                 } else if listLoading && filtered.isEmpty {
                     HStack { ProgressView(); Text("Загружаем чаты…").foregroundStyle(.secondary) }
+                } else if pinnedOnly && filtered.isEmpty {
+                    WorkspaceNoPinnedChats { pinnedOnly = false }
                 } else if filtered.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "bubble.left.and.bubble.right").font(.largeTitle).foregroundStyle(.secondary)
@@ -340,13 +361,16 @@ struct CodexDesk: View {
                         Button { open(entry, at: entry.folder) } label: {
                             WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
                                              updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
-                            .modifier(WorkspaceChatEntrance(revealed: chatRowsRevealed))
-                        }.buttonStyle(.plain).listRowBackground(AppTheme.cardBackground)
+                        }.buttonStyle(.plain)
+                        .modifier(WorkspaceChatPrintRow(state: $chatPrint, first: entry.id == filtered.first?.id))
                         .contextMenu {
-                            Button(library.pins.contains(entry.id) ? "Открепить" : "Закрепить") {
+                            Button {
                                 if library.pins.contains(entry.id) { library.pins.removeAll { $0 == entry.id } }
                                 else { library.pins.append(entry.id) }
                                 persist()
+                            } label: {
+                                Label(library.pins.contains(entry.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                                      systemImage: library.pins.contains(entry.id) ? "pin.slash" : "pin")
                             }
                             Button("Скопировать название") { UIPasteboard.general.string = entry.title }
                         }
@@ -360,17 +384,12 @@ struct CodexDesk: View {
         }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Поиск чатов")
             .refreshable { await refresh() }
     }
 
     @MainActor
     private func revealChats() async {
-        if !canRevealChats { chatRowsRevealed = false; return }
-        if reduceMotion { chatRowsRevealed = true; return }
-        do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
-        guard canRevealChats, !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.34)) { chatRowsRevealed = true }
+        await WorkspaceChatPrintState.reveal(ready: canRevealChats, reduceMotion: reduceMotion, state: $chatPrint)
     }
 
     @ViewBuilder
@@ -424,6 +443,7 @@ struct CodexDesk: View {
 
                         ForEach(messages) { item in
                             transcriptRow(item)
+                                .environment(\.chatWordScope, wordScope(for: item))
                         }
                         if !active.isEmpty {
                             Button {
@@ -509,6 +529,12 @@ struct CodexDesk: View {
         }
     }
 
+    private func wordScope(for item: DeskMessage) -> ChatWordScope? {
+        guard item.kind != .user, item.kind != .error, let wordBaseline,
+              !wordBaseline.contains(item.id) else { return nil }
+        return ChatWordScope(ledger: wordLedger, messageID: item.id)
+    }
+
     @ViewBuilder
     private func transcriptRow(_ item: DeskMessage) -> some View {
         switch item.kind {
@@ -517,7 +543,8 @@ struct CodexDesk: View {
         case .assistant:
             let visibleText = ChatContextTitle.stripping(from: item.text)
             let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
-            let rawText = XtoolChatRequest.stripping(from: menu.text)
+            let memory = item.complete ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
+            let rawText = XtoolChatRequest.stripping(from: memory.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
@@ -542,6 +569,17 @@ struct CodexDesk: View {
                     }
                     .frame(maxWidth: 320, alignment: .leading)
                 }
+                ForEach(memory.requests) { request in
+                    AgentMemoryCard(request: request, api: api, messageID: id + ":" + item.id) { receipt in
+                        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !api.busy && active.isEmpty {
+                            draft = receipt
+                            send()
+                        } else {
+                            draft += (draft.isEmpty ? "" : "\n\n") + receipt
+                            focus = true
+                        }
+                    }.frame(maxWidth: 320, alignment: .leading)
+                }
                 ForEach(menu.requests, id: \.self) { request in
                     OpenedMenuCard(request: request,
                                    project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil, storageScope: api.profileScope),
@@ -557,6 +595,11 @@ struct CodexDesk: View {
                         .frame(maxWidth: 320, alignment: .leading)
                 }
             }
+        case .browser:
+            if let browser = item.browser {
+                SteelBrowserCard(session: browser, api: api, threadID: id)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
         case .tool:
             ChatIntegrationHeader(title: item.text, symbol: item.toolSymbol ?? "sparkles",
                                   status: item.toolStatus ?? .checking)
@@ -565,7 +608,10 @@ struct CodexDesk: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.accent.opacity(0.12), lineWidth: 1))
                 .frame(maxWidth: 320, alignment: .leading)
         case .command:
-            Label(item.text, systemImage: "terminal").font(.footnote.monospaced())
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "terminal")
+                ChatWordText(item.text, field: "command")
+            }.font(.footnote.monospaced())
                 .textSelection(.enabled).padding(12)
                 .background(JuiceCardBackground(cornerRadius: 14))
         case .error:
@@ -734,6 +780,8 @@ struct CodexDesk: View {
         ipaJob = ""
         ipaPath = ""
         messages = []
+        wordLedger = ChatWordLedger()
+        wordBaseline = nil
         chatScroll.reset()
         active = ""
         resumed = false
@@ -903,6 +951,8 @@ struct CodexDesk: View {
         let optimisticText = text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
         focus = false
+        wordLedger = ChatWordLedger()
+        wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
         // The user's first message must be visible immediately, even while
         // the gateway creates the thread or waits for turn/start.
@@ -965,6 +1015,12 @@ struct CodexDesk: View {
         else { throw GatewayError("История недоступна") }
         updateContextualTitle(for: expected, turns: turns, thread: thread)
         var history: [DeskMessage] = []
+        let browsers = (result["openedBrowsers"] as? [CodexJSON] ?? []).compactMap { SteelBrowserSession($0) }
+        var renderedBrowsers = Set<String>()
+        func turnStart(_ turn: CodexJSON) -> Double? {
+            guard let value = (turn["startedAt"] ?? turn["createdAt"]) as? NSNumber else { return nil }
+            return value.doubleValue > 100_000_000_000 ? value.doubleValue : value.doubleValue * 1000
+        }
         for (turnIndex, turn) in turns.enumerated() {
             let turnKey = turn["id"] as? String ?? String(turnIndex)
             let items = turn["items"] as? [CodexJSON] ?? []
@@ -994,6 +1050,7 @@ struct CodexDesk: View {
                     switch tool {
                     case "opened_generate_image": label = L10n.text("Генерация изображения"); symbol = "photo.badge.plus"
                     case "opened_web_search", "opened_research_search": label = L10n.text("Поиск в интернете"); symbol = "magnifyingglass"
+                    case "opened_browser", "mcp__steel__opened_browser": label = CatalogLanguage.text("Браузер Steel", "Steel browser", "Браузер Steel"); symbol = "safari"
                     case "opened_design": label = L10n.text("Генерация дизайна"); symbol = "paintbrush.pointed"
                     case "xtool_build": label = L10n.text("Сборка приложений"); symbol = "hammer"
                     default: continue
@@ -1010,9 +1067,19 @@ struct CodexDesk: View {
                 default: break
                 }
             }
+            if let start = turnStart(turn) {
+                let next = turnIndex + 1 < turns.count ? turnStart(turns[turnIndex + 1]) : nil
+                for browser in browsers where browser.createdAt >= start && (next.map { browser.createdAt < $0 } ?? (turnIndex == turns.count - 1)) {
+                    history.append(DeskMessage(id: "steel:" + browser.id, kind: .browser, text: "", browser: browser))
+                    renderedBrowsers.insert(browser.id)
+                }
+            }
             if let failure = turn["error"] as? CodexJSON, let message = failure["message"] as? String {
                 history.append(DeskMessage(id: turnKey + ":error", kind: .error, text: message))
             }
+        }
+        for browser in browsers where !renderedBrowsers.contains(browser.id) {
+            history.append(DeskMessage(id: "steel:" + browser.id, kind: .browser, text: "", browser: browser))
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
         let fresh = ProcessHistory.codex(sessionID: expected, turns: turns)

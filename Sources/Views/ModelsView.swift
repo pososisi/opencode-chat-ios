@@ -18,55 +18,42 @@ struct ModelsView: View {
     private struct ProviderGroup: Identifiable {
         let provider: ProviderInfo
         let models: [ModelInfo]
+        let totalCount: Int
+        let enabledCount: Int
 
         var id: String { provider.id }
     }
 
-    private var filteredModels: [ModelInfo] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return store.models }
-
-        return store.models.filter { model in
-            model.name.localizedCaseInsensitiveContains(query)
-                || model.id.localizedCaseInsensitiveContains(query)
-                || model.providerID.localizedCaseInsensitiveContains(query)
-                || store.providers.contains { $0.id == model.providerID && $0.name.localizedCaseInsensitiveContains(query) }
-        }
-    }
-
     private var groups: [ProviderGroup] {
-        let providerByID = Dictionary(uniqueKeysWithValues: store.providers.map { ($0.id, $0) })
-        var grouped = Dictionary(grouping: filteredModels, by: \.providerID)
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        for provider in store.providers where query.isEmpty || provider.name.localizedCaseInsensitiveContains(query) || provider.id.localizedCaseInsensitiveContains(query) {
-            if grouped[provider.id] == nil {
-                grouped[provider.id] = store.models.filter { $0.providerID == provider.id }
-            }
-        }
+        let query = CatalogQuery(search)
+        let providerByID = Dictionary(store.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let modelsByProvider = Dictionary(grouping: store.models, by: \.providerID)
+        let providerIDs = Set(providerByID.keys).union(modelsByProvider.keys)
 
-        return grouped.compactMap { providerID, items in
-            let provider = providerByID[providerID]
-                ?? ProviderInfo(id: providerID, name: providerID)
-            if !query.isEmpty,
-               !items.contains(where: { model in
-                   model.name.localizedCaseInsensitiveContains(query)
-                       || model.id.localizedCaseInsensitiveContains(query)
-                       || model.providerID.localizedCaseInsensitiveContains(query)
-               }),
-               !provider.name.localizedCaseInsensitiveContains(query),
-               !provider.id.localizedCaseInsensitiveContains(query) {
-                return nil
+        return providerIDs.compactMap { id -> ProviderGroup? in
+            let provider = providerByID[id] ?? ProviderInfo(id: id, name: id)
+            let all = modelsByProvider[id] ?? []
+            let providerFields = [provider.name, provider.id]
+            let matchesProvider = query.matches(providerFields)
+            let matching = matchesProvider ? all : all.filter {
+                query.matches(providerFields + [$0.name, $0.id, $0.modelID])
             }
-            let sorted = items.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
-            return ProviderGroup(provider: provider, models: sorted)
+            guard matchesProvider || !matching.isEmpty else { return nil }
+            return ProviderGroup(
+                provider: provider,
+                models: matching.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                },
+                totalCount: all.count,
+                enabledCount: all.filter { store.isModelEnabled($0) }.count
+            )
         }
         .sorted { $0.provider.name.localizedCaseInsensitiveCompare($1.provider.name) == .orderedAscending }
     }
 
     var body: some View {
         let _ = paletteRevision
+        let visibleGroups = groups
         NavigationStack {
             ModelCatalogSurface(search: $search, refresh: { await store.refreshAll() }) {
                 if let providerError {
@@ -78,10 +65,10 @@ struct ModelsView: View {
                         Text("Загружаем модели…")
                             .foregroundStyle(.secondary)
                     }
-                } else if groups.isEmpty {
+                } else if visibleGroups.isEmpty {
                     emptyState
                 } else {
-                    ForEach(groups) { group in
+                    ForEach(visibleGroups) { group in
                         ModelProviderSection(
                             footer: store.isProviderEnabled(group.provider.id)
                                 ? nil : L10n.text("Провайдер выключен — его модели скрыты в выборе модели в чате.")
@@ -173,9 +160,8 @@ struct ModelsView: View {
     }
 
     private func providerHeader(_ group: ProviderGroup) -> some View {
-        let enabledCount = group.models.filter { store.isModelEnabled($0) }.count
         let enabled = store.isProviderEnabled(group.provider.id)
-        let count = "\(enabledCount) / \(group.models.count)"
+        let count = "\(group.enabledCount) / \(group.totalCount)"
         let subtitle = store.activeAPILabel(for: group.provider).map { count + " · " + $0 } ?? count
         return ModelProviderHeader(
             title: group.provider.name,
@@ -235,22 +221,23 @@ struct ModelsView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: store.models.isEmpty ? "cpu" : "line.3.horizontal.decrease.circle")
+        let noModels = store.models.isEmpty && CatalogQuery(search).isEmpty
+        return VStack(spacing: 12) {
+            Image(systemName: noModels ? "cpu" : "line.3.horizontal.decrease.circle")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
 
-            Text(LocalizedStringKey(store.models.isEmpty ? "Моделей пока нет" : "Ничего не найдено"))
+            Text(LocalizedStringKey(noModels ? "Моделей пока нет" : "Ничего не найдено"))
                 .font(.headline)
 
-            Text(store.models.isEmpty
+            Text(noModels
                  ? "Подключите провайдера по API-ключу, создайте custom key или добавьте провайдера на сервере OpenCode."
                  : "Попробуйте другое название модели или провайдера.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            if store.models.isEmpty {
+            if noModels {
                 Button("Добавить провайдера") {
                     showAddProvider = true
                 }
@@ -382,12 +369,16 @@ struct ModelCatalogSurface<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        List { content() }
-            .settingsSurface()
-            .scrollIndicators(.hidden)
-            .navigationTitle(Text("Модели"))
-            .searchable(text: $search, prompt: "Поиск модели или провайдера")
-            .refreshable { await refresh() }
+        List {
+            CatalogSearchRow(text: $search, placeholder: L10n.text("Поиск модели или провайдера"))
+            content()
+        }
+        .settingsSurface()
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(Text("Модели"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .refreshable { await refresh() }
     }
 }
 

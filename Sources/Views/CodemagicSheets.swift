@@ -21,7 +21,7 @@ struct CodemagicSuggestionCard: View {
                 Text("Codemagic CI")
                     .font(.subheadline.weight(.semibold))
 
-                Text("Агент предлагает подключить сборки к \(repo).")
+                ChatWordText(CatalogLanguage.text("Агент предлагает подключить сборки к ", "The agent suggests connecting builds to ", "Агент пропонує підключити збірки до ") + repo + ".", field: "codemagic.suggestion")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

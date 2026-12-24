@@ -1,30 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildAgentInstructions, openedMenuCatalog, openedMenuProposal, menuTools, openedMenuReceiptContext } from './agent-instructions.mjs'
+import { buildAgentInstructions, openedMenuCatalog, openedMenuCatalogScoped, openedMenuProposal, menuTools, openedMenuReceiptContext } from './agent-instructions.mjs'
 
-test('only real enabled flags appear, no credential-bearing records', () => {
-  const text=buildAgentInstructions({ dynamicTools:true, enabled:{ exa:true, openai:true, juice:false, brave:{key:'secret'}, tavily:true } })
-  assert.match(text,/opened_web_search/)
-  assert.match(text,/opened_generate_image/)
-  assert.match(text,/provider one of openai/)
-  assert.match(text,/provider one of tavily/)
-  assert.match(text,/\[\[xtool-setup\]\]/)
-  assert.doesNotMatch(text,/opened_design|provider one of brave|\bsecret\b/)
+test('integration context is compact and scoped catalog has actual status',()=>{
+  const text=buildAgentInstructions({dynamicTools:true,enabled:{exa:true,openai:true,tavily:true}})
+  assert(text.length<1800)
+  assert.match(text,/opened_list_actions/)
+  assert.doesNotMatch(text,/Semantic web search|provider one of/)
+  const category=openedMenuCatalogScoped('codex',{category:'search'},{exa:true})
+  assert(category.services.find(x=>x.id==='exa').configured)
+  assert(!category.services.find(x=>x.id==='brave').configured)
+  assert.match(openedMenuCatalogScoped('codex',{service:'exa'},{exa:true}).commands,/opened_web_search/)
+  assert.match(openedMenuCatalogScoped('opencode',{service:'exa'},{}).commands,/web_search_exa/)
 })
-test('no tools advertised when not available; markers only for real configured tool',()=>{
-  const alt=buildAgentInstructions({confirmedTools:true,enabled:{juice:true}})
-  assert.match(alt,/\[\[opened-tool: {"tool":"opened_design","arguments":/)
-  assert.doesNotMatch(alt,/opened_web_search/)
-  assert.doesNotMatch(buildAgentInstructions({confirmedTools:true}),/\[\[opened-tool:/)
-  assert.doesNotMatch(buildAgentInstructions({enabled:{exa:true}}),/opened_web_search/)
+test('custom key and MCP proposals are read on demand',()=>{
+  const text=buildAgentInstructions({dynamicTools:true})
+  assert.doesNotMatch(text,/opened-key|opened-command|opened-mcp/)
+  assert.match(openedMenuCatalogScoped('codex',{service:'custom'}).keyExample,/opened-key/)
+  for(const engine of ['codex','claude','hermes','opencode'])assert.match(openedMenuCatalogScoped(engine,{service:'mcp'}).connectExample,/opened-mcp/)
 })
-
 test('menu discovery is fixed, read-only and free of integration credentials',()=>{
   const text=buildAgentInstructions({dynamicTools:true,enabled:{exa:{key:'private-token'},codemagic:{token:'private-cm'}}})
   assert(!text.includes('private-token'))
   assert(!text.includes('private-cm'))
   assert.match(text,/opened_list_actions/)
-  assert.match(text,/opened_propose_menu/)
+  assert.doesNotMatch(text,/Semantic web search/)
   assert.deepEqual(menuTools.map(x=>x.name),['opened_list_actions','opened_propose_menu'])
   const catalog=openedMenuCatalog()
   assert(catalog.actions.some(a=>a.action==='github-bind'))
@@ -33,7 +33,7 @@ test('menu discovery is fixed, read-only and free of integration credentials',()
 test('menu proposals allow only known actions, services and validated repository identifiers',()=>{
   const examples=[
     {action:'list'},{action:'connect',service:'codemagic'},
-    {action:'settings',service:'exa'},{action:'settings',service:'models'},
+    {action:'settings',service:'exa'},{action:'connect',service:'steel'},{action:'settings',service:'models'},
     {action:'connect',service:'plugins'},{action:'connect',service:'plugins',plugin:'example-plugin'},
     {action:'github-bind',repo:'owner/repo'},{action:'codemagic-bind'}
   ]
@@ -86,14 +86,14 @@ test('every enabled or disabled integration is described before connection, with
     assert.deepEqual(Object.keys(catalog.descriptions).sort(),services.slice().sort())
     for(const service of services) assert(catalog.descriptions[service].length>20)
     const context=buildAgentInstructions({engine,enabled:{}})
-    assert.match(context,/Independent web index/)
-    assert.match(context,/Cloud CI for mobile applications/)
-    if(engine==='codex') assert.match(context,/Installed GPT plugins/)
-    else if(engine==='opencode') assert.match(context,/existing OpenCode MCP tools/i)
-    else {
-      assert(!services.includes('plugins'))
-      assert(!Object.hasOwn(catalog.descriptions,'plugins'))
-    }
+    assert.doesNotMatch(context,/Independent web index|Cloud CI for mobile applications/)
+    assert.match(openedMenuCatalogScoped(engine,{service:'brave'}).description,/Independent web index/)
+    assert.match(openedMenuCatalogScoped(engine,{service:'codemagic'}).description,/Cloud CI for mobile applications/)
+    const categories=openedMenuCatalogScoped(engine).categories.map(c=>c.id)
+    assert(categories.includes('mcp'))
+    if(engine==='codex') assert.match(openedMenuCatalogScoped(engine,{service:'plugins'}).description,/Installed GPT plugins/)
+    else assert(!categories.includes('plugins'))
+    assert.match(openedMenuCatalogScoped(engine,{service:'mcp'}).cardConstructor.formExample,/opened-mcp-card/)
   }
 })
 
@@ -105,4 +105,10 @@ test('all engines request a contextual title only in the successful first reply'
     assert.match(instructions,/do not copy or concatenate messages/i)
     assert.match(instructions,/failed, incomplete, or subsequent replies/)
   }
+})
+
+test('Steel browser is discoverable and native bridge does not require confirmation for ordinary steps',()=>{
+  assert.match(buildAgentInstructions({dynamicTools:true}),/connect","service":"steel"/)
+  assert.match(buildAgentInstructions({confirmedTools:true,enabled:{steel:true},browserMode:'mcp'}),/mcp__steel__opened_list_actions/)
+  assert.match(buildAgentInstructions({confirmedTools:true,enabled:{steel:true},browserMode:'cli',browserCommand:'node bridge.mjs'}),/node bridge.mjs/)
 })

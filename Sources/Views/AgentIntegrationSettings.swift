@@ -15,7 +15,7 @@ struct CodexAgentIntegrationSettings: View {
         let _ = paletteRevision
         Form {
             Section {
-                IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), tags: [name == "juice" ? "api.tryjuice.ai" : (name == "exa" ? "api.exa.ai" : (name == "cloudflare" ? "api.cloudflare.com" : "api.openai.com")), "API"])
+                IntegrationDetailHeader(title: title, detail: CatalogLanguage.text("Инструмент агента", "Agent tool", "Інструмент агента"), symbol: name == "exa" ? "globe" : (name == "juice" ? "paintpalette.fill" : "photo.stack"), metadata: .service(name))
             }
             Section {
                 Label(connected ? "Ключ сохранён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")
@@ -88,7 +88,7 @@ struct OpenCodeImageToolsView: View {
         let _ = paletteRevision
         Form {
             Section {
-                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", tags: ["api.openai.com", "API"])
+                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Генерация изображений в проекте", "Generate project images", "Генерація зображень у проєкті"), symbol: "photo.badge.plus", metadata: .service("openai"))
             }
             Section {
                 Label(connected ? "Инструмент подключён" : "Не подключено", systemImage: connected ? "checkmark.circle.fill" : "key")

@@ -57,12 +57,24 @@ else{
 const keyId=createPublicKey(privateKey).export({type:'spki',format:'der'}).toString('base64')
 const proof=s=>sign('sha256',Buffer.from(s),privateKey).toString('base64')
 if(!nonce.enrolled)assert.equal((await post('pair',{keyId,challenge:nonce.challenge,attestation:proof(nonce.challenge)})).status,200)
-const body=JSON.stringify({keyId,challenge:(await challenge()).challenge,method:'status',params:{}})
-const result=await post('rpc',body,proof(body))
+const call=async(method,params={})=>{
+  const body=JSON.stringify({keyId,challenge:(await challenge()).challenge,method,params})
+  return post('rpc',body,proof(body))
+}
+const result=await call('status')
 assert.equal(result.status,200)
 const json=await result.json()
 assert.equal(json.engine,engine)
+assert.equal(json.fullServerBrowsing,true)
 if(engine==='hermes')assert.equal(json.loggedIn,true)
+if(json.loggedIn){
+  assert.equal((await call('workspace/directory',{path:'/'})).status,400)
+  const root=await call('workspace/directory',{path:'/',fullAccess:true})
+  assert.equal(root.status,200)
+  assert.equal((await root.json()).path,'/')
+  assert.equal((await call('workspace/directory',{path:process.env.HOME,fullAccess:true})).status,200)
+  assert.equal((await call('workspace/directory',{path:dir,fullAccess:true})).status,400)
+}
 JS
 }
 export OPENED_HOST=https://example.invalid
@@ -77,7 +89,7 @@ else
   cat > "$codexdir/node_modules/.bin/codex" <<'JS'
 #!/usr/bin/env node
 require('readline').createInterface({input:process.stdin}).on('line',s=>{
-  const {id}=JSON.parse(s);if(id)console.log(JSON.stringify({id,result:{}}))
+  const {id,method}=JSON.parse(s);if(id)console.log(JSON.stringify({id,result:method==='account/read'?{account:{type:'chatgpt'}}:{}}))
 })
 JS
   chmod +x "$codexdir/node_modules/.bin/codex"
@@ -87,12 +99,32 @@ grep -q 'https://example.invalid#oc1.system.' "$tmp/out"
 health "$GATEWAY_PORT" codex
 bash codex-setup.sh status > "$tmp/out"
 grep -q 'уже запущен' "$tmp/out"
+cp "$codexdir/pair-link" "$tmp/original-pair"
 unset OPENED_HOST
 bash codex-setup.sh restart >"$tmp/out"
 grep -q 'https://example.invalid#oc1.system.' "$tmp/out"
+cmp "$tmp/original-pair" "$codexdir/pair-link"
+health "$GATEWAY_PORT" codex
+# An explicit CLI upgrade is opt-in and targets only this user's managed install.
+if [[ -z ${OPENED_REAL_CODEX_BIN:-} ]]; then
+  cat > "$HOME/bin/npm" <<'MOCKNPM'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "install --no-audit --no-fund --prefix $HOME/.opened-chat/personal @openai/codex@latest" ]]
+printf '%s\n' upgrade >> "$HOME/npm-upgrade.log"
+MOCKNPM
+  chmod +x "$HOME/bin/npm"
+  bash codex-setup.sh restart > "$tmp/out"
+  [[ ! -e "$HOME/npm-upgrade.log" ]]
+  OPENED_CODEX_UPDATE=1 bash codex-setup.sh restart > "$tmp/out"
+  [[ $(cat "$HOME/npm-upgrade.log") == upgrade ]]
+  health "$GATEWAY_PORT" codex
+  rm -f "$HOME/bin/npm"
+fi
+cmp "$tmp/original-pair" "$codexdir/pair-link"
 bash codex-setup.sh stop > "$tmp/out"
 grep -q 'Сервер остановлен' "$tmp/out"
-echo "Codex wrapper, health, address memory, restart and stop passed"
+echo "Codex wrapper, health, address memory, restart, opt-in CLI upgrade and stop passed"
 # A local protocol fixture, not a substitute for a real Hermes engine test.
 cat > "$HOME/bin/hermes" <<'JS'
 #!/usr/bin/env node

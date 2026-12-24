@@ -61,31 +61,39 @@ struct CodexModelsView: View {
         api.providerIDs.flatMap { api.IDs(for: $0) }
     }
 
-    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private func titleForModel(_ id: String, provider: String) -> String {
-        let item = api.catalog(for: provider).first { $0["model"] as? String == id }
-        return item?["displayName"] as? String ?? item?["name"] as? String ?? id
+    private struct ModelEntry: Identifiable {
+        let id: String
+        let title: String
     }
 
-    private func displayedIDs(_ card: ProviderCard) -> [String] {
-        let ids = api.IDs(for: card.id)
-        if query.isEmpty || card.name.localizedCaseInsensitiveContains(query) || card.id.localizedCaseInsensitiveContains(query) {
-            return ids
-        }
-        return ids.filter { $0.localizedCaseInsensitiveContains(query) || titleForModel($0, provider: card.id).localizedCaseInsensitiveContains(query) }
+    private struct ProviderGroup: Identifiable {
+        let card: ProviderCard
+        let models: [ModelEntry]
+        var id: String { card.id }
     }
 
-    private var filteredCards: [ProviderCard] {
-        guard !query.isEmpty else { return providerCards }
-        return providerCards.filter { card in
-            card.name.localizedCaseInsensitiveContains(query)
-                || card.id.localizedCaseInsensitiveContains(query)
-                || !displayedIDs(card).isEmpty
+    private var filteredGroups: [ProviderGroup] {
+        let query = CatalogQuery(search)
+        return providerCards.compactMap { card -> ProviderGroup? in
+            let providerFields = [card.name, card.id]
+            let matchesProvider = query.matches(providerFields)
+            let catalog = api.catalog(for: card.id)
+            let titles = Dictionary(catalog.compactMap { item -> (String, String)? in
+                guard let id = item["model"] as? String else { return nil }
+                return (id, item["displayName"] as? String ?? item["name"] as? String ?? id)
+            }, uniquingKeysWith: { first, _ in first })
+            let models = api.IDs(for: card.id).compactMap { id -> ModelEntry? in
+                let title = titles[id] ?? id
+                guard matchesProvider || query.matches(providerFields + [id, title]) else { return nil }
+                return ModelEntry(id: id, title: title)
+            }
+            guard matchesProvider || !models.isEmpty else { return nil }
+            return ProviderGroup(card: card, models: models)
         }
     }
 
     var body: some View {
+        let groups = filteredGroups
         ModelCatalogSurface(search: $search, refresh: refreshModels) {
             if api.busy && modelIDs.isEmpty {
                 HStack(spacing: 10) {
@@ -93,7 +101,7 @@ struct CodexModelsView: View {
                     Text("Загружаем модели…").foregroundStyle(.secondary)
                 }.listRowBackground(AppTheme.cardBackground)
             }
-            if filteredCards.isEmpty {
+            if groups.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.largeTitle).foregroundStyle(.secondary)
@@ -104,8 +112,8 @@ struct CodexModelsView: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 40)
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(filteredCards) { provider in
-                    providerSection(provider)
+                ForEach(groups) { group in
+                    providerSection(group)
                 }
                 Section {
                     Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
@@ -148,8 +156,9 @@ struct CodexModelsView: View {
         catch { api.error = error.localizedDescription }
     }
 
-    private func providerSection(_ provider: ProviderCard) -> some View {
-        ModelProviderSection {
+    private func providerSection(_ group: ProviderGroup) -> some View {
+        let provider = group.card
+        return ModelProviderSection {
             ModelProviderHeader(
                 title: provider.name,
                 subtitle: api.multiProviderSupported || provider.active
@@ -178,12 +187,12 @@ struct CodexModelsView: View {
             }
             .disabled(api.busy)
         } rows: {
-            ForEach(displayedIDs(provider), id: \.self) { id in
-                let title = titleForModel(id, provider: provider.id)
+            ForEach(group.models) { entry in
+                let id = entry.id
                 let enabled = !api.hiddenIDs(for: provider.id).contains(id)
                 ModelToggleRow(
-                    title: title,
-                    subtitle: id == title ? "" : id,
+                    title: entry.title,
+                    subtitle: id == entry.title ? "" : id,
                     isEnabled: enabled,
                     isAvailable: !api.busy,
                     onToggle: { api.setModelVisible(id, provider: provider.id, !enabled) }

@@ -22,6 +22,7 @@ struct TerminalTabView: View {
     @State private var lastProjectDirectory: String?
     @State private var direct = false
     @State private var confirmDirect = false
+    @State private var showUpgrade = false
     @State private var pendingDirectory: String?
     @State private var pendingDirectoryCommand = ""
     @State private var askDirectory = false
@@ -43,6 +44,7 @@ struct TerminalTabView: View {
     @State private var activeDirectory = ""
     @State private var runTask: Task<Void, Never>?
     @State private var isChangingDirectory = false
+    @State private var directoryEpoch = UUID()
     @State private var stopRequested = false
     @FocusState private var inputFocused: Bool
 
@@ -82,7 +84,7 @@ struct TerminalTabView: View {
     private var terminalBody: some View {
             VStack(spacing: 0) {
                 directoryBar
-                if codex != nil {
+                if direct || codex != nil {
                     if direct {
                         Label("Прямая оболочка · полный доступ пользователя сервера", systemImage: "exclamationmark.shield")
                             .font(.caption2).foregroundStyle(AppTheme.warning)
@@ -143,7 +145,9 @@ struct TerminalTabView: View {
                         if let target = pendingDirectory {
                             let command = pendingDirectoryCommand
                             pendingDirectory = nil
-                            changeDirectory(to: target, command: command)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                changeDirectory(to: target, command: command)
+                            }
                         }
                     }
                 } else {
@@ -164,12 +168,29 @@ struct TerminalTabView: View {
                     Text("Команды выполняются вручную с правами пользователя VPS, могут менять файлы вне проекта и обращаться к сети. Используйте только на своём доверенном сервере.")
                 }
             }
+            .sheet(isPresented: $showUpgrade) {
+                if let codex {
+                    ServerWorkspaceUpgrade(engine: codex.engineID, requiresUpgrade: codex.serverBrowsingRequiresUpgrade) {
+                        if let target = pendingDirectory {
+                            let command = pendingDirectoryCommand
+                            pendingDirectory = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                changeDirectory(to: target, command: command)
+                            }
+                        }
+                    }
+                }
+            }
     }
 
     private func resetDirectoryIfNeeded() {
         guard !isRunning, lastProjectDirectory != desiredProject else { return }
         if codex == nil { storedDirectory = desiredProject }
-        else { codexDirectory = desiredProject; direct = false; pendingDirectory = nil }
+        else { codexDirectory = desiredProject }
+        direct = false; pendingDirectory = nil
+        directoryEpoch = UUID()
+        isChangingDirectory = false
+        showUpgrade = false
         lastProjectDirectory = desiredProject
     }
 
@@ -192,10 +213,8 @@ struct TerminalTabView: View {
                     Button { directoryInput = directory; askDirectory = true } label: {
                         menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
                     }
-                    if codex.fullServerBrowsingSupported {
-                        Button { changeDirectory(to: "/", command: "cd /") } label: {
-                            menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
-                        }
+                    Button { changeDirectory(to: "/", command: "cd /") } label: {
+                        menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
                     }
                     if codex.terminalToolsSupported {
                         Divider()
@@ -214,8 +233,19 @@ struct TerminalTabView: View {
                         }
                     }
                 } else {
+                    Button { directoryInput = directory; askDirectory = true } label: {
+                        menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
+                    }
                     Button { select("/") } label: {
                         menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
+                    }
+                    if direct {
+                        Button {
+                            direct = false
+                            storedDirectory = desiredProject
+                        } label: {
+                            menuLabel(L10n.text("Проект"), systemImage: "shield")
+                        }
                     }
                     if !store.projects.isEmpty { Divider() }
                     ForEach(store.projects) { project in
@@ -496,7 +526,7 @@ struct TerminalTabView: View {
 
     private func select(_ path: String) {
         guard !isRunning else { return }
-        storedDirectory = path
+        changeDirectory(to: path, command: "cd " + path)
     }
 
     private func primaryAction() {
@@ -559,37 +589,53 @@ struct TerminalTabView: View {
     }
 
     private func isWithinWorkspace(_ path: String, api: CodexGateway) -> Bool {
-        guard !api.cwd.isEmpty else { return false }
-        let root = (api.cwd as NSString).standardizingPath
-        let candidate = (path as NSString).standardizingPath
-        return candidate == root || candidate.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        ServerWorkspaceAccess.contains(path, root: api.cwd)
     }
 
     private func changeDirectory(to raw: String, command: String) {
         guard !isRunning, !isChangingDirectory else { return }
         let target = resolveDirectory(raw)
-        if let codex, codex.fullServerBrowsingSupported,
-           !isWithinWorkspace(target, api: codex), !direct {
+        let outside = codex.map { !isWithinWorkspace(target, api: $0) }
+            ?? (desiredProject == "/" || !ServerWorkspaceAccess.contains(target, root: desiredProject))
+        if outside, !direct {
             pendingDirectory = target
             pendingDirectoryCommand = command
             confirmDirect = true
             return
         }
         isChangingDirectory = true
+        let epoch = directoryEpoch
+        let profile = EngineRegistry.shared.activeProfile?.id
         Task { @MainActor in
-            defer { isChangingDirectory = false }
+            defer { if epoch == directoryEpoch { isChangingDirectory = false } }
+            func isCurrent() -> Bool {
+                epoch == directoryEpoch && profile == EngineRegistry.shared.activeProfile?.id
+            }
             do {
                 if let codex {
+                    if outside {
+                        let available = try await codex.refreshServerBrowsingCapability()
+                        guard isCurrent() else { return }
+                        if !available {
+                        pendingDirectory = target
+                        pendingDirectoryCommand = command
+                        showUpgrade = true
+                        return
+                        }
+                    }
                     if codex.terminalToolsSupported {
                         let result = try await codex.call("workspace/directory", ["path": target, "fullAccess": direct && codex.fullServerBrowsingSupported])
+                        guard isCurrent() else { return }
                         guard let verified = result["path"] as? String else { throw WorkspaceError.invalidPath }
                         codexDirectory = verified
                     } else {
                         _ = try await codex.workspaceDirectory(path: target)
+                        guard isCurrent() else { return }
                         codexDirectory = target
                     }
                 } else {
-                    _ = try await store.listServerFiles(directory: target, path: "")
+                    _ = try await store.listWorkspaceFiles(directory: target, path: "")
+                    guard isCurrent() else { return }
                     storedDirectory = target
                 }
                 entries.append(
@@ -604,6 +650,7 @@ struct TerminalTabView: View {
                     )
                 )
             } catch {
+                guard isCurrent() else { return }
                 entries.append(
                     TerminalEntry(
                         command: command,

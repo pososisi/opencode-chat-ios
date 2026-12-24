@@ -562,6 +562,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
         let status: String?
         let input: JSONValue?
         let error: JSONValue?
+        let output: JSONValue?
     }
 
     struct ContentPart: Decodable, Hashable {
@@ -581,6 +582,16 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
 
         var isTool: Bool {
             type == "tool"
+        }
+
+        var isSteelBrowserStart: Bool {
+            isTool && (toolName == "opened_browser" || toolName.contains("opened_search_steel"))
+                && state?.input?.firstString(["action"]) == "start"
+        }
+
+        var steelBrowserResult: JSONValue? {
+            guard isSteelBrowserStart else { return nil }
+            return state?.output ?? text.map(JSONValue.string)
         }
 
         var isRunningTool: Bool {
@@ -735,6 +746,7 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
                 || !(files ?? []).isEmpty
         }
         return effectiveError != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (content ?? []).contains { $0.isSteelBrowserStart }
     }
 
     var isAgentEvent: Bool {

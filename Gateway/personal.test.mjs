@@ -54,7 +54,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
-    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+script.slice(script.indexOf('cd "$dir"'))
+    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+script.slice(script.indexOf('cd "$dir"'))
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
@@ -217,7 +217,8 @@ echo @missing
   }
   // Menu discovery and proposal are allowed in read-only mode and do not start builds.
   for(const [tool,args,success,expected] of [
-    ['opened_list_actions',{},true,'github-bind'],
+    ['opened_list_actions',{},true,'development'],
+    ['opened_list_actions',{service:'github'},true,'github-bind'],
     ['opened_propose_menu',{action:'connect',service:'codemagic'},true,'[[opened-menu: {"action":"connect","service":"codemagic"}]]'],
     ['opened_propose_menu',{action:'connect',service:'codemagic',token:'private-token'},false,'Invalid menu arguments']
   ]) {

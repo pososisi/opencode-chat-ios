@@ -21,7 +21,7 @@ Ask your agent to fix a layout, inspect the edits in the project files, then run
 | **OpenCode** | Connect by address and password or a pairing link. Switch projects, providers and models. |
 | **Codex** | Resume chats, choose a GPT model and reasoning effort, inspect files and use the terminal. |
 
-Use the same five tabs in both modes: Chats, Models, Files, Terminal and Settings. Codex projects are directories inside the server workspace.
+The same three tabs work across engines: Chats, Workspace (Files / Terminal), and Settings. Models are available from Chats. Projects start in the server workspace.
 
 ## Connect your own Codex server
 
@@ -34,13 +34,19 @@ bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-io
 
 3. Enter the server IP or domain. The server runs in the background. Copy the entire private link including `#oc1.…` into **Codex**. Complete ChatGPT sign-in if prompted.
 
+**Updating an existing gateway.** Run the same installer with `-- restart` from the server terminal (same Linux user), after finishing any active tasks. Without this argument, a running gateway may remain on the old version. No new pairing is needed if the address and keys stay the same.
+
+```bash
+bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)" -- restart
+```
+
 **Other engines.** After installing and configuring the official Claude Code or Hermes Agent CLI, use its [one-command launcher and instructions](Gateway/README.md#одной-командой-для-каждого-движка).
 
 **Build for iPhone.** Open Settings → Integrations → Development & builds → xtool to check or confirm installation, or ask the agent in a chat. Confirm each build on the project-scoped chat card. Place [Xcode 27.1](https://developer.apple.com/download/all/?q=Xcode) in `~/Downloads/Xcode_27.1.xip` on the server and repeat installation to import the SDK.
 
 **Build results.** The chat card shows build status, logs and downloads. Export the downloaded IPA to Feather for signing; with trusted HTTPS, Codex also offers a direct Feather button.
 
-In Codex, open **Models** to add one custom public HTTPS Responses API endpoint, model ID and API key. The key stays on the server outside the project workspace; requests are billed by that provider. ChatGPT sign-in is still required to connect to the gateway. Custom-provider history is separate. Model reasoning and fast options are shown when the server catalogue advertises them.
+In Codex, open **Models** to add custom public HTTPS Responses API endpoints, model ID and API key. The key stays on the server outside the project workspace; requests are billed by that provider. ChatGPT sign-in is still required to connect to the gateway. Custom-provider history is separate. Model reasoning and fast options are shown when the server catalogue advertises them.
 
 > [!IMPORTANT]
 > Keep the link private. The paired phone can run commands as the server user. Give each person a separate Linux account and port. Set `GATEWAY_PORT` before starting if needed.

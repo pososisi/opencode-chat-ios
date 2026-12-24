@@ -16,6 +16,16 @@ struct EngineProfileTests {
         let gateway = state.add(kind: .codex, name: "  ")
         precondition(gateway.name == "Codex")
         precondition(state.activeProfile == gateway)
+        let savedScope = gateway.storageScope
+        precondition(state.rename(gateway.id, name: "  Home server  "))
+        precondition(state.activeProfile?.name == "Home server")
+        precondition(state.activeID == gateway.id)
+        precondition(state.activeProfile?.storageScope == savedScope)
+        precondition(!state.rename(gateway.id, name: "  "))
+        precondition(!state.rename(UUID(), name: "Missing"))
+        precondition(!state.rename(gateway.id, name: "Home server"))
+        precondition(state.rename(first.id, name: "Laptop 2"))
+        precondition(state.activeID == gateway.id)
         state.profiles[0].legacyStorage = true
         precondition(state.profiles[0].storageKey("session-A") == "session-A")
         let encoded = try JSONEncoder().encode(state)

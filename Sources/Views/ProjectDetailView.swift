@@ -55,6 +55,7 @@ struct ProjectDetailView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(currentProject.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {

@@ -50,7 +50,7 @@ enum IntegrationBrand {
         let value = name.lowercased()
         let palette: [(String, UInt32)] = [
             ("openai", 0x10A37F), ("groq", 0xF55036), ("speechmatics", 0x7358F0),
-            ("exa", 0x4864FD), ("tavily", 0x0FAF9E), ("firecrawl", 0xF97316),
+            ("exa", 0x4864FD), ("tavily", 0x0FAF9E), ("firecrawl", 0xF97316), ("steel", 0x6C7BFF),
             ("stability", 0x9F58D6), ("recraft", 0x0D9D74), ("juice", 0xE45A9B),
             ("xtool", 0xF05138)
         ]
@@ -92,12 +92,75 @@ struct IntegrationBrandBadge: View {
     }
 }
 
+// Addresses and capability tags are separate from service names and transient status.
+// Credentials are described by their real connection method, never by their values.
+struct IntegrationMetadata {
+    var address: String? = nil
+    var hashtags: [String] = []
+
+    static func service(_ id: String) -> Self {
+        let t = CatalogLanguage.text
+        let search = t("#веб-поиск", "#web-search", "#вебпошук")
+        let research = t("#исследования", "#research", "#дослідження")
+        let extract = t("#извлечение-текста", "#text-extraction", "#витяг-тексту")
+        let images = t("#изображения", "#images", "#зображення")
+        let graphics = t("#графика", "#graphics", "#графіка")
+        let design = t("#дизайн", "#design", "#дизайн")
+        let builds = t("#сборка", "#builds", "#збірка")
+        let stt = "#speech-to-text", tts = "#text-to-speech"
+        switch id {
+        case "exa": return .init(address: "api.exa.ai", hashtags: ["#api", search, extract])
+        case "brave": return .init(address: "api.search.brave.com", hashtags: ["#api", search])
+        case "tavily": return .init(address: "api.tavily.com", hashtags: ["#api", search, research])
+        case "perplexity": return .init(address: "api.perplexity.ai", hashtags: ["#api", search, research])
+        case "firecrawl": return .init(address: "api.firecrawl.dev", hashtags: ["#api", search, extract])
+        case "steel": return .init(address: "api.steel.dev", hashtags: ["#api", t("#браузер", "#browser", "#браузер"), t("#автоматизация", "#automation", "#автоматизація")])
+        case "openai": return .init(address: "api.openai.com", hashtags: ["#api", images])
+        case "cloudflare": return .init(address: "api.cloudflare.com", hashtags: ["#api/token", images, "#workers-ai"])
+        case "stability": return .init(address: "api.stability.ai", hashtags: ["#api", images, "#png"])
+        case "recraft": return .init(address: "external.api.recraft.ai", hashtags: ["#api", images, graphics])
+        case "gemini": return .init(address: "generativelanguage.googleapis.com", hashtags: ["#api", images, "#png"])
+        case "openrouter-images": return .init(address: "openrouter.ai", hashtags: ["#api", images])
+        case "openai-voice": return .init(address: "api.openai.com", hashtags: ["#api", tts, stt, "#ios"])
+        case "groq": return .init(address: "api.groq.com", hashtags: ["#api", tts, stt])
+        case "speechmatics": return .init(address: "speechmatics.com", hashtags: ["#api", stt])
+        case "deepgram": return .init(address: "api.deepgram.com", hashtags: ["#api", tts, stt])
+        case "juice": return .init(address: "api.tryjuice.ai", hashtags: ["#api", design, "#ui"])
+        case "github": return .init(address: "api.github.com", hashtags: ["#api/token", "#git", "#ci/cd"])
+        case "codemagic": return .init(address: "api.codemagic.io", hashtags: ["#api/token", "#ci/cd", builds, "#ipa"])
+        case "xtool": return .init(address: "github.com/xtool-org/xtool", hashtags: ["#swift", builds, "#ios"])
+        default: return .init()
+        }
+    }
+}
+
+struct IntegrationMetadataLines: View {
+    let metadata: IntegrationMetadata
+
+    var body: some View {
+        if let address = metadata.address, !address.isEmpty {
+            Text(verbatim: address)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(AppTheme.accent)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(Text(verbatim: address))
+        }
+        if !metadata.hashtags.isEmpty {
+            Text(verbatim: metadata.hashtags.joined(separator: "  "))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct IntegrationServiceRow<Detail: View>: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let title: String
     let detail: String
     let symbol: String
-    let tags: [String]
+    let metadata: IntegrationMetadata
     let activation: Binding<Bool>
     let canToggle: Bool
     var busy = false
@@ -121,10 +184,7 @@ struct IntegrationServiceRow<Detail: View>: View {
                         }
                         Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                        if !tags.isEmpty {
-                            Text(verbatim: tags.joined(separator: " · ")).font(.caption2.weight(.medium))
-                                .foregroundStyle(AppTheme.accent).lineLimit(2)
-                        }
+                        IntegrationMetadataLines(metadata: metadata)
                     }
                     Spacer(minLength: 0)
                 }
@@ -184,7 +244,7 @@ struct IntegrationDetailHeader: View {
     let title: String
     let detail: String
     let symbol: String
-    var tags: [String] = []
+    var metadata = IntegrationMetadata()
     var status: String? = nil
     var colorOverride: Color? = nil
 
@@ -204,15 +264,8 @@ struct IntegrationDetailHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !tags.isEmpty {
-                Label {
-                    Text(verbatim: tags.joined(separator: " · "))
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "tag")
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                IntegrationMetadataLines(metadata: metadata)
             }
             if let status {
                 Text(verbatim: status)

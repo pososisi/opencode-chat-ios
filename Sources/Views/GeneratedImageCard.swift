@@ -60,7 +60,7 @@ struct GeneratedImageCard: View {
                 idleState
             }
 
-            Text(prompt)
+            ChatWordText(prompt, field: "image.prompt." + id)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)

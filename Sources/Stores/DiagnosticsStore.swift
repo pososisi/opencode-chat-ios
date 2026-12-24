@@ -22,7 +22,7 @@ enum DiagnosticsOutcome: String, Codable, Sendable {
 /// client. Never preserve a request URL, parameters, error description or ID.
 enum DiagnosticsOperation {
     static let rpc: Set<String> = [
-        "health", "challenge", "pair", "rpc", "status", "login", "diagnostics/logs", "gateway/start", "unknown",
+        "health", "presence", "challenge", "pair", "rpc", "status", "login", "diagnostics/logs", "gateway/start", "unknown",
         "account/read", "account/logout", "account/rateLimits/read", "model/list",
         "thread/list", "thread/read", "thread/start", "thread/resume",
         "turn/start", "turn/interrupt", "project/create", "provider/status",
@@ -89,14 +89,16 @@ struct DiagnosticsEntry: Codable, Identifiable, Sendable {
     var id = UUID()
     let timestamp: Date
     let engine: DiagnosticsEngine
+    let profileID: UUID?
     let operation: String
     let outcome: DiagnosticsOutcome
     let httpStatus: Int?
     let durationMs: Int
 
-    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int) {
+    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int, profileID: UUID? = nil) {
         self.timestamp = timestamp
         self.engine = engine
+        self.profileID = profileID
         self.operation = DiagnosticsOperation.validated(operation, engine: engine)
         self.outcome = outcome
         self.httpStatus = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
@@ -105,26 +107,39 @@ struct DiagnosticsEntry: Codable, Identifiable, Sendable {
 
     // Re-validate even persisted values; no untrusted string reaches the UI.
     var sanitized: Self {
-        Self(timestamp: timestamp, engine: engine, operation: operation, outcome: outcome,
-             httpStatus: httpStatus, durationMs: durationMs)
+        var value = Self(timestamp: timestamp, engine: engine, operation: operation, outcome: outcome,
+                         httpStatus: httpStatus, durationMs: durationMs, profileID: profileID)
+        value.id = id
+        return value
     }
+}
+
+struct DiagnosticsBucket: Hashable {
+    let engine: DiagnosticsEngine
+    let profileID: UUID?
+}
+
+extension DiagnosticsEntry {
+    var bucket: DiagnosticsBucket { DiagnosticsBucket(engine: engine, profileID: profileID) }
 }
 
 struct DiagnosticsRequest: Sendable {
     private let timestamp = Date()
     private let started = ProcessInfo.processInfo.systemUptime
     let engine: DiagnosticsEngine
+    let profileID: UUID?
     let operation: String
 
-    init(engine: DiagnosticsEngine, operation: String) {
+    init(engine: DiagnosticsEngine, operation: String, profileID: UUID? = nil) {
         self.engine = engine
+        self.profileID = profileID
         self.operation = DiagnosticsOperation.validated(operation, engine: engine)
     }
 
     func finish(_ outcome: DiagnosticsOutcome, httpStatus: Int?) {
         let duration = Int(min(86_400, max(0, ProcessInfo.processInfo.systemUptime - started)) * 1000)
         let entry = DiagnosticsEntry(timestamp: timestamp, engine: engine, operation: operation,
-                                    outcome: outcome, httpStatus: httpStatus, durationMs: duration)
+                                    outcome: outcome, httpStatus: httpStatus, durationMs: duration, profileID: profileID)
         Task { @MainActor in DiagnosticsStore.shared.append(entry) }
     }
 }
@@ -136,30 +151,46 @@ final class DiagnosticsStore: ObservableObject {
     private static let limit = 125
     @Published private(set) var entries: [DiagnosticsEntry]
     private var clearedAt: [DiagnosticsEngine: Date] = [:]
+    private var profileClearedAt: [UUID: Date] = [:]
+    private var allClearedAt = Date.distantPast
 
     private init() {
         let saved = UserDefaults.standard.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([DiagnosticsEntry].self, from: $0) } ?? []
-        entries = DiagnosticsEngine.allCases.flatMap { engine in
-            saved.filter { $0.engine == engine }.sorted { $0.timestamp > $1.timestamp }
-                .prefix(Self.limit).map(\.sanitized)
-        }.sorted { $0.timestamp > $1.timestamp }
+        entries = Self.trim(saved.map(\.sanitized))
+    }
+
+    private static func trim(_ values: [DiagnosticsEntry]) -> [DiagnosticsEntry] {
+        var counts: [DiagnosticsBucket: Int] = [:]
+        let sorted = values.sorted { $0.timestamp > $1.timestamp }
+        return sorted.filter { entry in
+            let bucket = entry.bucket
+            let count = counts[bucket, default: 0]
+            guard count < limit else { return false }
+            counts[bucket] = count + 1
+            return true
+        }
     }
 
     func append(_ entry: DiagnosticsEntry) {
-        guard entry.timestamp >= clearedAt[entry.engine, default: .distantPast] else { return }
-        entries.append(entry)
-        entries.sort { $0.timestamp > $1.timestamp }
-        let ids = Set(entries.filter { $0.engine == entry.engine }.prefix(Self.limit).map(\.id))
-        entries.removeAll { $0.engine == entry.engine && !ids.contains($0.id) }
+        guard entry.timestamp >= allClearedAt,
+              entry.timestamp >= clearedAt[entry.engine, default: .distantPast] else { return }
+        if let profileID = entry.profileID,
+           entry.timestamp < profileClearedAt[profileID, default: .distantPast] { return }
+        entries = Self.trim(entries + [entry])
         save()
     }
 
     func clear(_ engine: DiagnosticsEngine?) {
-        for target in engine.map({ [$0] }) ?? DiagnosticsEngine.allCases {
-            clearedAt[target] = Date()
-        }
+        if let engine { clearedAt[engine] = Date() }
+        else { allClearedAt = Date() }
         entries.removeAll { engine == nil || $0.engine == engine }
+        save()
+    }
+
+    func clearProfile(_ profileID: UUID) {
+        profileClearedAt[profileID] = Date()
+        entries.removeAll { $0.profileID == profileID }
         save()
     }
 

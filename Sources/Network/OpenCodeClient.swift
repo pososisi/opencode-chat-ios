@@ -52,6 +52,7 @@ struct OpenCodeClient {
     var transport: URLSession = .shared
     var lease: OpenCodeNetworkLease? = nil
     var reportTransport: (@Sendable (Bool, Int?) -> Void)? = nil
+    var diagnosticsProfileID: UUID? = nil
 
     private struct PairingSessionResponse: Decodable {
         let token: String
@@ -142,8 +143,8 @@ struct OpenCodeClient {
         return PairingLink(baseURL: baseURL, code: components[2])
     }
 
-    static func redeem(_ link: PairingLink, transport: URLSession = .shared) async throws -> OpenCodeConnection {
-        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: "GET /auth/connect/:id")
+    static func redeem(_ link: PairingLink, transport: URLSession = .shared, diagnosticsProfileID: UUID? = nil) async throws -> OpenCodeConnection {
+        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: "GET /auth/connect/:id", profileID: diagnosticsProfileID)
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
@@ -756,7 +757,7 @@ struct OpenCodeClient {
     ) async throws -> Data {
         guard !Task.isCancelled, lease?.isActive != false else { throw CancellationError() }
         let startedAt = Date()
-        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: DiagnosticsOperation.openCode(method, path: path))
+        let diagnostic = DiagnosticsRequest(engine: .opencode, operation: DiagnosticsOperation.openCode(method, path: path), profileID: diagnosticsProfileID)
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
@@ -844,13 +845,20 @@ struct OpenCodeClient {
     // workspace browser ask the authenticated shell for a bounded, nonrecursive
     // listing of the selected folder, including hidden files. NUL delimiters
     // and base64 preserve whitespace/newlines and non-ASCII file names.
-    func listWorkspaceFiles(directory: String, path: String) async throws -> [RemoteFileEntry] {
+    func listWorkspaceFiles(directory: String, path: String, serverBrowsing: Bool = false) async throws -> [RemoteFileEntry] {
         let folder = try workspaceAbsolutePath(root: directory, relative: path)
         // Resolve each directory before enumeration; never silently fall back to
         // an endpoint that can follow project-external symlinks.
-        let listing = workspaceDirectoryCheck(root: directory, absolute: folder) + "; " +
-            "LC_ALL=C find -P " + workspaceQuote(folder) +
-            " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
+        let check = workspaceDirectoryCheck(root: directory, absolute: folder)
+        let listing: String
+        if serverBrowsing {
+            listing = ownerBrowsePolicy + "; " + check + "; owner_browse " + workspaceQuote(folder) + " || exit 1; " +
+                "LC_ALL=C find -P " + workspaceQuote(folder) +
+                #" -maxdepth 1 -mindepth 1 \( -type f -o -type d \) -print0 | while IFS= read -r -d '' child; do owner_browse "$child" || continue; if test -d "$child"; then kind=d; else kind=f; fi; printf '%s\0%s\0' "$kind" "${child##*/}"; done | base64"#
+        } else {
+            listing = check + "; " + "LC_ALL=C find -P " + workspaceQuote(folder) +
+                " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
+        }
         let command = "bash -o pipefail -c " + workspaceQuote(listing)
         let output = try await workspaceShell(directory: directory, command: command)
         guard let bytes = Data(base64Encoded: output, options: .ignoreUnknownCharacters) else {
@@ -869,6 +877,36 @@ struct OpenCodeClient {
         return entries
     }
 
+    // The server's own Unix permissions remain authoritative. The file browser
+    // omits credential stores, system pseudo-files and other users' homes.
+    private var ownerBrowsePolicy: String {
+        #"""
+        owner_browse() {
+            local p home uid owner private canonical
+            p=$(realpath -e -- "$1") || return 1
+            home=$(realpath -e -- "$HOME") || return 1
+            uid=$(id -u) || return 1
+            test "$uid" != 0 || return 1
+            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
+                case "$p/" in "$private/"*) return 1;; esac
+                canonical=$(realpath -e -- "$private" 2>/dev/null) || continue
+                case "$p/" in "$canonical/"*) return 1;; esac
+            done
+            case "$p" in /home/*|/Users/*)
+                case "$p/" in "$home/"*) ;; *)
+                    case "$home/" in "$p/"*) ;; *) return 1;; esac ;;
+                esac ;;
+            esac
+            owner=$(stat -c %u -- "$p") || return 1
+            test "$owner" = 0 || test "$owner" = "$uid"
+        }
+        """#
+    }
+
+    private func ownerBrowseCheck(_ path: String, enabled: Bool) -> String {
+        enabled ? ownerBrowsePolicy + "; owner_browse " + workspaceQuote(path) + " || exit 1; " : ""
+    }
+
     func projectsRoot() async throws -> String {
         let command = #"root="${OPENED_PROJECTS_ROOT:-$HOME/work}"; mkdir -p -- "$root" && realpath -e -- "$root""#
         let output = try await workspaceShell(directory: "/", command: command)
@@ -876,10 +914,10 @@ struct OpenCodeClient {
         return output
     }
 
-    func readWorkspaceFile(directory: String, path: String) async throws -> Data {
+    func readWorkspaceFile(directory: String, path: String, serverBrowsing: Bool = false) async throws -> Data {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty else { throw WorkspaceError.invalidPath }
-        _ = try await workspaceShell(directory: directory, command: workspaceParentCheck(root: directory, absolute: absolute) + "; test -f " + workspaceQuote(absolute) + " || exit 1")
+        _ = try await workspaceShell(directory: directory, command: ownerBrowseCheck(absolute, enabled: serverBrowsing) + workspaceParentCheck(root: directory, absolute: absolute) + "; test -f " + workspaceQuote(absolute) + " || exit 1")
         return try await readFileData(directory: directory, path: path)
     }
 
@@ -889,20 +927,20 @@ struct OpenCodeClient {
         "case \"$folder/\" in \"${root%/}/\"*) ;; *) exit 1;; esac"
     }
 
-    func createWorkspaceItem(directory: String, path: String, isDirectory: Bool) async throws {
+    func createWorkspaceItem(directory: String, path: String, isDirectory: Bool, serverBrowsing: Bool = false) async throws {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty else { throw WorkspaceError.invalidPath }
         let quote = workspaceQuote(absolute)
         // Exclusive creation: do not truncate an existing file on an accidental duplicate name.
         let operation = isDirectory ? "mkdir -- \(quote)" : "(set -C; : > \(quote))"
-        let check = workspaceParentCheck(root: directory, absolute: absolute)
+        let check = ownerBrowseCheck((absolute as NSString).deletingLastPathComponent, enabled: serverBrowsing) + workspaceParentCheck(root: directory, absolute: absolute)
         _ = try await workspaceShell(directory: directory, command: check + "; " + operation)
     }
 
-    func saveWorkspaceFile(directory: String, path: String, previous: Data, data: Data) async throws {
+    func saveWorkspaceFile(directory: String, path: String, previous: Data, data: Data, serverBrowsing: Bool = false) async throws {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty, data.count <= 180_000 else { throw WorkspaceError.tooLarge }
-        _ = try await workspaceShell(directory: directory, command: workspaceParentCheck(root: directory, absolute: absolute))
+        _ = try await workspaceShell(directory: directory, command: ownerBrowseCheck(absolute, enabled: serverBrowsing) + workspaceParentCheck(root: directory, absolute: absolute))
         let existing = try await readFileData(directory: directory, path: path)
         guard existing == previous else { throw WorkspaceError.conflict }
         try await writeFileData(path: absolute, data: data)

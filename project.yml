@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.69"
-    CURRENT_PROJECT_VERSION: "80"
+    MARKETING_VERSION: "0.9.70"
+    CURRENT_PROJECT_VERSION: "81"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -25,6 +25,10 @@ targets:
       - path: Gateway/server.mjs
         buildPhase: resources
       - path: Gateway/agent-instructions.mjs
+        buildPhase: resources
+      - path: Gateway/steel-browser.mjs
+        buildPhase: resources
+      - path: Gateway/agent-memory.mjs
         buildPhase: resources
       - path: Gateway/claude-engine.mjs
         buildPhase: resources

@@ -8,7 +8,7 @@ struct OpenAIVoiceSettings: View {
         List {
             Section {
                 IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
-                                        symbol: "waveform", tags: ["api.openai.com", "API"])
+                                        symbol: "waveform", metadata: .service("openai-voice"))
             }
             Section("OpenAI") {
                 SecureField("API-ключ OpenAI", text: $key)

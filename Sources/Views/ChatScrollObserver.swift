@@ -17,6 +17,9 @@ final class ChatScrollState: ObservableObject {
     private var pendingAnimated = false
     private var pendingExplicit = false
     private var needsFollowJump = false
+    private var manuallyPaused = false
+    private var panOffset: CGFloat?
+    private var returningToBottom = false
     private var fallbackScroll: ((Bool) -> Void)?
 
     var isUserInteracting: Bool {
@@ -104,9 +107,14 @@ final class ChatScrollState: ObservableObject {
         isTextSelectionActive = false
         isInteracting = false
         isFollowingBottom = true
+        manuallyPaused = false
+        panOffset = nil
+        returningToBottom = false
     }
 
     func follow() {
+        manuallyPaused = false
+        returningToBottom = false
         if !isFollowingBottom {
             needsFollowJump = true
             isFollowingBottom = true
@@ -160,10 +168,51 @@ final class ChatScrollState: ObservableObject {
                                                    currentOffset: scrollView.contentOffset.y)
     }
 
+    func userPan(_ recognizer: UIPanGestureRecognizer) {
+        guard let scrollView else { return }
+        switch recognizer.state {
+        case .began:
+            cancelPendingBottom()
+            panOffset = scrollView.contentOffset.y
+            returningToBottom = false
+            isInteracting = true
+        case .changed:
+            let offset = scrollView.contentOffset.y
+            let delta = offset - (panOffset ?? offset)
+            panOffset = offset
+            // Earlier messages win even if the drag started just a few
+            // points from the bottom. Only a deliberate return near the
+            // actual end re-enables following.
+            let inset = scrollView.adjustedContentInset
+            let overflowing = scrollView.contentSize.height + inset.top + inset.bottom > scrollView.bounds.height + 1
+            if overflowing && delta < -1 {
+                manuallyPaused = true
+                returningToBottom = false
+                isFollowingBottom = false
+                needsFollowJump = false
+                cancelPendingBottom()
+            } else if delta > 0.5 {
+                returningToBottom = true
+                if distanceToBottom <= 12 {
+                    manuallyPaused = false
+                    isFollowingBottom = true
+                }
+            }
+        case .ended, .cancelled, .failed:
+            panOffset = nil
+        default: break
+        }
+    }
+
     private func updateFollowing() {
         guard let scrollView else { return }
         let interacting = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if isInteracting != interacting { isInteracting = interacting }
+        if manuallyPaused && returningToBottom && distanceToBottom <= 12 {
+            manuallyPaused = false
+            returningToBottom = false
+            isFollowingBottom = true
+        }
         guard interacting else {
             // A layout change may have occurred during the drag. Resume only
             // when the reader is still following the end.
@@ -174,6 +223,7 @@ final class ChatScrollState: ObservableObject {
         let distance = distance(toBottomOf: scrollView)
         // A little hysteresis prevents the jump button from flickering while
         // a reader springs at the lower edge or keyboard insets change.
+        if manuallyPaused { return }
         let nearBottom = ChatScrollPolicy.shouldFollow(distance: distance, wasFollowing: isFollowingBottom)
         if nearBottom != isFollowingBottom {
             isFollowingBottom = nearBottom
@@ -262,6 +312,7 @@ struct ChatScrollObserver: UIViewRepresentable {
         }
 
         @objc private func panChanged() {
+            if let scrollView = attachedScrollView { state.userPan(scrollView.panGestureRecognizer) }
             state.scheduleUpdate()
             if let scrollView = attachedScrollView,
                [UIGestureRecognizer.State.ended, .cancelled, .failed].contains(scrollView.panGestureRecognizer.state) {

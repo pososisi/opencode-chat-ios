@@ -2,6 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct FilesTabView: View {
+    let embedsNavigation: Bool
+
+    init(embedsNavigation: Bool = true) { self.embedsNavigation = embedsNavigation }
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var router = AppRouter.shared
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.selected.project") ?? "openedchat.selected.project") private var selectedProjectID = ""
@@ -18,6 +21,14 @@ struct FilesTabView: View {
     @State private var requestedServerRoot = "/"
     @State private var showServerConfirmation = false
     @State private var failure: String?
+    @State private var askDirectory = false
+    @State private var invalidDirectory = false
+    @State private var directoryInput = ""
+
+    private var serverBrowsing: Bool {
+        if case .server = scope { return true }
+        return false
+    }
 
     private var root: String? {
         switch scope {
@@ -46,7 +57,11 @@ struct FilesTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        if embedsNavigation { NavigationStack { fileBody } }
+        else { fileBody }
+    }
+
+    private var fileBody: some View {
             Group {
                 if let root {
                     if scope == .project, let project {
@@ -56,19 +71,19 @@ struct FilesTabView: View {
                     } else {
                         WorkspaceBrowser(root: root, title: rootTitle,
                             list: { relative in
-                                try await store.listWorkspaceFiles(directory: root, path: relative).map {
+                                try await store.listWorkspaceFiles(directory: root, path: relative, serverBrowsing: serverBrowsing).map {
                                     WorkspaceEntry(path: $0.path, isDirectory: $0.isDirectory, size: nil)
                                 }
                             },
                             read: { relative in
-                                WorkspaceSnapshot(data: try await store.readWorkspaceFile(directory: root, path: relative), modifiedAt: nil)
+                                WorkspaceSnapshot(data: try await store.readWorkspaceFile(directory: root, path: relative, serverBrowsing: serverBrowsing), modifiedAt: nil)
                             },
                             write: { relative, original, data in
-                                try await store.saveWorkspaceFile(directory: root, path: relative, previous: original.data, data: data)
+                                try await store.saveWorkspaceFile(directory: root, path: relative, previous: original.data, data: data, serverBrowsing: serverBrowsing)
                                 return WorkspaceSnapshot(data: data, modifiedAt: nil)
                             },
                             create: { relative, isDirectory in
-                                try await store.createWorkspaceItem(directory: root, path: relative, isDirectory: isDirectory)
+                                try await store.createWorkspaceItem(directory: root, path: relative, isDirectory: isDirectory, serverBrowsing: serverBrowsing)
                             }, onRootBack: rootBack).id(root + String(describing: scope))
                     }
                 } else if let failure {
@@ -92,6 +107,9 @@ struct FilesTabView: View {
                         } label: {
                             Label("Папка проектов", systemImage: scope == .projects ? "checkmark" : "folder")
                         }
+                        Button { directoryInput = root ?? "/"; askDirectory = true } label: {
+                            Label("Абсолютный путь", systemImage: "folder.badge.questionmark")
+                        }
                         Button { openServerRoot() } label: {
                             Label("Корень сервера", systemImage: scope == .server("/") ? "checkmark" : "server.rack")
                         }
@@ -105,6 +123,20 @@ struct FilesTabView: View {
             } message: {
                 Text("Вне проекта могут находиться конфиденциальные файлы. Режим полного доступа не передаёт файлы агенту.")
             }
+            .alert("Рабочая папка", isPresented: $askDirectory) {
+                TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Открыть") {
+                    guard let target = ServerWorkspaceAccess.absolutePath(directoryInput) else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { invalidDirectory = true }
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { requestServerAccess(target) }
+                }
+                Button("Отмена", role: .cancel) {}
+            }
+            .alert(CatalogLanguage.text("Укажите абсолютный путь", "Enter an absolute path", "Вкажіть абсолютний шлях"), isPresented: $invalidDirectory) {
+                Button("OK", role: .cancel) {}
+            }
             .task { await loadRoot() }
             .onChange(of: selectedProjectID) { _ in scope = .project }
             .onChange(of: store.connection) { _ in
@@ -113,16 +145,14 @@ struct FilesTabView: View {
                 failure = nil
                 Task { await loadRoot() }
             }
-            .onDisappear { scope = .project }
-        }
     }
 
     private func openServerRoot() {
-        if case .server = scope { scope = .server("/") }
-        else { requestServerAccess("/") }
+        requestServerAccess("/")
     }
 
     private func requestServerAccess(_ path: String) {
+        if case .server = scope { scope = .server(path); return }
         requestedServerRoot = path
         showServerConfirmation = true
     }

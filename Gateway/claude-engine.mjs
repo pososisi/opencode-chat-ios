@@ -137,9 +137,9 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     // Only the explicit integration names supplied by the trusted gateway are
     // granted unattended permission, not the MCP server wildcard.
-    const config=mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG
+    const config=typeof mcpConfig==='function' ? await mcpConfig({threadId:t.id,writable}) : (mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG)
     const explicitMcp=writable&&config?mcpTools.filter(x=>/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/.test(x)):[]
-    const instructions=typeof toolInstructions==='function' ? await toolInstructions({threadId:t.id,cwd:t.cwd,writable}) : toolInstructions
+    const instructions=typeof toolInstructions==='function' ? await toolInstructions({threadId:t.id,cwd:t.cwd,writable,browserNative:explicitMcp.includes('mcp__steel__opened_browser')}) : toolInstructions
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     const args=['-p','--output-format','stream-json','--input-format','stream-json','--verbose',
       '--restricted','--strict-mcp-config','--permission-mode',writable?'acceptEdits':'plan',

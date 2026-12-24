@@ -13,13 +13,13 @@ struct VoiceSettingsView: View {
                 serviceRow(.openAI, detail: store.openAIVoiceKeyPresent
                            ? t("Распознавание и синтез речи OpenAI", "OpenAI transcription and speech", "Розпізнавання та синтез мовлення OpenAI")
                            : t("Локальная речь iOS · без ключа", "Local iOS speech · no key needed", "Локальне мовлення iOS · без ключа"),
-                           host: "api.openai.com", configured: true) { OpenAIVoiceSettings() }
+                           configured: true) { OpenAIVoiceSettings() }
                 serviceRow(.groq, detail: t("Whisper и синтез речи", "Whisper transcription and speech", "Whisper та синтез мовлення"),
-                           host: "api.groq.com", configured: store.groqKeyPresent) { GroqSettingsView() }
+                           configured: store.groqKeyPresent) { GroqSettingsView() }
                 serviceRow(.speechmatics, detail: t("Многоязычное распознавание речи", "Multilingual transcription", "Багатомовне розпізнавання мовлення"),
-                           host: "speechmatics.com", configured: store.speechmaticsKeyPresent) { SpeechmaticsSettingsView() }
+                           configured: store.speechmaticsKeyPresent) { SpeechmaticsSettingsView() }
                 serviceRow(.deepgram, detail: t("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
-                           host: "api.deepgram.com", configured: store.deepgramKeyPresent) { DeepgramSettingsView() }
+                           configured: store.deepgramKeyPresent) { DeepgramSettingsView() }
             } footer: {
                 Text(verbatim: t("Активен только один сервис речи. При отключении другого сервиса используется OpenAI или локальная речь iOS. Ключи сохраняются.", "One speech service is active at a time. Turning another service off returns to OpenAI or local iOS speech. Keys are retained.", "Активний лише один сервіс мовлення. Вимкнення іншого сервісу повертає OpenAI або локальне мовлення iOS. Ключі зберігаються."))
                     .font(.caption)
@@ -36,9 +36,10 @@ struct VoiceSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func serviceRow<Destination: View>(_ provider: SpeechProvider, detail: String, host: String, configured: Bool, @ViewBuilder destination: @escaping () -> Destination) -> some View {
-        IntegrationServiceRow(title: provider.title, detail: detail, symbol: provider.icon,
-            tags: [host, configured ? (store.speechProvider == provider ? t("Активен", "Active", "Активний") : t("Подключён", "Connected", "Підключено")) : t("Нет ключа", "No key", "Немає ключа")],
+    private func serviceRow<Destination: View>(_ provider: SpeechProvider, detail: String, configured: Bool, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        let description = configured ? detail : detail + " · " + t("Нет ключа", "No key", "Немає ключа")
+        return IntegrationServiceRow(title: provider.title, detail: description, symbol: provider.icon,
+            metadata: .service(provider == .openAI ? "openai-voice" : provider.rawValue),
             activation: Binding(get: { store.speechProvider == provider && configured }, set: { enabled in
                 guard configured else { return }
                 if enabled { store.speechProvider = provider }

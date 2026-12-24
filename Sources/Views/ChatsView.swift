@@ -7,10 +7,89 @@ enum ProjectRoute: Hashable {
     case sessionWithFile(SessionInfo, PromptAttachment)
 }
 
+// One native sort submenu shared by all engines. Filtering is independent of ordering.
+enum WorkspaceChatSort: String, CaseIterable, Identifiable {
+    case activity, newest, oldest, alphabetical
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .activity: return CatalogLanguage.text("По последней активности", "Last activity", "За останньою активністю")
+        case .newest: return CatalogLanguage.text("Сначала новые", "Newest first", "Спочатку нові")
+        case .oldest: return CatalogLanguage.text("Сначала старые", "Oldest first", "Спочатку старі")
+        case .alphabetical: return CatalogLanguage.text("По названию", "By name", "За назвою")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .activity: return "clock.arrow.circlepath"
+        case .newest: return "calendar.badge.plus"
+        case .oldest: return "calendar"
+        case .alphabetical: return "textformat.abc"
+        }
+    }
+
+    func ordered<T>(_ entries: [T], id: (T) -> String, title: (T) -> String,
+                    created: (T) -> Date?, updated: (T) -> Date?, pinned: Set<String>, pinnedOnly: Bool) -> [T] {
+        entries.filter { !pinnedOnly || pinned.contains(id($0)) }.sorted { lhs, rhs in
+            let leftPin = pinned.contains(id(lhs)), rightPin = pinned.contains(id(rhs))
+            if leftPin != rightPin { return leftPin }
+            if self == .alphabetical {
+                let result = title(lhs).localizedStandardCompare(title(rhs))
+                if result != .orderedSame { return result == .orderedAscending }
+            } else {
+                let left = self == .activity ? updated(lhs) ?? created(lhs) : created(lhs) ?? updated(lhs)
+                let right = self == .activity ? updated(rhs) ?? created(rhs) : created(rhs) ?? updated(rhs)
+                if let left, let right, left != right { return self == .oldest ? left < right : left > right }
+                // Unknown dates stay at the end, even for oldest-first sorting.
+                if (left == nil) != (right == nil) { return left != nil }
+            }
+            return id(lhs) < id(rhs)
+        }
+    }
+}
+
+struct WorkspaceChatSortMenu: View {
+    @Binding var sort: WorkspaceChatSort
+    @Binding var pinnedOnly: Bool
+
+    var body: some View {
+        Menu {
+            Picker(selection: $sort) {
+                ForEach(WorkspaceChatSort.allCases) { option in
+                    Label(option.title, systemImage: option.symbol).tag(option)
+                }
+            } label: {
+                Text(verbatim: CatalogLanguage.text("Порядок чатов", "Chat order", "Порядок чатів"))
+            }.pickerStyle(.inline)
+            Divider()
+            Toggle(isOn: $pinnedOnly) {
+                Label(CatalogLanguage.text("Только закреплённые", "Pinned only", "Лише закріплені"), systemImage: "pin")
+            }
+        } label: {
+            Label(CatalogLanguage.text("Сортировка", "Sort", "Сортування"), systemImage: "arrow.up.arrow.down")
+        }
+        .accessibilityValue(Text(verbatim: sort.title))
+    }
+}
+
+struct WorkspaceNoPinnedChats: View {
+    let clear: () -> Void
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "pin.slash").font(.largeTitle).foregroundStyle(.secondary)
+            Text(verbatim: CatalogLanguage.text("Нет закреплённых чатов", "No pinned chats", "Немає закріплених чатів")).font(.headline)
+            Button(action: clear) {
+                Label(CatalogLanguage.text("Показать все чаты", "Show all chats", "Показати всі чати"), systemImage: "bubble.left.and.bubble.right")
+            }.buttonStyle(.bordered).tint(AppTheme.accent)
+        }.frame(maxWidth: .infinity).padding(.vertical, 24).listRowBackground(Color.clear)
+    }
+}
+
 struct ChatsView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var chatRowsRevealed = false
+    @State private var chatPrint = WorkspaceChatPrintState()
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -25,6 +104,16 @@ struct ChatsView: View {
     @State private var showNewProject = false
     @State private var confirmDeleteProject = false
     @State private var deleteSummary: String?
+    @State private var pinnedOnly = false
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.sort") ?? "openedchat.chat.sort") private var chatSort: WorkspaceChatSort = .activity
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.pins") ?? "openedchat.chat.pins") private var pinnedSessionData = Data()
+
+    private var pinnedIDs: Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: pinnedSessionData)) ?? [] }
+    private func togglePin(_ id: String) {
+        var pins = pinnedIDs
+        if pins.contains(id) { pins.remove(id) } else { pins.insert(id) }
+        if let data = try? JSONEncoder().encode(pins) { pinnedSessionData = data }
+    }
 
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.selected.project") ?? "openedchat.selected.project") private var selectedProjectID = ""
 
@@ -44,7 +133,19 @@ struct ChatsView: View {
         return store.sessionsByProject[selectedProject.id] ?? []
     }
 
-    private var canRevealChats: Bool { engines.wakeStatus == .idle && !sessions.isEmpty }
+    private var visibleSessions: [SessionInfo] {
+        chatSort.ordered(sessions, id: { $0.id }, title: { $0.displayTitle },
+                         created: { $0.createdAt }, updated: { $0.updatedAt }, pinned: pinnedIDs, pinnedOnly: pinnedOnly)
+    }
+    private var canRevealChats: Bool { engines.wakeStatus == .idle && !visibleSessions.isEmpty }
+
+    private var printRows: [WorkspaceChatPrintItem] {
+        visibleSessions.prefix(8).map { session in
+            WorkspaceChatPrintItem(id: session.id, title: session.displayTitle,
+                                   reference: "ses_" + String(session.id.suffix(4)),
+                                   updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+        }
+    }
 
     private var gitRepo: String? {
         github.repo(for: selectedProject)
@@ -57,6 +158,7 @@ struct ChatsView: View {
             .background(AppBackdrop())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .tabBar)
             .task(id: canRevealChats) {
                 await revealChats()
             }
@@ -73,7 +175,7 @@ struct ChatsView: View {
                 router.pendingChat = nil
             }
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItemGroup(placement: .navigationBarLeading) {
                     Button {
                         newChat()
                     } label: {
@@ -81,9 +183,12 @@ struct ChatsView: View {
                     }
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
+                    WorkspaceBrandHeader()
                 }
 
-                ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
+                ToolbarItem(placement: .principal) {
+                    WorkspaceEngineHeader(name: engines.activeProfile?.name ?? "OpenCode")
+                }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
@@ -101,7 +206,6 @@ struct ChatsView: View {
                     ChatView(session: session, initialAttachments: [attachment])
                 }
             }
-            .toolbar(router.chatsPath.isEmpty ? .visible : .hidden, for: .tabBar)
             .sheet(isPresented: $showModels) { ModelsView(showsCloseButton: true).environmentObject(store) }
             .sheet(item: $projectIntegration) { destination in
                 ProjectIntegrationSheet(destination: destination, syncOpenCodeInstructions: true)
@@ -132,10 +236,13 @@ struct ChatsView: View {
                 Text(deleteSummary ?? "")
             }
         }
+        .modifier(WorkspaceChatPrintOverlay(state: chatPrint, rows: router.chatsPath.isEmpty ? printRows : []))
     }
 
     private var mainMenu: some View {
         Menu {
+            WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
+            Divider()
             ProjectIntegrationMenu(project: selectedProject, bindRepo: bindRepo,
                                    present: { projectIntegration = $0 })
             Divider()
@@ -163,7 +270,6 @@ struct ChatsView: View {
     private var header: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
-                WorkspaceEngineHeading(name: engines.activeProfile?.name ?? "OpenCode")
                 if engines.wakeStatus == .idle { projectSelector }
                 else { EngineWakeBanner() }
 
@@ -211,20 +317,25 @@ struct ChatsView: View {
                     EmptyView()
                 } else if store.isLoading && sessions.isEmpty {
                     loadingRow
-                } else if sessions.isEmpty {
+                } else if pinnedOnly && visibleSessions.isEmpty {
+                    WorkspaceNoPinnedChats { pinnedOnly = false }
+                } else if visibleSessions.isEmpty {
                     emptyState
                 } else {
-                    ForEach(sessions) { session in
+                    ForEach(visibleSessions) { session in
                         Button {
                             router.chatsPath.append(.session(session))
                         } label: {
-                            SessionRow(session: session, gitRepo: gitRepo)
-                                .modifier(WorkspaceChatEntrance(revealed: chatRowsRevealed))
+                            SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
-                        .listRowBackground(AppTheme.cardBackground)
+                        .modifier(WorkspaceChatPrintRow(state: $chatPrint, first: session.id == visibleSessions.first?.id))
                         .contextMenu {
+                            Button { togglePin(session.id) } label: {
+                                Label(pinnedIDs.contains(session.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                                      systemImage: pinnedIDs.contains(session.id) ? "pin.slash" : "pin")
+                            }
                             Button(role: .destructive) {
                                 delete(session)
                             } label: {
@@ -233,9 +344,8 @@ struct ChatsView: View {
                         }
                     }
                     .onDelete { offsets in
-                        for index in offsets {
-                            delete(sessions[index])
-                        }
+                        let visible = visibleSessions
+                        for index in offsets where visible.indices.contains(index) { delete(visible[index]) }
                     }
                 }
             } header: {
@@ -265,11 +375,7 @@ struct ChatsView: View {
 
     @MainActor
     private func revealChats() async {
-        if !canRevealChats { chatRowsRevealed = false; return }
-        if reduceMotion { chatRowsRevealed = true; return }
-        do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
-        guard canRevealChats, !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.34)) { chatRowsRevealed = true }
+        await WorkspaceChatPrintState.reveal(ready: canRevealChats, reduceMotion: reduceMotion, state: $chatPrint)
     }
 
     private var projectSelector: some View {
@@ -460,15 +566,18 @@ struct ChatsView: View {
 
     private func delete(_ session: SessionInfo) {
         Task { @MainActor in
-            _ = await store.deleteSession(session)
+            if await store.deleteSession(session), pinnedIDs.contains(session.id) { togglePin(session.id) }
         }
     }
 
     private func deleteProjectChats() {
         guard let project = selectedProject else { return }
+        let ids = Set(sessions.map(\.id))
         let count = sessions.count
         Task { @MainActor in
             let result = await store.deleteChats(in: project)
+            if result.failed == 0 && store.errorMessage == nil,
+               let data = try? JSONEncoder().encode(pinnedIDs.subtracting(ids)) { pinnedSessionData = data }
             github.unbind(project: project)
             codemagic.disconnect(project: project)
             if let error = store.errorMessage {
@@ -488,10 +597,11 @@ struct ChatsView: View {
 private struct SessionRow: View {
     let session: SessionInfo
     let gitRepo: String?
+    let pinned: Bool
 
     var body: some View {
         WorkspaceChatRow(title: session.displayTitle, reference: "ses_" + String(session.id.suffix(4)),
-                         updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo)
+                         updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo, pinned: pinned)
     }
 }
 
@@ -601,28 +711,15 @@ struct WorkspaceBrandHeader: View {
 }
 
 
-struct WorkspaceEngineHeading: View {
+struct WorkspaceEngineHeader: View {
     let name: String
 
     var body: some View {
         Text(verbatim: name)
-            .font(.largeTitle.weight(.bold))
-            .lineLimit(2)
-            .minimumScaleFactor(0.75)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 6).padding(.bottom, 2)
+            .font(.headline.weight(.bold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .truncationMode(.tail)
             .accessibilityAddTraits(.isHeader)
-    }
-}
-
-struct WorkspaceChatEntrance: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let revealed: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(reduceMotion || revealed ? 1 : 0.86, anchor: .top)
-            .offset(y: reduceMotion || revealed ? 0 : -76)
-            .opacity(reduceMotion || revealed ? 1 : 0)
     }
 }

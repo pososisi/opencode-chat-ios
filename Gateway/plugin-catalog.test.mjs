@@ -15,7 +15,8 @@ function fixture(name,installed=false){
 const marketplace=(name,path,plugins)=>({marketplaces:[{name,path,plugins}],marketplaceLoadErrors:[]})
 function setup(rpc){
   const context=vm.createContext({rpc,createHash,randomBytes,isAbsolute,URL,Date})
-  vm.runInContext(block+'\nglobalThis.command=pluginCommand',context)
+  vm.runInContext(block+'\nglobalThis.command=pluginCommand;globalThis.nativeInventory=nativePluginToolResult',context)
+  context.command.nativeInventory=context.nativeInventory
   return context.command
 }
 test('catalog returns quickly, preserves local list while remote is loading, and uses actual app-server schema',async()=>{
@@ -139,4 +140,74 @@ test('plugin enablement writes only the catalog plugin config and rejects uninst
   assert.equal(calls[0].keyPath,'plugins.good@fixture')
   assert.equal(calls[0].value.enabled,false)
   assert.equal(command('plugin/catalog',{}).local.entries.find(e=>e.name==='good').enabled,false)
+})
+
+test('empty local directory cannot hide installed packages returned by installed RPC',async()=>{
+  const command=setup(async(method,params)=>{
+    if(method==='plugin/list')return marketplace('fixture',null,[])
+    if(method==='plugin/installed')return marketplace('fixture',null,[fixture('installed',true)])
+    throw Error('Unknown method')
+  })
+  command('plugin/catalog',{})
+  await sleep(10)
+  assert.equal(command('plugin/catalog',{}).local.entries[0].installed,true)
+})
+
+test('actual app runtime and MCP inventory distinguish accessibility and callable tools, strip secrets',async()=>{
+  const calls=[]
+  const command=setup(async(method,params)=>{
+    calls.push([method,params])
+    if(method==='plugin/list'||method==='plugin/installed')return marketplace('fixture',null,[])
+    if(method==='app/list'){
+      if(params.cursor==='next')return {data:[{id:'drive',name:'Drive',isEnabled:true,isAccessible:true}],nextCursor:null}
+      return {data:[{id:'gmail',name:'Gmail',isAccessible:true,isEnabled:true,installUrl:'https://example.com/?token=secret'},
+                    {id:'slack',name:'Slack',isAccessible:false,isEnabled:true},
+                    {id:'notes',name:'Notes',isAccessible:true,isEnabled:true}],nextCursor:'next'}
+    }
+    if(method==='app/installed')return {apps:[{id:'gmail',enabled:true,callable:true},
+      {id:'slack',enabled:true,callable:true},{id:'notes',enabled:true,callable:false},
+      {id:'runtime-only',enabled:false,callable:true,runtimeName:'Runtime only'}]}
+    if(method==='mcpServerStatus/list')return {data:[{name:'calendar',authStatus:'notLoggedIn',runtimeStatus:'authenticationRequired',
+        tools:{},resources:[{uri:'file:///secret'}],httpOrigin:'https://secret.invalid'},
+      {name:'local',authStatus:'unsupported',runtimeStatus:'connected',tools:{actual:{name:'actual',description:'secret'}}},
+      {name:'bad;command',authStatus:'notLoggedIn',tools:{}}],
+      nextCursor:null}
+    throw Error('Unknown method')
+  })
+  command('plugin/catalog',{})
+  await sleep(10)
+  const result=command('plugin/catalog',{})
+  assert.equal(result.apps.state,'ready')
+  assert.equal(result.apps.runtimeState,'ready')
+  const app=id=>result.apps.entries.find(x=>x.id===id)
+  assert.equal(app('gmail').callable,true)
+  assert.equal(app('slack').callable,false)
+  assert.equal(app('notes').callable,false)
+  assert.equal(app('runtime-only').callable,false)
+  assert.equal(app('drive').verified,false)
+  assert.equal(result.mcp.entries.find(x=>x.name==='calendar').canLogin,true)
+  assert.equal(result.mcp.entries.find(x=>x.name==='local').toolCount,1)
+  assert.equal(result.mcp.entries.find(x=>x.name==='bad;command').canLogin,false)
+  assert.ok(calls.some(([method,p])=>method==='app/installed'&&p.forceRefresh===true))
+  assert.ok(!JSON.stringify(result).includes('secret'))
+})
+
+test('native tool checks only requesting Codex thread, with bounded query and no catalog claims on unsupported runtime',async()=>{
+  const calls=[]
+  const command=setup(async()=>{throw Error('Unexpected catalog request')})
+  const result=await command.nativeInventory({rpc:async(method,params,timeout)=>{
+    calls.push([method,params,timeout])
+    if(method==='app/list')return {data:[{id:'gmail',name:'Gmail',isAccessible:true,isEnabled:true},{id:'drive',name:'Drive',isAccessible:true}],nextCursor:null}
+    if(method==='app/installed')throw Object.assign(Error('Unknown method'),{rpcCode:-32601})
+    if(method==='mcpServerStatus/list')return {data:[],nextCursor:null}
+    throw Error('Unknown method')
+  }},'fixture-thread','gmail')
+  assert.equal(result.scope,'thread')
+  assert.equal(result.apps.runtimeState,'unsupported')
+  assert.equal(result.apps.entries.length,1)
+  assert.equal(result.apps.entries[0].verified,false)
+  assert.equal(result.apps.entries[0].callable,false)
+  assert.equal(result.apps.entries[0].name,'Gmail')
+  assert.equal(calls.length,3)
+  for(const [,params,timeout] of calls){assert.equal(params.threadId,'fixture-thread');assert.ok(timeout<=6000)}
 })

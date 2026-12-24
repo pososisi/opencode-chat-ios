@@ -45,6 +45,8 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTextSelected = false
     @State private var chatScroll = ChatScrollState()
+    @State private var wordLedger = ChatWordLedger()
+    @State private var wordBaseline: Set<String>?
     @State private var timelineCache = ChatTimelineCache()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
@@ -581,6 +583,7 @@ struct ChatView: View {
                 bottomInset
             }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
             .alert("Название чата", isPresented: $isRenaming) {
                 TextField("Название", text: $newName)
                 Button("Отмена", role: .cancel) {}
@@ -699,6 +702,7 @@ struct ChatView: View {
             switch entry.content {
             case .message(let message):
                 messageRow(message)
+                    .environment(\.chatWordScope, wordScope(for: message))
             case .codemagic(let record):
                 CodemagicBuildBubble(
                     record: record,
@@ -752,6 +756,12 @@ struct ChatView: View {
         }
     }
 
+    private func wordScope(for message: OpenCodeMessage) -> ChatWordScope? {
+        guard !message.isUser, !message.isError, let wordBaseline,
+              !wordBaseline.contains(message.id) else { return nil }
+        return ChatWordScope(ledger: wordLedger, messageID: message.id)
+    }
+
     private func messageRow(_ message: OpenCodeMessage) -> some View {
         Group {
             if message.isShell {
@@ -770,9 +780,11 @@ struct ChatView: View {
         let displayText = message.displayText
         let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? OpenedMenuRequest.extract(displayText) : (text: displayText, requests: [])
+        let memory = message.isAssistant && message.isFinished && message.effectiveError == nil
+            ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
         let text = message.isUser ? displayText
-            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: menu.text)
-                ? AgentActionMarker.stripping(from: menu.text) : menu.text)
+            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: memory.text)
+                ? AgentActionMarker.stripping(from: memory.text) : memory.text)
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -812,6 +824,13 @@ struct ChatView: View {
                 )
             }
 
+            if message.isAssistant {
+                ForEach((message.content ?? []).compactMap { SteelBrowserSession.parse($0.steelBrowserResult) }) { browser in
+                    SteelBrowserCard(session: browser, api: nil, threadID: activeID)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+            }
+
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
                 CodemagicSuggestionCard(repo: gitRepo ?? "") {
                     openLegacyCodemagicSetup()
@@ -843,6 +862,17 @@ struct ChatView: View {
                 .frame(maxWidth: 320, alignment: .leading)
             }
 
+            ForEach(memory.requests) { request in
+                AgentMemoryCard(request: request, api: nil, messageID: activeID + ":" + message.id) { receipt in
+                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isBusy {
+                        draft = receipt
+                        send()
+                    } else {
+                        draft += (draft.isEmpty ? "" : "\n\n") + receipt
+                        composerFocused = true
+                    }
+                }.frame(maxWidth: 320, alignment: .leading)
+            }
             ForEach(menu.requests, id: \.self) { request in
                 OpenedMenuCard(request: request, project: project, api: nil,
                                directory: sessionDirectory ?? "", sessionID: activeID) { catalog in
@@ -1998,6 +2028,8 @@ struct ChatView: View {
     }
 
     private func performSend(text: String, files: [PromptAttachment]) {
+        wordLedger = ChatWordLedger()
+        wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
         let kind = submission(for: text)
         let echo = OutgoingMessage(text: text, files: files,
@@ -2687,7 +2719,7 @@ private struct ShellBubble: View {
             }
 
             if !output.isEmpty {
-                Text(output)
+                ChatWordText(output, field: "shell.output")
                     .font(AppFont.mono(11))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -3567,8 +3599,10 @@ struct MessageBubble: View {
                                 color: .white
                             )
                         } else {
-                            MarkdownText(text: text)
-                                .tint(AppTheme.accent)
+                            ChatWordReveal(text: text, field: "assistant.markdown") { rendered in
+                                MarkdownText(text: rendered)
+                                    .tint(AppTheme.accent)
+                            }
                         }
                     }
 

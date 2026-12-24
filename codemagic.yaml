@@ -37,6 +37,8 @@ workflows:
           build/chat-scroll-policy-test
           xcrun swiftc Sources/Models/ChatContextTitle.swift Support/chat-title.test.swift -o build/chat-title-test
           build/chat-title-test
+          xcrun swiftc Sources/Models/ServerWorkspaceAccess.swift Support/server-workspace-access.test.swift -o build/server-workspace-access-test
+          build/server-workspace-access-test
 
       - name: Generate Xcode project
         script: |

@@ -133,6 +133,7 @@ enum ProcessHistory {
                     switch item["tool"] as? String {
                     case "opened_generate_image": title = "Генерация изображения"; icon = "photo"
                     case "opened_web_search", "opened_research_search": title = "Поиск в интернете"; icon = "globe"
+                    case "opened_browser", "mcp__steel__opened_browser": title = "Браузер Steel"; icon = "safari"
                     case "opened_design": title = "Генерация дизайна"; icon = "paintbrush"
                     case "xtool_build": title = "Сборка приложений"; icon = "hammer"
                     default: title = "Инструмент"; icon = "wrench.and.screwdriver"

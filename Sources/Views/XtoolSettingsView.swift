@@ -48,7 +48,7 @@ struct XtoolSettingsView: View {
                     detail: CatalogLanguage.text("Инструменты для сборки IPA на сервере. Поддерживает SwiftPM и требует iOS SDK.",
                                                 "Server tools for IPA builds. Supports SwiftPM and requires the iOS SDK.",
                                                 "Інструменти для збірки IPA на сервері. Підтримує SwiftPM та потребує iOS SDK."),
-                    symbol: "terminal", tags: ["Swift", CatalogLanguage.text("Сервер", "Server", "Сервер")])
+                    symbol: "terminal", metadata: .service("xtool"))
             }
             Section {
                 statusRow

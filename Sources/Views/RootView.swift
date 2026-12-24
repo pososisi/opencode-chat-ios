@@ -67,7 +67,7 @@ private struct EngineWorkspace: View {
     init(profile: EngineProfile) {
         self.profile = profile
         _store = StateObject(wrappedValue: Self.makeStore(profile))
-        _gateway = StateObject(wrappedValue: CodexGateway(profileScope: profile.storageScope))
+        _gateway = StateObject(wrappedValue: CodexGateway(profileScope: profile.storageScope, diagnosticsProfileID: profile.id))
 
     }
 
@@ -76,7 +76,7 @@ private struct EngineWorkspace: View {
         let connection = profile.kind == .openCode ? credentials.map {
             OpenCodeConnection(baseURL: $0.address, password: $0.secret)
         } : nil
-        return AppStore(initialConnection: connection, persistLegacy: false, storageScope: profile.storageScope)
+        return AppStore(initialConnection: connection, persistLegacy: false, storageScope: profile.storageScope, diagnosticsProfileID: profile.id)
     }
 
     private struct Lifecycle: Equatable {
@@ -147,7 +147,6 @@ private struct EngineWorkspace: View {
             List {
                 Section {
                     VStack(spacing: 6) {
-                        WorkspaceEngineHeading(name: profile.name)
                         EngineWakeBanner()
                     }
                         .padding(.vertical, 2)
@@ -176,7 +175,10 @@ private struct EngineWorkspace: View {
             .settingsSurface()
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .principal) { WorkspaceBrandHeader() } }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { WorkspaceBrandHeader() }
+                ToolbarItem(placement: .principal) { WorkspaceEngineHeader(name: profile.name) }
+            }
         }
     }
 
@@ -241,21 +243,14 @@ struct OpenCodeTabs: View {
                         }
                         .tag(0)
 
-                    FilesTabView()
-                        .modifier(TabContentFade(index: 2, selection: router.selectedTab))
-                        .tabItem {
-                            Label("Файлы", systemImage: "folder")
-                                .symbolVariant(.fill)
-                        }
-                        .tag(2)
-
-                    TerminalTabView()
-                        .modifier(TabContentFade(index: 3, selection: router.selectedTab))
-                        .tabItem {
-                            Label("Терминал", systemImage: "terminal")
-                                .symbolVariant(.fill)
-                        }
-                        .tag(3)
+                    WorkspaceSections {
+                        FilesTabView(embedsNavigation: false)
+                    } terminal: {
+                        TerminalTabView(embedsNavigation: false)
+                    }
+                    .modifier(TabContentFade(index: 2, selection: router.selectedTab))
+                    .tabItem { WorkspaceTabLabel() }
+                    .tag(2)
 
                     SettingsView()
                         .modifier(TabContentFade(index: 4, selection: router.selectedTab))

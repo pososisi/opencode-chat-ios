@@ -38,7 +38,7 @@ struct SpeakMessageCard: View {
                     Text("Голосовое сообщение")
                         .font(.subheadline.weight(.semibold))
 
-                    Text(text)
+                    ChatWordText(text, field: "voice.message." + id)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -514,9 +514,9 @@ struct CodemagicStartBuildCard: View {
                 Text("Codemagic CI")
                     .font(.subheadline.weight(.semibold))
 
-                Text(isConnected
+                ChatWordText(L10n.text(isConnected
                      ? "Агент просит запустить сборку в Codemagic."
-                     : "Агент просит собрать приложение, но Codemagic ещё не подключён к проекту.")
+                     : "Агент просит собрать приложение, но Codemagic ещё не подключён к проекту."), field: "codemagic.description")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -659,7 +659,7 @@ struct GitHubWorkflowActionCard: View {
                 Text("GitHub Actions")
                     .font(.subheadline.weight(.semibold))
 
-                Text(descriptionText)
+                ChatWordText(descriptionText, field: "github.description")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

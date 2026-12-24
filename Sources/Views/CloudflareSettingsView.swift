@@ -72,7 +72,7 @@ struct CloudflareSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Cloudflare", detail: CatalogLanguage.text("Генерация изображений прямо в чате", "Generate images directly in chat", "Генерація зображень безпосередньо в чаті"),
-                                symbol: "cloud", tags: ["api.cloudflare.com", "API"])
+                                symbol: "cloud", metadata: .service("cloudflare"))
     }
 
     private var credentialsSection: some View {

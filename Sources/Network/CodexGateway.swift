@@ -72,7 +72,11 @@ final class CodexGateway: ObservableObject {
         return providerID == "chatgpt" ? "ChatGPT" : (customProvider?["name"] as? String ?? providerID)
     }
     let profileScope: String
-    init(profileScope: String = "") { self.profileScope = profileScope }
+    let diagnosticsProfileID: UUID?
+    init(profileScope: String = "", diagnosticsProfileID: UUID? = nil) {
+        self.profileScope = profileScope
+        self.diagnosticsProfileID = diagnosticsProfileID
+    }
     private var expectedEngine = "codex"
     private(set) var isNetworkActive = true
     private var certificatePin: String?
@@ -330,6 +334,7 @@ final class CodexGateway: ObservableObject {
     private(set) var projectsEnabled = false
     @Published private(set) var workspaceToolsSupported = false
     @Published private(set) var fullServerBrowsingSupported = false
+    @Published private(set) var serverBrowsingRequiresUpgrade = true
     @Published private(set) var terminalToolsSupported = false
     private(set) var cwd = ""
     private var base: URL?
@@ -407,7 +412,7 @@ final class CodexGateway: ObservableObject {
 
     private func post(_ path: String, _ data: Data, signature: String? = nil, timeout: TimeInterval = 60, diagnosticMethod: String? = nil) async throws -> CodexJSON {
         let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex,
-                                            operation: DiagnosticsOperation.gateway(diagnosticMethod ?? path))
+                                            operation: DiagnosticsOperation.gateway(diagnosticMethod ?? path), profileID: diagnosticsProfileID)
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
@@ -471,7 +476,7 @@ final class CodexGateway: ObservableObject {
                 guard isNetworkActive, current == wakeGeneration else { throw CancellationError() }
                 if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
                 do {
-                    let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "health")
+                    let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "health", profileID: diagnosticsProfileID)
                     var outcome = DiagnosticsOutcome.failure
                     var httpStatus: Int?
                     defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
@@ -524,7 +529,7 @@ final class CodexGateway: ObservableObject {
             guard Self.transient(error), !Task.isCancelled else { throw error }
             reachable = false
             let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
-                "thread/list", "thread/read", "workspace/list", "workspace/read", "fs/readDirectory", "fs/readFile",
+                "thread/list", "thread/read", "workspace/list", "workspace/read", "workspace/directory", "fs/readDirectory", "fs/readFile",
                 "terminal/status", "plugin/catalog", "plugin/actionStatus", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
@@ -608,6 +613,19 @@ final class CodexGateway: ObservableObject {
         } else if method == "provider/select" || method == "account/logout" {
             LiveWork.clear(prefix: "gateway.chat.")
         }
+    }
+
+    /// Refresh from the signed gateway status when the owner requests wider access.
+    /// This lets a running client recognize a server restarted in another terminal.
+    func refreshServerBrowsingCapability() async throws -> Bool {
+        let connection = connectionID
+        let address = serverAddress
+        let engine = engineID
+        let status = try await call("status")
+        guard connection == connectionID, address == serverAddress, engine == engineID else { throw CancellationError() }
+        fullServerBrowsingSupported = status["fullServerBrowsing"] as? Bool == true
+        serverBrowsingRequiresUpgrade = status["fullServerBrowsing"] == nil
+        return fullServerBrowsingSupported
     }
 
     /// Native Codex app-server schemas and the earliest Opened Chat gateways
@@ -762,6 +780,7 @@ final class CodexGateway: ObservableObject {
         projectsEnabled = status["projects"] as? Bool == true
         workspaceToolsSupported = status["workspaceTools"] as? Bool == true
         fullServerBrowsingSupported = status["fullServerBrowsing"] as? Bool == true
+        serverBrowsingRequiresUpgrade = status["fullServerBrowsing"] == nil
         terminalToolsSupported = workspaceToolsSupported || status["terminalProtocol"] as? Int == 2
         cwd = status["cwd"] as? String ?? ""
         providersSupported = status["modelProviders"] as? Bool == true

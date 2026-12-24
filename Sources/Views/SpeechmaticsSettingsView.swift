@@ -54,7 +54,7 @@ struct SpeechmaticsSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Распознавание речи для голосового диалога", "Speech recognition for voice conversations", "Розпізнавання мовлення для голосових діалогів"),
-                                symbol: "waveform", tags: ["speechmatics.com", "API"])
+                                symbol: "waveform", metadata: .service("speechmatics"))
     }
 
     private var keySection: some View {

@@ -66,7 +66,7 @@ struct XtoolChatCard: View {
             HStack(spacing: 12) {
                 IntegrationBrandBadge(name: "xtool", symbol: "hammer.fill", size: 42)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: request == .setup ? L10n.text("Инструменты iOS") : "IPA · xtool").font(.headline)
+                    ChatWordText(request == .setup ? L10n.text("Инструменты iOS") : "IPA · xtool", field: "xtool.title").font(.headline)
                     Text(verbatim: name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -74,7 +74,7 @@ struct XtoolChatCard: View {
             if request != .setup {
                 Text(request == .debug ? "Debug · IPA" : "Release · IPA").font(.caption).foregroundStyle(.secondary)
             }
-            Text("Swift, xtool и iOS SDK устанавливаются на сервере, IPA не подписывается.")
+            ChatWordText(L10n.text("Swift, xtool и iOS SDK устанавливаются на сервере, IPA не подписывается."), field: "xtool.description")
                 .font(.caption).foregroundStyle(.secondary)
             if !status.isEmpty {
                 HStack {
@@ -85,7 +85,7 @@ struct XtoolChatCard: View {
             if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled) }
             if sdkMissing || terminalState == "setupFailed" || (request == .setup && terminalState != "ready" && artifactPath.isEmpty) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
+                    ChatWordText(CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."), field: "xtool.sdk.description")
                         .font(.caption).foregroundStyle(.secondary)
                     XtoolImportControl(host: host, disabled: working || running || directory.isEmpty, onImported: {
                         status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")

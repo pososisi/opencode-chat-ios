@@ -42,6 +42,30 @@ import Foundation
         precondition(store.entries.count == 375 && !store.entries.contains { $0.engine == .codex })
         store.clear(nil)
         precondition(store.entries.isEmpty)
-        print("Diagnostics privacy and ring checks passed.")
+
+        let first = UUID(), second = UUID()
+        for profile in [first, second] {
+            for _ in 0..<130 {
+                store.append(DiagnosticsEntry(timestamp: Date(), engine: .opencode, operation: "GET /api/info",
+                    outcome: .success, httpStatus: 200, durationMs: 20, profileID: profile))
+            }
+        }
+        precondition(store.entries.count == 250)
+        precondition(store.entries.filter { $0.profileID == first }.count == 125)
+        precondition(store.entries.filter { $0.profileID == second }.count == 125)
+        let delayed = DiagnosticsEntry(timestamp: Date().addingTimeInterval(-1), engine: .opencode, operation: "GET /api/info",
+            outcome: .success, httpStatus: 200, durationMs: 1, profileID: first)
+        store.clearProfile(first)
+        store.append(delayed)
+        precondition(store.entries.count == 125 && store.entries.allSatisfy { $0.profileID == second })
+        let old = DiagnosticsEntry(timestamp: Date(), engine: .opencode, operation: "GET /api/info",
+            outcome: .success, httpStatus: 200, durationMs: 12)
+        let legacy = try! JSONDecoder().decode(DiagnosticsEntry.self, from: JSONEncoder().encode(old))
+        precondition(legacy.profileID == nil)
+        store.append(legacy)
+        precondition(store.entries.count == 126 && store.entries.filter { $0.profileID == nil }.count == 1)
+        store.clear(nil)
+        precondition(store.entries.isEmpty)
+        print("Diagnostics privacy, per-profile ring, legacy entries and selective clear checks passed.")
     }
 }

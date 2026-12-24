@@ -65,6 +65,7 @@ struct PluginBadge: View {
 
 private struct CatalogPlugin: Identifiable {
     let key: String
+    let pluginID: String
     let name: String
     let displayName: String
     let description: String
@@ -95,11 +96,17 @@ private struct CatalogPlugin: Identifiable {
         if installed { return pt("Установлен", "Installed", "Встановлено") }
         return available ? pt("Доступен", "Available", "Доступно") : pt("Недоступен", "Unavailable", "Недоступно")
     }
-    var tags: [String] { [developer, marketplace, category, source, status].filter { !$0.isEmpty } }
+    var metadata: IntegrationMetadata {
+        let normalized = category.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+        var tags = ["#plugin"]
+        if !normalized.isEmpty && normalized.count <= 40 && normalized != "plugin" { tags.append("#" + normalized) }
+        return .init(hashtags: tags)
+    }
 
     init?(_ raw: CodexJSON) {
         guard let key = raw["key"] as? String, let name = raw["name"] as? String else { return nil }
         self.key = key
+        self.pluginID = raw["id"] as? String ?? key
         self.name = name
         func string(_ key: String) -> String { raw[key] as? String ?? "" }
         displayName = string("displayName")
@@ -125,6 +132,67 @@ private struct CatalogPlugin: Identifiable {
     }
 }
 
+private struct NativeCodexApp: Identifiable {
+    let id: String
+    let name: String
+    let accessible: Bool?
+    let enabled: Bool
+    let installed: Bool
+    let callable: Bool
+    let verified: Bool
+
+    init?(_ raw: CodexJSON) {
+        guard let id = raw["id"] as? String, let name = raw["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        accessible = raw["accessible"] as? Bool
+        enabled = raw["enabled"] as? Bool == true
+        installed = raw["installed"] as? Bool == true
+        callable = raw["callable"] as? Bool == true
+        verified = raw["verified"] as? Bool == true
+    }
+
+    var status: String {
+        if !enabled { return pt("Выключено", "Disabled", "Вимкнено") }
+        if callable && verified { return pt("Инструменты доступны в Codex", "Tools available in Codex", "Інструменти доступні в Codex") }
+        if verified { return pt("Нет доступных инструментов", "No callable tools", "Немає доступних інструментів") }
+        if accessible == true { return pt("Аккаунт имеет доступ · инструменты не проверены", "Account has access · tools unverified", "Обліковий запис має доступ · інструменти не перевірено") }
+        return pt("Нет доступа · требуется подключение", "No access · connection required", "Немає доступу · потрібне підключення")
+    }
+}
+
+private struct NativeCodexMCP: Identifiable {
+    let name: String
+    let pluginID: String
+    let auth: String
+    let runtime: String?
+    let toolCount: Int
+    let discoveryFailed: Bool
+    let canLogin: Bool
+    var id: String { name + "|" + pluginID }
+
+    init?(_ raw: CodexJSON) {
+        guard let name = raw["name"] as? String else { return nil }
+        self.name = name
+        pluginID = raw["pluginId"] as? String ?? ""
+        auth = raw["auth"] as? String ?? "unknown"
+        runtime = raw["runtime"] as? String
+        toolCount = raw["toolCount"] as? Int ?? 0
+        discoveryFailed = raw["discoveryFailed"] as? Bool == true
+        canLogin = raw["canLogin"] as? Bool == true
+    }
+
+    var status: String {
+        if auth == "notLoggedIn" || runtime == "authenticationRequired" { return pt("Требуется авторизация", "Authentication required", "Потрібна авторизація") }
+        if runtime == "disabled" { return pt("Выключен", "Disabled", "Вимкнено") }
+        if discoveryFailed || runtime == "failed" || runtime == "cancelled" { return pt("Не удалось проверить инструменты", "Tool discovery failed", "Не вдалося перевірити інструменти") }
+        if toolCount > 0 { return pt("Найдено инструментов: ", "Tools discovered: ", "Знайдено інструментів: ") + String(toolCount) }
+        return pt("Инструменты не обнаружены", "No tools discovered", "Інструменти не виявлено")
+    }
+}
+
+private let nativeCodexUpgradeCommand = #"OPENED_CODEX_UPDATE=1 bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)" -- restart"#
+
 struct CodexPlugins: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
@@ -133,6 +201,13 @@ struct CodexPlugins: View {
     @State private var remote: [CatalogPlugin] = []
     @State private var localState = "loading"
     @State private var remoteState = "loading"
+    @State private var apps: [NativeCodexApp] = []
+    @State private var mcp: [NativeCodexMCP] = []
+    @State private var appState = "loading"
+    @State private var runtimeState = "loading"
+    @State private var mcpState = "loading"
+    @State private var appWarning = false
+    @State private var mcpWarning = false
     @State private var localWarning = false
     @State private var remoteWarning = false
     @State private var failure: String?
@@ -143,14 +218,33 @@ struct CodexPlugins: View {
 
     private var entries: [CatalogPlugin] {
         var unique: [String: CatalogPlugin] = [:]
-        for item in local + remote { unique[item.id] = item }
+        // An uninstalled remote record must never hide an installed local package.
+        // Prefer installed records, then actionable records over stale entries.
+        for item in remote + local {
+            if let existing = unique[item.pluginID] {
+                if existing.installed && !item.installed { continue }
+                if existing.installed == item.installed && existing.canToggle && !item.canToggle { continue }
+            }
+            unique[item.pluginID] = item
+        }
         return unique.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     private var visible: [CatalogPlugin] {
         entries.filter { item in
-            item.installed && (search.isEmpty || ([item.title, item.about] + item.tags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search))
+            search.isEmpty || ([item.title, item.about] + item.tags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search)
         }
+    }
+
+    private func matches(_ value: String) -> Bool {
+        search.isEmpty || value.localizedCaseInsensitiveContains(search)
+    }
+
+    private var activeAppRows: [NativeCodexApp] {
+        apps.filter { ($0.installed || $0.accessible == true) && matches($0.name) }
+    }
+    private var discoverableAppRows: [NativeCodexApp] {
+        apps.filter { !$0.installed && $0.accessible != true && matches($0.name) }
     }
 
     var body: some View {
@@ -158,9 +252,9 @@ struct CodexPlugins: View {
         List {
             Section {
                 OfficialPluginDirectoryLink()
-                Text(verbatim: pt("Устанавливайте плагины в официальном каталоге. Здесь отображаются только плагины, установленные на подключённом сервере Codex. После возвращения список обновится; локальные компоненты могут потребовать настройки в Codex.",
-                                  "Install plugins in the official directory. Only installed plugins reported by this Codex server appear here. The list refreshes on return; local components may need Codex setup.",
-                                  "Встановлюйте плагіни в офіційному каталозі. Тут показані лише плагіни, встановлені на підключеному сервері Codex. Після повернення список оновиться; локальні компоненти можуть потребувати налаштування в Codex."))
+                Text(verbatim: pt("Здесь показаны отдельно пакеты Codex, приложения аккаунта и обнаруженные MCP-инструменты. Плагин в ChatGPT или файл навыка ещё не означает, что у агента есть доступ к почте или другим данным. После подключения обновите список и откройте новый чат.",
+                                  "Codex packages, account apps and discovered MCP tools are shown separately. A plugin in ChatGPT or a skill file does not mean the agent has access to mail or other data. After connecting, refresh and open a new chat.",
+                                  "Тут окремо показані пакети Codex, застосунки облікового запису та виявлені MCP-інструменти. Плагін у ChatGPT або файл навички ще не означає доступ агента до пошти чи інших даних. Після підключення оновіть список і відкрийте новий чат."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let failure {
@@ -172,14 +266,10 @@ struct CodexPlugins: View {
                     catalogStatus(title: pt("Каталог OpenAI", "OpenAI catalog", "Каталог OpenAI"), state: remoteState, warning: remoteWarning)
                 }
             }
-            if visible.isEmpty && localState == "ready" && remoteState == "ready" && !localWarning && !remoteWarning {
-                Text(verbatim: search.isEmpty ? pt("На сервере нет установленных плагинов", "No installed plugins on this server", "На сервері немає встановлених плагінів") : pt("Ничего не найдено", "Nothing found", "Нічого не знайдено"))
-                    .foregroundStyle(.secondary)
-            }
-            if !visible.isEmpty {
-                Section(pt("Установленные", "Installed", "Встановлені")) {
-                    ForEach(visible) { plugin in row(plugin) }
-                }
+            nativeSections
+            packageSections
+            if [appState, runtimeState, mcpState].contains("unsupported") || !api.supportsPluginCatalog {
+                upgradeSection
             }
         }
         .integrationSurface().navigationTitle(pt("GPT-плагины", "GPT plugins", "GPT-плагіни"))
@@ -202,10 +292,109 @@ struct CodexPlugins: View {
         }
     }
 
+    @ViewBuilder private var nativeSections: some View {
+        if api.providerID != "chatgpt" {
+            Section {
+                Text(verbatim: pt("Сейчас выбран сторонний API-провайдер. Показанные приложения относятся к основному аккаунту ChatGPT и не передаются стороннему API.", "A third-party API provider is selected. These apps belong to the primary ChatGPT account and are not shared with the third-party API.", "Зараз обрано сторонній API-провайдер. Ці застосунки належать основному обліковому запису ChatGPT і не передаються сторонньому API."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        nativeAppsSection
+        nativeMcpSection
+    }
+
+    private var nativeAppsSection: some View {
+        Section(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису")) {
+            if appState != "ready" || appWarning {
+                catalogStatus(title: pt("Каталог приложений", "App catalog", "Каталог застосунків"), state: appState, warning: appWarning)
+            }
+            if runtimeState != "ready" {
+                catalogStatus(title: pt("Инструменты Codex", "Codex runtime tools", "Інструменти Codex"), state: runtimeState, warning: false)
+            }
+            ForEach(activeAppRows) { app in nativeAppRow(app) }
+            if activeAppRows.isEmpty && appState == "ready" && runtimeState == "ready" && search.isEmpty {
+                Text(verbatim: pt("Подключённые приложения не обнаружены.", "No connected apps found.", "Підключені застосунки не виявлено.")).foregroundStyle(.secondary)
+            }
+            if !discoverableAppRows.isEmpty {
+                DisclosureGroup(pt("Доступные для подключения", "Available to connect", "Доступні для підключення")) {
+                    ForEach(discoverableAppRows) { app in nativeAppRow(app) }
+                    OfficialPluginDirectoryLink()
+                }
+            }
+        }
+    }
+
+    private var nativeMcpSection: some View {
+        Section(pt("Инструменты MCP", "MCP tools", "Інструменти MCP")) {
+            if mcpState != "ready" || mcpWarning {
+                catalogStatus(title: pt("Серверы MCP", "MCP servers", "Сервери MCP"), state: mcpState, warning: mcpWarning)
+            }
+            ForEach(mcp.filter { matches($0.name + " " + $0.pluginID) }) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(item.name, systemImage: "server.rack")
+                    Text(verbatim: item.status).font(.caption).foregroundStyle(.secondary)
+                    if item.canLogin {
+                        DisclosureGroup(pt("Как авторизовать MCP", "How to authenticate MCP", "Як авторизувати MCP")) {
+                            Text(verbatim: pt("Выполните на своём сервере команду ниже, откройте предоставленную самим Codex ссылку и подтвердите OAuth. Не отправляйте токены в чат.", "Run this on your server, open only the link supplied by Codex and approve OAuth. Never send tokens to chat.", "Виконайте команду на своєму сервері, відкрийте посилання самого Codex і підтвердьте OAuth. Не надсилайте токени до чату.")).font(.caption)
+                            Text(verbatim: #"PATH="$HOME/.opened-chat/personal/node_modules/.bin:$PATH" codex mcp login "# + item.name).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+            if mcp.isEmpty && mcpState == "ready" {
+                Text(verbatim: pt("Серверы MCP не обнаружены. Настройте доверенный MCP-сервер через Codex CLI (codex mcp add), при необходимости авторизуйте его и откройте новый чат.", "No MCP servers found. Configure a trusted MCP server with the Codex CLI (codex mcp add), authenticate if required, and open a new chat.", "Сервери MCP не виявлено. Налаштуйте довірений MCP-сервер через Codex CLI (codex mcp add), авторизуйте за потреби та відкрийте новий чат.")).foregroundStyle(.secondary).font(.caption)
+            }
+        }
+    }
+
+    private func nativeAppRow(_ app: NativeCodexApp) -> some View {
+        HStack(spacing: 10) {
+            PluginBadge(name: app.name, category: "", size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: app.name)
+                Text(verbatim: app.status).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if app.callable && app.verified { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+        }
+    }
+
+    @ViewBuilder private var packageSections: some View {
+        Section(pt("Установленные плагины", "Installed plugins", "Встановлені плагіни")) {
+            ForEach(visible.filter { $0.installed }) { plugin in row(plugin) }
+            if visible.filter({ $0.installed }).isEmpty && localState == "ready" && remoteState == "ready" && search.isEmpty {
+                Text(verbatim: pt("Установленные пакеты не обнаружены.", "No installed packages found.", "Встановлені пакунки не виявлено.")).foregroundStyle(.secondary)
+            }
+        }
+        if !visible.filter({ !$0.installed }).isEmpty {
+            Section(pt("Каталоги плагинов", "Plugin marketplaces", "Каталоги плагінів")) {
+                ForEach(visible.filter { !$0.installed }) { plugin in
+                    NavigationLink { CodexPluginDetail(plugin: plugin) { reloadToken = UUID() } } label: {
+                        HStack {
+                            PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 36)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: plugin.title)
+                                Text(verbatim: plugin.status).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var upgradeSection: some View {
+        Section(pt("Обновление сервера", "Server update", "Оновлення сервера")) {
+            Text(verbatim: pt("Если ваш Codex не поддерживает эти операции, обновите управляемый CLI и сервер этой командой в терминале VPS, затем повторите проверку. Не переносите авторизацию из другого аккаунта.", "If Codex does not support these operations, update the managed CLI and server with this command in your VPS terminal, then retry. Do not transfer authorization from another account.", "Якщо Codex не підтримує ці операції, оновіть керований CLI та сервер цією командою в терміналі VPS, потім повторіть перевірку. Не переносьте авторизацію з іншого облікового запису.")).font(.caption)
+            Text(verbatim: nativeCodexUpgradeCommand).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        }
+    }
+
     private func row(_ plugin: CatalogPlugin) -> some View {
         let badge = PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor)
         return IntegrationServiceRow(title: plugin.title, detail: plugin.about,
-            symbol: badge.symbol, tags: plugin.tags,
+            symbol: badge.symbol, metadata: plugin.metadata,
             activation: Binding(get: { plugin.enabled && plugin.installed },
                                 set: { enabled in change(plugin, enabled: enabled) }),
             canToggle: plugin.canToggle && changing == nil, busy: changing == plugin.key,
@@ -256,6 +445,7 @@ struct CodexPlugins: View {
             failure = pt("Обновите сервер Opened Chat для каталога GPT.", "Update the Opened Chat server to use the GPT catalog.", "Оновіть сервер Opened Chat для каталогу GPT.")
             localState = "unsupported"
             remoteState = "unsupported"
+            appState = "unsupported"; runtimeState = "unsupported"; mcpState = "unsupported"
             return
         }
         do {
@@ -272,11 +462,25 @@ struct CodexPlugins: View {
                 remoteState = r["state"] as? String ?? "failed"
                 localWarning = l["warning"] as? Bool == true
                 remoteWarning = r["warning"] as? Bool == true
-                if localState != "loading" && remoteState != "loading" { return }
+                if let appResults = response["apps"] as? CodexJSON {
+                    apps = (appResults["entries"] as? [CodexJSON] ?? []).compactMap(NativeCodexApp.init)
+                    appState = appResults["state"] as? String ?? "failed"
+                    runtimeState = appResults["runtimeState"] as? String ?? "failed"
+                    appWarning = appResults["warning"] as? Bool == true
+                } else { appState = "unsupported"; runtimeState = "unsupported" }
+                if let mcpResults = response["mcp"] as? CodexJSON {
+                    mcp = (mcpResults["entries"] as? [CodexJSON] ?? []).compactMap(NativeCodexMCP.init)
+                    mcpState = mcpResults["state"] as? String ?? "failed"
+                    mcpWarning = mcpResults["warning"] as? Bool == true
+                } else { mcpState = "unsupported" }
+                if ![localState, remoteState, appState, runtimeState, mcpState].contains("loading") { return }
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if localState == "loading" { localState = "timeout" }
             if remoteState == "loading" { remoteState = "timeout" }
+            if appState == "loading" { appState = "timeout" }
+            if runtimeState == "loading" { runtimeState = "timeout" }
+            if mcpState == "loading" { mcpState = "timeout" }
         } catch {
             if !Task.isCancelled { failure = L10n.error(error) }
         }
@@ -312,7 +516,7 @@ private struct CodexPluginDetail: View {
                 IntegrationDetailHeader(title: plugin.title,
                     detail: plugin.fullDescription.isEmpty ? plugin.about : plugin.fullDescription,
                     symbol: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).symbol,
-                    status: plugin.status,
+                    metadata: plugin.metadata, status: plugin.status,
                     colorOverride: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).color)
             }
             Section(pt("Сведения", "Details", "Відомості")) {
@@ -336,7 +540,7 @@ private struct CodexPluginDetail: View {
                     if let status { Text(verbatim: status).foregroundStyle(.secondary) }
                 }
             }
-            if plugin.installed && plugin.canUninstall {
+            if (plugin.installed && plugin.canUninstall) || (!plugin.installed && plugin.canInstall) {
                 Section {
                     Button(role: plugin.installed ? .destructive : nil) { confirm = true } label: {
                         Label(plugin.installed ? pt("Удалить", "Remove", "Видалити") : pt("Установить", "Install", "Встановити"), systemImage: plugin.installed ? "trash" : "arrow.down.circle")
@@ -425,12 +629,19 @@ enum OpenedNamedPluginLookup {
                 if Task.isCancelled { return nil }
                 continue
             }
-            guard states.allSatisfy({ $0 == "ready" }),
-                  local["warning"] as? Bool != true, remote["warning"] as? Bool != true else { return nil }
-            let entries = ((local["entries"] as? [CodexJSON] ?? []) + (remote["entries"] as? [CodexJSON] ?? [])).compactMap(CatalogPlugin.init)
-            let matches = entries.filter { $0.name == slug }
+            var entries: [CatalogPlugin] = []
+            for scope in [remote, local] {
+                if scope["state"] as? String == "ready" && scope["warning"] as? Bool != true {
+                    entries += (scope["entries"] as? [CodexJSON] ?? []).compactMap(CatalogPlugin.init)
+                }
+            }
+            var matches: [String: CatalogPlugin] = [:]
+            for plugin in entries where plugin.name == slug {
+                if matches[plugin.pluginID]?.installed == true && !plugin.installed { continue }
+                matches[plugin.pluginID] = plugin
+            }
             guard matches.count == 1 else { return nil }
-            return matches[0]
+            return matches.values.first
         }
         return nil
     }

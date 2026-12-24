@@ -21,7 +21,7 @@ struct OpenedMenuRequest: Hashable {
 
     static let services = [
         "github", "codemagic", "xtool", "exa", "brave", "tavily", "perplexity",
-        "firecrawl", "openai", "cloudflare", "stability", "recraft", "gemini",
+        "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
     // Public capabilities only; mirrored by Gateway/agent-instructions.mjs. No account state.
@@ -34,6 +34,7 @@ struct OpenedMenuRequest: Hashable {
         "tavily": "Agent-oriented web research with relevant page excerpts; useful for concise source-based answers.",
         "perplexity": "Ranked web search returning text and source URLs; useful for evidence-backed research.",
         "firecrawl": "Structured web search results and page content; useful for extracting public documentation into structured data.",
+        "steel": "Real cloud browser for interactive sites, clicking, typing, scrolling and a live view of the agent working.",
         "openai": "Generate image assets in the project with OpenAI image API; not a text-model setting.",
         "cloudflare": "Generate image assets through Workers AI; useful for server-side image generation.",
         "stability": "Generate PNG raster images and illustrations with Stable Image Core.",

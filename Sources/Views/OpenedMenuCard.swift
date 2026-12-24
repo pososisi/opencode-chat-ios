@@ -41,13 +41,13 @@ struct OpenedMenuCard: View {
         case "codemagic-bind": return tr("Подключить проект к Codemagic", "Connect project to Codemagic", "Підключити проєкт до Codemagic")
         default: return [
             "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "exa": "Exa", "brave": "Brave Search",
-            "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "openai": "OpenAI",
+            "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
             "speechmatics": "Speechmatics", "deepgram": "Deepgram", "models": tr("Модели", "Models", "Моделі"),
             "integrations": tr("Интеграции", "Integrations", "Інтеграції"),
             "plugins": api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), "voice": tr("Голос", "Voice", "Голос"),
-            "search": tr("Поиск", "Search", "Пошук"), "images": tr("Изображения", "Images", "Зображення"),
+            "search": tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер"), "images": tr("Изображения", "Images", "Зображення"),
             "design": tr("Дизайн", "Design", "Дизайн"), "development": tr("Разработка", "Development", "Розробка")
         ][service] ?? service
         }
@@ -59,8 +59,8 @@ struct OpenedMenuCard: View {
             HStack(alignment: .top, spacing: 10) {
                 IntegrationBrandBadge(name: title, symbol: request.action == "list" ? "list.bullet.rectangle" : "puzzlepiece.extension")
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).font(.headline)
-                    Text(verbatim: tr("Запрос агента · подтверждение владельца", "Agent proposal · owner confirmation", "Запит агента · підтвердження власника"))
+                    ChatWordText(title, field: "menu.\(service).\(request.action).title").font(.headline)
+                    ChatWordText(tr("Запрос агента · подтверждение владельца", "Agent proposal · owner confirmation", "Запит агента · підтвердження власника"), field: "menu.\(service).\(request.action).62")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -76,7 +76,7 @@ struct OpenedMenuCard: View {
                     Text(verbatim: tr("Доступ подтверждён: ", "Access verified: ", "Доступ підтверджено: ") + verified)
                         .font(.caption.weight(.medium)).foregroundStyle(AppTheme.mint)
                     if previous != nil && previous != verified {
-                        Text(verbatim: tr("Замена привязки также отключит связанную настройку Codemagic.", "Replacing the link also disconnects its Codemagic association.", "Заміна прив'язки також від'єднає пов'язане налаштування Codemagic."))
+                        ChatWordText(tr("Замена привязки также отключит связанную настройку Codemagic.", "Replacing the link also disconnects its Codemagic association.", "Заміна прив'язки також від'єднає пов'язане налаштування Codemagic."), field: "menu.\(service).\(request.action).78")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -86,23 +86,23 @@ struct OpenedMenuCard: View {
                 Text(verbatim: tr("Разделы: ", "Sections: ", "Розділи: ") +
                      OpenedMenuRequest.settings.filter { includePlugins || $0 != "plugins" }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: tr("Команды: открыть настройки, подключить сервис, привязать GitHub или Codemagic.", "Actions: open settings, connect a service, link GitHub or Codemagic.", "Команди: відкрити налаштування, підключити сервіс, прив'язати GitHub або Codemagic."))
+                ChatWordText(tr("Команды: открыть настройки, подключить сервис, привязать GitHub или Codemagic.", "Actions: open settings, connect a service, link GitHub or Codemagic.", "Команди: відкрити налаштування, підключити сервіс, прив'язати GitHub або Codemagic."), field: "menu.\(service).\(request.action).88")
                     .font(.caption)
-                Text(verbatim: tr("Список будет добавлен в черновик. Вы отправляете его сами.", "The list is added to your draft. You send it yourself.", "Список буде додано до чернетки. Ви надсилаєте його самі."))
+                ChatWordText(tr("Список будет добавлен в черновик. Вы отправляете его сами.", "The list is added to your draft. You send it yourself.", "Список буде додано до чернетки. Ви надсилаєте його самі."), field: "menu.\(service).\(request.action).90")
                     .font(.caption)
             } else if request.action == "codemagic-bind" {
                 Text(verbatim: project?.canonical ?? tr("Проект не выбран", "No project selected", "Проєкт не вибрано"))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: tr("Откроется настройка проекта. Сборка не запускается.", "Opens project setup without starting a build.", "Відкриється налаштування проєкту. Збірку не запущено."))
+                ChatWordText(tr("Откроется настройка проекта. Сборка не запускается.", "Opens project setup without starting a build.", "Відкриється налаштування проєкту. Збірку не запущено."), field: "menu.\(service).\(request.action).95")
                     .font(.caption)
             } else {
-                Text(verbatim: tr("Откроются настройки. Ключи и подключения остаются под вашим контролем.", "Opens settings. You control keys and connections.", "Відкриються налаштування. Ключі та підключення під вашим контролем."))
+                ChatWordText(tr("Откроются настройки. Ключи и подключения остаются под вашим контролем.", "Opens settings. You control keys and connections.", "Відкриються налаштування. Ключі та підключення під вашим контролем."), field: "menu.\(service).\(request.action).98")
                     .font(.caption)
             }
             if let status { Text(verbatim: status).font(.caption).foregroundStyle(complete ? AppTheme.mint : .secondary) }
             if !complete { buttons }
             if let resultForAgent {
-                Text(verbatim: tr("Статус сохранён в контексте чата для следующего запроса.", "Status saved to this chat for the next agent turn.", "Статус збережено в контексті чату для наступного запиту."))
+                ChatWordText(tr("Статус сохранён в контексте чата для следующего запроса.", "Status saved to this chat for the next agent turn.", "Статус збережено в контексті чату для наступного запиту."), field: "menu.\(service).\(request.action).104")
                     .font(.caption2).foregroundStyle(.secondary)
                 Button {
                     // Optionally prepare a message for an immediate answer;

@@ -19,7 +19,7 @@ struct IntegrationCatalogRow: View {
     let title: String
     let detail: String
     let symbol: String
-    let tags: [String]
+    var metadata = IntegrationMetadata()
     var body: some View {
         let _ = paletteRevision
         HStack(alignment: .top, spacing: 12) {
@@ -27,11 +27,7 @@ struct IntegrationCatalogRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: title).font(.body.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
                 Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if !tags.isEmpty {
-                    Text(verbatim: tags.joined(separator: "  ·  "))
-                        .font(.caption2.weight(.medium)).foregroundStyle(AppTheme.accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                IntegrationMetadataLines(metadata: metadata)
             }
             Spacer(minLength: 0)
         }.padding(.vertical, 4).accessibilityElement(children: .combine)
@@ -42,7 +38,7 @@ struct BuildSettingsLabel: View {
     var body: some View {
         IntegrationCatalogRow(title: L10n.text("Сборка приложений"),
                               detail: tr("Запуск CI и получение артефактов", "Run CI and retrieve artifacts", "Запуск CI та отримання артефактів"),
-                              symbol: "hammer.fill", tags: ["GitHub Actions", "Codemagic", "API"])
+                              symbol: "hammer.fill", metadata: .init(hashtags: ["#api/token", "#ci/cd", "#ipa"]))
     }
 }
 
@@ -57,28 +53,32 @@ struct CodexIntegrations: View {
 }
 
 private enum IntegrationCategory: String, CaseIterable, Identifiable {
-    case voice, search, images, design, development, plugins
+    case voice, search, images, design, development, mcp, memory, plugins
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .voice: return tr("Речь и голос", "Speech & voice", "Мовлення і голос")
-        case .search: return tr("Поиск и исследования", "Search & research", "Пошук і дослідження")
+        case .search: return tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер")
         case .images: return tr("Изображения", "Images", "Зображення")
         case .design: return tr("Дизайн", "Design", "Дизайн")
         case .development: return tr("Разработка и сборка", "Development & builds", "Розробка і збірка")
-        case .plugins: return tr("Плагины и инструменты", "Plugins & tools", "Плагіни та інструменти")
+        case .mcp: return tr("Инструменты MCP", "MCP tools", "Інструменти MCP")
+        case .memory: return tr("Память агента", "Agent memory", "Пам’ять агента")
+        case .plugins: return tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
         }
     }
 
     var detail: String {
         switch self {
         case .voice: return "OpenAI · Groq · Speechmatics · Deepgram"
-        case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl"
+        case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice"
         case .development: return "GitHub · Codemagic · xtool"
-        case .plugins: return "MCP"
+        case .mcp: return tr("Подключённые и добавленные агентом", "Connected and agent-added", "Підключені й додані агентом")
+        case .memory: return tr("API-ключи · собственные команды", "API keys · reusable commands", "API-ключі · власні команди")
+        case .plugins: return "GPT"
         }
     }
 
@@ -89,6 +89,8 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .images: return "photo.stack"
         case .design: return "paintbrush.pointed"
         case .development: return "hammer"
+        case .mcp: return "puzzlepiece.extension"
+        case .memory: return "brain.head.profile"
         case .plugins: return "puzzlepiece.extension"
         }
     }
@@ -132,7 +134,10 @@ private struct ResearchProvider: Identifiable {
                   docs: URL(string: "https://docs.perplexity.ai/docs/search/quickstart")!),
             .init(id: "firecrawl", title: "Firecrawl", symbol: "flame", host: "api.firecrawl.dev",
                   detail: tr("Веб-поиск с результатами в структурированном формате.", "Web search with structured results.", "Вебпошук зі структурованими результатами."),
-                  docs: URL(string: "https://docs.firecrawl.dev/features/search")!)
+                  docs: URL(string: "https://docs.firecrawl.dev/features/search")!),
+            .init(id: "steel", title: "Steel", symbol: "safari", host: "api.steel.dev",
+                  detail: tr("Реальный облачный браузер: страницы, клики, ввод и просмотр работы агента.", "Real cloud browser: navigation, clicks, typing and live agent viewing.", "Реальний хмарний браузер: сторінки, кліки, введення й перегляд роботи агента."),
+                  docs: URL(string: "https://steel.dev/docs")!)
         ]
     }
 }
@@ -142,31 +147,54 @@ private struct IntegrationCatalogView: View {
     let directory: String
     @State private var search = ""
 
+    private func title(_ category: IntegrationCategory) -> String {
+        guard category == .plugins else { return category.title }
+        return api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
+    }
+
+    private func detail(_ category: IntegrationCategory) -> String {
+        category == .plugins && api != nil ? tr("Пакеты · приложения · MCP", "Packages · apps · MCP", "Пакунки · застосунки · MCP") : category.detail
+    }
+
     var body: some View {
+        let query = CatalogQuery(search)
+        let categories = IntegrationCategory.allCases.filter {
+            (api?.engineID == "codex" || $0 != .plugins)
+                && query.matches([title($0), detail($0), $0.title, $0.rawValue])
+        }
         List {
-            ForEach(IntegrationCategory.allCases.filter {
-                (api == nil || api?.engineID == "codex" || $0 != .plugins)
-                    && (search.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(search))
-            }) { category in
-                NavigationLink {
-                    switch category {
-                    case .voice: VoiceSettingsView()
-                    case .plugins:
-                        if let api { CodexPlugins().environmentObject(api) }
-                        else { OpenCodeMCPList() }
-                    default: IntegrationCategoryView(category: category, api: api, directory: directory)
+            CatalogSearchRow(text: $search, placeholder: L10n.text("Название или категория"))
+            if categories.isEmpty {
+                Text("Ничего не найдено")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                ForEach(categories) { category in
+                    NavigationLink {
+                        switch category {
+                        case .voice: VoiceSettingsView()
+                        case .mcp: AgentMemorySettings(api: api, mcpOnly: true)
+                        case .memory: AgentMemorySettings(api: api)
+                        case .plugins:
+                            if let api { CodexPlugins().environmentObject(api) }
+                            else { OpenCodeMCPList() }
+                        default: IntegrationCategoryView(category: category, api: api, directory: directory)
+                        }
+                    } label: {
+                        IntegrationCatalogRow(title: title(category), detail: detail(category),
+                                              symbol: category.symbol)
                     }
-                } label: {
-                    IntegrationCatalogRow(
-                        title: category == .plugins ? (api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни")) : category.title,
-                        detail: category == .plugins && api != nil ? tr("Установленные · веб-каталог", "Installed · web directory", "Встановлені · вебкаталог") : category.detail,
-                        symbol: category.symbol, tags: [])
                 }
             }
         }
-        .integrationSurface().navigationTitle(L10n.text("Интеграции"))
+        .settingsSurface()
+        .tint(AppTheme.accent)
+        .navigationTitle(L10n.text("Интеграции"))
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: Text(verbatim: L10n.text("Название или категория")))
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -187,48 +215,48 @@ private struct IntegrationCategoryView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             Section {
                 switch category {
-                case .voice, .plugins: EmptyView()
+                case .voice, .plugins, .mcp, .memory: EmptyView()
                 case .search:
-                    service("Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", tags: ["Exa", "api.exa.ai", "API"], id: "exa") {
+                    service("Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", id: "exa") {
                         if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
                         else { ExaSettingsView() }
                     }
                     ForEach(ResearchProvider.all) { provider in
-                        service(provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"], id: provider.id) {
+                        service(provider.title, detail: provider.detail, symbol: provider.symbol, id: provider.id) {
                             ResearchSettings(provider: provider, api: api)
                         }
                     }
                 case .images:
-                    service("OpenAI", detail: tr("Генерация изображений в проекте; можно скрыть предпросмотр.", "Generate project images; preview can be hidden.", "Генерація зображень у проєкті; можна приховати перегляд."), symbol: "photo.badge.plus", tags: ["OpenAI", "api.openai.com", "API"], id: "openai") {
+                    service("OpenAI", detail: tr("Генерация изображений в проекте; можно скрыть предпросмотр.", "Generate project images; preview can be hidden.", "Генерація зображень у проєкті; можна приховати перегляд."), symbol: "photo.badge.plus", id: "openai") {
                         if let api { CodexAgentIntegrationSettings(name: "openai", title: "OpenAI").environmentObject(api) }
                         else { OpenCodeImageToolsView() }
                     }
-                    service("Cloudflare", detail: tr("Генерация изображений Workers AI.", "Generate images with Workers AI.", "Генерація зображень Workers AI."), symbol: "cloud", tags: ["Cloudflare", "api.cloudflare.com", "API"], id: "cloudflare") {
+                    service("Cloudflare", detail: tr("Генерация изображений Workers AI.", "Generate images with Workers AI.", "Генерація зображень Workers AI."), symbol: "cloud", id: "cloudflare") {
                         if let api { CodexAgentIntegrationSettings(name: "cloudflare", title: "Cloudflare").environmentObject(api) }
                         else { CloudflareSettingsView() }
                     }
                     ForEach(ResearchProvider.images) { provider in
-                        service(provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"], id: provider.id) {
+                        service(provider.title, detail: provider.detail, symbol: provider.symbol, id: provider.id) {
                             ResearchSettings(provider: provider, api: api, image: true)
                         }
                     }
                 case .design:
-                    service("Juice", detail: tr("Генерация дизайна экранов и страниц.", "Generate UI and page designs.", "Генерація дизайну екранів і сторінок."), symbol: "paintpalette.fill", tags: ["Juice", "api.tryjuice.ai", "API"], id: "juice") {
+                    service("Juice", detail: tr("Генерация дизайна экранов и страниц.", "Generate UI and page designs.", "Генерація дизайну екранів і сторінок."), symbol: "paintpalette.fill", id: "juice") {
                         if let api { CodexAgentIntegrationSettings(name: "juice", title: "Juice").environmentObject(api) }
                         else { JuiceSettingsView() }
                     }
                 case .development:
-                    service("GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", tags: ["GitHub", "api.github.com", "API"], id: "github") {
+                    service("GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", id: "github") {
                         GitHubSettingsView()
                     }
-                    service("Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", tags: ["Codemagic", "api.codemagic.io", "API"], id: "codemagic") {
+                    service("Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", id: "codemagic") {
                         CodemagicSettingsView()
                     }
                     // Installation is intentional here or through the chat card. Build actions stay in chat.
                     NavigationLink {
                         XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory)
                     } label: {
-                        IntegrationCatalogRow(title: "xtool", detail: tr("Установка и проверка инструментов iOS на сервере.", "Install and check iOS tools on the server.", "Встановлення й перевірка інструментів iOS на сервері."), symbol: "terminal", tags: ["Swift", tr("Сервер", "Server", "Сервер")])
+                        IntegrationCatalogRow(title: "xtool", detail: tr("Установка и проверка инструментов iOS на сервере.", "Install and check iOS tools on the server.", "Встановлення й перевірка інструментів iOS на сервері."), symbol: "terminal", metadata: .service("xtool"))
                     }
                 }
             }
@@ -255,11 +283,11 @@ private struct IntegrationCategoryView: View {
         }
     }
 
-    private func service<Destination: View>(_ title: String, detail: String, symbol: String, tags: [String], id: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+    private func service<Destination: View>(_ title: String, detail: String, symbol: String, id: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
         let value = state(id)
-        let statusTag = value.configured && value.enabled && value.connected == false
-            ? [tr("Нет соединения", "Not connected", "Немає з’єднання")] : []
-        return IntegrationServiceRow(title: title, detail: detail, symbol: symbol, tags: tags + statusTag,
+        let description = value.configured && value.enabled && value.connected == false
+            ? detail + " · " + tr("Нет соединения", "Not connected", "Немає з’єднання") : detail
+        return IntegrationServiceRow(title: title, detail: description, symbol: symbol, metadata: .service(id),
             activation: Binding(get: { state(id).enabled }, set: { enabled in change(id, enabled: enabled) }),
             canToggle: value.configured && working == nil && !loading, busy: working == id,
             onClose: { Task { await reload() } }, destination: destination)
@@ -331,7 +359,7 @@ private struct ResearchSettings: View {
         let _ = paletteRevision
         Form {
             Section {
-                IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, tags: [provider.host, "API"])
+                IntegrationDetailHeader(title: provider.title, detail: provider.detail, symbol: provider.symbol, metadata: .service(provider.id))
             }
             Section {
                 Link(destination: provider.docs) {
@@ -358,9 +386,16 @@ private struct ResearchSettings: View {
                 if saving { ProgressView() }
             }
             Section {
+                if provider.id == "steel" {
+                    Link(destination: URL(string: "https://app.steel.dev/settings/api-keys")!) {
+                        Label(tr("Создать ключ Steel", "Create Steel key", "Створити ключ Steel"), systemImage: "key.horizontal")
+                    }
+                    Text(verbatim: tr("Используйте ключ проекта Steel. Агент управляет отдельным браузером; в чате можно наблюдать за ним. Сессия ограничена пятью минутами и может расходовать платную квоту. Ключ хранится на сервере.", "Use a Steel project key. The agent controls an isolated browser with live viewing in chat. Sessions are limited to five minutes and can use paid quota. The key stays on the server.", "Використовуйте ключ проєкту Steel. Агент керує окремим браузером із переглядом у чаті. Сесія обмежена п’ятьма хвилинами й може витрачати платну квоту. Ключ зберігається на сервері."))
+                } else {
                 Text(verbatim: image
                      ? tr("Ключ хранится на сервере. Агент отправляет промпт провайдеру и сохраняет новый PNG в проекте; hide скрывает только предпросмотр, вызовы могут быть платными.", "The key is stored on the server. The agent sends a prompt to the provider and saves a new PNG in the project; hide suppresses the preview only. Requests may be billed.", "Ключ зберігається на сервері. Агент надсилає промпт провайдеру та зберігає новий PNG у проєкті; hide приховує лише перегляд, виклики можуть бути платними.")
                      : tr("Ключ хранится на сервере. Провайдер получает поисковый запрос; использование может быть платным.", "The key is stored on the server. The provider receives the search query; usage may be billed.", "Ключ зберігається на сервері. Провайдер отримує пошуковий запит; використання може бути платним."))
+                }
                 Text(verbatim: tr("Для Codex после изменения начните новый чат, а OpenCode требует Node.js.", "Start a new Codex chat after configuration; OpenCode requires Node.js.", "Для Codex після зміни почніть новий чат, а OpenCode потребує Node.js."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -408,7 +443,7 @@ enum OpenedNamedOpenCodePluginLookup {
 
     fileprivate static func isCatalogIntegration(_ name: String) -> Bool {
         let value = name.lowercased()
-        return value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
+        return value == "opened_agent_memory" || value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
             value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
     }
 
@@ -454,7 +489,7 @@ enum OpenedNamedOpenCodePluginLookup {
     }
 }
 
-private struct OpenCodeMCPList: View {
+struct OpenCodeMCPList: View {
     var requestedSlug: String? = nil
     var onMatched: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
@@ -468,6 +503,8 @@ private struct OpenCodeMCPList: View {
 
     var body: some View {
         List {
+            Text(verbatim: tr("Попросите агента подключить MCP-инструмент", "Ask the agent to connect an MCP tool", "Попросіть агента підключити MCP-інструмент"))
+                .foregroundStyle(.secondary).listRowBackground(AppTheme.cardBackground)
             if entries.isEmpty || changing == nil && !status.isEmpty && status != tr("На сервере нет MCP-инструментов.", "No MCP tools on the server.", "На сервері немає MCP-інструментів.") {
                 Text(verbatim: status).foregroundStyle(.secondary)
             }
@@ -476,7 +513,7 @@ private struct OpenCodeMCPList: View {
                 IntegrationServiceRow(title: entry.title ?? entry.name,
                     detail: entry.isConnected ? tr("Инструмент подключён", "Tool connected", "Інструмент підключено") : tr("Инструмент не подключён", "Tool disconnected", "Інструмент не підключено"),
                     symbol: PluginBadge(name: entry.title ?? entry.name, category: "MCP").symbol,
-                    tags: ["MCP", "OpenCode", entry.integrationID ?? entry.name],
+                    metadata: .init(hashtags: ["#mcp"]),
                     activation: Binding(get: { activation?.enabled ?? entry.isConnected },
                         set: { enabled in change(entry, enabled: enabled) }),
                     canToggle: activation?.configured == true && changing == nil, busy: changing == entry.name,
@@ -562,7 +599,7 @@ private struct OpenCodeMCPDetail: View {
                 IntegrationDetailHeader(title: entry.title ?? entry.name,
                     detail: tr("Инструмент MCP в конфигурации вашего сервера OpenCode. Сервер не передал описание или автора.", "An MCP tool configured on your OpenCode server. The server did not provide a description or developer.", "Інструмент MCP в конфігурації вашого сервера OpenCode. Сервер не передав опис або автора."),
                     symbol: PluginBadge(name: entry.title ?? entry.name, category: "MCP").symbol,
-                    tags: ["OpenCode", "MCP"],
+                    metadata: .init(hashtags: ["#mcp"]),
                     status: entry.isConnected ? tr("Подключён", "Connected", "Підключено") : tr("Не подключён", "Disconnected", "Не підключено"),
                     colorOverride: PluginBadge(name: entry.title ?? entry.name, category: "MCP").color)
             }

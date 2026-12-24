@@ -49,7 +49,7 @@ struct JuiceDesignCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text(prompt)
+            ChatWordText(prompt, field: "design.prompt." + id)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)

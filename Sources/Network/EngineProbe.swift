@@ -14,7 +14,7 @@ enum EngineProbe {
         return EngineProbePolicy.isDirectAddress(host)
     }
 
-    static func check(_ credentials: EngineCredentials, kind: EngineKind, manual: Bool) async throws -> Int {
+    static func check(_ credentials: EngineCredentials, kind: EngineKind, manual: Bool, profileID: UUID? = nil) async throws -> Int {
         guard let base = baseURL(credentials, kind: kind) else { throw URLError(.badURL) }
         let pin: String?
         if kind == .openCode {
@@ -31,18 +31,23 @@ enum EngineProbe {
         defer { transport.invalidateAndCancel() }
         let start = Date()
         if kind == .openCode {
-            let client = OpenCodeClient(baseURL: base, password: credentials.secret, transport: transport)
+            let client = OpenCodeClient(baseURL: base, password: credentials.secret, transport: transport, diagnosticsProfileID: profileID)
             _ = try await client.fetchInfo(timeout: 6)
         } else {
             func probe(_ path: String) async throws -> Int {
                 var request = URLRequest(url: base.appendingPathComponent(path))
                 request.timeoutInterval = 6
                 request.cachePolicy = .reloadIgnoringLocalCacheData
+                let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: kind.rawValue) ?? .codex, operation: path, profileID: profileID)
+                var outcome = DiagnosticsOutcome.failure
+                var httpStatus: Int?
+                defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
                 let (data, response) = try await transport.data(for: request)
                 guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                httpStatus = response.statusCode
                 if response.statusCode == 200,
                    let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   payload["ok"] as? Bool == true { return 200 }
+                   payload["ok"] as? Bool == true { outcome = .success; return 200 }
                 return response.statusCode == 200 ? -1 : response.statusCode
             }
             if manual {

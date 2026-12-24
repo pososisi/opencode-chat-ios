@@ -62,6 +62,16 @@ struct EngineProfileList: Codable, Equatable {
         return profile
     }
 
+    @discardableResult
+    mutating func rename(_ id: UUID, name: String) -> Bool {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let index = profiles.firstIndex(where: { $0.id == id }),
+              profiles[index].name != clean else { return false }
+        profiles[index].name = clean
+        return true
+    }
+
     mutating func remove(_ id: UUID) {
         profiles.removeAll { $0.id == id }
         if activeID == id { activeID = profiles.first?.id }

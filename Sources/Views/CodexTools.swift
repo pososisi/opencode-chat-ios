@@ -9,20 +9,19 @@ struct CodexFiles: View {
     @State private var requestedRoot = "/"
     @State private var showServerConfirmation = false
     private var root: String { chosenRoot ?? path }
-    private var permittedRoot: String { (api.cwd as NSString).standardizingPath }
-    private var canGoUp: Bool {
-        if api.fullServerBrowsingSupported { return root != "/" && root.hasPrefix("/") }
-        let current = (root as NSString).standardizingPath
-        let prefix = permittedRoot.hasSuffix("/") ? permittedRoot : permittedRoot + "/"
-        return !permittedRoot.isEmpty && current != permittedRoot && current.hasPrefix(prefix)
-    }
+    private var permittedRoot: String { ServerWorkspaceAccess.absolutePath(api.cwd) ?? api.cwd }
+    @State private var askDirectory = false
+    @State private var directoryInput = ""
+    @State private var showUpgrade = false
+    @State private var checkingAccess = false
+    @State private var accessEpoch = UUID()
+    @State private var accessError: String?
+    private var canGoUp: Bool { root != "/" && root.hasPrefix("/") }
     private var rootBack: (() -> Void)? {
         guard canGoUp else { return nil }
         return {
             let parent = (root as NSString).deletingLastPathComponent
-            let target = parent.isEmpty ? "/" : parent
-            if fullAccess || target == permittedRoot || target.hasPrefix(permittedRoot + "/") { chosenRoot = target }
-            else { requestServerAccess(target) }
+            choosePath(parent.isEmpty ? "/" : parent)
         }
     }
 
@@ -33,9 +32,59 @@ struct CodexFiles: View {
         return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
     }
 
-    private func requestServerAccess(_ path: String) {
-        if fullAccess { chosenRoot = path }
-        else { requestedRoot = path; showServerConfirmation = true }
+    private func choosePath(_ path: String) {
+        guard let target = ServerWorkspaceAccess.absolutePath(path) else {
+            accessError = CatalogLanguage.text("Укажите абсолютный путь", "Enter an absolute path", "Укажіть абсолютний шлях")
+            return
+        }
+        requestedRoot = target
+        if ServerWorkspaceAccess.contains(target, root: permittedRoot) {
+            fullAccess = false; chosenRoot = target
+        } else if fullAccess {
+            openConfirmedPath()
+        } else {
+            showServerConfirmation = true
+        }
+    }
+
+    private func openConfirmedPath() {
+        guard !checkingAccess else { return }
+        checkingAccess = true
+        let target = requestedRoot
+        let epoch = accessEpoch
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let address = api.serverAddress
+        Task { @MainActor in
+            defer { if accessEpoch == epoch { checkingAccess = false } }
+            func isCurrent() -> Bool {
+                accessEpoch == epoch && target == requestedRoot && address == api.serverAddress
+                    && profile == EngineRegistry.shared.activeProfile?.id
+            }
+            do {
+                let available = try await api.refreshServerBrowsingCapability()
+                guard isCurrent() else { return }
+                if !available {
+                    showUpgrade = true
+                    return
+                }
+                let result = try await api.call("workspace/directory", ["path": target, "fullAccess": true])
+                guard isCurrent() else { return }
+                guard let verified = result["path"] as? String else { throw WorkspaceError.invalidPath }
+                chosenRoot = verified; fullAccess = true
+            } catch {
+                if isCurrent() { accessError = L10n.error(error) }
+            }
+        }
+    }
+
+    private func resetAccess() {
+        accessEpoch = UUID()
+        checkingAccess = false
+        chosenRoot = nil
+        fullAccess = false
+        showUpgrade = false
+        showServerConfirmation = false
+        accessError = nil
     }
 
     var body: some View {
@@ -76,24 +125,45 @@ struct CodexFiles: View {
                          creationAvailable: api.workspaceToolsSupported,
                          onRootBack: rootBack)
         .id(root + (fullAccess ? ":server" : ":project"))
-        .onChange(of: path) { _ in chosenRoot = nil; fullAccess = false }
+        .onChange(of: path) { _ in resetAccess() }
+        .onChange(of: api.serverAddress) { _ in resetAccess() }
         .alert("Полный доступ к файлам сервера?", isPresented: $showServerConfirmation) {
-            Button("Открыть") { fullAccess = true; chosenRoot = requestedRoot }
+            Button("Открыть") { openConfirmedPath() }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Вне проекта могут находиться конфиденциальные файлы. Режим полного доступа не передаёт файлы агенту.")
+            Text(CatalogLanguage.text("Файлы вне проекта могут быть конфиденциальными. Вы открываете их вручную с правами пользователя сервера; агент не получает этот доступ.", "Files outside the project may be confidential. You are browsing manually with the server user's permissions; the agent does not receive this access.", "Файли поза проєктом можуть бути конфіденційними. Ви відкриваєте їх вручну з правами користувача сервера; агент не отримує цей доступ."))
+        }
+        .alert("Рабочая папка", isPresented: $askDirectory) {
+            TextField("Абсолютный путь", text: $directoryInput).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Открыть") {
+                let target = directoryInput
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { choosePath(target) }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+        .alert("Ошибка", isPresented: Binding(get: { accessError != nil }, set: { if !$0 { accessError = nil } })) {
+            Button("OK", role: .cancel) { accessError = nil }
+        } message: { Text(accessError ?? "") }
+        .sheet(isPresented: $showUpgrade) {
+            ServerWorkspaceUpgrade(engine: api.engineID, requiresUpgrade: api.serverBrowsingRequiresUpgrade) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openConfirmedPath() }
+            }
+        }
+        .overlay(alignment: .top) {
+            if checkingAccess { ProgressView().padding(8).background(.regularMaterial, in: Capsule()) }
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Menu {
-                    Button { fullAccess = false; chosenRoot = permittedRoot } label: {
+                    Button { resetAccess(); chosenRoot = permittedRoot } label: {
                         Label("Папка проектов", systemImage: root == permittedRoot ? "checkmark" : "folder")
-                    }.disabled(permittedRoot.isEmpty)
-                    if api.fullServerBrowsingSupported {
-                        Button { requestServerAccess("/") } label: {
-                            Label("Корень сервера", systemImage: root == "/" ? "checkmark" : "server.rack")
-                        }
-                    }
+                    }.disabled(permittedRoot.isEmpty || checkingAccess)
+                    Button { choosePath("/") } label: {
+                        Label("Корень сервера", systemImage: root == "/" ? "checkmark" : "server.rack")
+                    }.disabled(checkingAccess)
+                    Button { directoryInput = root; askDirectory = true } label: {
+                        Label("Абсолютный путь", systemImage: "folder.badge.questionmark")
+                    }.disabled(checkingAccess)
                 } label: { Image(systemName: "folder.badge.gearshape") }
                 .accessibilityLabel("Выбрать папку")
             }

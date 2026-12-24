@@ -15,6 +15,9 @@ case "$engine" in
   *) die "Выберите OPENED_ENGINE=codex, claude или hermes." ;;
 esac
 export OPENED_ENGINE="$engine"
+if [[ "$engine" == codex && ! "${OPENED_CODEX_UPDATE:-0}" =~ ^[01]$ ]]; then
+  die "OPENED_CODEX_UPDATE должен быть 0 или 1."
+fi
 [[ "$engine" == hermes ]] || unset OPENED_HERMES_MANAGE_GATEWAY
 mkdir -p "$dir" "$HOME/work"
 chmod 700 "$dir"
@@ -128,13 +131,22 @@ printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
-for module in claude-engine.mjs hermes-engine.mjs agent-instructions.mjs; do
+for module in claude-engine.mjs hermes-engine.mjs agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done
 cd "$dir"
-if [[ "$engine" == codex && ! -x node_modules/.bin/codex ]]; then
-  npm install --no-audit --no-fund --prefix "$dir" @openai/codex
+if [[ "$engine" == codex ]]; then
+  case "${OPENED_CODEX_UPDATE:-0}" in
+    0) if [[ ! -x node_modules/.bin/codex ]]; then
+         npm install --no-audit --no-fund --prefix "$dir" @openai/codex
+       fi ;;
+    1)
+       echo "Обновляю управляемый Codex CLI (учётная запись и история сохраняются)…"
+       npm install --no-audit --no-fund --prefix "$dir" @openai/codex@latest
+       ;;
+    *) die "OPENED_CODEX_UPDATE должен быть 0 или 1." ;;
+  esac
 fi
 export PATH="$dir/node_modules/.bin:$HOME/.local/bin:$HOME/bin:$PATH"
 if [[ "$engine" == claude ]] && ! command -v claude >/dev/null; then

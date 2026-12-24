@@ -96,7 +96,7 @@ struct GroqSettingsView: View {
 
     private var header: some View {
         IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Быстрый текст и голосовой диалог с агентом", "Fast text and voice conversations", "Швидкі текстові та голосові діалоги"),
-                                symbol: "bolt.fill", tags: ["api.groq.com", "API"])
+                                symbol: "bolt.fill", metadata: .service("groq"))
     }
 
     private var keySection: some View {
