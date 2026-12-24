@@ -495,7 +495,7 @@ struct ChatView: View {
             )
             .sheet(isPresented: $showAttachmentIntegrations) {
                 NavigationStack {
-                    OpenedMenuDestination(service: "integrations", api: nil, directory: sessionDirectory)
+                    OpenedMenuDestination(service: "integrations", api: nil, directory: sessionDirectory ?? "")
                         .toolbar { ToolbarItem(placement: .cancellationAction) {
                             Button("Закрыть") { showAttachmentIntegrations = false }
                         } }
