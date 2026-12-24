@@ -232,7 +232,7 @@ struct CodexPlugins: View {
 
     private var visible: [CatalogPlugin] {
         entries.filter { item in
-            search.isEmpty || ([item.title, item.about] + item.tags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search)
+            search.isEmpty || ([item.title, item.about, item.developer, item.marketplace, item.category, item.source, item.status] + item.metadata.hashtags + item.keywords).joined(separator: " ").localizedCaseInsensitiveContains(search)
         }
     }
 

@@ -56,7 +56,7 @@ struct CodexFiles: View {
         let address = api.serverAddress
         Task { @MainActor in
             defer { if accessEpoch == epoch { checkingAccess = false } }
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 accessEpoch == epoch && target == requestedRoot && address == api.serverAddress
                     && profile == EngineRegistry.shared.activeProfile?.id
             }

@@ -210,7 +210,7 @@ struct AgentMemoryCard: View {
                       let host = credential["host"] as? String, let path = command["path"] as? String,
                       AgentMemoryRequest.validHost(host), AgentMemoryRequest.validPath(path) else { error = true; return }
                 runEndpoint = "https://" + host + path
-            } catch { error = true }
+            } catch { self.error = true }
         }
         .alert(CatalogLanguage.text("Разрешить действие?", "Allow action?", "Дозволити дію?"), isPresented: $confirm) {
             Button("Сохранить") { Task { await approve() } }
@@ -254,7 +254,7 @@ struct AgentMemoryCard: View {
                 : "Owner confirmed \(request.operation) for '\(request.name)'. \(result)"
             onReceipt(receipt)
         } catch {
-            error = true
+            self.error = true
             if request.operation == "run" { complete = true; result = CatalogLanguage.text("Статус вызова не подтверждён. Не повторяйте автоматически.", "Call outcome uncertain. Do not retry automatically.", "Статус виклику не підтверджено. Не повторюйте автоматично.") }
         }
     }

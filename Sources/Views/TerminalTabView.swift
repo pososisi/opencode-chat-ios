@@ -608,7 +608,7 @@ struct TerminalTabView: View {
         let profile = EngineRegistry.shared.activeProfile?.id
         Task { @MainActor in
             defer { if epoch == directoryEpoch { isChangingDirectory = false } }
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 epoch == directoryEpoch && profile == EngineRegistry.shared.activeProfile?.id
             }
             do {
