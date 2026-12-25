@@ -1,3 +1,4 @@
+import { advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -83,7 +84,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         await update(t);return{thread:publicThread(t,true)}
       }
       case 'turn/start':{
-        if(!native||params.sandboxPolicy?.type!=='dangerFullAccess')throw Error('Ensemble native execution requires the server owner to enable it and confirm each launch')
+        const {planning}=nativeAccessMode(params.sandboxPolicy,native)
         const t=lookup(params.threadId)
         if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('Ensemble project does not match chat')
@@ -97,10 +98,10 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,
           items:[{id:randomUUID(),type:'userMessage',content:[{type:'text',text:prompt}]}],uncertain:true}
         const history=prior?.items?.filter(i=>i.type==='agentMessage').slice(-3).map(i=>i.text).join('\n').slice(-6000)
-        const instructions=await toolInstructions?.({threadId:t.id,writable:true})||''
+        const instructions=await toolInstructions?.({threadId:t.id,writable:!planning})||''
         const description=[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
           params.openedClientReceiptContext||'',
-          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Send final findings to the team feed.'].filter(Boolean).join('\n\n')
+          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Send final findings to the team feed.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
         t.turns.push(turn);t.model=model.model;t.preview=t.preview||prompt.slice(0,120);t.name=t.name||prompt.slice(0,80);t.updatedAt=stamp();save()
         try{
           const teamName='opened-chat-'+turn.id

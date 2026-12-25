@@ -18,7 +18,7 @@ struct SettingsView: View {
         List {
             Section {
                 SettingsIdentityCard(name: engines.activeProfile?.name ?? "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
-                                     symbol: "chevron.left.forwardslash.chevron.right")
+                                     symbol: engines.activeProfile?.kind.symbol ?? "chevron.left.forwardslash.chevron.right")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
@@ -31,10 +31,6 @@ struct SettingsView: View {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
                 LanguageSettingsRow()
-                NavigationLink { EnginePermissionsSettings(api: nil) } label: {
-                    SettingsRow(title: CatalogLanguage.text("Запрос разрешений", "Permission requests", "Запити дозволів"),
-                                subtitle: CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента"), symbol: "hand.raised")
-                }
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 NavigationLink {
@@ -63,12 +59,12 @@ struct SettingsView: View {
         .settingsSurface()
         .refreshable {
             await measureConnection()
-            await engines.refreshInactiveConnections()
         }
     }
 
     private func measureConnection() async {
-        guard !checkingConnection, let profile = engines.activeProfile, profile.kind == .openCode else { return }
+        guard !checkingConnection, let profile = engines.activeProfile, profile.kind.usesOpenCode,
+              profile.storageScope == store.storageScope, store.isNetworkActive else { return }
         checkingConnection = true
         defer { checkingConnection = false }
         let reachable = await store.wakeForUse()
@@ -108,6 +104,11 @@ struct SettingsView: View {
                     confirmDisconnect = true
                 } label: {
                     Label("Отключиться", systemImage: "xmark.circle")
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+            Section {
+                DisclosureGroup(CatalogLanguage.text("Команды сервера", "Server commands", "Команди сервера")) {
+                    ServerLifecycleCommands(kind: engines.activeProfile?.kind ?? .openCode)
                 }
             }.listRowBackground(AppTheme.cardBackground)
 

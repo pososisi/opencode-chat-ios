@@ -387,11 +387,22 @@ struct CodexModelMenu: View {
     var canChooseProvider = false
     var turnRunning = false
     var canManageChat = false
+    @Binding var readOnly: Bool
+    @Binding var nativeMode: NativeChatAccessMode
+    var accessLocked = false
     var onRename: () -> Void = {}
     var onRemove: () -> Void = {}
 
     private var locked: Bool { api.busy || turnRunning }
     private var levels: [String] { ReasoningDepth.ordered(api.levels) }
+    private var readAccessTitle: String {
+        api.engineID == "claude" ? CatalogLanguage.text("Планирование · Plan", "Planning · Plan", "Планування · Plan")
+            : CatalogLanguage.text("Только чтение", "Read-only", "Лише читання")
+    }
+    private var writeAccessTitle: String {
+        api.engineID == "claude" ? CatalogLanguage.text("Редактирование · acceptEdits", "Editing · acceptEdits", "Редагування · acceptEdits")
+            : CatalogLanguage.text("Запись в проекте", "Workspace write", "Запис у проєкті")
+    }
 
     private func openReasoningSlider() {
         guard !locked, !api.model.isEmpty else { return }
@@ -442,32 +453,46 @@ struct CodexModelMenu: View {
             }
             .disabled(locked)
             if !levels.isEmpty {
-                Menu {
-                    ForEach(levels, id: \.self) { level in
-                        Button { api.setEffort(level) } label: {
-                            if api.effort == level { Label(codexReasoningTitle(level), systemImage: "checkmark") }
-                            else { Text(codexReasoningTitle(level)) }
-                        }
-                    }
-                    Divider()
-                    Button(action: openReasoningSlider) {
-                        Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
-                    }
-                } label: {
-                    Label(api.effort.isEmpty ? ReasoningDepth.title : codexReasoningTitle(api.effort), systemImage: "brain")
+                Button(action: openReasoningSlider) {
+                    Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
                 }
                 .disabled(locked)
             }
             if api.supportsFast {
-                Menu {
-                    Toggle(isOn: Binding(get: { api.fast }, set: { api.setFast($0) })) {
-                        Label("Быстрый режим", systemImage: "bolt.fill")
-                    }
-                } label: {
-                    Label(api.fast ? L10n.text("Быстрый режим") : L10n.text("Обычная скорость"), systemImage: "bolt")
+                Toggle(isOn: Binding(get: { api.fast }, set: { value in
+                    if !locked { api.setFast(value) }
+                })) {
+                    Label("Быстрый режим", systemImage: api.fast ? "bolt.fill" : "bolt")
                 }
                 .disabled(locked)
             }
+            Divider()
+            Menu {
+                if api.nativeAccessRequired {
+                    ForEach(NativeChatAccessMode.allCases) { mode in
+                        Button { nativeMode = mode } label: {
+                            Label(mode.title, systemImage: nativeMode == mode ? "checkmark" : mode.symbol)
+                        }
+                        .disabled(mode == .plan && !api.supportsAdvisoryPlan)
+                    }
+                    if !api.supportsAdvisoryPlan {
+                        Text(verbatim: CatalogLanguage.text("Обновите сервер для Plan", "Update server for Plan", "Оновіть сервер для Plan"))
+                    }
+                    Text(verbatim: CatalogLanguage.text("Plan не изолирует файлы", "Plan does not isolate files", "Plan не ізолює файли"))
+                } else {
+                    Button { readOnly = true } label: {
+                        Label(readAccessTitle, systemImage: readOnly ? "checkmark" : "eye")
+                    }
+                    Button { readOnly = false } label: {
+                        Label(writeAccessTitle, systemImage: !readOnly ? "checkmark" : "hammer")
+                    }
+                }
+            } label: {
+                Label(CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента") + " · " +
+                      (api.nativeAccessRequired ? nativeMode.title : (readOnly ? readAccessTitle : writeAccessTitle)),
+                      systemImage: "hand.raised")
+            }
+            .disabled(locked || accessLocked)
             Divider()
             Button(action: onRename) {
                 Label("Переименовать чат", systemImage: "pencil")

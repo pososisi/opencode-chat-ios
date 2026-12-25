@@ -319,6 +319,7 @@ struct Project: Decodable, Identifiable, Hashable {
     let name: String?
     let time: TimeInfo?
     var storageScope: String = ""
+    var nativeProjectID: String? = nil
 
     private enum CodingKeys: String, CodingKey { case id, canonical, name, time }
 
@@ -327,13 +328,13 @@ struct Project: Decodable, Identifiable, Hashable {
     }
 
     var scopedCanonical: String { storageKey(canonical) }
-    var scopedID: String { storageKey(id) }
+    var scopedID: String { storageKey(nativeProjectID ?? id) }
 
     var displayName: String {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty { return trimmed }
         let leaf = URL(fileURLWithPath: canonical).lastPathComponent
-        return leaf.isEmpty ? "Проект" : leaf
+        return leaf.isEmpty ? "Проект" : ProjectLayout.title(canonical)
     }
 
     var updatedAt: Date? {
@@ -346,6 +347,46 @@ struct SessionsResponse: Decodable {
     struct Cursor: Decodable { let next: String? }
     let data: [SessionInfo]
     let cursor: Cursor?
+}
+
+enum NativeChatAccessMode: String, CaseIterable, Identifiable {
+    case confirm, plan, blocked
+    static let storageKey = "openedchat.permission.nativeMode"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .confirm: return CatalogLanguage.text("Работа с подтверждением", "Work with confirmation", "Робота з підтвердженням")
+        case .plan: return CatalogLanguage.text("План (рекомендация)", "Plan (advisory)", "План (рекомендація)")
+        case .blocked: return CatalogLanguage.text("Запретить запуск", "Block launch", "Заборонити запуск")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .confirm: return "hand.raised"
+        case .plan: return "list.bullet.clipboard"
+        case .blocked: return "lock"
+        }
+    }
+    var policy: String {
+        switch self {
+        case .confirm: return "dangerFullAccess"
+        case .plan: return "openedAdvisoryPlan"
+        case .blocked: return "openedBlocked"
+        }
+    }
+}
+
+enum OpenCodeAgentMode: String, CaseIterable, Identifiable {
+    case build, plan
+    static let defaultPlanKey = "openedchat.permission.openCodePlan"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .build: return CatalogLanguage.text("Редактирование · Build", "Editing · Build", "Редагування · Build")
+        case .plan: return CatalogLanguage.text("Планирование · Plan", "Planning · Plan", "Планування · Plan")
+        }
+    }
+    var symbol: String { self == .plan ? "list.bullet.clipboard" : "hammer" }
 }
 
 struct SessionInfo: Decodable, Identifiable, Hashable {
@@ -366,6 +407,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     let model: ModelRef?
     let time: TimeInfo?
     let location: Location?
+    // Optional on older OpenCode releases and sessions with server defaults.
+    var agent: String? = nil
 
     var displayTitle: String {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -402,7 +445,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 
     func withTitle(_ title: String) -> SessionInfo {
         SessionInfo(id: id, parentID: parentID, projectID: projectID, title: title,
-                    model: model, time: time, location: location)
+                    model: model, time: time, location: location, agent: agent)
     }
 
     func withModel(_ model: ModelRef?) -> SessionInfo {
@@ -413,8 +456,15 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
             title: title,
             model: model,
             time: time,
-            location: location
+            location: location,
+            agent: agent
         )
+    }
+
+    func withAgent(_ agent: String?) -> SessionInfo {
+        var copy = self
+        copy.agent = agent
+        return copy
     }
 }
 
@@ -606,14 +656,13 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
             type == "tool"
         }
 
-        var isSteelBrowserStart: Bool {
-            isTool && (toolName == "opened_browser" || toolName.contains("opened_search_steel"))
-                && state?.input?.firstString(["action"]) == "start"
+        var isSteelBrowserTool: Bool {
+            isTool && (SteelBrowserActivity.isTool(toolName) || toolName.contains("opened_search_steel"))
         }
 
         var steelBrowserResult: JSONValue? {
-            guard isSteelBrowserStart else { return nil }
-            return state?.output ?? text.map(JSONValue.string)
+            guard isSteelBrowserTool else { return nil }
+            return state?.output ?? state?.content ?? text.map(JSONValue.string)
         }
 
         var isRunningTool: Bool {
@@ -768,8 +817,9 @@ struct OpenCodeMessage: Decodable, Identifiable, Hashable {
                 || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !(files ?? []).isEmpty
         }
+        // Browser-only tool events are collected into a separate live timeline
+        // entry, not empty assistant rows.
         return effectiveError != nil || !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || (content ?? []).contains { $0.isSteelBrowserStart }
     }
 
     var isAgentEvent: Bool {
@@ -1039,6 +1089,13 @@ struct CustomProviderInput {
 struct ConfigDocumentInfo: Decodable {
     let type: String
     let path: String
+
+    private enum CodingKeys: String, CodingKey { case type, path }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+    }
 }
 
 enum MemoryError: LocalizedError {

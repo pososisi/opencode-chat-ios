@@ -95,32 +95,88 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Shared photo entry point. iOS 17+ embeds Apple's privacy-preserving photo
-/// picker in a draggable mini gallery. Only the selected items become
-/// available to the app, and only after the owner taps Add.
+/// In-place gallery rather than a modal sheet: Apple's system picker stays
+/// privacy-preserving, but it no longer applies the sheet's global dim/blur
+/// to the underlying chat. Only the native attachment Menu uses its vignette.
 struct ComposerPhotoPickerModifier: ViewModifier {
     @Binding var isPresented: Bool
     let maxSelectionCount: Int
     var allowsVideos = false
     var allowsImages = true
     var onPick: ([PhotosPickerItem]) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var legacyItems: [PhotosPickerItem] = []
     @State private var pendingItems: [PhotosPickerItem] = []
+    @State private var showingGallery = false
+    @State private var overlayEngaged = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 17.0, *) {
-            content.sheet(isPresented: $isPresented, onDismiss: {
-                let confirmed = pendingItems
-                pendingItems = []
-                if !confirmed.isEmpty { onPick(confirmed) }
-            }) {
-                ComposerMiniGallery(maxSelectionCount: maxSelectionCount, allowsVideos: allowsVideos, allowsImages: allowsImages) { items in
-                    pendingItems = items
+            content
+                .overlay {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .bottom) {
+                            if overlayEngaged {
+                                // Hit shield only: absolutely transparent,
+                                // no material, dimming or backdrop vignette.
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { close([]) }
+                                    .accessibilityHidden(true)
+                            }
+                            if showingGallery {
+                                ComposerMiniGallery(
+                                    maxSelectionCount: maxSelectionCount,
+                                    allowsVideos: allowsVideos,
+                                    allowsImages: allowsImages,
+                                    availableHeight: geometry.size.height,
+                                    onCancel: { close([]) },
+                                    onPick: { close($0) }
+                                )
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 8)
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                                .zIndex(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .allowsHitTesting(overlayEngaged)
+                }
+                .task(id: isPresented) {
+                    if isPresented {
+                        pendingItems = []
+                        overlayEngaged = true
+                        // Let the attachment menu's native dismissal and
+                        // keyboard animation finish before the gallery rises.
+                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 220_000_000) }
+                        catch { return }
+                        guard isPresented, !Task.isCancelled else { return }
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.27)) {
+                            showingGallery = true
+                        }
+                    } else if overlayEngaged {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            showingGallery = false
+                        }
+                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 230_000_000) }
+                        catch { return }
+                        guard !isPresented, !Task.isCancelled else { return }
+                        overlayEngaged = false
+                        let confirmed = pendingItems
+                        pendingItems = []
+                        if !confirmed.isEmpty { onPick(confirmed) }
+                    }
+                }
+                .onDisappear {
+                    showingGallery = false
+                    overlayEngaged = false
+                    pendingItems = []
                     isPresented = false
                 }
-            }
         } else {
+            // iOS 16 does not offer inline PhotosPicker.
             content
                 .photosPicker(isPresented: $isPresented, selection: $legacyItems,
                               maxSelectionCount: maxSelectionCount, matching: allowsVideos ? (allowsImages ? .any(of: [.images, .videos]) : .videos) : .images)
@@ -131,26 +187,64 @@ struct ComposerPhotoPickerModifier: ViewModifier {
                 }
         }
     }
+
+    private func close(_ items: [PhotosPickerItem]) {
+        guard isPresented else { return }
+        pendingItems = Array(items.prefix(maxSelectionCount))
+        isPresented = false
+    }
 }
 
 @available(iOS 17.0, *)
 private struct ComposerMiniGallery: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let maxSelectionCount: Int
     let allowsVideos: Bool
     let allowsImages: Bool
+    let availableHeight: CGFloat
+    let onCancel: () -> Void
     let onPick: ([PhotosPickerItem]) -> Void
     @State private var items: [PhotosPickerItem] = []
-    @State private var detent: PresentationDetent = .fraction(0.52)
+    @State private var expanded = false
     @State private var delivered = false
+    @GestureState private var dragOffset: CGFloat = 0
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
+    private var maximumHeight: CGFloat { max(1, availableHeight - 16) }
+    private var compactHeight: CGFloat { min(maximumHeight, max(260, availableHeight * 0.55)) }
+    private var height: CGFloat {
+        min(maximumHeight, max(min(220, compactHeight), (expanded ? maximumHeight : compactHeight) - dragOffset))
+    }
+
+    private func setExpanded(_ value: Bool) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
+            expanded = value
+        }
+    }
 
     var body: some View {
         VStack(spacing: 5) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 38, height: 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: 18)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 8)
+                    .updating($dragOffset) { value, state, _ in state = value.translation.height }
+                    .onEnded { value in
+                        if value.predictedEndTranslation.height < -50 { setExpanded(true) }
+                        else if value.predictedEndTranslation.height > 65 {
+                            if expanded { setExpanded(false) }
+                            else { onCancel() }
+                        }
+                    })
+                .onTapGesture { setExpanded(!expanded) }
+                .accessibilityLabel(Text(verbatim: t("Размер галереи", "Gallery size", "Розмір галереї")))
+                .accessibilityAddTraits(.isButton)
+
             HStack(spacing: 10) {
-                Button { dismiss() } label: {
+                Button(action: onCancel) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 40, height: 40)
@@ -159,12 +253,8 @@ private struct ComposerMiniGallery: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: t("Закрыть", "Close", "Закрити")))
                 Spacer()
-                if detent != .large {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) {
-                            detent = .large
-                        }
-                    } label: {
+                if !expanded {
+                    Button { setExpanded(true) } label: {
                         Text(verbatim: t("Все фото", "All photos", "Усі фото"))
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 15).padding(.vertical, 10)
@@ -173,7 +263,6 @@ private struct ComposerMiniGallery: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 4)
 
             PhotosPicker(selection: $items, maxSelectionCount: maxSelectionCount,
                          selectionBehavior: .continuous,
@@ -183,7 +272,7 @@ private struct ComposerMiniGallery: View {
             }
             .photosPickerStyle(.inline)
             .photosPickerDisabledCapabilities(.selectionActions)
-            .photosPickerAccessoryVisibility(detent == .large ? .automatic : .hidden)
+            .photosPickerAccessoryVisibility(expanded ? .automatic : .hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Group {
@@ -226,11 +315,21 @@ private struct ComposerMiniGallery: View {
             }
             .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: items.count)
             .padding(.horizontal, 12)
-            .padding(.bottom, 7)
+            .padding(.bottom, 10)
         }
-        .background(.ultraThinMaterial)
-        .presentationDetents([.fraction(0.52), .large], selection: $detent)
-        .presentationDragIndicator(.visible)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background {
+            // Solid surface, no sampling of or blur across the chat.
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(AppTheme.chatBackground)
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(AppTheme.cardBackground))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 1))
+        .contentShape(Rectangle())
+        .shadow(color: .black.opacity(0.17), radius: 12, y: 4)
     }
 }
 
@@ -346,6 +445,42 @@ struct ComposerMediaTile: View {
     @State private var videoPreview: WorkspacePreviewPayload?
     @State private var previewDirectory: URL?
     private var isVideo: Bool { mimeType.hasPrefix("video/") }
+    private var isImage: Bool { mimeType.hasPrefix("image/") }
+
+    private var fileSymbol: String {
+        if mimeType.hasPrefix("audio/") { return "waveform" }
+        if mimeType.contains("pdf") { return "doc.richtext" }
+        if mimeType.contains("zip") || mimeType.contains("archive") { return "doc.zipper" }
+        if mimeType.contains("json") || mimeType.hasPrefix("text/") { return "doc.text" }
+        return "doc.fill"
+    }
+
+    private var documentTile: some View {
+        VStack(spacing: 4) {
+            Image(systemName: fileSymbol)
+                .font(.system(size: 25, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+                .accessibilityHidden(true)
+            Text(verbatim: name)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+            if !data.isEmpty {
+                Text(verbatim: AppFormat.bytes(data.count))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.top, 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.controlFill)
+        .accessibilityElement(children: .combine)
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -373,13 +508,17 @@ struct ComposerMediaTile: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: name))
-                } else if let image {
-                    InteractiveImagePreview(image: image, maxHeight: size, squareThumbnailSize: size)
-                } else {
-                    ZStack {
-                        Rectangle().fill(AppTheme.controlFill)
-                        Image(systemName: "photo").foregroundStyle(AppTheme.accent)
+                } else if isImage {
+                    if let image {
+                        InteractiveImagePreview(image: image, maxHeight: size, squareThumbnailSize: size)
+                    } else {
+                        ZStack {
+                            Rectangle().fill(AppTheme.controlFill)
+                            Image(systemName: "photo").foregroundStyle(AppTheme.accent)
+                        }
                     }
+                } else {
+                    documentTile
                 }
             }
             .frame(width: size, height: size)
@@ -407,7 +546,7 @@ struct ComposerMediaTile: View {
             duration = nil
             if isVideo {
                 await loadVideoThumbnail()
-            } else if !Task.isCancelled {
+            } else if isImage, !Task.isCancelled {
                 image = UIImage(data: data)
             }
         }

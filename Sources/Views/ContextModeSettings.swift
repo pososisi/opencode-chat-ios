@@ -8,6 +8,10 @@ struct ContextModeSettings: View {
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
     @State private var confirm = false
+    @State private var existingNode: IntegrationNodeRuntime.Installed?
+    @State private var confirmationScope = ""
+    @State private var nodeCompatible = false
+    @State private var systemNodeReady = false
     @State private var busy = false
     @State private var output = ""
     @State private var status = ""
@@ -34,8 +38,8 @@ struct ContextModeSettings: View {
         }
     }
 
-    private var installation: String {
-        let preflight = IntegrationNodeRuntime.ensureScript(contextMode: true)
+    private func installation(forceReinstall: Bool, keepExisting: Bool) -> String {
+        let preflight = IntegrationNodeRuntime.ensureScript(contextMode: true, forceReinstall: forceReinstall, allowInstall: !keepExisting)
         let native = engine == "opencode"
             ? "opencode plugin add context-mode"
             : "codex plugin marketplace add mksglu/context-mode && codex plugin add context-mode@context-mode"
@@ -56,7 +60,7 @@ struct ContextModeSettings: View {
                         Text(verbatim: status)
                     }
                 }
-                Button { confirm = true } label: {
+                Button { Task { await prepareInstallation() } } label: {
                     IntegrationCredentialActionLabel(title: installedPreviously ? t("Повторить установку", "Install again", "Повторити встановлення") : t("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
                 }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!supported || busy || jobID != nil)
                 if jobID != nil && !busy {
@@ -82,18 +86,91 @@ struct ContextModeSettings: View {
         .navigationTitle("Context Mode")
         .navigationBarTitleDisplayMode(.inline)
         .alert(t("Установить Context Mode?", "Install Context Mode?", "Встановити Context Mode?"), isPresented: $confirm) {
-            Button(t("Установить и подключить", "Install and connect", "Встановити й підключити")) { Task { await install() } }
-            Button(t("Отмена · не подключать", "Cancel · do not connect", "Скасувати · не підключати"), role: .cancel) {}
+            if existingNode != nil && nodeCompatible {
+                Button(t("Оставить старый", "Keep existing", "Залишити старий")) { Task { await install(forceReinstall: false, keepExisting: true) } }
+            }
+            Button(existingNode == nil
+                   ? t("Установить и подключить", "Install and connect", "Встановити й підключити")
+                   : t("Переустановить", "Reinstall", "Перевстановити")) {
+                Task { await install(forceReinstall: existingNode != nil, keepExisting: systemNodeReady) }
+            }
+            Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
         } message: {
-            Text(verbatim: t("Если Node.js 24.15+ отсутствует, установится проверенный Node.js 24.24.0 LTS без sudo. Затем будет скачан сторонний плагин и изменена конфигурация выбранного движка на сервере. Применяется ко всем чатам этой установки движка. Продолжайте только если доверяете проекту.", "If Node.js 24.15+ is missing, installs verified Node.js 24.24.0 LTS without sudo. Then downloads a third-party plugin and modifies the selected engine's server configuration. Applies to chats in that engine installation. Continue only if you trust the project.", "Буде завантажено сторонній плагін і змінено конфігурацію вибраного рушія на сервері. Застосовується до чатів цієї установки рушія. Продовжуйте лише якщо довіряєте проєкту."))
+            if let existingNode {
+                Text(verbatim: "Node.js " + existingNode.version + "\n" + (nodeCompatible
+                    ? t("Версия подходит. Оставьте её или установите отдельную новую копию. Затем подключим плагин.", "Compatible version. Keep it or install a separate fresh copy, then connect the plugin.", "Версія підходить. Залиште її або встановіть окрему нову копію, потім підключимо плагін.")
+                    : t("Для Context Mode нужен Node.js 24.15+. Новая копия не заменит старую. Затем подключим сторонний плагин.", "Context Mode needs Node.js 24.15+. The new copy preserves the old one. Then connect the third-party plugin.", "Context Mode потребує Node.js 24.15+. Нова копія не замінить стару. Потім підключимо сторонній плагін.")))
+            } else if systemNodeReady {
+                Text(verbatim: t("Подключим сторонний плагин к выбранному движку.", "Connect the third-party plugin to the selected engine.", "Підключимо сторонній плагін до вибраного рушія."))
+            } else {
+                Text(verbatim: t("Установим проверенный Node.js и подключим сторонний плагин к выбранному движку. Старые файлы не удаляются.", "Install verified Node.js and connect the third-party plugin to the selected engine, preserving old files.", "Встановимо перевірений Node.js та підключимо сторонній плагін до вибраного рушія, зберігши старі файли."))
+            }
         }
         .task(id: observation) { await resume() }
     }
 
-    @MainActor private func install() async {
+    @MainActor private func probeNode(contextMode: Bool, expected: String) async throws -> IntegrationNodeRuntime.Installed? {
+        guard scope == expected, supported else { throw CancellationError() }
+        if let api {
+            let script = IntegrationNodeRuntime.checkCommand(contextMode: contextMode)
+            let command = "bash -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            let r = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": true, "fullAccess": false])
+            guard let id = r["id"] as? String else { throw GatewayError("No Node.js check job") }
+            for _ in 0..<40 {
+                guard scope == expected, !Task.isCancelled else { throw CancellationError() }
+                let state = try await api.call("terminal/status", ["id": id])
+                if state["state"] as? String == "running" {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    continue
+                }
+                guard state["state"] as? String == "finished", state["exitCode"] as? Int == 0 else { throw GatewayError("Node.js check failed") }
+                let result = (state["output"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if result == "OPENED_NODE_MISSING" { return nil }
+                guard let installed = IntegrationNodeRuntime.parseInstalled(result) else { throw GatewayError("Node.js check could not be verified") }
+                return installed
+            }
+            throw GatewayError("Node.js check timed out")
+        }
+        return try await store.integrationNodeStatus(contextMode: contextMode)
+    }
+
+    @MainActor private func prepareInstallation() async {
         guard supported, !busy, jobID == nil else { return }
         let original = scope
-        let command = installation
+        busy = true
+        existingNode = nil
+        nodeCompatible = false
+        systemNodeReady = false
+        confirmationScope = ""
+        status = t("Проверка Node.js…", "Checking Node.js…", "Перевірка Node.js…")
+        defer { busy = false }
+        do {
+            let compatible = try await probeNode(contextMode: true, expected: original)
+            nodeCompatible = compatible != nil
+            if let compatible {
+                if compatible.isManaged { existingNode = compatible }
+                else { systemNodeReady = true }
+            } else {
+                // An older independent install is not eligible for Context Mode;
+                // only show the dependency-install confirmation, not a choice
+                // to reinstall or replace the system runtime.
+                let older = try await probeNode(contextMode: false, expected: original)
+                if older?.isManaged == true { existingNode = older }
+            }
+            guard scope == original, !Task.isCancelled else { return }
+            confirmationScope = original
+            status = ""
+            confirm = true
+        } catch {
+            if scope == original, !Task.isCancelled { status = error.localizedDescription }
+        }
+    }
+
+    @MainActor private func install(forceReinstall: Bool, keepExisting: Bool) async {
+        guard supported, !busy, jobID == nil, confirmationScope == scope else { return }
+        let original = scope
+        confirmationScope = ""
+        let command = installation(forceReinstall: forceReinstall, keepExisting: keepExisting)
         busy = true; output = ""; status = t("Загрузка…", "Downloading…", "Завантаження…")
         defer { busy = false }
         do {

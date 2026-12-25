@@ -88,7 +88,7 @@ struct CodexFiles: View {
     }
 
     var body: some View {
-        WorkspaceBrowser(root: root, title: root == "/" ? L10n.text("Корень сервера") : (root as NSString).lastPathComponent,
+        WorkspaceBrowser(root: root, title: root == "/" ? L10n.text("Корень сервера") : ProjectLayout.title(root),
                          list: { relative in
                              let entries = try await api.workspaceDirectory(path: absolute(relative), fullAccess: fullAccess)
                              return entries.compactMap { entry in

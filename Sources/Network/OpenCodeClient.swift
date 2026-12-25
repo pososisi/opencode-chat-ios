@@ -71,9 +71,10 @@ struct OpenCodeClient {
     private struct ServerErrorPayload: Decodable {
         let message: String?
         let tag: String?
+        let path: String?
 
         private enum CodingKeys: String, CodingKey {
-            case message
+            case message, path
             case tag = "_tag"
         }
     }
@@ -207,8 +208,22 @@ struct OpenCodeClient {
     }
 
     func fetchProjects() async throws -> [Project] {
-        let response: [Project] = try await get("/api/project")
-        return response
+        let root = try await projectsRoot()
+        try await ensureDefaultProject(root: root)
+        async let nativeTask: [Project] = get("/api/project")
+        async let listing = listWorkspaceFiles(directory: root, path: "")
+        let (native, children) = try await (nativeTask, listing)
+        let paths = ProjectLayout.ordered(children.filter(\.isDirectory).map {
+            (root as NSString).appendingPathComponent($0.path)
+        }, root: root)
+        return paths.map { path in
+            let observed = native.first { ProjectLayout.path($0.canonical) == path }
+            var project = Project(id: "directory:" + path, canonical: path,
+                                  name: path == ProjectLayout.defaultPath(root: root) ? ProjectLayout.defaultTitle : observed?.name,
+                                  time: observed?.time)
+            project.nativeProjectID = observed?.id
+            return project
+        }
     }
 
     func fetchProviders(directory: String? = nil) async throws -> [ProviderInfo] {
@@ -231,21 +246,31 @@ struct OpenCodeClient {
         return response.data
     }
 
-    func fetchSessions(projectID: String) async throws -> [SessionInfo] {
-        let response: SessionsResponse = try await get(
-            "/api/session",
-            query: [
-                URLQueryItem(name: "project", value: projectID),
-                URLQueryItem(name: "limit", value: "100"),
-                URLQueryItem(name: "order", value: "desc")
-            ]
-        )
-        return response.data.filter { $0.parentID == nil }
+    func fetchSessions(project: Project) async throws -> [SessionInfo] {
+        let sessions: [SessionInfo]
+        if let nativeID = project.nativeProjectID {
+            let response: SessionsResponse = try await get("/api/session", query: [
+                .init(name: "project", value: nativeID), .init(name: "limit", value: "100"), .init(name: "order", value: "desc")
+            ])
+            sessions = response.data
+        } else {
+            // Empty/non-Git folders may have no unique native project ID yet.
+            // Use the existing paginated session inventory, not invented API filters.
+            sessions = try await fetchAllSessions()
+        }
+        return sessions.filter { session in
+            guard session.parentID == nil else { return false }
+            if let directory = session.location?.directory {
+                return ProjectLayout.path(directory) == project.canonical
+            }
+            return project.nativeProjectID != nil && session.projectID == project.nativeProjectID
+        }
     }
 
-    func createSession(directory: String?, title: String? = nil, model: ModelRef? = nil) async throws -> SessionInfo {
+    func createSession(directory: String?, title: String? = nil, model: ModelRef? = nil, agent: OpenCodeAgentMode? = nil) async throws -> SessionInfo {
         var body: [String: Any] = [:]
         if let title { body["title"] = title }
+        if let agent { body["agent"] = agent.rawValue }
         if let directory {
             body["location"] = ["directory": directory]
         }
@@ -259,7 +284,38 @@ struct OpenCodeClient {
             body: body,
             timeout: 90
         )
+        if let agent, response.data.agent != agent.rawValue {
+            let confirmed = try await fetchSession(sessionID: response.data.id)
+            guard confirmed.agent == agent.rawValue else {
+                throw OpenCodeError.server(CatalogLanguage.text("Сервер не подтвердил режим агента.", "The server did not confirm the agent mode.", "Сервер не підтвердив режим агента."))
+            }
+            return confirmed
+        }
         return response.data
+    }
+
+    func fetchSession(sessionID: String) async throws -> SessionInfo {
+        let response: SessionCreateResponse = try await get("/api/session/\(sessionID)")
+        return response.data
+    }
+
+    func switchAgent(sessionID: String, agent: OpenCodeAgentMode) async throws -> SessionInfo {
+        struct ActiveResponse: Decodable {
+            struct Entry: Decodable { let type: String }
+            let data: [String: Entry]
+        }
+        // Never switch a running turn (it could otherwise change tool access).
+        let active: ActiveResponse = try await get("/api/session/active")
+        guard active.data[sessionID] == nil else {
+            throw OpenCodeError.server(CatalogLanguage.text("Дождитесь окончания ответа.", "Wait until the current response finishes.", "Дочекайтеся завершення відповіді."))
+        }
+        _ = try await perform(path: "/api/session/\(sessionID)/agent", method: "POST", query: [],
+                              body: ["agent": agent.rawValue])
+        let confirmed = try await fetchSession(sessionID: sessionID)
+        guard confirmed.id == sessionID, confirmed.agent == agent.rawValue else {
+            throw OpenCodeError.server(CatalogLanguage.text("Сервер не подтвердил режим агента.", "The server did not confirm the agent mode.", "Сервер не підтвердив режим агента."))
+        }
+        return confirmed
     }
 
     func switchModel(sessionID: String, model: ModelRef) async throws {
@@ -536,12 +592,14 @@ struct OpenCodeClient {
         )
     }
 
-    func createShell(directory: String, command: String) async throws -> ShellCommandInfo {
+    func createShell(directory: String, command: String, executionTimeoutMS: Int? = nil) async throws -> ShellCommandInfo {
+        var body: [String: Any] = ["command": command]
+        if let executionTimeoutMS { body["timeout"] = executionTimeoutMS }
         let data = try await perform(
             path: "/api/shell",
             method: "POST",
             query: [URLQueryItem(name: "location[directory]", value: directory)],
-            body: ["command": command],
+            body: body,
             timeout: 30
         )
         do {
@@ -557,7 +615,19 @@ struct OpenCodeClient {
             "/api/shell/\(id)",
             query: [URLQueryItem(name: "location[directory]", value: directory)]
         )
-        return envelope.data
+        let state = envelope.data
+        if let completion = DiagnosticsProcessState.completed(state.status) {
+            let profile = diagnosticsProfileID
+            let duration: Int
+            if let started = state.time?.started, let completed = state.time?.completed {
+                duration = Int(min(86_400_000, max(0, Double(completed) - Double(started))))
+            } else { duration = 0 }
+            Task { @MainActor in
+                DiagnosticsStore.shared.recordProcessCompletion(engine: .opencode, profileID: profile,
+                    observationID: id, state: completion, exitCode: state.exit, durationMs: duration)
+            }
+        }
+        return state
     }
 
     func shellOutput(
@@ -793,7 +863,8 @@ struct OpenCodeClient {
         query: [URLQueryItem],
         body: Data?,
         contentType: String?,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        missingConfigPath: String? = nil
     ) async throws -> Data {
         guard !Task.isCancelled, lease?.isActive != false else { throw CancellationError() }
         let startedAt = Date()
@@ -849,6 +920,12 @@ struct OpenCodeClient {
         }
 
         guard (200..<300).contains(http.statusCode) else {
+            if let expected = missingConfigPath,
+               let payload = try? JSONDecoder().decode(ServerErrorPayload.self, from: data),
+               OpenCodeConfigSnapshot.isMissing(status: http.statusCode, tag: payload.tag,
+                   reportedPath: payload.path, message: payload.message, expectedPath: expected) {
+                throw OpenCodeConfigSnapshot.Failure.missing
+            }
             if let payload = try? JSONDecoder().decode(ServerErrorPayload.self, from: data),
                let message = payload.message?.trimmingCharacters(in: .whitespacesAndNewlines),
                !message.isEmpty {
@@ -954,6 +1031,17 @@ struct OpenCodeClient {
         return output
     }
 
+    func ensureDefaultProject(root: String) async throws {
+        let folder = ProjectLayout.defaultPath(root: root)
+        guard !folder.isEmpty else { throw WorkspaceError.invalidPath }
+        let q = workspaceQuote(folder)
+        let check = workspaceDirectoryCheck(root: root, absolute: root)
+        let command = check + "; if test ! -e " + q + " && test ! -L " + q +
+            "; then mkdir -- " + q + " || test -d " + q + "; fi; test -d " + q +
+            " && test ! -L " + q + " && test \"$(realpath -e -- " + q + ")\" = " + q
+        _ = try await workspaceShell(directory: root, command: command)
+    }
+
     /// Owner-initiated MP4 load. Use the existing authenticated project read
     /// transport, but preflight the canonical parent and file size, and
     /// bound the actual response stream independently of its Content-Length.
@@ -1012,6 +1100,7 @@ struct OpenCodeClient {
 
     func backupProjectsRoot() async throws -> String {
         let root = try await projectsRoot()
+        try await ensureDefaultProject(root: root)
         let command = "home=$(realpath -e -- \"$HOME\") || exit 1; root=" + workspaceQuote(root) +
             "; case \"$home/\" in \"$root/\"*) exit 1;; esac; case \"$root/\" in /etc/*|/proc/*|/sys/*|/dev/*|/run/*|/usr/*|/bin/*|/lib/*) exit 1;; esac; printf '%s' \"$root\""
         let verified = try await workspaceShell(directory: "/", command: command)
@@ -1225,26 +1314,152 @@ struct OpenCodeClient {
         return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
     }
 
-    func integrationNodePath(contextMode: Bool = false) async throws -> String? {
+    func integrationNodeStatus(contextMode: Bool = false) async throws -> IntegrationNodeRuntime.Installed? {
         let command = "bash -c " + workspaceQuote(IntegrationNodeRuntime.checkCommand(contextMode: contextMode))
         let output = try await workspaceShell(directory: "/", command: command)
         if output == "OPENED_NODE_MISSING" { return nil }
-        guard output.hasPrefix("OPENED_NODE:"), !output.contains("\n") else { throw WorkspaceError.unavailable }
-        let node = String(output.dropFirst("OPENED_NODE:".count))
-        guard node.hasPrefix("/"), !node.contains("\0"), ["node", "nodejs"].contains((node as NSString).lastPathComponent) else { throw WorkspaceError.unavailable }
-        return node
+        guard let installed = IntegrationNodeRuntime.parseInstalled(output) else { throw WorkspaceError.unavailable }
+        return installed
     }
 
-    func installIntegrationNode(contextMode: Bool = false) async throws {
-        let command = "bash -c " + workspaceQuote(IntegrationNodeRuntime.ensureScript(contextMode: contextMode))
-        _ = try await workspaceShell(directory: "/", command: command, timeout: 300)
-        guard try await integrationNodePath(contextMode: contextMode) != nil else {
+    func integrationNodePath(contextMode: Bool = false) async throws -> String? {
+        try await integrationNodeStatus(contextMode: contextMode)?.path
+    }
+
+    @discardableResult
+    func installIntegrationNode(contextMode: Bool = false, forceReinstall: Bool = false) async throws -> IntegrationNodeRuntime.Installed {
+        // Check again before downloading, even after the confirmation card.
+        if !forceReinstall, let existing = try await integrationNodeStatus(contextMode: contextMode) { return existing }
+        let command = "bash -c " + workspaceQuote(IntegrationNodeRuntime.ensureScript(contextMode: contextMode, forceReinstall: forceReinstall))
+        _ = try await workspaceShell(directory: "/", command: command, timeout: 900, executionTimeoutMS: 900_000)
+        guard let installed = try await integrationNodeStatus(contextMode: contextMode) else {
             throw GatewayError("Node.js could not be verified after installation")
+        }
+        return installed
+    }
+
+    /// Verify the authenticated catalog from the OpenCode host, including
+    /// loopback routers. Read the key from the private config file rather
+    /// than passing any credential in a shell command or diagnostic output.
+    func verifyOmniRouteCatalog(configPath: String, endpoint: String, fillFirst: Bool, allowEmpty: Bool = false) async throws {
+        guard OmniRoutePriority.normalizedEndpoint(endpoint) == endpoint,
+              let node = try await integrationNodePath() else {
+            throw GatewayError("A compatible Node.js runtime is required to verify OmniRoute.")
+        }
+        let script = #"""
+        const fs = require("node:fs");
+        (async () => {
+          try {
+            const [path, expectedURL, fill, allowEmpty] = process.argv.slice(1);
+            const settings = JSON.parse(fs.readFileSync(path, "utf8")).providers["opened-omniroute"].settings;
+            if (settings.baseURL !== expectedURL || typeof settings.apiKey !== "string" || !settings.apiKey) throw Error();
+            const res = await fetch(expectedURL + "/models", {
+              headers: { Authorization: "Bearer " + settings.apiKey },
+              redirect: "error", signal: AbortSignal.timeout(15000)
+            });
+            if (!res.ok) throw Error();
+            const body = await res.json();
+            const ids = Array.isArray(body.data) ? new Set(body.data.map(x => x.id)) : new Set();
+            if (!Array.isArray(body.data) || (allowEmpty !== "yes" && !ids.has("auto"))) throw Error();
+            if (fill === "yes" && !ids.has("opened-free-fill")) throw Error();
+            process.stdout.write("OPENED_OMNIROUTE_CATALOG_OK");
+          } catch { process.stderr.write("OmniRoute catalog unavailable or requested combo is missing"); process.exitCode = 1; }
+        })();
+        """#
+        let command = workspaceQuote(node) + " -e " + workspaceQuote(script) + " " +
+            workspaceQuote(configPath) + " " + workspaceQuote(endpoint) + " " + (fillFirst ? "yes" : "no") + " " + (allowEmpty ? "yes" : "no")
+        let result = try await workspaceShell(directory: "/", command: command, timeout: 25)
+        guard result == "OPENED_OMNIROUTE_CATALOG_OK" else { throw GatewayError("OmniRoute catalog could not be verified.") }
+    }
+
+    /// Called only from the FREE integration's explicit install confirmation.
+    /// Fixed package/version, private user directory, no sudo or global PATH edits.
+    func installOmniRoutePackage() async throws {
+        let node = try await installIntegrationNode(contextMode: true)
+        try Task.checkCancellation()
+        let script = """
+        set -eu
+        umask 077
+        node=\(workspaceQuote(node.path))
+        "$node" -e 'const [a,b,c]=process.versions.node.split(".").map(Number);process.exit((a===22&&(b>22||(b===22&&c>=2)))||(a>=24&&a<27)?0:1)'
+        export PATH="$(dirname "$node"):$PATH"
+        prefix="$HOME/.opened-chat/omniroute"
+        mkdir -p "$prefix"
+        [ ! -L "$HOME/.opened-chat" ] && [ -O "$HOME/.opened-chat" ] && [ ! -L "$prefix" ] && [ -O "$prefix" ]
+        chmod 700 "$HOME/.opened-chat" "$prefix"
+        if [ -x "$prefix/node_modules/.bin/omniroute" ] && "$prefix/node_modules/.bin/omniroute" --version | grep -Fq '3.8.56'; then
+          printf 'OPENED_OMNIROUTE_READY'
+          exit 0
+        fi
+        npm install --prefix "$prefix" --ignore-scripts --include=optional --no-audit --no-fund omniroute@3.8.56 >&2
+        (cd "$prefix/node_modules/omniroute"; "$node" scripts/build/postinstall.mjs) >&2
+        "$prefix/node_modules/.bin/omniroute" --version | grep -Fq '3.8.56'
+        printf 'OPENED_OMNIROUTE_READY'
+        """
+        let result = try await workspaceShell(directory: "/", command: "bash -c " + workspaceQuote(script), timeout: 900, executionTimeoutMS: 900_000)
+        guard result.contains("OPENED_OMNIROUTE_READY") else { throw GatewayError("OmniRoute installation could not be verified.") }
+    }
+
+    /// Start the managed local router and obtain only its scoped inference
+    /// key via the authenticated file API. Never include it in shell output.
+    func bootstrapOmniRoute() async throws -> String {
+        try await installOmniRoutePackage()
+        guard let node = try await integrationNodePath(contextMode: true) else {
+            throw GatewayError("Compatible Node.js is required.")
+        }
+        let script = "set -eu; umask 077; exec 9>\"$HOME/.opened-chat/omniroute-bootstrap.lock\"; flock -n 9; " +
+            workspaceQuote(node) + " -e " + workspaceQuote(OmniRouteBootstrap.script)
+        let path = try await workspaceShell(directory: "/", command: "bash -c " + workspaceQuote(script), timeout: 240, executionTimeoutMS: 240_000)
+        guard OpenCodeConfigSnapshot.validPath(path), path.hasSuffix("/.opened-chat/omniroute-data/opened-client.json"),
+              let contents = try await readConfigFile(path: path),
+              let data = contents.data(using: .utf8),
+              let entry = try JSONSerialization.jsonObject(with: data) as? [String: String],
+              let key = entry["key"], !key.isEmpty, key.count <= 4096,
+              key.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw GatewayError("OmniRoute key could not be retrieved safely.")
+        }
+        return key
+    }
+
+    private func omniRouteManagement(_ arguments: [String]) async throws -> String {
+        guard let node = try await integrationNodePath(contextMode: true) else { throw GatewayError("OmniRoute is unavailable.") }
+        let command = workspaceQuote(node) + " -e " + workspaceQuote(OmniRouteBootstrap.script) + " " + arguments.map(workspaceQuote).joined(separator: " ")
+        return try await workspaceShell(directory: "/", command: command, timeout: 45)
+    }
+
+    func listOmniRouteConnections() async throws -> [OmniRouteConnection] {
+        let output = try await omniRouteManagement(["list"])
+        return try JSONDecoder().decode([OmniRouteConnection].self, from: Data(output.utf8))
+    }
+
+    func addOmniRouteConnection(provider: String, key: String) async throws -> OmniRouteConnection {
+        guard OmniRouteUpstream.contains(provider), !key.isEmpty, key.count <= 16384,
+              key.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { throw GatewayError("Invalid provider key.") }
+        let id = UUID().uuidString.lowercased()
+        let leaf = "opened-input-" + id
+        let command = "set -eu; umask 077; d=\"$HOME/.opened-chat/omniroute-data\"; test -d \"$d\"; test ! -L \"$d\"; test -O \"$d\"; f=\"$d/" + leaf + "\"; (set -C; : > \"$f\"); printf '%s' \"$f\""
+        let path = try await workspaceShell(directory: "/", command: "bash -c " + workspaceQuote(command))
+        guard OpenCodeConfigSnapshot.validPath(path), path.hasSuffix("/.opened-chat/omniroute-data/" + leaf) else { throw GatewayError("Invalid credential staging path.") }
+        do {
+            try await writeFileData(path: path, data: Data(key.utf8))
+            let output = try await omniRouteManagement(["add", provider, id])
+            return try JSONDecoder().decode(OmniRouteConnection.self, from: Data(output.utf8))
+        } catch {
+            _ = try? await workspaceShell(directory: "/", command: "rm -f -- " + workspaceQuote(path))
+            throw error
         }
     }
 
-    private func workspaceShell(directory: String, command: String, timeout: TimeInterval = 20) async throws -> String {
-        let info = try await createShell(directory: directory, command: command)
+    func configureOmniRouteFillFirst() async throws {
+        guard try await omniRouteManagement(["fill"]) == "OK" else { throw GatewayError("OmniRoute could not configure fill-first.") }
+    }
+
+    func disconnectOmniRouteConnection(id: String) async throws {
+        guard try await omniRouteManagement(["delete", id]) == "OK" else { throw GatewayError("OmniRoute did not confirm disconnection.") }
+    }
+
+    private func workspaceShell(directory: String, command: String, timeout: TimeInterval = 20, executionTimeoutMS: Int? = nil) async throws -> String {
+        let info = try await createShell(directory: directory, command: command, executionTimeoutMS: executionTimeoutMS)
         do {
             var cursor = 0
             var output = ""
@@ -1252,6 +1467,9 @@ struct OpenCodeClient {
             let deadline = Date().addingTimeInterval(timeout)
             while true {
                 try Task.checkCancellation()
+                // Read status before output. Otherwise a command may finish
+                // between the requests and its final stderr/result is lost.
+                status = try await shellStatus(id: info.id, directory: directory)
                 let page = try await shellOutput(id: info.id, directory: directory, cursor: cursor)
                 guard !page.truncated, output.utf8.count + page.output.utf8.count < 2 * 1024 * 1024 else {
                     throw OpenCodeError.server(L10n.text("Слишком много файлов в папке"))
@@ -1260,12 +1478,17 @@ struct OpenCodeClient {
                     output += page.output
                     cursor = page.cursor
                 }
-                status = try await shellStatus(id: info.id, directory: directory)
                 if !status.isRunning && cursor >= page.size { break }
-                guard Date() < deadline else { throw OpenCodeError.server(L10n.text("Не удалось прочитать папку")) }
+                guard Date() < deadline else {
+                    let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw OpenCodeError.server(L10n.text("Таймаут") + (detail.isEmpty ? "" : "\n" + detail))
+                }
                 try await Task.sleep(nanoseconds: 120_000_000)
             }
-            guard !status.failed else { throw OpenCodeError.server(output.isEmpty ? status.finishedLabel : output) }
+            guard !status.failed else {
+                let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw OpenCodeError.server(status.finishedLabel + (detail.isEmpty ? "" : "\n" + detail))
+            }
             try? await removeShell(id: info.id, directory: directory)
             return output.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
@@ -1303,6 +1526,78 @@ struct OpenCodeClient {
             throw OpenCodeError.decoding
         }
         return text
+    }
+
+    private func readConfigFile(path: String) async throws -> String? {
+        guard OpenCodeConfigSnapshot.validPath(path) else { throw OpenCodeError.decoding }
+        // Preserve the leading slash and encode only path components; the
+        // endpoint distinguishes absolute paths from location-relative paths.
+        let encoded = path.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))) ?? String($0) }
+            .joined(separator: "/")
+        do {
+            let data = try await performRaw(path: "/api/fs/read/" + encoded, method: "GET",
+                query: [], body: nil, contentType: nil, timeout: 20, missingConfigPath: path)
+            guard let text = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
+            return text
+        } catch OpenCodeConfigSnapshot.Failure.missing {
+            return nil
+        }
+    }
+
+    /// Find the highest-priority *existing* server-advertised config, or a
+    /// verified absent standard path. Reading settings never creates files.
+    func configurationSnapshot() async throws -> OpenCodeConfigSnapshot {
+        let documents = try await fetchConfigDocuments()
+        let paths = documents.filter { $0.type == "document" && OpenCodeConfigSnapshot.validPath($0.path) }.map(\.path)
+        var firstMissing: String?
+        for path in paths.reversed() {
+            if let text = try await readConfigFile(path: path) {
+                return try OpenCodeConfigSnapshot(path: path, text: text)
+            }
+            if firstMissing == nil { firstMissing = path }
+        }
+        if let firstMissing { return try OpenCodeConfigSnapshot(path: firstMissing, text: nil) }
+        guard let directory = documents.last(where: { $0.type == "directory" && OpenCodeConfigSnapshot.validPath($0.path) })?.path else {
+            throw GatewayError("OpenCode configuration not found")
+        }
+        let path = (directory as NSString).appendingPathComponent("opencode.json")
+        let text = try await readConfigFile(path: path)
+        return try OpenCodeConfigSnapshot(path: path, text: text)
+    }
+
+    /// Enumerate only server-advertised config documents, in precedence
+    /// order, for an explicit credential backup. Missing files are skipped.
+    func configurationSnapshots() async throws -> [OpenCodeConfigSnapshot] {
+        let documents = try await fetchConfigDocuments()
+        var seen = Set<String>()
+        var snapshots: [OpenCodeConfigSnapshot] = []
+        for document in documents where document.type == "document" && OpenCodeConfigSnapshot.validPath(document.path) {
+            guard seen.insert(document.path).inserted else { continue }
+            if let text = try await readConfigFile(path: document.path) {
+                snapshots.append(try OpenCodeConfigSnapshot(path: document.path, text: text))
+            }
+        }
+        if snapshots.isEmpty { snapshots.append(try await configurationSnapshot()) }
+        return snapshots
+    }
+
+    /// The original snapshot is checked before a write. A confirmed missing
+    /// file is initialized with an empty object using noclobber, never by
+    /// treating a permission/transport/invalid-JSON failure as an empty file.
+    func writeConfiguration(_ snapshot: OpenCodeConfigSnapshot, root: [String: Any]) async throws {
+        let current = try await readConfigFile(path: snapshot.path)
+        guard current == snapshot.originalText else { throw OpenCodeError.conflict }
+        let bytes = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        guard let text = String(data: bytes, encoding: .utf8) else { throw OpenCodeError.decoding }
+        if current == nil {
+            guard let command = OpenCodeConfigSnapshot.createMissingCommand(path: snapshot.path) else {
+                throw GatewayError("Cannot create an unrecognized OpenCode config path.")
+            }
+            _ = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
+            guard try await readConfigFile(path: snapshot.path) == "{}\n" else { throw OpenCodeError.conflict }
+        }
+        try await writeTextFile(path: snapshot.path, text: text)
     }
 
     func writeTextFile(path: String, text: String) async throws {

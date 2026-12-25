@@ -37,7 +37,7 @@ enum OpenedMenuEvidence {
             return local(store.cloudflareConnected, store.cloudflareIntegrationEnabled)
         case "juice" where api == nil:
             return local(store.juiceConnected, store.juiceIntegrationEnabled)
-        case "models", "integrations", "mcp", "voice", "search", "images", "design", "development":
+        case "models", "integrations", "mcp", "voice", "search", "images", "design", "development", "accounts":
             return Result(state: .reviewed)
         default: return nil
         }
@@ -50,7 +50,7 @@ enum OpenedMenuEvidence {
         case "open-ui" where api == nil:
             guard let enabled = try? await store.openCodeOpenUIEnabled() else { return Result(state: .unverified) }
             return Result(state: enabled ? .enabled : .disabled)
-        case "context-mode": return Result(state: xtoolObserved ?? .unverified)
+        case "context-mode", "cli-hub", "telegram": return Result(state: xtoolObserved ?? .unverified)
         case "xtool":
             if let api {
                 guard api.supportsXtool, api.supportsToolSetup else { return Result(state: .unsupported) }

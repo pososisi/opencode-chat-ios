@@ -109,16 +109,11 @@ struct SessionProgress: Identifiable, Equatable, Codable {
             message.isUser && !message.isAgentEvent && !baselineIDs.contains(message.id) &&
             (message.createdAt.map { $0 >= startedAt.addingTimeInterval(-5) } ?? true)
         }
-        var requestFields: [ProcessTrace.Field] = []
-        if includeDetails, let request {
-            if let field = ProcessTrace.field(.request, request.displayText, limit: 1000) { requestFields.append(field) }
-            if let count = request.files?.count, count > 0 { requestFields.append(.init(kind: .attachments, value: String(count))) }
-        }
         var steps: [Step] = [
             Step(id: "request", kind: .request, title: "Запрос отправлен",
-                subtitle: ProcessTrace.preview(requestFields), detail: nil, icon: "paperplane.fill",
+                subtitle: nil, detail: nil, icon: "paperplane.fill",
                 startedAt: request?.createdAt ?? startedAt, finishedAt: nil, isRunning: false, isFailed: false,
-                fields: requestFields, outcome: .completed)
+                fields: [], outcome: .completed)
         ]
 
         var toolCount = 0
@@ -203,26 +198,6 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                     guard let text = part.text, !text.isEmpty else { continue }
                     if part.isTool { continue }
                     answerCharacters += text.count
-                    let finished = message.isFinished
-                    let visible = ChatContextTitle.stripping(from: text)
-                    let trace: [ProcessTrace.Field] = includeDetails ? [ProcessTrace.field(.response, visible, limit: 2000), ProcessTrace.field(.model, message.model?.id)].compactMap { $0 } : [ProcessTrace.field(.model, message.model?.id)].compactMap { $0 }
-                    steps.append(
-                        Step(
-                            id: "\(message.id)-answer-\(index)",
-                            kind: .answer,
-                            title: finished ? "Ответ готов" : "Пишу ответ…",
-                            subtitle: includeDetails ? ProcessTrace.preview(trace) : nil,
-                            detail: nil,
-                            icon: "text.bubble",
-                            startedAt: message.createdAt,
-                            finishedAt: message.completedAt,
-                            isRunning: !finished,
-                            isFailed: message.error != nil || message.finish == "error",
-                            fields: trace,
-                            outcome: (message.error != nil || message.finish == "error") ? .failed : (finished ? .completed : .running)
-                        )
-                    )
-
                 default:
                     continue
                 }
@@ -230,13 +205,6 @@ struct SessionProgress: Identifiable, Equatable, Codable {
             if !parts.contains(where: { $0.type == "text" && !($0.text ?? "").isEmpty }),
                let text = message.text, !text.isEmpty {
                 answerCharacters += text.count
-                let fields = includeDetails ? [ProcessTrace.field(.response, ChatContextTitle.stripping(from: text), limit: 2000),
-                                               ProcessTrace.field(.model, message.model?.id)].compactMap { $0 } : []
-                steps.append(.init(id: message.id + "-answer-text", kind: .answer,
-                    title: "Ответ агента", subtitle: ProcessTrace.preview(fields), detail: nil, icon: "text.bubble",
-                    startedAt: message.createdAt, finishedAt: message.completedAt,
-                    isRunning: !message.isFinished, isFailed: message.error != nil, fields: fields,
-                    outcome: message.error != nil ? .failed : (message.isFinished ? .completed : .running)))
             }
             if let files = message.files, !files.isEmpty {
                 let fields: [ProcessTrace.Field] = [.init(kind: .attachments, value: String(files.count))]
@@ -389,7 +357,7 @@ struct SessionProgress: Identifiable, Equatable, Codable {
         let running = state?.status == "running" || state?.status == "streaming"
 
         switch lower {
-        case "read", "list":
+        case "read":
             return (
                 running ? "Читаю файлы" : "Прочитал файлы",
                 running ? "Читаю файлы…" : "Читаю файлы…",
@@ -410,14 +378,13 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                 detail,
                 "square.and.pencil"
             )
-        case "bash", "shell":
-            return (
-                running ? "Выполняю команду" : "Выполнил команду",
-                "Выполняю команду…",
-                detail,
-                "terminal"
-            )
-        case "grep", "glob", "search", "list_files":
+        case "bash", "shell", "terminal", "exec", "exec_command", "run_command":
+            let input = state?.input?.objectValue
+            let action = ProcessActionKind.command(input?["command"]?.stringValue ?? input?["cmd"]?.stringValue)
+            return (action.title, action.title, detail, action.icon)
+        case "list", "list_files":
+            return (ProcessActionKind.list.title, ProcessActionKind.list.title, detail, ProcessActionKind.list.icon)
+        case "grep", "glob", "search":
             return (
                 running ? "Ищу в проекте" : "Поиск завершён",
                 "Ищу в проекте…",
@@ -446,6 +413,9 @@ struct SessionProgress: Identifiable, Equatable, Codable {
                 "checklist"
             )
         default:
+            if let action = ProcessActionKind.named(name) {
+                return (action.title, action.title, detail, action.icon)
+            }
             return (
                 running ? "Работаю с инструментом" : "Инструмент завершён",
                 running ? "Работаю с инструментом…" : "Обрабатываю результат…",

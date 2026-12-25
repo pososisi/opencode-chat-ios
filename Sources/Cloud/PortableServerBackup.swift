@@ -72,7 +72,7 @@ enum PortableServerBackup {
         CloudBackupPrivacy.begin()
         defer { CloudBackupPrivacy.end() }
         let root: String
-        if let api { root = api.cwd } else { root = try await store.openCodeBackupRoot() }
+        if let api { root = api.cwd; _ = try await api.projectDirectories() } else { root = try await store.openCodeBackupRoot() }
         guard root.hasPrefix("/"), root != "/", !root.hasSuffix("/"), !root.contains("/.opened-chat"),
               !root.contains("/.config"), !root.contains("/.ssh") else { throw MemoryError.invalidFile }
         let backupID = UUID().uuidString.lowercased()
@@ -105,7 +105,7 @@ enum PortableServerBackup {
                 let path = directory.isEmpty ? name : directory + "/" + name
                 _ = try relative(path)
                 if isDirectory {
-                    if directory.isEmpty { projects += 1 }
+                    if directory.isEmpty && ProjectLayout.isDirectChild(root + "/" + name, root: root) { projects += 1 }
                     try add("directories/" + path, "")
                     queue.append(path)
                 } else {
@@ -284,7 +284,7 @@ enum PortableServerBackup {
         let meta = try info(bundle)
         guard meta.kind == profile.kind else { throw GatewayError("Select a server with the same engine as the backup.") }
         let root: String
-        if let api { root = api.cwd } else { root = try await store.openCodeBackupRoot() }
+        if let api { root = api.cwd; _ = try await api.projectDirectories() } else { root = try await store.openCodeBackupRoot() }
         guard root.hasPrefix("/"), root != "/", !root.hasSuffix("/") else { throw MemoryError.invalidFile }
         let hasStreams = bundle.files.keys.contains { $0.hasPrefix("stream-") }
         if hasStreams { try await mega.beginStream(backupID: bundle.id) }
@@ -401,11 +401,9 @@ enum PortableServerBackup {
                 else { result.skipped += 1 }
             } else if path.hasPrefix("history/"), let api {
                 var thread = try decode(text)
-                let old = thread["cwd"] as? String ?? meta.sourceRoot
-                let suffix = old.hasPrefix(meta.sourceRoot + "/") ? String(old.dropFirst(meta.sourceRoot.count)) : ""
-                thread["cwd"] = root + suffix
-                // If an original folder was excluded, keep transcript at root.
-                if (try? await api.workspaceDirectory(path: root + suffix)) == nil { thread["cwd"] = root }
+                let target = ProjectLayout.restoredDirectory(thread["cwd"] as? String, sourceRoot: meta.sourceRoot, targetRoot: root)
+                if (try? await api.workspaceDirectory(path: target)) != nil { thread["cwd"] = target }
+                else { thread["cwd"] = ProjectLayout.defaultPath(root: root) }
                 let restored = try await api.call("backup/importHistory", ["confirmed": true, "source": meta.profileID.uuidString, "thread": thread])
                 if restored["imported"] as? Bool == true { result.chats += 1 } else { result.skipped += 1 }
             } else if path.hasPrefix("chats/"), api == nil {
@@ -419,7 +417,14 @@ enum PortableServerBackup {
             // owner-confirmed integration operation.
             UserDefaults.standard.set(memory, forKey: profile.storageKey("opened.restored.agent-memory"))
         }
-        if let settings = bundle.files["settings.json"] { try store.restorePortableSettings(try decode(settings)) }
+        if let settings = bundle.files["settings.json"] {
+            var restoredSettings = try decode(settings)
+            if let selected = restoredSettings["selectedProject"] as? String, selected.hasPrefix("directory:") {
+                let old = String(selected.dropFirst("directory:".count))
+                restoredSettings["selectedProject"] = "directory:" + ProjectLayout.restoredDirectory(old, sourceRoot: meta.sourceRoot, targetRoot: root)
+            }
+            try store.restorePortableSettings(restoredSettings)
+        }
         if let github = bundle.files["github.json"] { GitHubStore.shared.restore(from: CloudBackupPrivacy.metadata(try decode(github))) }
         if let codemagic = bundle.files["codemagic.json"] { CodemagicStore.shared.restore(from: CloudBackupPrivacy.metadata(try decode(codemagic))) }
         if api == nil { await store.refreshAll() }

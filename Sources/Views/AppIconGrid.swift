@@ -26,18 +26,81 @@ enum AppIconVariant: String, CaseIterable, Identifiable {
     }
 }
 
+/// UIKit can report nil or a stale alternateIconName after a successful
+/// alternate-icon change (particularly in sideloaded builds). The success
+/// callback is the authoritative receipt. Never replace it with a later
+/// nil/stale read; on first migration use a recognized system alternate name.
+@MainActor
+final class AppIconSelection: ObservableObject {
+    static let shared = AppIconSelection()
+    private static let confirmedKey = "opened.app-icon.confirmed.v1"
+    @Published private(set) var selected: AppIconVariant = .standard
+    @Published private(set) var supported = false
+    @Published private(set) var changing: AppIconVariant?
+    @Published private(set) var error: String?
+
+    private init() { sync() }
+
+    func sync() {
+        supported = UIApplication.shared.supportsAlternateIcons
+        guard changing == nil else { return }
+        if let saved = UserDefaults.standard.string(forKey: Self.confirmedKey),
+           let variant = AppIconVariant(rawValue: saved) {
+            selected = variant
+        } else if let name = UIApplication.shared.alternateIconName,
+                  let variant = AppIconVariant.allCases.first(where: { $0.alternateName == name }) {
+            remember(variant)
+        }
+    }
+
+    func choose(_ variant: AppIconVariant) {
+        guard supported, changing == nil else { return }
+        // Permit re-selecting the standard icon if no reliable selection
+        // receipt exists yet, e.g. following an update from an older build.
+        if variant == selected, UserDefaults.standard.string(forKey: Self.confirmedKey) != nil { return }
+        changing = variant
+        UIApplication.shared.setAlternateIconName(variant.alternateName) { failure in
+            DispatchQueue.main.async {
+                if let failure {
+                    self.error = failure.localizedDescription
+                } else {
+                    self.remember(variant)
+                }
+                self.changing = nil
+            }
+        }
+    }
+
+    func clearError() { error = nil }
+
+    private func remember(_ variant: AppIconVariant) {
+        UserDefaults.standard.set(variant.rawValue, forKey: Self.confirmedKey)
+        selected = variant
+    }
+}
+
+@MainActor
+struct AppIconSettings: View {
+    var body: some View {
+        List {
+            Section {
+                AppIconGrid()
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            }
+        }
+        .settingsSurface()
+        .navigationTitle(Text(verbatim: CatalogLanguage.text("Иконки", "Icons", "Іконки")))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 @MainActor
 struct AppIconGrid: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var phase
-    @State private var activeName: String?
-    @State private var supported = false
-    @State private var changingName: String?
-    @State private var error: String?
+    @ObservedObject private var selection = AppIconSelection.shared
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12),
-              count: dynamicTypeSize.isAccessibilitySize ? 2 : 3)
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12), count: 3)
     }
 
     var body: some View {
@@ -49,26 +112,26 @@ struct AppIconGrid: View {
             }
             .padding(.vertical, 6)
 
-            if !supported {
+            if !selection.supported {
                 Text(verbatim: CatalogLanguage.text("Эта сборка или устройство не поддерживает смену иконки.", "This build or device does not support changing the icon.", "Ця збірка або пристрій не підтримує зміну іконки."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
-        .onAppear(perform: sync)
-        .onChange(of: phase) { state in if state == .active { sync() } }
+        .onAppear(perform: selection.sync)
+        .onChange(of: phase) { state in if state == .active { selection.sync() } }
         .alert(CatalogLanguage.text("Не удалось изменить иконку", "Could not change icon", "Не вдалося змінити іконку"),
-               isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
+               isPresented: Binding(get: { selection.error != nil }, set: { if !$0 { selection.clearError() } })) {
+            Button("OK") { selection.clearError() }
         } message: {
-            Text(verbatim: error ?? "")
+            Text(verbatim: selection.error ?? "")
         }
     }
 
     private func iconTile(_ variant: AppIconVariant) -> some View {
-        let selected = activeName == variant.alternateName
+        let selected = selection.selected == variant
         return Button {
-            choose(variant)
+            selection.choose(variant)
         } label: {
             VStack(spacing: 7) {
                 Image(variant.previewName)
@@ -83,7 +146,7 @@ struct AppIconGrid: View {
                                           lineWidth: selected ? 2.5 : 0.8)
                     )
                     .overlay(alignment: .bottomTrailing) {
-                        if changingName == variant.id {
+                        if selection.changing == variant {
                             ProgressView()
                                 .controlSize(.small)
                                 .tint(.white)
@@ -108,25 +171,9 @@ struct AppIconGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!supported || changingName != nil)
+        .disabled(!selection.supported || selection.changing != nil)
         .accessibilityLabel(Text(verbatim: variant.title))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
-    private func sync() {
-        supported = UIApplication.shared.supportsAlternateIcons
-        activeName = UIApplication.shared.alternateIconName
-    }
-
-    private func choose(_ variant: AppIconVariant) {
-        guard supported, changingName == nil, activeName != variant.alternateName else { return }
-        changingName = variant.id
-        UIApplication.shared.setAlternateIconName(variant.alternateName) { failure in
-            DispatchQueue.main.async {
-                changingName = nil
-                sync()
-                if let failure { error = failure.localizedDescription }
-            }
-        }
-    }
 }

@@ -1183,3 +1183,9 @@
 
 "Подготовка запроса" = "Preparing request";
 "Вложения в ответе" = "Attachments in response";
+
+"Список файлов" = "File listing";
+"Запуск тестов" = "Running tests";
+"Сборка проекта" = "Project build";
+"Работа с Git" = "Git operations";
+"Установка зависимостей" = "Installing dependencies";

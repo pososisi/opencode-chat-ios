@@ -44,6 +44,32 @@ struct EngineProfileTests {
                      "192.168.0.2.sbx.sandboxes-cloud.docker.com", "my-server.local", "abc.sbx.sandboxes-cloud.docker.com"] {
             precondition(!EngineProbePolicy.isDirectAddress(host))
         }
+        precondition(EngineKind.allCases.count == 6)
+        let scripts = ["opencode", "opencode-free", "codex", "claude", "hermes", "ensemble"]
+        for (kind, script) in zip(EngineKind.allCases, scripts) {
+            precondition(kind.lifecycleCommand(.start).contains("/" + script + "-setup.sh)"))
+            precondition(kind.lifecycleCommand(.start).hasSuffix(" -- start"))
+            precondition(kind.lifecycleCommand(.stop).hasSuffix(" -- stop"))
+        }
+        precondition(EngineKind.openCode.usesOpenCode && EngineKind.openCodeFree.usesOpenCode)
+        precondition(!EngineKind.codex.usesOpenCode)
+        var freeState = EngineProfileList()
+        let normal = freeState.add(kind: .openCode, name: "")
+        let free = freeState.add(kind: .openCodeFree, name: "")
+        precondition(free.name == "OpenCode FREE" && normal.storageScope != free.storageScope)
+        precondition(OmniRoutePriority.allCases.count == 5)
+        precondition(OmniRoutePriority.defaultMode == .freeCoding)
+        precondition(OmniRoutePriority.fillFirst.rawValue == "opened-free-fill")
+        for priority in OmniRoutePriority.allCases {
+            precondition(OmniRoutePriority.accepts(provider: OmniRoutePriority.providerID, model: priority.rawValue))
+            precondition(!OmniRoutePriority.accepts(provider: "openai", model: priority.rawValue))
+        }
+        precondition(!OmniRoutePriority.accepts(provider: OmniRoutePriority.providerID, model: "paid-model"))
+        precondition(OmniRoutePriority.normalizedEndpoint("http://127.0.0.1:20128") == "http://127.0.0.1:20128/v1")
+        precondition(OmniRoutePriority.normalizedEndpoint("https://router.example/v1/") == "https://router.example/v1")
+        precondition(OmniRoutePriority.normalizedEndpoint("http://remote.example/v1") == nil)
+        precondition(OmniRoutePriority.normalizedEndpoint("https://user:password@router.example/v1") == nil)
+        precondition(OmniRoutePriority.normalizedEndpoint("https://router.example/v1/chat/completions") == nil)
         print("engine profiles: OK")
     }
 }

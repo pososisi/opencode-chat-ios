@@ -65,6 +65,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
 
     func startRecording() throws {
         stopPlayback()
+        discardRecording()
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("openedchat-voice-\(UUID().uuidString).wav")
@@ -82,6 +83,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         recorder.prepareToRecord()
 
         guard recorder.record() else {
+            try? FileManager.default.removeItem(at: url)
             throw VoiceAudioError.recordingFailed
         }
 
@@ -107,6 +109,10 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         return url
     }
 
+    func discardRecording() {
+        if let url = stopRecording() { try? FileManager.default.removeItem(at: url) }
+    }
+
     func play(data: Data, completion: @escaping () -> Void) throws {
         stopPlayback()
 
@@ -115,12 +121,13 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         player.delegate = self
         player.prepareToPlay()
 
-        guard player.play() else {
-            throw VoiceAudioError.playbackFailed
-        }
-
         self.player = player
         playbackCompletion = completion
+        guard player.play() else {
+            self.player = nil
+            playbackCompletion = nil
+            throw VoiceAudioError.playbackFailed
+        }
         isPlaying = true
         agentLevel = 0
         startMeters()
@@ -137,7 +144,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
 
     func stopAll() {
         stopPlayback()
-        _ = stopRecording()
+        discardRecording()
         // The write callback need not deliver a terminal buffer when stopped.
         // Cancel the pending continuation as well as the synthesizer.
         speechRenderer?.cancel()
@@ -201,12 +208,24 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
 
     private func tickMeters() {
         if let recorder {
+            guard recorder.isRecording else {
+                isRecording = false
+                userLevel = 0
+                return
+            }
             recorder.updateMeters()
             let level = normalized(recorder.averagePower(forChannel: 0))
             userLevel = userLevel * 0.55 + level * 0.45
         }
 
         if let player {
+            if isPlaying && !player.isPlaying {
+                // Some audio-session interruptions stop a player without a
+                // normal delegate finish. Resolve once rather than trapping
+                // the dialogue in its speaking state.
+                completePlayback(player)
+                return
+            }
             player.updateMeters()
             let level = normalized(player.averagePower(forChannel: 0))
             agentLevel = agentLevel * 0.55 + level * 0.45
@@ -237,20 +256,21 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
 
 extension VoiceAudioEngine: AVAudioPlayerDelegate {
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        // The delegate can fire off the main thread; all published levels and
-        // the completion must be updated on main so SwiftUI stays consistent.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.player === player else { return }
+        DispatchQueue.main.async { [weak self] in self?.completePlayback(player) }
+    }
 
-            self.player = nil
-            self.isPlaying = false
-            self.agentLevel = 0
-            self.stopMetersIfIdle()
-
-            let completion = self.playbackCompletion
-            self.playbackCompletion = nil
-            completion?()
-        }
+    private func completePlayback(_ completedPlayer: AVAudioPlayer) {
+        // Both the timer and delegate may report completion. The current
+        // player identity makes delivery exactly once, and stopping by hand
+        // invalidates the callback before it can restart the microphone.
+        guard player === completedPlayer else { return }
+        player = nil
+        isPlaying = false
+        agentLevel = 0
+        stopMetersIfIdle()
+        let completion = playbackCompletion
+        playbackCompletion = nil
+        completion?()
     }
 }
 

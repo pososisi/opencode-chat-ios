@@ -20,6 +20,7 @@ if [[ "$engine" == codex && ! "${OPENED_CODEX_UPDATE:-0}" =~ ^[01]$ ]]; then
   die "OPENED_CODEX_UPDATE должен быть 0 или 1."
 fi
 [[ "$engine" == hermes ]] || unset OPENED_HERMES_MANAGE_GATEWAY
+[[ "$engine" == ensemble ]] || unset OPENED_ENSEMBLE_MANAGED
 mkdir -p "$dir" "$HOME/work"
 chmod 700 "$dir"
 exec 9>"$dir/start.lock"
@@ -51,7 +52,7 @@ if ! flock -n 9; then
       echo "Сервер остановлен."
       [[ "$action" == restart ]] || exit 0
       ;;
-    status) [[ ! -s "$dir/pair-link" ]] || cat "$dir/pair-link"; exit 0 ;;
+    start|status) [[ ! -s "$dir/pair-link" ]] || cat "$dir/pair-link"; exit 0 ;;
     *) die "Неизвестное действие" ;;
   esac
 else
@@ -90,7 +91,13 @@ fi
 export WORKSPACE="${WORKSPACE:-$HOME/work}" DEVICE_FILE="$dir/device.json" OPENED_MODE=personal
 export GATEWAY_PORT="${GATEWAY_PORT:-$default_port}"
 [[ "$GATEWAY_PORT" =~ ^[1-9][0-9]{0,4}$ && "$GATEWAY_PORT" -le 65535 ]] || die "Неверный порт"
-[[ -d "$WORKSPACE" ]] || die "Папка WORKSPACE не существует"
+[[ "$WORKSPACE" = /* && "$WORKSPACE" != / ]] || die "Invalid projects root"
+mkdir -p -- "$WORKSPACE"
+WORKSPACE=$(realpath -e -- "$WORKSPACE")
+[[ "$WORKSPACE" != / ]] || die "Invalid projects root"
+first_project="$WORKSPACE/new-project"
+if [[ ! -e "$first_project" && ! -L "$first_project" ]]; then mkdir -- "$first_project"; fi
+[[ -d "$first_project" && ! -L "$first_project" && "$(realpath -e -- "$first_project")" == "$first_project" ]] || die "Invalid default project directory"
 host="${OPENED_HOST:-}"
 if [[ -z "$host" ]]; then
   last=$(cat "$dir/last-host" 2>/dev/null || true)
@@ -132,7 +139,7 @@ printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
-for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
+for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-runtime.sh agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done
@@ -165,7 +172,10 @@ if [[ "$engine" == ensemble ]]; then
     case "$ensemble_consent" in y|Y|д|Д) OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS=1 ;; esac
   fi
   command -v curl >/dev/null || die "Install curl."
-  curl -fsS --max-time 5 http://127.0.0.1:23000/api/v1/health | grep -q 'healthy' || die "Start your configured local Ensemble service on 127.0.0.1:23000 first: https://michelhelsdingen.github.io/ensemble/getting-started"
+  # This handles installation and a supervised local launch, rather than
+  # requiring the owner to start the Ensemble server in a second terminal.
+  source "$dir/ensemble-runtime.sh"
+  ensemble_prepare "$dir" || die "Ensemble preparation failed. Check the message above."
   printf '%s' "$OPENED_ENSEMBLE_PROGRAMS" > "$dir/ensemble-programs"
   printf '%s' "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" > "$dir/ensemble-native"
   export OPENED_ENSEMBLE_PROGRAMS OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS
@@ -597,7 +607,7 @@ if [[ -n ${OPENED_TLS:-} ]]; then
   pin=$(openssl x509 -in "$dir/cert.pem" -fingerprint -sha256 -noout | cut -d= -f2 | tr -d : | tr A-F a-f)
 fi
 printf '%s#oc1.%s.%s\n' "$OPENED_URL" "$pin" "$PAIR_SECRET" > "$dir/pair-link"
-if [[ ${OPENED_FOREGROUND:-0} == 1 && ${OPENED_HERMES_MANAGE_GATEWAY:-0} != 1 ]]; then
+if [[ ${OPENED_FOREGROUND:-0} == 1 && ${OPENED_HERMES_MANAGE_GATEWAY:-0} != 1 && ${OPENED_ENSEMBLE_MANAGED:-0} != 1 ]]; then
   echo "Opened Chat → $engine (foreground)."
   exec node server.mjs
 fi
@@ -607,10 +617,15 @@ cat > "$dir/supervisor.sh" <<'SUPERVISOR'
 set -uo pipefail
 child=
 hermes_child=
+ensemble_child=
+if [[ ${OPENED_ENGINE:-} == ensemble && ${OPENED_ENSEMBLE_MANAGED:-0} == 1 ]]; then
+  source ./ensemble-runtime.sh
+fi
 stop() {
   trap '' TERM INT HUP
   if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; fi
   if [[ -n "$hermes_child" ]]; then kill -TERM "$hermes_child" 2>/dev/null || true; wait "$hermes_child" || true; fi
+  if [[ -n "$ensemble_child" ]]; then ensemble_stop "$PWD" "$ensemble_child"; fi
   rm -f supervisor.pid
   exit 0
 }
@@ -642,11 +657,32 @@ if [[ ${OPENED_ENGINE:-} == hermes && ${OPENED_HERMES_MANAGE_GATEWAY:-0} == 1 ]]
     stop
   fi
 fi
+if [[ ${OPENED_ENGINE:-} == ensemble && ${OPENED_ENSEMBLE_MANAGED:-0} == 1 ]]; then
+  (
+    exec 9>&-
+    ensemble_run "$PWD"
+  ) >>ensemble-runtime.log 2>&1 &
+  ensemble_child=$!
+  ready=0
+  for ((i=0;i<50;i++)); do
+    if ensemble_owned_listener "$ensemble_child" && ensemble_health; then ready=1; break; fi
+    kill -0 "$ensemble_child" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ "$ready" != 1 ]]; then
+    echo "Managed Ensemble API did not become ready. Check ensemble-runtime.log."
+    stop
+  fi
+fi
 while true; do
   # A managed Hermes process exiting is terminal: don't advertise a dead API or
   # automatically restart potentially scheduled tasks outside user intent.
   if [[ -n "$hermes_child" ]] && ! kill -0 "$hermes_child" 2>/dev/null; then
     echo "Managed Hermes gateway stopped; rerun the setup command."
+    stop
+  fi
+  if [[ -n "$ensemble_child" ]] && ! kill -0 "$ensemble_child" 2>/dev/null; then
+    echo "Managed Ensemble stopped; rerun setup."
     stop
   fi
   begin=$SECONDS
@@ -655,6 +691,10 @@ while true; do
   if [[ -n "$hermes_child" ]]; then
     while kill -0 "$child" 2>/dev/null && kill -0 "$hermes_child" 2>/dev/null; do sleep 1; done
     if ! kill -0 "$hermes_child" 2>/dev/null; then echo "Managed Hermes gateway stopped; rerun the setup command."; stop; fi
+  fi
+  if [[ -n "$ensemble_child" ]]; then
+    while kill -0 "$child" 2>/dev/null && kill -0 "$ensemble_child" 2>/dev/null; do sleep 1; done
+    if ! kill -0 "$ensemble_child" 2>/dev/null; then echo "Managed Ensemble stopped; rerun setup."; stop; fi
   fi
   wait "$child"; result=$?
   child=
@@ -672,12 +712,16 @@ nohup setsid bash "$dir/supervisor.sh" </dev/null >>"$dir/gateway.log" 2>&1 &
 # link after the actual gateway binds.
 launch_checks=100
 [[ ${OPENED_HERMES_MANAGE_GATEWAY:-0} != 1 ]] || launch_checks=2400
+[[ ${OPENED_ENSEMBLE_MANAGED:-0} != 1 ]] || launch_checks=700
 for ((i=0;i<launch_checks;i++)); do
   if grep -q '^Opened Chat listening on ' "$dir/gateway.log"; then
     grep -m1 '^Opened Chat listening on ' "$dir/gateway.log"
     echo "Opened Chat → $engine. Сервер продолжит работу после закрытия терминала."
     cat "$dir/pair-link"
     exit 0
+  fi
+  if grep -q '^Managed Ensemble API did not become ready' "$dir/gateway.log"; then
+    die "Managed Ensemble failed to start. Check private log: $dir/ensemble-runtime.log"
   fi
   if grep -q '^Managed Hermes API did not become ready' "$dir/gateway.log"; then
     die "Managed Hermes failed to start. Check private log: $dir/hermes-gateway.log"

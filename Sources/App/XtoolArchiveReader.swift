@@ -1,6 +1,13 @@
 import Foundation
 import CryptoKit
 
+/// NSFileCoordinator.cancel() is specifically intended to interrupt an
+/// outstanding coordination request, including from another thread.
+private final class XtoolFileCoordination: @unchecked Sendable {
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    func cancel() { coordinator.cancel() }
+}
+
 actor XtoolArchiveReader {
     static let maxBytes: Int64 = 32 * 1024 * 1024 * 1024
     let url: URL
@@ -45,30 +52,35 @@ actor XtoolArchiveReader {
         try Task.checkCancellation()
         // Coordinate with Files, including non-iCloud file providers. The open
         // descriptor pins the actual file; no multi-gigabyte in-memory copy.
-        let coordinator = NSFileCoordinator(filePresenter: nil)
+        let coordination = XtoolFileCoordination()
         var coordinationError: NSError?
         var opened: Result<(FileHandle, Int64), Error>?
-        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
-            opened = Result {
-                let info = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                guard info.isRegularFile == true, info.isSymbolicLink != true,
-                      let length = info.fileSize, length >= 4, Int64(length) <= Self.maxBytes else {
-                    throw GatewayError("Select a regular Xcode .xip archive (maximum 32 GB).")
-                }
-                let handle = try FileHandle(forReadingFrom: readable)
-                do {
-                    guard try handle.read(upToCount: 4) == Data([0x78, 0x61, 0x72, 0x21]) else {
-                        throw GatewayError("Not a valid Xcode XIP archive.")
+        await withTaskCancellationHandler(operation: {
+            coordination.coordinator.coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinationError) { readable in
+                opened = Result {
+                    let info = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink != true,
+                          let length = info.fileSize, length >= 4, Int64(length) <= Self.maxBytes else {
+                        throw GatewayError("Select a regular Xcode .xip archive (maximum 32 GB).")
                     }
-                    try handle.seek(toOffset: 0)
-                    return (handle, Int64(length))
-                } catch {
-                    try? handle.close()
-                    throw error
+                    let handle = try FileHandle(forReadingFrom: readable)
+                    do {
+                        guard try handle.read(upToCount: 4) == Data([0x78, 0x61, 0x72, 0x21]) else {
+                            throw GatewayError("Not a valid Xcode XIP archive.")
+                        }
+                        try handle.seek(toOffset: 0)
+                        return (handle, Int64(length))
+                    } catch {
+                        try? handle.close()
+                        throw error
+                    }
                 }
             }
+        }, onCancel: { coordination.cancel() })
+        if let coordinationError {
+            if let opened, case .success(let result) = opened { try? result.0.close() }
+            throw coordinationError
         }
-        if let coordinationError { throw coordinationError }
         guard let opened else { throw GatewayError("Archive unavailable") }
         let result = try opened.get()
         file = result.0

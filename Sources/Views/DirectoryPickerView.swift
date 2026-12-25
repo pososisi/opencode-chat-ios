@@ -210,14 +210,14 @@ struct DirectoryPickerView: View {
     }
 }
 
-/// New projects are immediate children of the server's configured workspace.
-/// Legacy projects remain selectable in the existing project list.
-struct OpenCodeNewProjectView: View {
+/// The same project form is used by every engine. Existing folders are
+/// selected in the project picker, not in the creation sheet.
+struct NewProjectView: View {
+    let loadRoot: () async throws -> String
+    let createFolder: (String, String) async throws -> String
     let onPick: (String) -> Void
-    @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var root: String?
-    @State private var children: [RemoteFileEntry] = []
     @State private var name = ""
     @State private var error: String?
     @State private var busy = false
@@ -230,54 +230,46 @@ struct OpenCodeNewProjectView: View {
                         Label(root, systemImage: "folder.fill")
                         TextField("Название проекта", text: $name)
                             .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                         Button("Создать проект") { create(in: root) }
-                            .disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(busy || ProjectLayout.slug(name) == nil)
+                        if busy { ProgressView().frame(maxWidth: .infinity) }
                     } header: { Text("Папка проектов") }
-                    Section("Папки") {
-                        ForEach(children) { entry in
-                            Button {
-                                onPick((root as NSString).appendingPathComponent(entry.path))
-                            } label: {
-                                Label(entry.name, systemImage: "folder")
-                            }.disabled(busy)
-                        }
-                    }
                 } else if error == nil {
-                    ProgressView("Читаем папки…")
+                    ProgressView().frame(maxWidth: .infinity)
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(AppTheme.danger) }
                 }
             }
             .settingsSurface()
-            .scrollIndicators(.hidden)
             .navigationTitle(Text("Новый проект"))
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(busy)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(busy) }
             }
             .task {
                 do {
-                    let path = try await store.openCodeProjectsRoot()
+                    let path = try await loadRoot()
+                    guard !ProjectLayout.defaultPath(root: path).isEmpty else { throw WorkspaceError.invalidPath }
                     root = path
-                    children = try await store.listWorkspaceFiles(directory: path, path: "").filter(\.isDirectory)
                 } catch { self.error = L10n.error(error) }
             }
         }
     }
 
     private func create(in root: String) {
-        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, cleaned != ".", cleaned != "..", !cleaned.contains("/"), !cleaned.contains("\0") else {
-            error = L10n.text("Введите имя без разделителей")
-            return
-        }
+        guard !busy, let slug = ProjectLayout.slug(name) else { return }
         busy = true
-        Task {
+        error = nil
+        Task { @MainActor in
             defer { busy = false }
             do {
-                try await store.createWorkspaceItem(directory: root, path: cleaned, isDirectory: true)
-                onPick((root as NSString).appendingPathComponent(cleaned))
+                let path = try await createFolder(root, slug)
+                guard ProjectLayout.isDirectChild(path, root: root),
+                      (path as NSString).lastPathComponent == slug else { throw WorkspaceError.invalidPath }
+                onPick(path)
             } catch { self.error = L10n.error(error) }
         }
     }

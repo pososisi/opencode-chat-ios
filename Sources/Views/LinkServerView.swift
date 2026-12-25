@@ -11,6 +11,7 @@ struct LinkServerView: View {
 
     @EnvironmentObject private var store: AppStore
     @Binding var name: String
+    var kind: EngineKind = .openCode
     let onConnected: (EngineCredentials) -> Void
 
     @State private var enteringPassword = false
@@ -21,11 +22,10 @@ struct LinkServerView: View {
     @State private var isConnecting = false
     @State private var errorText: String?
 
-    private let command = #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/opencode-setup.sh)""#
 
     var body: some View {
-        WelcomePage(title: enteringPassword ? "Пароль" : "OpenCode",
-                    detail: enteringPassword ? serverURL : "OpenCode 2 · API v2",
+        WelcomePage(title: enteringPassword ? "Пароль" : kind.title,
+                    detail: enteringPassword ? serverURL : (kind == .openCodeFree ? "OpenCode 2 · OmniRoute" : "OpenCode 2 · API v2"),
                     symbol: enteringPassword ? "lock.fill" : "chevron.left.forwardslash.chevron.right") {
             if !enteringPassword {
                 EngineNameField(name: $name)
@@ -49,6 +49,10 @@ struct LinkServerView: View {
                 }
             }
             .connectionField()
+            if kind == .openCodeFree && !enteringPassword {
+                Text(CatalogLanguage.text("OmniRoute установится и подключится автоматически на этом сервере. Нужны Node.js и свободное место; без sudo.", "OmniRoute installs and connects automatically on this server. Node.js and free disk space required; no sudo.", "OmniRoute встановиться й підключиться автоматично на цьому сервері. Потрібні Node.js і вільне місце; без sudo."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if let errorText { Text(errorText).font(.subheadline).foregroundStyle(.red) }
             if mode == .password && !enteringPassword {
                 WelcomeAction(title: "Далее", action: advance).disabled(!canConnect)
@@ -64,14 +68,15 @@ struct LinkServerView: View {
                 DisclosureGroup("Как запустить сервер?") {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Нужен установленный совместимый OpenCode 2. Команда запускает сервер и запоминает адрес.")
-                        SetupCommand(display: command, command: command)
-                        Text("Введите свой пароль при первом запуске. Повторите команду для остановки. Направьте HTTPS‑прокси на 127.0.0.1:4096.")
+                        ServerLifecycleCommands(kind: kind)
+                        Text("Введите свой пароль при первом запуске. Направьте HTTPS‑прокси на 127.0.0.1:4096.")
                     }.font(.subheadline).padding(.top, 12)
                 }
             } else {
                 SetupCommand(display: "opencode pair", command: "opencode pair")
                 Text("Запустите команду на сервере и вставьте полученную ссылку. Адрес сервера должен быть доступен с iPhone.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                DisclosureGroup("Как запустить сервер?") { ServerLifecycleCommands(kind: kind) }
             }
         }.disabled(isConnecting)
     }

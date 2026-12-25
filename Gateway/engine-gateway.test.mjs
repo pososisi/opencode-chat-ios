@@ -63,14 +63,15 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   const {call,workspace}=await fixture(t,'claude',{},18790)
   const status=await call('status')
   assert.equal(status.engine,'claude');assert.equal(status.loggedIn,true);assert.equal(status.quotas,false)
-  assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true)
+  assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true);assert.equal(status.voiceConversationContext,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
-  await call('turn/start',{threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
+  assert.equal(thread.cwd,join(workspace,'new-project'))
+  await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hi')
   assert.ok(Array.isArray((await call('workspace/list',{path:workspace})).entries))
   await assert.rejects(call('terminal/start',{cwd:workspace,command:'pwd',direct:false}),/Confirm/)
-  const params={requestID:randomUUID(),cwd:workspace,threadId:thread.id,tool:'opened_web_search',arguments:{query:'test'}}
+  const params={requestID:randomUUID(),cwd:thread.cwd,threadId:thread.id,tool:'opened_web_search',arguments:{query:'test'}}
   await assert.rejects(call('integration/execute',params),/Confirm/)
   const first=await call('integration/execute',{...params,confirmed:true})
   const second=await call('integration/execute',{...params,confirmed:true})
@@ -85,6 +86,7 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert.doesNotMatch(JSON.stringify(logs),/secret-method-name|secret-parameter|test-hermes-key/)
 })
 test('signed Hermes gateway gates native execution and returns actual model and turn',async t=>{
+  let runs=0
   const mock=createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer test-hermes-key')
     let out
@@ -93,7 +95,11 @@ test('signed Hermes gateway gates native execution and returns actual model and 
     else if(req.url==='/v1/runs'){
       let body='';for await(const chunk of req)body+=chunk
       const context=JSON.parse(body).instructions
+      runs++
+      if(runs===2)assert.match(context,/OPENED CHAT ADVISORY PLAN/)
+      else assert.doesNotMatch(context,/OPENED CHAT ADVISORY PLAN/)
       assert.match(context,/"service":"exa","state":"enabled"/)
+      assert.match(context,/live voice conversation/)
       assert.doesNotMatch(context,/not trusted/)
       out={run_id:'actual-run'}
     }
@@ -103,13 +109,19 @@ test('signed Hermes gateway gates native execution and returns actual model and 
   })
   await new Promise(ok=>mock.listen(0,'127.0.0.1',ok));t.after(()=>mock.close())
   const {call,workspace}=await fixture(t,'hermes',{OPENED_HERMES_API_URL:'http://127.0.0.1:'+mock.address().port,OPENED_HERMES_API_KEY:'test-hermes-key',OPENED_HERMES_ALLOW_NATIVE_TOOLS:'1'},18791)
-  const status=await call('status');assert.equal(status.engine,'hermes');assert.equal(status.nativeAccessRequired,true);assert.equal(status.nativeTools,true)
+  const status=await call('status');assert.equal(status.engine,'hermes');assert.equal(status.nativeAccessRequired,true);assert.equal(status.nativeTools,true);assert.equal(status.advisoryPlan,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
-  const params={threadId:thread.id,cwd:workspace,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'}
+  assert.equal(thread.cwd,join(workspace,'new-project'))
+  const params={threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true}
   await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'workspaceWrite'}}),/explicit native/)
   await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hermes reply')
+  await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'openedBlocked'}}),/explicit native/)
+  assert.equal(runs,1)
+  await call('turn/start',{...params,sandboxPolicy:{type:'openedAdvisoryPlan'}})
+  assert.equal((await finish(call,thread.id)).turns[1].items.find(x=>x.type==='agentMessage').text,'hermes reply')
+  assert.equal(runs,2)
   assert((await call('diagnostics/logs')).entries.some(e=>e.operation==='turn/start'&&e.status===400&&e.engine==='hermes'))
 })
 

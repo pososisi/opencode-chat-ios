@@ -46,7 +46,9 @@ enum DraftStore {
         guard let items = manifest(in: directory) else { return [] }
         return items.compactMap { item in
             let url = directory.appendingPathComponent(item.file, isDirectory: false)
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            guard !TelegramSessionAttachment.sensitiveName(item.name),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  !TelegramSessionAttachment.looksLikeSession(name: item.name, data: data) else { return nil }
             return PromptAttachment(
                 id: UUID(uuidString: item.id) ?? UUID(),
                 name: item.name,
@@ -70,7 +72,7 @@ enum DraftStore {
         var items: [ManifestItem] = []
         var kept = Set<String>()
 
-        for attachment in attachments {
+        for attachment in attachments where !TelegramSessionAttachment.looksLikeSession(name: attachment.name, data: attachment.data) {
             let file = attachment.id.uuidString + ".bin"
             let url = directory.appendingPathComponent(file, isDirectory: false)
             kept.insert(file)

@@ -1,136 +1,322 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 final class CodexVoiceController: ObservableObject {
-    enum Phase: Equatable { case idle, preparing, recording, transcribing, speaking }
+    enum Phase: Equatable { case idle, preparing, recording, transcribing, waiting, speaking }
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var autoLoop = true
+    @Published private(set) var hasSpeech = false
+    @Published private(set) var conversationActive = false
     @Published var problem: String?
     let audio = VoiceAudioEngine()
+    private let pipeline = SpeechChunkPipeline()
     private var work: Task<Void, Never>?
+    private var vad: Task<Void, Never>?
     private var ticket = UUID()
+    private weak var conversationStore: AppStore?
+    private var submitConversation: ((String) -> Bool)?
+    private var resumeAfterBackground = false
+    private var idleTimerBeforeConversation: Bool?
     var recording: Bool { phase == .recording }
     var busy: Bool { phase != .idle }
 
+    // Preserve tap-to-record dictation in the ordinary chat composer.
     func toggle(store: AppStore, onTranscript: @escaping (String) -> Void) {
-        if recording { finish(store: store, onTranscript: onTranscript); return }
+        guard !conversationActive else { return }
+        if recording { finishDictation(store: store, onTranscript: onTranscript); return }
         guard !busy else { return }
+        problem = nil
+        beginRecording(conversation: false)
+    }
+
+    func beginConversation(store: AppStore, submit: @escaping (String) -> Bool) {
+        guard !conversationActive else { return }
+        stop()
+        conversationStore = store
+        submitConversation = submit
+        conversationActive = true
+        idleTimerBeforeConversation = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        autoLoop = true
+        problem = nil
+        beginRecording(conversation: true)
+    }
+
+    func setAutomatic(_ enabled: Bool, canListen: Bool) {
+        autoLoop = enabled
+        if !enabled, phase == .idle {
+            work?.cancel()
+            work = nil
+            audio.stopAll()
+        }
+        if enabled, canListen, conversationActive, phase == .idle {
+            problem = nil
+            beginRecording(conversation: true)
+        }
+    }
+
+    func primaryAction(canListen: Bool) {
+        guard conversationActive else { return }
+        switch phase {
+        case .idle:
+            if canListen { problem = nil; beginRecording(conversation: true) }
+        case .recording:
+            if hasSpeech || !autoLoop { finishConversation() }
+            else { pauseTurn() }
+        case .speaking:
+            cancelAudio()
+            if autoLoop && canListen { beginRecording(conversation: true) }
+        case .transcribing:
+            pauseTurn()
+        case .preparing, .waiting:
+            break
+        }
+    }
+
+    func pauseTurn() {
+        resumeAfterBackground = false
+        cancelAudio()
+    }
+
+    func suspendConversation() {
+        guard conversationActive else { stop(); return }
+        resumeAfterBackground = autoLoop && phase != .idle
+        cancelAudio()
+    }
+
+    func resumeConversationIfAppropriate(canListen: Bool) {
+        guard resumeAfterBackground, conversationActive, autoLoop, canListen, phase == .idle else { return }
+        resumeAfterBackground = false
+        beginRecording(conversation: true)
+    }
+
+    private func beginRecording(conversation: Bool) {
+        guard phase == .idle else { return }
         problem = nil
         phase = .preparing
         let token = UUID()
         ticket = token
         work = Task {
             guard await audio.requestPermission(), !Task.isCancelled, ticket == token else {
-                if ticket == token { problem = "Разрешите доступ к микрофону"; phase = .idle }
+                if !Task.isCancelled, ticket == token { conversationFailed("Разрешите доступ к микрофону") }
                 return
             }
+            guard !conversation || conversationActive else { return }
             do {
                 audio.configureSession()
                 try audio.startRecording()
+                hasSpeech = false
                 phase = .recording
-            } catch { problem = error.localizedDescription; phase = .idle; audio.stopAll() }
+                if conversation { startDetector(token: token) }
+            } catch { conversationFailed(error.localizedDescription) }
         }
     }
 
-    private func finish(store: AppStore, onTranscript: @escaping (String) -> Void) {
-        guard let url = audio.stopRecording() else { phase = .idle; return }
+    private func startDetector(token: UUID) {
+        vad?.cancel()
+        vad = Task { @MainActor in
+            var detector = VoiceTurnDetector()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: VoiceTurnDetector.intervalNanoseconds) }
+                catch { break }
+                guard !Task.isCancelled, phase == .recording, ticket == token, conversationActive else { break }
+                guard audio.isRecording else {
+                    conversationFailed("Запись прервана. Нажмите, чтобы продолжить.")
+                    break
+                }
+                let action = detector.sample(level: Double(audio.userLevel), automatic: autoLoop)
+                if hasSpeech != detector.heardSpeech { hasSpeech = detector.heardSpeech }
+                switch action {
+                case .keepListening: continue
+                case .finish: finishConversation()
+                case .recycleSilence:
+                    audio.discardRecording()
+                    hasSpeech = false
+                    phase = .idle
+                    beginRecording(conversation: true)
+                case .manualLimit: conversationFailed("Достигнут лимит записи. Начните новый разговор.")
+                }
+                break
+            }
+        }
+    }
+
+    private func finishDictation(store: AppStore, onTranscript: @escaping (String) -> Void) {
+        transcribe(store: store) { [weak self] text in
+            self?.audio.stopAll()
+            self?.phase = .idle
+            if !text.isEmpty { onTranscript(text) }
+        }
+    }
+
+    private func finishConversation() {
+        guard conversationActive, let store = conversationStore else { pauseTurn(); return }
+        transcribe(store: store) { [weak self] text in
+            guard let self, self.conversationActive else { return }
+            if text.isEmpty {
+                self.phase = .idle
+                if self.autoLoop { self.beginRecording(conversation: true) }
+                else { self.audio.stopAll() }
+                return
+            }
+            self.phase = .waiting
+            // Latch waiting before submitting, so a brief idle gateway state
+            // between the transcript and its turn cannot restart the mic.
+            if self.submitConversation?(text) != true, self.conversationActive {
+                self.conversationFailed("Не удалось отправить голосовое сообщение. Проверьте чат.")
+            }
+        }
+    }
+
+    private func transcribe(store: AppStore, completion: @escaping (String) -> Void) {
+        guard phase == .recording else { return }
+        vad?.cancel()
+        vad = nil
+        guard let url = audio.stopRecording() else {
+            conversationFailed("Запись прервана. Нажмите, чтобы продолжить.")
+            return
+        }
         phase = .transcribing
         let token = ticket
         work = Task {
             defer { try? FileManager.default.removeItem(at: url) }
             do {
                 let text: String
-                if store.voiceProviderConfigured {
-                    text = try await store.voiceTranscribe(fileURL: url)
-                } else {
-                    text = try await LocalFileSpeech.recognize(url)
-                }
+                if store.voiceProviderConfigured { text = try await store.voiceTranscribe(fileURL: url) }
+                else { text = try await LocalFileSpeech.recognize(url) }
                 guard !Task.isCancelled, ticket == token else { return }
-                audio.stopAll()
-                phase = .idle
-                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { onTranscript(text) }
+                completion(text.trimmingCharacters(in: .whitespacesAndNewlines))
             } catch {
                 guard !Task.isCancelled, ticket == token else { return }
-                audio.stopAll()
-                phase = .idle
-                problem = error.localizedDescription
+                conversationFailed(error.localizedDescription)
             }
         }
     }
 
+    /// Invoked only when the corresponding server turn is confirmed complete.
     func speak(_ text: String, store: AppStore) {
-        guard !text.isEmpty else { return }
-        stop()
+        guard conversationActive, phase == .waiting else { return }
+        cancelAudio()
         problem = nil
         phase = .speaking
         let token = ticket
-        work = Task {
-            do {
-                audio.configureSession()
-                let data: Data
-                if store.voiceUsesRemoteTTS(for: text) {
-                    do { data = try await store.voiceSpeech(text: text) }
-                    catch {
-                        guard !Task.isCancelled, ticket == token else { return }
-                        data = try await audio.synthesizeSystemSpeech(text: text)
-                    }
-                } else { data = try await audio.synthesizeSystemSpeech(text: text) }
-                guard !Task.isCancelled, ticket == token else { return }
-                try audio.play(data: data) { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.ticket == token else { return }
-                        self.phase = .idle
-                        self.audio.stopAll()
-                    }
+        audio.configureSession()
+        let spoken = AgentActionMarker.speakRequests(in: text).joined(separator: "\n\n")
+        let clean = VoiceSpeechText.clean(spoken.isEmpty ? text : spoken)
+        let chunks = VoiceSpeechText.chunks(clean)
+        let remote = store.voiceUsesRemoteTTS(for: clean)
+        work = Task { await playChunks(chunks, index: 0, remote: remote, store: store, token: token) }
+    }
+
+    private func playChunks(_ chunks: [String], index: Int, remote: Bool, store: AppStore, token: UUID) async {
+        guard !Task.isCancelled, ticket == token, phase == .speaking, conversationActive else { return }
+        guard index < chunks.count else {
+            pipeline.cancelAll()
+            phase = .idle
+            if autoLoop {
+                work = Task {
+                    do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+                    guard !Task.isCancelled, ticket == token, phase == .idle, conversationActive, autoLoop else { return }
+                    beginRecording(conversation: true)
                 }
-            } catch {
-                guard !Task.isCancelled, ticket == token else { return }
-                audio.stopAll()
-                phase = .idle
-                problem = error.localizedDescription
+            } else { audio.stopAll() }
+            return
+        }
+        if remote {
+            for next in index...min(chunks.count - 1, index + 1) {
+                pipeline.schedule(next, text: chunks[next]) { try await store.voiceSpeech(text: $0) }
             }
+        }
+        do {
+            let data: Data
+            if remote {
+                data = try await pipeline.data(for: index, text: chunks[index]) { try await store.voiceSpeech(text: $0) }
+            } else { data = try await audio.synthesizeSystemSpeech(text: chunks[index]) }
+            guard !Task.isCancelled, ticket == token, phase == .speaking else { return }
+            try audio.play(data: data) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.ticket == token, self.phase == .speaking else { return }
+                    self.work = Task { await self.playChunks(chunks, index: index + 1, remote: remote, store: store, token: token) }
+                }
+            }
+        } catch {
+            guard !Task.isCancelled, ticket == token, phase == .speaking else { return }
+            pipeline.cancelAll()
+            if remote { await playChunks(chunks, index: index, remote: false, store: store, token: token) }
+            else { conversationFailed(error.localizedDescription) }
         }
     }
 
-    func stop() {
+    func conversationFailed(_ message: String) {
+        cancelAudio()
+        resumeAfterBackground = false
+        problem = message
+    }
+
+    private func cancelAudio() {
         ticket = UUID()
-        work?.cancel()
-        work = nil
-        if let url = audio.stopRecording() { try? FileManager.default.removeItem(at: url) }
+        work?.cancel(); work = nil
+        vad?.cancel(); vad = nil
+        pipeline.cancelAll()
         audio.stopAll()
+        hasSpeech = false
         phase = .idle
+    }
+
+    func stop() {
+        cancelAudio()
+        conversationActive = false
+        if let previous = idleTimerBeforeConversation {
+            UIApplication.shared.isIdleTimerDisabled = previous
+            idleTimerBeforeConversation = nil
+        }
+        resumeAfterBackground = false
+        conversationStore = nil
+        submitConversation = nil
     }
 }
 
 struct CodexVoicePanel: View {
     @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var store: AppStore
     @ObservedObject var voice: CodexVoiceController
     @ObservedObject var audio: VoiceAudioEngine
     let waiting: Bool
+    let canInterrupt: Bool
     let model: String
     let provider: String
-    let record: () -> Void
+    let speechModel: String
+    let submit: (String) -> Bool
+    @Binding var nativeConfirmation: Bool
+    let nativeConfirmationMessage: String
+    let approveNative: () -> Void
+    let cancelNative: () -> Void
+    let interrupt: () -> Void
     let close: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var title: String {
         if voice.phase == .speaking { return "Агент говорит" }
-        if waiting { return "Агент отвечает…" }
+        if waiting || voice.phase == .waiting { return "Агент отвечает…" }
         switch voice.phase {
         case .idle: return "Готов слушать"
         case .preparing: return "Подготовка…"
         case .recording: return "Слушаю вас"
         case .transcribing: return "Распознаю речь…"
+        case .waiting: return "Агент отвечает…"
         case .speaking: return "Агент говорит"
         }
     }
     private var orbMode: VoiceOrbMode {
         if voice.phase == .speaking { return audio.isPlaying ? .speaking : .thinking }
-        if waiting { return .thinking }
+        if waiting || voice.phase == .waiting { return .thinking }
         if voice.problem != nil { return .attention }
         switch voice.phase {
         case .idle: return .idle
         case .preparing: return .connecting
         case .recording: return .listening
-        case .transcribing: return .thinking
+        case .transcribing, .waiting: return .thinking
         case .speaking: return .speaking
         }
     }
@@ -139,33 +325,36 @@ struct CodexVoicePanel: View {
         let _ = paletteRevision
         VStack(spacing: 0) {
             topBar
-            VoiceSessionCaption(model: model, provider: provider, status: L10n.text(title), problem: voice.problem)
+            VoiceSessionCaption(model: model, provider: provider, speechModel: speechModel, status: L10n.text(title), problem: voice.problem)
                 .padding(.top, 14)
             VoiceOrb(mode: orbMode, level: voice.phase == .speaking ? audio.agentLevel : audio.userLevel)
             Button {
                 AppHaptics.light()
-                if voice.phase == .speaking { voice.stop() }
-                else { record() }
+                if voice.phase == .waiting || waiting && voice.phase != .speaking {
+                    if canInterrupt { voice.pauseTurn(); interrupt() }
+                } else { voice.primaryAction(canListen: !waiting) }
             } label: {
                 ZStack {
                     Circle()
                         .fill(AppTheme.actionGradient)
                         .frame(width: 68, height: 68)
-                    if voice.phase == .speaking || voice.recording {
+                    if voice.phase == .speaking || voice.phase == .transcribing || waiting || voice.phase == .waiting {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(.white)
-                    } else if waiting || voice.phase == .preparing || voice.phase == .transcribing {
+                    } else if voice.phase == .preparing {
                         ProgressView().tint(.white)
+                    } else if voice.recording {
+                        Image(systemName: voice.hasSpeech || !voice.autoLoop ? "mic.fill" : "pause.fill")
+                            .font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
                     } else {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .disabled(voice.phase != .speaking && (waiting || (voice.busy && !voice.recording)))
+            .disabled(voice.phase == .preparing || ((waiting || voice.phase == .waiting) && voice.phase != .speaking && !canInterrupt))
             .accessibilityLabel(Text(verbatim: L10n.text(voice.phase == .speaking ? "Остановить озвучивание" : voice.recording ? "Отправить запись" : "Начать запись")))
         }
         .padding(.horizontal, 20)
@@ -173,6 +362,27 @@ struct CodexVoicePanel: View {
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppBackdrop())
+        .alert(CatalogLanguage.text("Подтвердить запуск", "Confirm launch", "Підтвердити запуск"), isPresented: $nativeConfirmation) {
+            Button(CatalogLanguage.text("Разрешить один запуск", "Allow one launch", "Дозволити один запуск"), action: approveNative)
+            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel, action: cancelNative)
+        } message: {
+            Text(verbatim: nativeConfirmationMessage)
+        }
+        .task {
+            guard !waiting else { return }
+            voice.beginConversation(store: store, submit: submit)
+        }
+        .onChange(of: waiting) { busy in
+            if !busy && scenePhase == .active {
+                if !voice.conversationActive { voice.beginConversation(store: store, submit: submit) }
+                else { voice.resumeConversationIfAppropriate(canListen: true) }
+            }
+        }
+        .onChange(of: scenePhase) { next in
+            if next == .background { voice.suspendConversation() }
+            if next == .active { voice.resumeConversationIfAppropriate(canListen: !waiting) }
+        }
+        .onDisappear { voice.stop() }
     }
 
     private var topBar: some View {
@@ -194,9 +404,18 @@ struct CodexVoicePanel: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Spacer()
-            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            Button {
+                voice.setAutomatic(!voice.autoLoop, canListen: !waiting)
+                AppHaptics.light()
+            } label: {
+                Text(LocalizedStringKey(voice.autoLoop ? "Авто" : "Вручную"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(voice.autoLoop ? AppTheme.accent : Color.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Capsule().fill(voice.autoLoop ? AppTheme.accent.opacity(0.14) : Color.primary.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
         }
         .frame(height: 44)
     }
-
 }

@@ -42,7 +42,7 @@ enum OpenCodeAgentMemoryTool {
           try{
             const args=m.params.arguments||{}
             let result
-            if(m.params.name==='opened_list_actions')result=openedMenuCatalogScoped('opencode',args,configured())
+            if(m.params.name==='opened_list_actions')result=openedMenuCatalogScoped('opencode',args,configured(),process.env.OPENED_ACCOUNT_ENGINE==='opencode-free'?'opencode-free':'opencode')
             else if(m.params.name==='opened_open_ui'){
               if(configured()['open-ui']!==true)throw Error('Enable Open UI in Settings first')
               if(Date.now()-openUIWindow>=600000){openUICalls=0;openUIWindow=Date.now()}

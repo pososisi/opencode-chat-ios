@@ -247,6 +247,7 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   let result=started
   for(let i=0;i<50&&result.state==='running';i++){await sleep(20);result=await(await call('terminal/status',{id:started.id})).json()}
   assert.equal(result.exitCode,0)
+  assert(Number.isInteger(result.durationMs)&&result.durationMs>=0)
   assert.ok(result.output.includes(project)&&result.output.includes('hello'))
 
   const streamed=await(await call('terminal/start',{command:'read value; printf %s "$value"',cwd:project})).json()

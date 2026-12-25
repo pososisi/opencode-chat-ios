@@ -11,17 +11,15 @@ struct CloudMemorySettings: View {
     @State private var status = ""
     @State private var failure: String?
     @State private var restoreEntry: MegaCloudController.BackupEntry?
-    @State private var restoreSource: EngineProfile?
     @State private var confirmSaveKeys = false
     @State private var confirmRestoreKeys = false
     @State private var confirmBackup = false
     @State private var confirmRestore = false
-    @State private var confirmProviderRestore = false
 
     private var busy: Bool { operation != nil || mega.isBusy || autoBackup.isRunning }
     private var current: EngineProfile? { engines.activeProfile }
-    private var sourceProfiles: [EngineProfile] {
-        engines.entries.profiles.filter { $0.kind == current?.kind }
+    private var connected: Bool {
+        current.map { KeychainRecovery.connected(store: store, api: api, profile: $0) } ?? false
     }
 
     var body: some View {
@@ -55,30 +53,21 @@ struct CloudMemorySettings: View {
                     }
                 }
             } footer: {
-                Text(verbatim: CatalogLanguage.text("При каждом успешном подключении выбранного сервера сохраняет ключи в Keychain и зашифрованную копию файлов и чатов в MEGA. Другие серверы не включаются. Требуется вход в MEGA; копирование идёт, пока приложение открыто, и расходует место и трафик.", "After each successful connection, save keys in Keychain and encrypted files and chats in MEGA. Other servers are not awakened. Sign in to MEGA first; backups run while the app is open and use storage and data.", "Після кожного успішного підключення вибраного сервера зберігає ключі у В’язці ключів та зашифровану копію файлів і чатів у MEGA. Інші сервери не вмикаються. Потрібно увійти до MEGA; копіювання відбувається, доки застосунок відкритий, і витрачає місце та трафік."))
+                Text(verbatim: CatalogLanguage.text("Копирует файлы и чаты в MEGA при подключении. Спящие серверы не включаются.", "Backs up files and chats to MEGA on connection. Sleeping servers stay off.", "Копіює файли й чати в MEGA під час підключення. Сплячі сервери не вмикаються."))
             }.listRowBackground(AppTheme.cardBackground)
             Section {
-                IntegrationDetailHeader(title: "iCloud Keychain", detail: CatalogLanguage.text("Ключи интеграций, провайдеров и подключения всех движков.", "Integration and provider credentials and all engine connections.", "Ключі інтеграцій, провайдерів і підключення всіх рушіїв."), symbol: "key.icloud", metadata: .service("icloud"))
+                IntegrationDetailHeader(title: "iCloud Keychain", detail: CatalogLanguage.text("Ключи интеграций, провайдеров и подключения всех движков.", "Integration and provider credentials and all engine connections.", "Ключі інтеграцій, провайдерів і підключення всіх рушіїв."), symbol: "key.icloud", metadata: .service("icloud"), embeddedInSection: true)
                 Button { confirmSaveKeys = true } label: {
-                    Label(CatalogLanguage.text("Сохранить в Keychain", "Save to Keychain", "Зберегти в Keychain"), systemImage: "key.icloud")
+                    Label(CatalogLanguage.text("Сохранить все ключи в Keychain", "Save all keys to Keychain", "Зберегти всі ключі в Keychain"), systemImage: "key.icloud")
                 }.disabled(busy)
                 Button { confirmRestoreKeys = true } label: {
                     Label(CatalogLanguage.text("Восстановить из Keychain", "Restore from Keychain", "Відновити з Keychain"), systemImage: "arrow.clockwise.icloud")
                 }.disabled(busy)
-                if !sourceProfiles.isEmpty {
-                    Menu {
-                        ForEach(sourceProfiles) { profile in
-                            Button(profile.name) { restoreSource = profile; confirmProviderRestore = true }
-                        }
-                    } label: {
-                        Label(CatalogLanguage.text("Перенести ключи на текущий сервер", "Restore keys to current server", "Перенести ключі на поточний сервер"), systemImage: "server.rack")
-                    }.disabled(busy)
-                }
             } header: { Text("Keychain") } footer: {
-                Text(verbatim: CatalogLanguage.text("Хранит API-ключи, имена, адреса и данные подключения. Для восстановления после переустановки включите «Пароли и Связка ключей iCloud» и используйте тот же Apple ID и подпись приложения. App Attest и OAuth могут потребовать повторный вход. Секреты не отправляются в MEGA.", "Stores API keys, names, addresses and connection credentials. Enable iCloud Passwords & Keychain and use the same Apple ID and app signing identity. App Attest and OAuth may require reauthorization. Secrets are not uploaded to MEGA.", "Зберігає API-ключі, імена, адреси та дані підключення. Увімкніть Паролі та В’язку ключів iCloud і використовуйте той самий Apple ID та підпис застосунку. App Attest і OAuth можуть вимагати повторний вхід. Секрети не надсилаються до MEGA."))
+                Text(verbatim: CatalogLanguage.text("Ключи всех движков синхронизируются при подключении. Для восстановления нужны тот же Apple ID, подпись приложения и iCloud Keychain. OAuth может потребовать вход.", "Keys sync on connection. Restore with the same Apple ID, app signing identity and iCloud Keychain. OAuth may require sign-in.", "Ключі синхронізуються під час підключення. Для відновлення потрібні той самий Apple ID, підпис застосунку й iCloud Keychain. OAuth може потребувати входу."))
             }.listRowBackground(AppTheme.cardBackground)
             Section {
-                IntegrationDetailHeader(title: "MEGA", detail: CatalogLanguage.text("Резервное копирование файлов, проектов и истории диалогов. Перенос на новый сервер.", "Back up project files and chat history. Migrate to a new server.", "Резервне копіювання файлів, проєктів та історії діалогів. Перенесення на новий сервер."), symbol: "cloud.fill", metadata: .service("mega"))
+                IntegrationDetailHeader(title: "MEGA", detail: CatalogLanguage.text("Резервное копирование файлов, проектов и истории диалогов. Перенос на новый сервер.", "Back up project files and chat history. Migrate to a new server.", "Резервне копіювання файлів, проєктів та історії діалогів. Перенесення на новий сервер."), symbol: "cloud.fill", metadata: .service("mega"), embeddedInSection: true)
                 if let account = mega.account {
                     LabeledContent("MEGA", value: account.email)
                     if account.spaceTotal > 0 {
@@ -86,14 +75,14 @@ struct CloudMemorySettings: View {
                     }
                     Button { confirmBackup = true } label: {
                         Label(CatalogLanguage.text("Сохранить текущий сервер", "Back up current server", "Зберегти поточний сервер"), systemImage: "icloud.and.arrow.up")
-                    }.disabled(busy || current == nil)
+                    }.disabled(busy || !connected)
                     Button { Task { await mega.refreshBackups() } } label: {
                         Label(CatalogLanguage.text("Обновить копии", "Refresh backups", "Оновити копії"), systemImage: "arrow.clockwise")
                     }.disabled(busy)
                     if mega.backups.isEmpty {
                         Button { restoreEntry = nil; confirmRestore = true } label: {
                             Label(CatalogLanguage.text("Загрузить последнюю копию", "Restore latest backup", "Завантажити останню копію"), systemImage: "icloud.and.arrow.down")
-                        }.disabled(busy)
+                        }.disabled(busy || !connected)
                     }
                     Button(role: .destructive) { Task { await mega.logout() } } label: {
                         Label(CatalogLanguage.text("Выйти из MEGA", "Sign out of MEGA", "Вийти з MEGA"), systemImage: "person.crop.circle.badge.xmark")
@@ -104,7 +93,7 @@ struct CloudMemorySettings: View {
                     }.disabled(busy)
                 }
             } header: { Text("MEGA") } footer: {
-                Text(verbatim: CatalogLanguage.text("Сохраняет структуру рабочего пространства, файлы, историю диалогов и настройки без ключей. Копии шифруются AES-256-GCM. Для переноса подключите новый сервер того же движка, выберите копию и восстановите её. Файлы передаются частями независимо от размера; учитывается только свободное место. Секретные файлы и кэши исключаются. Восстановленные диалоги сохраняют историю; при необходимости движок создаёт новый сеанс с предыдущим контекстом. Смена пароля MEGA требует старого пароля для расшифровки прежних копий.", "Backs up the workspace structure, files, chat history and non-secret settings. AES-256-GCM encryption. To migrate, connect a new server of the same engine and select a backup. Files stream in chunks regardless of size, subject to available storage. Secret files and caches are excluded. Restored chats keep their history; when necessary, the engine starts a new session with the previous context. Old backups require the original MEGA password.", "Зберігає структуру робочого простору, файли, історію діалогів і налаштування без ключів. Шифрування AES-256-GCM. Для перенесення підключіть новий сервер того самого рушія й оберіть копію. Файли передаються частинами незалежно від розміру, з урахуванням вільного місця. Секретні файли та кеші виключаються. Відновлені діалоги зберігають історію; за потреби рушій створює новий сеанс із попереднім контекстом. Старі копії потребують початкового пароля MEGA."))
+                Text(verbatim: CatalogLanguage.text("Зашифрованная копия без ключей. Восстановление на сервере того же движка; для старых копий нужен прежний пароль MEGA.", "Encrypted backup without keys. Restore to the same engine kind; older backups need the original MEGA password.", "Зашифрована копія без ключів. Відновлення на сервері того ж рушія; для старих копій потрібен попередній пароль MEGA."))
             }.listRowBackground(AppTheme.cardBackground)
 
             if mega.account != nil && !mega.backups.isEmpty {
@@ -119,7 +108,7 @@ struct CloudMemorySettings: View {
                                 Text(entry.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
                                 Text("\(entry.projectCount) · \(entry.sessionCount)").font(.caption)
                             }
-                        }.disabled(busy || entry.kind != current?.kind)
+                        }.disabled(busy || !connected || entry.kind != current?.kind)
                     }
                 }.listRowBackground(AppTheme.cardBackground)
             }
@@ -152,24 +141,27 @@ struct CloudMemorySettings: View {
                   autoBackup.receipts[profile.id]?.stage == .needsLogin else { return }
             autoBackup.schedule(profile: profile, store: store, api: api)
         }
-        .alert(CatalogLanguage.text("Сохранить ключи?", "Save credentials?", "Зберегти ключі?"), isPresented: $confirmSaveKeys) {
-            Button("Сохранить") { run { let count = try await KeychainRecovery.save(store: store, api: api); status = "Keychain · \(count)" } }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text(verbatim: CatalogLanguage.text("Считываем только API-ключи, настроенные для текущего сервера, и сохраняем их в вашу связку ключей. Ключи остальных движков остаются в общем хранилище.", "Capture configured API keys from this server into your Keychain. Other engine keys remain in the shared vault.", "Зчитуємо лише API-ключі поточного сервера й зберігаємо їх у вашій зв’язці ключів. Ключі інших рушіїв залишаються у спільному сховищі."))
-        }
-        .alert(CatalogLanguage.text("Восстановить Keychain?", "Restore Keychain?", "Відновити Keychain?"), isPresented: $confirmRestoreKeys) {
-            Button("Восстановить") { run { let count = try engines.restoreKeychainBackup(); status = "Keychain · \(count)" } }
-            Button("Отмена", role: .cancel) {}
-        } message: { Text(verbatim: CatalogLanguage.text("Сохранённые подключения будут добавлены без перезаписи существующих.", "Saved connections are added without overwriting existing ones.", "Збережені підключення додаються без перезапису наявних.")) }
-        .alert(CatalogLanguage.text("Перенести ключи?", "Restore keys?", "Перенести ключі?"), isPresented: $confirmProviderRestore) {
-            Button("Восстановить") {
-                if let source = restoreSource { run { let count = try await KeychainRecovery.restoreProviders(store: store, api: api, source: source); status = "Keychain · \(count)" } }
+        .alert(CatalogLanguage.text("Сохранить все ключи?", "Save all credentials?", "Зберегти всі ключі?"), isPresented: $confirmSaveKeys) {
+            Button("Сохранить") {
+                run {
+                    let count = try await KeychainRecovery.saveAll(store: store, api: api)
+                    status = "Keychain · " + String(count) + " " + CatalogLanguage.text("записей", "items", "записів")
+                }
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text(verbatim: (restoreSource?.name ?? "") + " → " + (current?.name ?? "") + "\n" + CatalogLanguage.text("Передаём сохранённые ключи на выбранный сервер. Уже настроенные подключения не перезаписываем.", "Send saved keys to the selected server. Existing credentials are not overwritten.", "Передаємо збережені ключі вибраному серверу. Наявні підключення не перезаписуємо."))
+            Text(verbatim: CatalogLanguage.text("Сохраним все ключи и подключения в Keychain. Обновим данные только подключённого сервера.", "Save all keys and connections in Keychain. Refresh only the connected server.", "Збережемо всі ключі та підключення в Keychain. Оновимо лише підключений сервер."))
         }
+        .alert(CatalogLanguage.text("Восстановить Keychain?", "Restore Keychain?", "Відновити Keychain?"), isPresented: $confirmRestoreKeys) {
+            Button("Восстановить") {
+                run {
+                    let count = try engines.restoreKeychainBackup()
+                    if let profile = current, connected { try await KeychainRecovery.synchronize(store: store, api: api, profile: profile) }
+                    status = "Keychain · \(count)"
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text(verbatim: CatalogLanguage.text("Сохранённые подключения будут добавлены без перезаписи существующих.", "Saved connections are added without overwriting existing ones.", "Збережені підключення додаються без перезапису наявних.")) }
         .alert(CatalogLanguage.text("Сохранить сервер в MEGA?", "Back up server to MEGA?", "Зберегти сервер у MEGA?"), isPresented: $confirmBackup) {
             Button("Сохранить") {
                 guard let profile = current else { return }
@@ -186,7 +178,7 @@ struct CloudMemorySettings: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text(verbatim: CatalogLanguage.text("Сохранится рабочая папка и история текущего сервера. Не помещайте секреты в исходники: произвольные ключи внутри файлов распознаются не всегда.", "Back up the current workspace and history. Keep secrets out of source files: arbitrary embedded keys cannot always be recognized.", "Зберігається робоча папка й історія поточного сервера. Не розміщуйте секрети у вихідних файлах: довільні ключі всередині файлів не завжди розпізнаються."))
+            Text(verbatim: CatalogLanguage.text("Файлы и чаты текущего сервера. Не храните секреты в исходниках.", "Files and chats of the current server. Keep secrets out of source files.", "Файли й чати поточного сервера. Не зберігайте секрети у вихідних файлах."))
         }
         .alert(CatalogLanguage.text("Восстановить на этом сервере?", "Restore to this server?", "Відновити на цьому сервері?"), isPresented: $confirmRestore) {
             Button("Восстановить") {
@@ -207,7 +199,7 @@ struct CloudMemorySettings: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text(verbatim: (current?.name ?? "") + "\n" + CatalogLanguage.text("Файлы и чаты будут добавлены на выбранный сервер без перезаписи существующих файлов. Ключи восстанавливаются отдельно.", "Add files and chats to the selected server without overwriting existing files. Restore keys separately.", "Файли й чати додаються на вибраний сервер без перезапису наявних файлів. Ключі відновлюються окремо."))
+            Text(verbatim: (current?.name ?? "") + "\n" + CatalogLanguage.text("Файлы и чаты добавятся без перезаписи.", "Add files and chats without overwriting.", "Файли й чати додадуться без перезапису."))
         }
     }
 

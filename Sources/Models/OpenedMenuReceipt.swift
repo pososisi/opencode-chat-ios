@@ -14,7 +14,7 @@ struct OpenedMenuReceipt: Codable, Equatable {
 
     static let allowedServices = Set(OpenedMenuRequest.services + OpenedMenuRequest.settings + ["github-bind", "codemagic-bind"])
     var valid: Bool {
-        Self.allowedServices.contains(service) && (plugin == nil || (service == "plugins" && OpenedMenuRequest.validPluginSlug(plugin ?? "")))
+        Self.allowedServices.contains(service) && (plugin == nil || ((service == "plugins" && OpenedMenuRequest.validPluginSlug(plugin ?? "")) || (service == "cli-hub" && CLIHubCatalog.tool(plugin ?? "")?.canInstall == true)))
     }
     var payload: [String: String] {
         var output = ["service": service, "state": state.rawValue]

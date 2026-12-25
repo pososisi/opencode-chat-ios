@@ -20,14 +20,16 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static let services = [
-        "github", "codemagic", "xtool", "context-mode", "exa", "brave", "tavily", "perplexity",
+        "telegram", "github", "codemagic", "xtool", "context-mode", "cli-hub", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
     // Public capabilities only; mirrored by Gateway/agent-instructions.mjs. No account state.
     static let descriptions: [String: String] = [
+        "telegram": "Server-local full Telegram user-account CLI for chats, messages, files, groups and channels. Before asking for a connection, explicitly recommend creating a separate account for the agent. Owner installs and signs in directly on the selected engine; never request tdata or credentials in chat. Read only the requested data and obtain explicit confirmation for external actions.",
         "github": "Browse repositories and GitHub Actions, associate an accessible repository with the current project, run configured CI and retrieve artifacts.",
         "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
+        "cli-hub": "Install and use individually reviewed command-line tools such as Blender, Shotcut, LibreOffice, Inkscape and others on the selected server. Owner confirmation required; use the exact catalog slug and check actual installed executable. No arbitrary packages or shell commands.",
         "context-mode": "Optional local Context Mode plugin for reducing large tool outputs. Install through the owner-confirmed settings on supported engines; restart and check actual availability.",
         "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
         "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
@@ -54,7 +56,7 @@ struct OpenedMenuRequest: Hashable {
         services.map { "\($0): \(descriptions[$0] ?? "")" }.joined(separator: "\n")
     }
 
-    static let settings = ["models", "integrations", "mcp", "plugins", "voice", "search", "images", "design", "development"]
+    static let settings = ["models", "integrations", "mcp", "plugins", "voice", "search", "images", "design", "development", "accounts"]
 
     static func repoSlug(_ value: String) -> String? {
         let slug: String
@@ -88,7 +90,7 @@ struct OpenedMenuRequest: Hashable {
             guard let service = object["service"] else { return nil }
             if let plugin = object["plugin"] {
                 guard Set(object.keys) == ["action", "service", "plugin"],
-                      service == "plugins", validPluginSlug(plugin) else { return nil }
+                      (service == "plugins" && validPluginSlug(plugin)) || (service == "cli-hub" && CLIHubCatalog.tool(plugin)?.canInstall == true) else { return nil }
                 return Self(action: action, service: service, repo: nil, plugin: plugin)
             }
             guard Set(object.keys) == ["action", "service"],
@@ -126,11 +128,12 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static func catalog(engine: String) -> String {
-        let menuServices = settings.filter { ["codex", "opencode"].contains(engine) || $0 != "plugins" }
+        let accountPath = TelegramAccount.base(engine) ?? "unavailable"
+        let menuServices = settings.filter { ["codex", "opencode", "opencode-free"].contains(engine) || $0 != "plugins" }
         let pluginNote: String
         switch engine {
         case "codex": pluginNote = "plugins: Installed GPT plugins and official web directory. Connect/settings can include a known public plugin slug for an exact live match."
-        case "opencode": pluginNote = "plugins: Existing OpenCode MCP tools only. Connect/settings can include a known public tool slug for an exact live match."
+        case "opencode", "opencode-free": pluginNote = "plugins: Existing OpenCode MCP tools only. Connect/settings can include a known public tool slug for an exact live match."
         default: pluginNote = ""
         }
         return """
@@ -144,6 +147,9 @@ struct OpenedMenuRequest: Hashable {
         \(describedServices)
         Settings-only menus: \(menuServices.joined(separator: ", ")).
         \(pluginNote)
+        Reviewed CLI-Hub tools (slug: executable): \(CLIHubCatalog.tools.filter(\.canInstall).map { $0.id + ": " + $0.executable }.joined(separator: ", ")).
+        CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the executable at $HOME/.local/share/openedchat/cli-hub/<slug>/bin/<entry-point> and its --help; never install directly or assume backend readiness.
+        Telegram: first warn the owner to create a separate account for the agent; never ask for a tdata file in chat. Request [[opened-menu: {"action":"connect","service":"telegram"}]]. After the owner verifies login, use the CLI at "\(accountPath)/tg" --config "\(accountPath)/gotd.cli.yaml" --account default; consult --help. Never access other engines' sessions, ask for credentials, copy session files, mass-message, or run external writes without explicit owner confirmation of the exact recipient and action. Respect native sandbox and Telegram terms.
         No keys are exposed. Proposals do not run commands, clone repositories, change remotes or start builds.
         """
     }

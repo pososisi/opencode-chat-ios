@@ -21,11 +21,25 @@ bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-io
 
 ## Одной командой для каждого движка
 
-После установки и настройки соответствующего агента команды запускают Opened Chat в фоне. Повторный запуск предлагает оставить, остановить или перезапустить процесс. Адрес, привязка и настройки хранятся отдельно по движкам. Без терминала аргумент `-- stop`, `-- restart` или `-- status` работает явно, например:
+После установки и настройки соответствующего агента у каждого движка есть явные команды `-- start` и `-- stop`. Повторный `start` не перезапускает уже работающий сервер. Выполняйте команды от того же выделенного пользователя Linux и с теми же параметрами сервера.
+
+| Движок | Скрипт |
+|---|---|
+| OpenCode | `opencode-setup.sh` |
+| OpenCode FREE | `opencode-free-setup.sh` |
+| Codex | `codex-setup.sh` |
+| Claude Code | `claude-setup.sh` |
+| Hermes Agent | `hermes-setup.sh` |
+| Ensemble | `ensemble-setup.sh` |
+
+Например, для OpenCode FREE:
 
 ```bash
-bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/codex-setup.sh)" -- stop
+script=$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/opencode-free-setup.sh) && bash -c "$script" -- start
+script=$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/opencode-free-setup.sh) && bash -c "$script" -- stop
 ```
+
+FREE запускает совместимый OpenCode 2, а OmniRoute впервые автоматически устанавливается при подключении приложения. Последующие запуски поднимают уже настроенный локальный OmniRoute; остановка завершает только принадлежащие этому экземпляру процессы, сохраняя данные и ключи. Требуется отдельный сервер или выделенная учётная запись. Для независимо запущенных Hermes и Ensemble команды не останавливают чужие процессы. Управляемые Hermes и Ensemble останавливаются вместе с Opened Chat. Ensemble устанавливается из закреплённой версии GitHub, использует приватный каталог данных и порт 23000 только на loopback; нужны git, Python 3, tmux (установщик попробует локальную установку из настроенных APT-репозиториев) и авторизованные CLI выбранных агентов.
 
 Для обновления кода шлюза после новой версии IPA используйте явное `-- restart` от того же пользователя и с прежними параметрами запуска. Перезапуск останавливает активные серверные задачи, поэтому дождитесь их окончания. Если текущий Codex CLI не поддерживает обнаружение приложений и MCP, можно отдельно обновить установленный менеджером CLI:
 
@@ -38,13 +52,13 @@ OPENED_CODEX_UPDATE=1 bash -c "$(curl -fsS https://raw.githubusercontent.com/pos
 Claude Code: заранее установите [официальный CLI](https://code.claude.com/docs/en/setup) и авторизуйтесь (`claude auth login`). Разрешите нужный порт (по умолчанию 8788).
 
 ```bash
-bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/claude-setup.sh)"
+bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/claude-setup.sh)" -- start
 ```
 
 Hermes Agent: заранее установите [официальный CLI](https://hermes-agent.nousresearch.com/) и настройте модель через `hermes setup`. Разрешите только порт Opened Chat (по умолчанию 8789). Сам API Hermes должен оставаться на loopback:
 
 ```bash
-bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/hermes-setup.sh)"
+bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/hermes-setup.sh)" -- start
 ```
 
 Выберите запуск Hermes вместе с Opened Chat. Перед этим настройте у Hermes собственный API: `hermes config set API_SERVER_ENABLED true`, `hermes config set API_SERVER_HOST 127.0.0.1`, `hermes config set API_SERVER_PORT 8642` и задайте приватный `API_SERVER_KEY` через официальный интерфейс Hermes. Установщик проверяет действующую конфигурацию read-only через CLI; при конфликтующем адресе или ключе не запустит шлюз. Этот режим запускает уже настроенный `hermes gateway run`, не заменяя config.yaml или .env. Настроенные ранее каналы и запланированные действия Hermes также могут запуститься. Для существующего Hermes API введите его действующий ключ; установщик проверит доступность и не будет останавливать независимо запущенный процесс. Нужна актуальная версия Hermes, которая поддерживает API запуска, статуса и остановки выполнения. Сторонние инструменты Hermes имеют собственную модель разрешений, а не изоляцию Codex; для их запуска через Opened Chat нужны отдельное разрешение при настройке и подтверждение в каждом запросе. Пароль Hermes API не печатается и не передаётся в приложение. Не публикуйте порт 8642. Режим по умолчанию для старого `setup.sh` остаётся прежним.
@@ -112,3 +126,66 @@ npm test проверяет маршруты с имитацией Apple и Code
 Из карточки скачайте сборку или откройте IPA в Feather через отдельную кнопку Codex с доверенным HTTPS. Подтвердите импорт в Feather, затем подпишите приложение. Сервер не получает сертификат подписи iPhone.
 
 Нужен HTTPS с доверенным сертификатом. Прокси должен пропускать GET и HEAD к /feather/*.ipa без записи временных ссылок в журнал. Ссылка даёт доступ только к одному IPA на 2 минуты, до первого GET или выпуска новой ссылки. При прямом подключении с самоподписанным сертификатом скачайте IPA и импортируйте файл вручную.
+
+
+### CLI-Hub (CLI-Anything)
+
+Opened Chat 83 includes a separate searchable CLI tool registry. Initial data
+is the pinned HKUDS/CLI-Anything registry (Apache-2.0); supported Python harnesses
+install into server-local virtual environments under
+`$HOME/.local/share/openedchat/cli-hub/<slug>`.
+The client first checks platform, Python/git, known executable dependencies and
+the installed marker. Installation requires an explicit owner confirmation;
+optional fixed APT packages require a separate enabled switch and available
+administrator permissions. Registry descriptions and install commands are
+never executed as shell input. Other upstream entries are catalog-only.
+An installed CLI is not proof that a separate desktop executable, API,
+credential, GPU or service is ready.
+
+All five engine catalogs expose `cli-hub` on demand (OpenCode updates its
+bundled catalog bridge; other servers need the matching gateway revision).
+Agent requests for known slugs create a settings card, not an install command.
+The owner selects and confirms the install, and the receipt identifies the
+exact tool without exposing secrets. Agent use remains within its normal
+permissions; no automatic dependency installation or sandbox escalation.
+
+Local checks: `node --test Gateway/agent-instructions.test.mjs` and
+`python3 Gateway/cli-hub.test.py` (isolated fake installer, no downloads).
+
+### Accounts · Telegram
+
+Select the intended engine, open Integrations → Accounts → Telegram and confirm
+the installation. This installs the pinned Linux x64/ARM64 release of
+[gotd/cli v0.12.1](https://github.com/gotd/cli/tree/v0.12.1), without sudo,
+after verifying the archive and executable checksums. A dedicated Telegram
+account and separate API application from [my.telegram.org](https://my.telegram.org/apps)
+are recommended. Choose Sign in by phone in the settings on an HTTPS server
+with Python 3 and OpenSSL. First enter your own API ID/hash, then your phone,
+Telegram code and 2FA password if required. The app sends ephemeral RSA-OAEP
+ciphertext, not the raw values, through short authenticated shell requests.
+The server-local worker consumes the input privately; the one-time key and
+ciphertexts are deleted after sign-in, cancellation or expiry. It verifies
+that the authorized phone number matches the requested one before reporting
+success. A copied SSH phone sign-in command is available as a fallback, never use agent
+chat for login codes or tdata. The pinned gotd/cli does not expose a native
+Telegram Desktop tdata import command. Known session files and ZIPs containing
+tdata are intercepted before chat attachment persistence and direct the owner
+to the protected sign-in UI. Installation alone is not authentication.
+
+Every engine (including OpenCode FREE) has its own account directory under
+`$HOME/.local/share/openedchat/accounts/<engine>/telegram`. Config and session
+files are not included in the app's Keychain or portable MEGA backup and are
+never copied to a different engine. Separate directories are not an OS-level
+security boundary for engines sharing the same Unix user: use separate server
+users if strong isolation is required. An agent must obtain owner approval for
+external actions, respect Telegram API terms and never request login codes or
+session files. Revoke the session in Telegram → Devices; the sign-out command
+also removes the local session. The agent discovers the exact CLI path from
+the `accounts` category of the integration catalog.
+
+Run `python3 Gateway/telegram-account.test.py` to verify the installer and
+account separation with a local fixture. No Telegram credentials are needed.
+
+The encrypted login protocol has an offline test with real RSA-OAEP and a fake
+Telegram client: `python3 Gateway/telegram-login.test.py`. No real account is
+used. The fixture does not prove Telegram accepts a login from a specific VPS.

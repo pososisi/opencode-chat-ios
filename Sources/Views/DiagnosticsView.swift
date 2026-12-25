@@ -74,7 +74,7 @@ struct DiagnosticsView: View {
             }
             if showServer {
                 serverSection
-            } else if let selectedProfile, selectedProfile.id != profileID, selectedProfile.kind != .openCode {
+            } else if let selectedProfile, selectedProfile.id != profileID, !selectedProfile.kind.usesOpenCode {
                 Section {
                     Text(verbatim: t("Серверные записи доступны после переключения на этот движок. Другие серверы не пробуждаются ради логов.",
                                      "Switch to this engine to read its server logs. Other servers are not awakened for logs.",
@@ -184,7 +184,7 @@ struct DiagnosticsView: View {
                 Text(verbatim: name(for: entry) + " · " + entry.timestamp.formatted(date: .abbreviated, time: .standard))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(verbatim: outcomeTitle(entry.outcome) + (entry.httpStatus.map { " · HTTP \($0)" } ?? ""))
+                Text(verbatim: entryDetail(entry))
                     .font(.caption.weight(.medium))
             }
             Spacer(minLength: 4)
@@ -193,6 +193,14 @@ struct DiagnosticsView: View {
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func entryDetail(_ entry: DiagnosticsEntry) -> String {
+        var values = [outcomeTitle(entry.outcome)]
+        if let status = entry.httpStatus { values.append("HTTP " + String(status)) }
+        if let state = entry.processState { values.append(state.rawValue) }
+        if let code = entry.exitCode { values.append("exit " + String(code)) }
+        return values.joined(separator: " · ")
     }
 
     private func outcomeTitle(_ outcome: DiagnosticsOutcome) -> String {
@@ -207,7 +215,7 @@ struct DiagnosticsView: View {
         var lines: [String] = []
         let iso = ISO8601DateFormatter()
         let append = { (entry: DiagnosticsEntry, source: String) in
-            lines.append("\(iso.string(from: entry.timestamp)) \(source) \(exportName(for: entry)) \(entry.operation) \(entry.outcome.rawValue)\(entry.httpStatus.map { " HTTP \($0)" } ?? "") \(entry.durationMs)ms")
+            lines.append("\(iso.string(from: entry.timestamp)) \(source) \(exportName(for: entry)) \(entry.operation) \(entry.outcome.rawValue)\(entry.httpStatus.map { " HTTP \($0)" } ?? "")\(entry.processState.map { " process=\($0.rawValue)" } ?? "")\(entry.exitCode.map { " exit=\($0)" } ?? "") \(entry.durationMs)ms")
         }
         for entry in localEntries { append(entry, "device") }
         if showServer {

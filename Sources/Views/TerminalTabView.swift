@@ -56,7 +56,7 @@ struct TerminalTabView: View {
     }
 
     private var directoryTitle: String {
-        if codex != nil { return directory == "/" ? L10n.text("Корень сервера") : (directory as NSString).lastPathComponent }
+        if codex != nil { return directory == "/" ? L10n.text("Корень сервера") : ProjectLayout.title(directory) }
         if directory == "/" { return "Корень сервера" }
         if let project = store.projects.first(where: { $0.canonical == directory }) {
             return project.displayName
@@ -102,32 +102,33 @@ struct TerminalTabView: View {
             .navigationTitle(Text("Терминал"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    if !history.isEmpty {
-                        Menu {
-                            Section("Недавние команды") {
-                                ForEach(history.prefix(20), id: \.self) { command in
-                                    Button(command) {
-                                        input = command
-                                        inputFocused = true
-                                    }
+                // Match the Files header: one control on each side keeps the
+                // shared Files / Terminal principal picker centered when
+                // switching sections, including before the first command.
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Menu {
+                        Section("Недавние команды") {
+                            ForEach(history.prefix(20), id: \.self) { command in
+                                Button(command) {
+                                    input = command
+                                    inputFocused = true
                                 }
                             }
-                        } label: {
-                            Image(systemName: "clock.arrow.circlepath")
                         }
-                        .accessibilityLabel("История команд")
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
                     }
-
-                    if !entries.isEmpty {
-                        Button {
-                            entries.removeAll()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .disabled(isRunning)
-                        .accessibilityLabel("Очистить терминал")
+                    .disabled(history.isEmpty)
+                    .accessibilityLabel("История команд")
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        entries.removeAll()
+                    } label: {
+                        Image(systemName: "trash")
                     }
+                    .disabled(entries.isEmpty || isRunning)
+                    .accessibilityLabel("Очистить терминал")
                 }
             }
             .onDisappear { inputFocused = false }

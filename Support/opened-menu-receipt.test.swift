@@ -1,4 +1,4 @@
-// swiftc Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o /tmp/receipt-test && /tmp/receipt-test
+// swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o /tmp/receipt-test && /tmp/receipt-test
 import Foundation
 
 @main struct OpenedMenuReceiptTests {
@@ -10,6 +10,10 @@ import Foundation
         precondition(!OpenedMenuReceipt(service: "arbitrary", state: .verified).valid)
         precondition(!OpenedMenuReceipt(service: "exa", state: .verified, plugin: "test").valid)
         precondition(!OpenedMenuReceipt(service: "plugins", state: .verified, plugin: "opaque/key").valid)
+        precondition(OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "shotcut").valid)
+        precondition(!OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "unlisted").valid)
+        precondition(OpenedMenuReceipt(service: "telegram", state: .verified).valid)
+        precondition(!OpenedMenuReceipt(service: "telegram", state: .verified, plugin: "other").valid)
         let scope = UUID().uuidString
         let session = UUID().uuidString
         OpenedMenuReceiptStore.record(.init(service: "exa", state: .configured), scope: scope, session: session)

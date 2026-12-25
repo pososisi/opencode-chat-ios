@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private final class XtoolPickerReceipt {
@@ -21,6 +22,106 @@ private final class XtoolPickerReceipt {
     }
 }
 
+/// Present Files directly from the visible UIKit controller. On recent iOS
+/// builds the SwiftUI sheet + multi-selection document-browser combination
+/// can leave the system Open button stuck before returning any URL.
+@MainActor
+private final class XtoolNativePicker: NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    private weak var picker: UIDocumentPickerViewController?
+    private var completion: ((XtoolPickerReceipt?) -> Void)?
+
+    func present(type: UTType, completion: @escaping (XtoolPickerReceipt?) -> Void) -> Bool {
+        guard picker == nil, self.completion == nil,
+              let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .filter({ $0.activationState == .foregroundActive })
+                .flatMap(\.windows).first(where: \.isKeyWindow),
+              var presenter = window.rootViewController else { return false }
+        while let presented = presenter.presentedViewController {
+            guard !presented.isBeingDismissed else { return false }
+            presenter = presented
+        }
+        guard presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed,
+              !presenter.isBeingPresented else { return false }
+
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [type], asCopy: false)
+        // This import accepts one archive. Selecting the item should return
+        // directly instead of entering the multi-select/Open workflow.
+        controller.allowsMultipleSelection = false
+        controller.shouldShowFileExtensions = true
+        controller.delegate = self
+        controller.modalPresentationStyle = .formSheet
+        self.picker = controller
+        self.completion = completion
+        presenter.present(controller, animated: true)
+        controller.presentationController?.delegate = self
+        return true
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        // Claim access synchronously while the selected URL is still valid.
+        let receipt = urls.count == 1 ? urls.first.map(XtoolPickerReceipt.init(url:)) : nil
+        finish(controller, receipt: receipt)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish(controller, receipt: nil)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard let picker, presentationController.presentedViewController === picker else { return }
+        finish(picker, receipt: nil)
+    }
+
+    private func finish(_ controller: UIDocumentPickerViewController, receipt: XtoolPickerReceipt?) {
+        guard picker === controller, let callback = completion else { return }
+        completion = nil
+        picker = nil
+        var delivered = false
+        let deliver = {
+            guard !delivered else { return }
+            delivered = true
+            callback(receipt)
+        }
+        // Run exactly once after the native picker has dismissed. No nested
+        // SwiftUI alerts/sheets or stale onDismiss callbacks own the URL.
+        if controller.isBeingDismissed, let transition = controller.transitionCoordinator {
+            let registered = transition.animate(alongsideTransition: nil) { _ in deliver() }
+            if !registered { DispatchQueue.main.async { deliver() } }
+        } else if controller.presentingViewController != nil, !controller.isBeingDismissed {
+            controller.dismiss(animated: true) { deliver() }
+        } else {
+            DispatchQueue.main.async { deliver() }
+        }
+    }
+}
+
+/// Optional direct import fallback for a misbehaving Files provider. This is
+/// the app's own public Documents/Xcode folder, not a directory picker. Never
+/// enumerate or expose other files in the app container.
+private enum XtoolLocalArchives {
+    static func list() throws -> [URL] {
+        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var folder = documents.appendingPathComponent("Xcode", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let details = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard details.isDirectory == true, details.isSymbolicLink != true else { throw GatewayError("Invalid local Xcode folder.") }
+        // A 2–32 GB archive is user-imported data, not part of automatic device backups.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return try FileManager.default.contentsOfDirectory(at: folder,
+                  includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            .filter { url in
+                guard url.pathExtension.lowercased() == "xip",
+                      let detail = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+                return detail.isRegularFile == true && detail.isSymbolicLink != true
+            }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+}
+
+@MainActor
 struct XtoolImportControl: View {
     let host: BuildHost
     let disabled: Bool
@@ -29,7 +130,10 @@ struct XtoolImportControl: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var theme = ThemeStore.shared
     @State private var choosing = false
-    @State private var pickerReceipt: XtoolPickerReceipt?
+    @StateObject private var nativePicker = XtoolNativePicker()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var localArchives: [URL] = []
+    @State private var localFolderError: String?
     @State private var candidate: URL?
     @State private var candidateAccess = false
     @State private var task: Task<Void, Never>?
@@ -108,12 +212,27 @@ struct XtoolImportControl: View {
                 }.buttonStyle(.bordered)
             } else {
                 Button {
-                    errorText = nil
-                    choosing = true
+                    openPicker()
                 } label: {
                     Label(tr("Импортировать файл", "Import file", "Імпортувати файл"), systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(disabled || unsupported)
+                }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(disabled || unsupported || choosing)
+                DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають")) {
+                    Text(verbatim: tr("Если «Файлы» не открывают архив, переместите только XIP в «На iPhone → Opened chat → Xcode» и выберите его здесь.",
+                                      "If Files cannot open the archive, move just the XIP to On My iPhone → Opened chat → Xcode and select it here.",
+                                      "Якщо «Файли» не відкривають архів, перемістіть лише XIP до «На iPhone → Opened chat → Xcode» та виберіть його тут."))
+                        .font(.caption2).foregroundStyle(.secondary)
+                    ForEach(localArchives, id: \.self) { url in
+                        Button { accept(XtoolPickerReceipt(url: url)) } label: {
+                            Label(url.lastPathComponent, systemImage: "doc.zipper")
+                        }.disabled(disabled || unsupported || choosing)
+                    }
+                    Button { refreshLocalArchives() } label: {
+                        Label(tr("Обновить список", "Refresh list", "Оновити список"), systemImage: "arrow.clockwise")
+                    }
+                    if let localFolderError { Text(verbatim: localFolderError).font(.caption2).foregroundStyle(.secondary) }
+                }
+                .font(.subheadline)
                 if unsupported {
                     Text(verbatim: tr("Для импорта файла обновите сервер.", "Update the server to import files.", "Для імпорту файлу оновіть сервер."))
                         .font(.caption2).foregroundStyle(.secondary)
@@ -123,34 +242,42 @@ struct XtoolImportControl: View {
                 Text(verbatim: errorText).font(.caption).foregroundStyle(AppTheme.danger).textSelection(.enabled)
             }
         }
-        .sheet(isPresented: $choosing, onDismiss: finishPicker) {
-            DocumentPicker(allowsMultipleSelection: true,
-                           contentTypes: [xipContentType],
-                           asCopy: false) { urls in
-                if urls.count > 1 {
-                    errorText = tr("Выберите только один XIP-архив.", "Select only one XIP archive.", "Оберіть лише один архів XIP.")
-                } else if let url = urls.first {
-                    pickerReceipt = XtoolPickerReceipt(url: url)
-                }
-                choosing = false
-            }
-            .ignoresSafeArea()
+        .onAppear { refreshLocalArchives() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { refreshLocalArchives() }
         }
         .onDisappear {
-            if !choosing && pickerReceipt == nil {
+            if !choosing {
                 task?.cancel()
                 clearCandidate()
             }
         }
     }
 
-    private func finishPicker() {
-        guard let receipt = pickerReceipt else { return }
-        pickerReceipt = nil
+    private func refreshLocalArchives() {
+        do { localArchives = try XtoolLocalArchives.list(); localFolderError = nil }
+        catch { localArchives = []; localFolderError = L10n.error(error) }
+    }
+
+    private func openPicker() {
+        guard !choosing, task == nil else { return }
+        errorText = nil
+        choosing = true
+        if !nativePicker.present(type: xipContentType, completion: { receipt in
+            if let receipt { accept(receipt) }
+            choosing = false
+        }) {
+            choosing = false
+            errorText = tr("Не удалось открыть «Файлы». Повторите попытку.", "Could not open Files. Try again.", "Не вдалося відкрити «Файли». Спробуйте ще раз.")
+        }
+    }
+
+    private func accept(_ receipt: XtoolPickerReceipt) {
         clearCandidate()
         if receipt.url.pathExtension.lowercased() == "xip" {
             candidateAccess = receipt.takeAccess()
             candidate = receipt.url
+            errorText = nil
         } else {
             errorText = receipt.url.lastPathComponent + " · " + tr("Поддерживаются только исходные архивы Xcode.xip.", "Only original Xcode.xip archives are supported.", "Підтримуються лише оригінальні архіви Xcode.xip.")
         }

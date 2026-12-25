@@ -10,6 +10,7 @@ enum CloudBackupPrivacy {
     static func excluded(_ name: String) -> Bool {
         let n = name.lowercased()
         if n == ".env.example" || n == ".env.sample" || n == ".env.template" { return false }
+        if TelegramSessionAttachment.sensitiveName(n) { return true }
         if n.hasPrefix(".opened-backup-") || n.hasPrefix(".opened-restore-") || n == ".opened-chat-restored" || n.hasPrefix(".env") || n.hasSuffix(".pem") || n.hasSuffix(".p12") || n.hasSuffix(".pfx") ||
             n.hasSuffix(".key") || n.hasSuffix(".mobileprovision") || n.hasSuffix(".keystore") ||
             n.hasSuffix(".jks") || n.contains("credential") || n.contains("secret") ||
@@ -24,7 +25,7 @@ enum CloudBackupPrivacy {
         !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
 
-    private static let confidentialFields: Set<String> = ["key","token","apikey","api_key","password","secret","serverurl","servertoken","authorization","cookie","clientsecret","privatekey","speechmaticskey","deepgramkey","localapis","accesstoken","refreshtoken"]
+    private static let confidentialFields: Set<String> = ["key","token","apikey","api_key","password","secret","serverurl","servertoken","authorization","cookie","clientsecret","privatekey","speechmaticskey","deepgramkey","localapis","accesstoken","refreshtoken","app_hash","api_hash","auth_key","authkey"]
     static func metadata(_ data: CodexJSON) -> CodexJSON { scrub(data) as? CodexJSON ?? [:] }
 
     static func scrub(_ value: Any) -> Any {
@@ -58,7 +59,7 @@ enum CloudBackupPrivacy {
         for secret in knownSecrets { result = result.replacingOccurrences(of: secret, with: "[REDACTED]") }
         for pattern in ["(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----",
                         "(?i)\\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\\b",
-                        #"(?i)(?:api[_-]?key|access[_-]?token|password|client[_-]?secret)\s*[:=]\s*["']([A-Za-z0-9_+./=-]{16,})["']"#,
+                        #"(?i)(?:api[_-]?key|api[_-]?hash|app[_-]?hash|auth[_-]?key|access[_-]?token|password|client[_-]?secret)\s*[:=]\s*["']([A-Za-z0-9_+./=-]{16,})["']"#,
                         #"(?i)\bBearer\s+[A-Za-z0-9_+./=-]{24,}\b"#] {
             result = result.replacingOccurrences(of: pattern, with: "[REDACTED]", options: .regularExpression)
         }

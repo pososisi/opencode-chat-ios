@@ -202,10 +202,32 @@ struct ChromeCircleBackground: View {
 }
 
 extension View {
+    /// The chat is one continuous scroll surface. Both bars float above
+    /// scrolling messages, but real safe-area insets reserve room for the
+    /// first/last message and adapt to the keyboard and growing composer.
+    func chatFloatingChrome<Header: View, Footer: View>(
+        keyboardFocused: Bool,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder footer: () -> Footer
+    ) -> some View {
+        self
+            .safeAreaInset(edge: .top, spacing: 0) { header() }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                footer()
+                    .padding(.bottom, keyboardFocused ? 6 : 14)
+            }
+            .background { AppBackdrop() }
+    }
+
+    /// Let the real transcript paint under the glass pills. In iOS 26
+    /// remove BOTH automatic edge-effect slabs, not just the top one.
     @ViewBuilder
-    func scrollEdgeEffectHiddenIfAvailable() -> some View {
+    func chatTranscriptEdges() -> some View {
         if #available(iOS 26.0, *) {
-            scrollEdgeEffectHidden(true, for: .top)
+            self.scrollClipDisabled()
+                .scrollEdgeEffectHidden(true, for: .vertical)
+        } else if #available(iOS 17.0, *) {
+            self.scrollClipDisabled()
         } else {
             self
         }

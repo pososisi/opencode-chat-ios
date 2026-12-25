@@ -99,6 +99,10 @@ grep -q 'https://example.invalid#oc1.system.' "$tmp/out"
 health "$GATEWAY_PORT" codex
 bash codex-setup.sh status > "$tmp/out"
 grep -q 'уже запущен' "$tmp/out"
+cp "$codexdir/supervisor.pid" "$tmp/original-pid"
+bash codex-setup.sh start > "$tmp/out"
+cmp "$tmp/original-pid" "$codexdir/supervisor.pid"
+grep -q 'уже запущен' "$tmp/out"
 cp "$codexdir/pair-link" "$tmp/original-pair"
 unset OPENED_HOST
 bash codex-setup.sh restart >"$tmp/out"

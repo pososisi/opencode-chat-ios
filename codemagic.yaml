@@ -25,16 +25,32 @@ workflows:
       - name: Verify agent menu parser
         script: |
           mkdir -p build
-          xcrun swiftc Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o build/opened-menu-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o build/opened-menu-test
           build/opened-menu-test
-          xcrun swiftc Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
           build/opened-menu-receipt-test
+          xcrun swiftc Sources/Models/TelegramAccount.swift Sources/Models/TelegramPhoneLogin.swift Support/telegram-phone-login.test.swift -o build/telegram-phone-login-test
+          build/telegram-phone-login-test
+          xcrun swiftc Sources/Models/TelegramSessionAttachment.swift Support/telegram-session-attachment.test.swift -o build/telegram-session-attachment-test
+          build/telegram-session-attachment-test
+          xcrun swiftc Sources/Network/IntegrationNodeRuntime.swift Support/node-runtime.test.swift -o build/node-runtime-test
+          build/node-runtime-test
+          xcrun swiftc Sources/Network/OpenCodeConfigSnapshot.swift Support/opened-config.test.swift -o build/opened-config-test
+          build/opened-config-test
           xcrun swiftc Sources/Stores/DiagnosticsStore.swift Support/diagnostics-safety.test.swift -o build/diagnostics-safety-test
           build/diagnostics-safety-test
           xcrun swiftc Sources/Models/EngineProfiles.swift Support/engine-profiles.test.swift -o build/engine-profiles-test
           build/engine-profiles-test
           xcrun swiftc Sources/Models/ChatScrollPolicy.swift Support/chat-scroll-policy.test.swift -o build/chat-scroll-policy-test
           build/chat-scroll-policy-test
+          xcrun swiftc Sources/Models/SteelBrowserGrouping.swift Support/steel-browser-grouping.test.swift -o build/steel-browser-grouping-test
+          build/steel-browser-grouping-test
+          xcrun swiftc Sources/Models/ProcessActionKind.swift Support/process-action-kind.test.swift -o build/process-action-kind-test
+          build/process-action-kind-test
+          xcrun swiftc Sources/Models/ProjectLayout.swift Support/project-layout.test.swift -o build/project-layout-test
+          build/project-layout-test
+          xcrun swiftc Sources/Models/VoiceTurnPolicy.swift Support/voice-turn-policy.test.swift -o build/voice-turn-policy-test
+          build/voice-turn-policy-test
           xcrun swiftc Sources/Models/ChatContextTitle.swift Support/chat-title.test.swift -o build/chat-title-test
           build/chat-title-test
           xcrun swiftc Sources/Models/ServerWorkspaceAccess.swift Support/server-workspace-access.test.swift -o build/server-workspace-access-test

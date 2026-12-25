@@ -5,8 +5,11 @@ private enum AccentColorTarget: Hashable {
     case secondary
 }
 
+@MainActor
 struct AccentColorView: View {
     @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var iconSelection = AppIconSelection.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("opened.appearance.mode") private var appearanceMode = "system"
     @AppStorage(ScreenshotBadgeStyle.storageKey) private var screenshotBadgeStyle = ScreenshotBadgeStyle.adaptive.rawValue
@@ -58,6 +61,28 @@ struct AccentColorView: View {
                         if screenshotBadgeEnabled {
                             ScreenshotBadgePreview(style: ScreenshotBadgeStyle(rawValue: screenshotBadgeStyle) ?? .adaptive, width: 100)
                         }
+                    }
+                }
+                NavigationLink { AppIconSettings() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "app")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                            .frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: CatalogLanguage.text("Иконки", "Icons", "Іконки"))
+                                .font(.body.weight(.semibold))
+                            Text(verbatim: iconSelection.selected.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(iconSelection.selected.previewName)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 36, height: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -135,17 +160,12 @@ struct AccentColorView: View {
                     Text(LocalizedStringKey(paletteFooter))
                 }
             }
-            Section {
-                AppIconGrid()
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            } header: {
-                Text(verbatim: CatalogLanguage.text("Иконка приложения", "App icon", "Іконка застосунку"))
-            }
-
         }
         .settingsSurface()
         .navigationTitle(Text("Внешний вид"))
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: iconSelection.sync)
+        .onChange(of: scenePhase) { phase in if phase == .active { iconSelection.sync() } }
         .sheet(isPresented: $showCustomColor) {
             CustomColorSheet(target: target)
         }

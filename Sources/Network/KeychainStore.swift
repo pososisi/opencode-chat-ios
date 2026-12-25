@@ -78,7 +78,7 @@ enum KeychainStore {
         }
         for item in items {
             guard let name = item[kSecAttrAccount as String] as? String, portable(name), let value = read(name) else { continue }
-            if name.contains(".credentials.") || name.contains("provider.vault.") || name.contains("local.api.profiles") || name.contains("agent.keys.") {
+            if name.contains(".credentials.") || name.contains("provider.vault.") || name.contains("local.api.profiles") || name.contains("agent.keys.") || name.hasPrefix("opened.backup.integration.") {
                 if let object = try? JSONSerialization.jsonObject(with: Data(value.utf8)) { fields(object) }
             } else if name.hasSuffix(".key") || name.hasSuffix(".token") || name.hasSuffix(".password") ||
                         name.hasPrefix("opened.shared.integration.") && !name.hasSuffix(".account") {
@@ -110,15 +110,55 @@ enum KeychainStore {
     }
 }
 
-/// Fixed service identifiers only. Sharing a saved credential never silently
-/// sends it to a new server: that server's Connect action is still required.
+/// Fixed service identifiers only. Shared keys may be copied to the selected,
+/// already connected server; explicit disconnections remain respected.
 enum SharedIntegrationCredentials {
     private static let allowed: Set<String> = ["exa","juice","cloudflare","openai","brave","tavily","perplexity","firecrawl","steel","stability","recraft","gemini","openrouter-images"]
+    private static func suppressionSlot(_ name: String, scope: String) -> String {
+        "opened.sync.disabled." + scope + "." + name
+    }
+    static func isSyncSuppressed(_ name: String, scope: String) -> Bool {
+        allowed.contains(name) && KeychainStore.read(suppressionSlot(name, scope: scope)) == "1"
+    }
+    static func setSyncSuppressed(_ suppressed: Bool, name: String, scope: String) {
+        guard allowed.contains(name) else { return }
+        if suppressed { KeychainStore.save("1", for: suppressionSlot(name, scope: scope)) }
+        else { KeychainStore.delete(suppressionSlot(name, scope: scope)) }
+    }
     private static func slot(_ name: String) -> String { "opened.shared.integration." + name }
     static func save(_ key: String, name: String, account: String? = nil) {
         guard allowed.contains(name), !key.isEmpty else { return }
         KeychainStore.save(key, for: slot(name))
         if let account, !account.isEmpty { KeychainStore.save(account, for: slot(name) + ".account") }
+    }
+    private struct BackupEntry: Codable { let key: String; let account: String? }
+    private static func backupSlot(_ name: String, scope: String) -> String {
+        "opened.backup.integration." + (scope.isEmpty ? "legacy" : scope) + "." + name
+    }
+    /// Read the actual credential for a named server without changing the
+    /// shared default if another server uses a different key.
+    static func saveBackup(_ key: String, name: String, scope: String, account: String? = nil) throws {
+        guard allowed.contains(name), !key.isEmpty else { return }
+        let entry = BackupEntry(key: key, account: account)
+        let bytes = try JSONEncoder().encode(entry)
+        guard KeychainStore.save(String(decoding: bytes, as: UTF8.self), for: backupSlot(name, scope: scope)) else {
+            throw GatewayError("Could not save integration key to Keychain.")
+        }
+        if self.key(name) == nil { save(key, name: name, account: account) }
+    }
+    private static func backup(_ name: String, scope: String) -> BackupEntry? {
+        guard allowed.contains(name), let raw = KeychainStore.read(backupSlot(name, scope: scope)) else { return nil }
+        return try? JSONDecoder().decode(BackupEntry.self, from: Data(raw.utf8))
+    }
+    static func savedServerKey(_ name: String, sourceScope: String) -> String? {
+        backup(name, scope: sourceScope)?.key
+    }
+    static func key(_ name: String, sourceScope: String) -> String? {
+        savedServerKey(name, sourceScope: sourceScope) ?? key(name)
+    }
+    static func account(_ name: String, sourceScope: String) -> String? {
+        if let entry = backup(name, scope: sourceScope) { return entry.account }
+        return account(name) ?? (name == "cloudflare" ? KeychainStore.read("cloudflare.account.id") : nil)
     }
     static func key(_ name: String) -> String? {
         guard allowed.contains(name) else { return nil }

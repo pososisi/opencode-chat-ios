@@ -53,6 +53,7 @@ struct ReasoningSliderRequest: Identifiable {
     let modelTitle: String
     let options: [ReasoningSliderOption]
     let selectedValue: String?
+    var note: String? = nil
 }
 
 /// The drag is preview-only until the owner confirms; dismissing the sheet
@@ -151,6 +152,12 @@ struct ReasoningSliderSheet: View {
                 }
                 .padding(14)
                 .background(GlassRoundedBackground(cornerRadius: 24))
+                if let note = request.note {
+                    Text(verbatim: note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)

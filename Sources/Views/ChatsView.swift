@@ -142,7 +142,7 @@ struct ChatsView: View {
     private var canRevealChats: Bool { engines.wakeStatus == .idle && !visibleSessions.isEmpty }
 
     private var printRows: [WorkspaceChatPrintItem] {
-        visibleSessions.prefix(8).map { session in
+        visibleSessions.prefix(12).map { session in
             WorkspaceChatPrintItem(id: session.id, title: session.displayTitle,
                                    reference: "ses_" + String(session.id.suffix(4)),
                                    updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
@@ -157,6 +157,16 @@ struct ChatsView: View {
         let _ = paletteRevision
         NavigationStack(path: $router.chatsPath) {
             chatsList
+            .scrollDisabled(canRevealChats && !chatPrint.displaysRows(reduceMotion: reduceMotion))
+            .modifier(WorkspaceChatPrintOverlay(state: $chatPrint))
+            .onChange(of: printRows.map(\.id)) { _ in
+                // A changed project/order should never send a stale snapshot
+                // flying into the new list.
+                guard chatPrint.printing else { return }
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { chatPrint.settleImmediately() }
+            }
             .background(AppBackdrop())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -207,16 +217,23 @@ struct ChatsView: View {
                     ChatView(session: session, initialAttachments: [attachment])
                 }
             }
-            .sheet(isPresented: $showModels) { ModelsView(showsCloseButton: true).environmentObject(store) }
+            .sheet(isPresented: $showModels) {
+                if store.isOpenCodeFree { NavigationStack { OmniRouteProviderListView(showsCloseButton: true) } }
+                else { ModelsView(showsCloseButton: true).environmentObject(store) }
+            }
             .sheet(item: $projectIntegration) { destination in
                 ProjectIntegrationSheet(destination: destination, syncOpenCodeInstructions: true)
                     .environmentObject(store)
             }
             .sheet(isPresented: $showNewProject) {
-                OpenCodeNewProjectView { directory in
+                NewProjectView(loadRoot: { try await store.openCodeProjectsRoot() },
+                               createFolder: { root, name in
+                    try await store.createWorkspaceItem(directory: root, path: name, isDirectory: true)
+                    return (root as NSString).appendingPathComponent(name)
+                }, onPick: { directory in
                     showNewProject = false
                     createProject(at: directory)
-                }.environmentObject(store)
+                })
             }
             .confirmationDialog("Удалить чат", isPresented: $confirmChatDeletion, titleVisibility: .visible, presenting: pendingChatDeletion) { session in
                 Button("Удалить чат", role: .destructive) {
@@ -246,7 +263,6 @@ struct ChatsView: View {
                 Text(deleteSummary ?? "")
             }
         }
-        .modifier(WorkspaceChatPrintOverlay(state: chatPrint, rows: router.chatsPath.isEmpty ? printRows : []))
     }
 
     private var mainMenu: some View {
@@ -331,6 +347,15 @@ struct ChatsView: View {
                     WorkspaceNoPinnedChats { pinnedOnly = false }
                 } else if visibleSessions.isEmpty {
                     emptyState
+                } else if !chatPrint.displaysRows(reduceMotion: reduceMotion) {
+                    ForEach(visibleSessions) { session in
+                        WorkspaceChatPrintPlaceholder(state: $chatPrint, id: session.id) {
+                            SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+                        }
+                        .listRowInsets(WorkspaceChatPrintLayout.insets)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
                 } else {
                     ForEach(visibleSessions) { session in
                         Button {
@@ -340,7 +365,6 @@ struct ChatsView: View {
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
-                        .modifier(WorkspaceChatPrintRow(state: $chatPrint, first: session.id == visibleSessions.first?.id))
                         .contextMenu {
                             Button { togglePin(session.id) } label: {
                                 Label(pinnedIDs.contains(session.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
@@ -357,6 +381,9 @@ struct ChatsView: View {
                                 Label("Удалить чат", systemImage: "trash")
                             }
                         }
+                        .listRowInsets(WorkspaceChatPrintLayout.insets)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(WorkspaceChatPrintCardBackground())
                     }
                 }
             } header: {
@@ -386,7 +413,7 @@ struct ChatsView: View {
 
     @MainActor
     private func revealChats() async {
-        await WorkspaceChatPrintState.reveal(ready: canRevealChats, reduceMotion: reduceMotion, state: $chatPrint)
+        await WorkspaceChatPrintState.reveal(ready: canRevealChats, reduceMotion: reduceMotion, rows: printRows, state: $chatPrint)
     }
 
     private var projectSelector: some View {

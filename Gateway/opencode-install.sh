@@ -48,6 +48,9 @@ case "$action" in
   *) echo "Usage: opencode-install.sh [start|stop|status]" >&2; exit 1;;
 esac
 if record_pid; then echo "OpenCode already running."; exit 0; fi
+first_project="$workspace/new-project"
+if [[ ! -e "$first_project" && ! -L "$first_project" ]]; then mkdir -- "$first_project"; fi
+[[ -d "$first_project" && ! -L "$first_project" && "$(realpath -e -- "$first_project")" == "$first_project" ]] || { echo "Invalid default project directory." >&2; exit 1; }
 binary=$(command -v opencode) || { echo "Install the compatible OpenCode v2 executable (see Opened Chat docs) first." >&2; exit 1; }
 command -v curl >/dev/null && command -v setsid >/dev/null && command -v python3 >/dev/null || { echo "curl, setsid and Python 3 are required." >&2; exit 1; }
 address="${OPENCODE_PUBLIC_URL:-}"
@@ -82,7 +85,7 @@ if curl -s --max-time 1 -o /dev/null "http://127.0.0.1:$port/api/info"; then
   echo "Port $port is already in use. Stop its existing service separately." >&2; exit 1
 fi
 (
-  cd "$workspace"
+  cd "$first_project"
   exec setsid "$binary" serve --hostname 127.0.0.1 --port "$port" 9>&-
 ) </dev/null >>"$state/server.log" 2>&1 &
 pid=$!

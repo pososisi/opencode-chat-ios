@@ -53,16 +53,18 @@ struct CodexIntegrations: View {
 }
 
 private enum IntegrationCategory: String, CaseIterable, Identifiable {
-    case voice, search, images, design, development, mcp, plugins
+    case accounts, voice, search, images, design, development, mcp, cli, plugins
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .accounts: return tr("Аккаунты", "Accounts", "Акаунти")
         case .voice: return tr("Речь и голос", "Speech & voice", "Мовлення і голос")
         case .search: return tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер")
         case .images: return tr("Изображения", "Images", "Зображення")
         case .design: return tr("Дизайн", "Design", "Дизайн")
         case .development: return tr("Разработка и сборка", "Development & builds", "Розробка і збірка")
+        case .cli: return tr("CLI-инструменты", "CLI tools", "CLI-інструменти")
         case .mcp: return tr("Инструменты MCP", "MCP tools", "Інструменти MCP")
         case .plugins: return tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
         }
@@ -70,23 +72,27 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
+        case .accounts: return "Telegram"
         case .voice: return "OpenAI · Groq · Speechmatics · Deepgram"
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice · Open UI"
         case .development: return "GitHub · Codemagic · xtool · Context Mode"
         case .mcp: return tr("MCP · команды агента · API-ключи", "MCP · agent commands · API keys", "MCP · команди агента · API-ключі")
+        case .cli: return "CLI-Hub · Blender · Shotcut · LibreOffice"
         case .plugins: return "GPT"
         }
     }
 
     var symbol: String {
         switch self {
+        case .accounts: return "person.crop.circle"
         case .voice: return "waveform"
         case .search: return "magnifyingglass"
         case .images: return "photo.stack"
         case .design: return "paintbrush.pointed"
         case .development: return "hammer"
+        case .cli: return "terminal"
         case .mcp: return "puzzlepiece.extension"
         case .plugins: return "puzzlepiece.extension"
         }
@@ -142,6 +148,7 @@ private struct ResearchProvider: Identifiable {
 private struct IntegrationCatalogView: View {
     let api: CodexGateway?
     let directory: String
+    @EnvironmentObject private var store: AppStore
     @State private var search = ""
 
     private func title(_ category: IntegrationCategory) -> String {
@@ -160,19 +167,32 @@ private struct IntegrationCatalogView: View {
                 && query.matches([title($0), detail($0), $0.title, $0.rawValue] +
                     ($0 == .mcp ? ["Память агента", "Agent memory", "Пам’ять агента", "custom"] : []))
         }
+        let showOmniRoute = api == nil && store.isOpenCodeFree && query.matches(["OmniRoute", "OpenCode FREE", "routing", "маршрутизация", "модели"])
         List {
             CatalogSearchRow(text: $search, placeholder: L10n.text("Название или категория"))
-            if categories.isEmpty {
+            if categories.isEmpty && !showOmniRoute {
                 Text("Ничего не найдено")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             }
+            if showOmniRoute {
+                Section {
+                    NavigationLink { OmniRouteSettingsView() } label: {
+                        IntegrationCatalogRow(title: "OmniRoute",
+                            detail: tr("Автоматический выбор модели", "Automatic model routing", "Автоматичний вибір моделі"),
+                            symbol: "arrow.triangle.branch",
+                            metadata: .init(address: "omniroute.online", hashtags: ["#api", "#free"]))
+                    }
+                }.listRowBackground(AppTheme.cardBackground)
+            }
             Section {
                 ForEach(categories) { category in
                     NavigationLink {
                         switch category {
+                        case .accounts: AccountsSettingsView(api: api, directory: directory)
                         case .voice: VoiceSettingsView()
+                        case .cli: CLIHubSettings(api: api, directory: directory)
                         case .mcp: AgentMemorySettings(api: api)
                         case .plugins:
                             if let api { CodexPlugins().environmentObject(api) }
@@ -214,7 +234,7 @@ private struct IntegrationCategoryView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             Section {
                 switch category {
-                case .voice, .plugins, .mcp: EmptyView()
+                case .accounts, .voice, .plugins, .mcp, .cli: EmptyView()
                 case .search:
                     service("Exa", detail: tr("Семантический поиск и тексты страниц", "Semantic search and page text", "Семантичний пошук і тексти сторінок"), symbol: "globe", id: "exa") {
                         if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
@@ -650,6 +670,7 @@ struct OpenCodeMCPDetail: View {
 
 /// Uses the same real settings destinations as the integration catalog.
 struct OpenedMenuDestination: View {
+    @EnvironmentObject private var store: AppStore
     let service: String
     let api: CodexGateway?
     let directory: String
@@ -659,10 +680,13 @@ struct OpenedMenuDestination: View {
 
     @ViewBuilder var body: some View {
         switch service {
+        case "telegram": TelegramAccountSettings(api: api, directory: directory, onObserved: onXtoolObserved)
+        case "accounts": AccountsSettingsView(api: api, directory: directory)
         case "github": GitHubSettingsView()
         case "codemagic": CodemagicSettingsView()
         case "open-ui": OpenUIReferenceSettings(api: api)
         case "context-mode": ContextModeSettings(api: api, directory: directory, onObserved: onXtoolObserved)
+        case "cli-hub": CLIHubSettings(api: api, directory: directory, requested: plugin, onObserved: onXtoolObserved)
         case "xtool": XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory, onObserved: onXtoolObserved)
         case "exa":
             if let api { CodexAgentIntegrationSettings(name: "exa", title: "Exa").environmentObject(api) }
@@ -682,6 +706,7 @@ struct OpenedMenuDestination: View {
         case "deepgram": DeepgramSettingsView()
         case "models":
             if let api { CodexModelsView().environmentObject(api) }
+            else if store.isOpenCodeFree { OmniRouteProviderListView() }
             else { ModelsView() }
         case "integrations": IntegrationCatalogView(api: api, directory: directory)
         case "mcp": AgentMemorySettings(api: api)

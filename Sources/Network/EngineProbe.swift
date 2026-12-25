@@ -2,7 +2,7 @@ import Foundation
 
 enum EngineProbe {
     static func baseURL(_ credentials: EngineCredentials, kind: EngineKind) -> URL? {
-        if kind == .openCode { return OpenCodeClient.normalizeBaseURL(credentials.address) }
+        if kind.usesOpenCode { return OpenCodeClient.normalizeBaseURL(credentials.address) }
         guard let address = credentials.address.split(separator: "#", maxSplits: 1).first,
               let url = URL(string: String(address)), url.scheme == "https",
               url.host != nil, url.user == nil, url.password == nil, url.query == nil else { return nil }
@@ -17,7 +17,7 @@ enum EngineProbe {
     static func check(_ credentials: EngineCredentials, kind: EngineKind, manual: Bool, profileID: UUID? = nil) async throws -> Int {
         guard let base = baseURL(credentials, kind: kind) else { throw URLError(.badURL) }
         let pin: String?
-        if kind == .openCode {
+        if kind.usesOpenCode {
             pin = nil
         } else {
             let parts = credentials.address.components(separatedBy: "#")
@@ -30,7 +30,7 @@ enum EngineProbe {
         let transport = URLSession(configuration: configuration, delegate: NoRedirect(pin: pin), delegateQueue: nil)
         defer { transport.invalidateAndCancel() }
         let start = Date()
-        if kind == .openCode {
+        if kind.usesOpenCode {
             let client = OpenCodeClient(baseURL: base, password: credentials.secret, transport: transport, diagnosticsProfileID: profileID)
             _ = try await client.fetchInfo(timeout: 6)
         } else {

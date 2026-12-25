@@ -19,19 +19,26 @@ enum ProviderKeyVault {
         return (try? JSONDecoder().decode([SavedProviderKey].self, from: Data(raw.utf8))) ?? []
     }
 
-    static func save(scope: String, record: SavedProviderKey) {
+    @discardableResult
+    static func save(scope: String, record: SavedProviderKey) -> Bool {
         guard !record.key.isEmpty, let url = URLComponents(string: record.baseURL),
-              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil else { return }
+              url.host != nil, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return false }
+        if record.id == OmniRoutePriority.providerID {
+            guard OmniRoutePriority.normalizedEndpoint(record.baseURL) == record.baseURL,
+                  record.models.allSatisfy({ OmniRoutePriority(rawValue: $0) != nil }) else { return false }
+        } else if url.scheme != "https" { return false }
         var values = records(scope: scope)
         values.removeAll { $0.id == record.id }
         values.append(record)
         if let data = try? JSONEncoder().encode(values), let text = String(data: data, encoding: .utf8) {
-            KeychainStore.save(text, for: prefix + scope)
+            return KeychainStore.save(text, for: prefix + scope)
         }
+        return false
     }
 
-    static func saveOpenCode(scope: String, id: String, name: String, baseURL: String, models: [String], key: String, runtime: String? = nil) {
+    @discardableResult
+    static func saveOpenCode(scope: String, id: String, name: String, baseURL: String, models: [String], key: String, runtime: String? = nil) -> Bool {
         save(scope: scope, record: .init(id: id, name: name, baseURL: baseURL, models: models, key: key, runtime: runtime))
     }
 

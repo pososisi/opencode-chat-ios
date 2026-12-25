@@ -40,7 +40,7 @@ struct OpenedMenuCard: View {
         case "github-bind": return tr("Привязать GitHub", "Link GitHub", "Прив'язати GitHub")
         case "codemagic-bind": return tr("Подключить проект к Codemagic", "Connect project to Codemagic", "Підключити проєкт до Codemagic")
         default: return [
-            "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
+            "telegram": "Telegram", "accounts": tr("Аккаунты", "Accounts", "Акаунти"), "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "cli-hub": "CLI-Hub", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
             "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
@@ -95,6 +95,9 @@ struct OpenedMenuCard: View {
                     .font(.caption).foregroundStyle(.secondary)
                 ChatWordText(tr("Откроется настройка проекта. Сборка не запускается.", "Opens project setup without starting a build.", "Відкриється налаштування проєкту. Збірку не запущено."), field: "menu.\(service).\(request.action).95")
                     .font(.caption)
+            } else if service == "telegram" {
+                Label(tr("Создайте отдельный аккаунт для агента. Не передавайте tdata или коды входа в чат.", "Create a separate account for the agent. Never send tdata or login codes into chat.", "Створіть окремий акаунт для агента. Не передавайте tdata чи коди входу в чат."), systemImage: "exclamationmark.shield")
+                    .font(.caption).foregroundStyle(AppTheme.accent)
             } else {
                 ChatWordText(tr("Откроются настройки. Ключи и подключения остаются под вашим контролем.", "Opens settings. You control keys and connections.", "Відкриються налаштування. Ключі та підключення під вашим контролем."), field: "menu.\(service).\(request.action).98")
                     .font(.caption)
@@ -152,7 +155,7 @@ struct OpenedMenuCard: View {
             }
         } else if request.action == "list" {
             action(tr("Добавить список в черновик", "Add list to draft", "Додати список до чернетки"), symbol: "text.badge.plus") {
-                onCatalog(OpenedMenuRequest.catalog(engine: api?.engineID ?? "opencode"))
+                onCatalog(OpenedMenuRequest.catalog(engine: api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode")))
                 complete = true
                 status = tr("Добавлено в черновик", "Added to draft", "Додано до чернетки")
             }
@@ -170,7 +173,7 @@ struct OpenedMenuCard: View {
             status = tr("Пропущено", "Dismissed", "Пропущено")
             if request.action != "list" {
                 let target = ["github-bind", "codemagic-bind"].contains(request.action) ? request.action : service
-                publishReceipt(service: target, state: .canceled, scope: receiptScope)
+                publishReceipt(service: target, state: .canceled, scope: receiptScope, plugin: target == "cli-hub" ? request.plugin : nil)
             }
         } label: {
             Text(verbatim: tr("Отмена", "Cancel", "Скасувати"))
@@ -227,7 +230,7 @@ struct OpenedMenuCard: View {
             let observed = await OpenedMenuEvidence.snapshot(service: target, project: project, api: api, store: store, xtoolObserved: xtoolObserved)
             guard scope == receiptScope else { return }
             let state = OpenedMenuReceipt.afterDismissal(before: before, after: observed.state)
-            publishReceipt(service: target, state: state, scope: scope)
+            publishReceipt(service: target, state: state, scope: scope, plugin: target == "cli-hub" ? request.plugin : nil)
             if let count = observed.count, let enabled = observed.enabledCount {
                 status = tr("Обнаружено: ", "Observed: ", "Виявлено: ") + String(count) +
                     tr(" · активных: ", " · enabled/connected: ", " · активних: ") + String(enabled)

@@ -119,17 +119,27 @@ private struct VoiceMorphShape: Shape {
 struct VoiceSessionCaption: View {
     let model: String
     let provider: String
+    let speechModel: String
     let status: String
     var problem: String? = nil
 
     var body: some View {
         VStack(spacing: 7) {
-            Text(verbatim: [model, provider].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.primaryInk)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
+            VStack(spacing: 3) {
+                Text(verbatim: CatalogLanguage.text("Вам отвечает", "You’re speaking with", "Вам відповідає"))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(verbatim: provider + CatalogLanguage.text(" с моделью ", " with model ", " з моделлю ") + speechModel)
+                    .font(.headline.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                Text(verbatim: CatalogLanguage.text("Под управлением", "Powered by", "Під керуванням"))
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.top, 5)
+                Text(verbatim: model)
+                    .font(.headline.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 8)
             Text(verbatim: status)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)

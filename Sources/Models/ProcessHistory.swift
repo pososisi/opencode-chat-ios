@@ -131,66 +131,50 @@ enum ProcessHistory {
                 let itemStart = date(item["startedAt"]) ?? date(item["createdAt"])
                 let itemEnd = date(item["completedAt"]) ?? date(item["finishedAt"])
                 let executing = running && ["inProgress", "running", "pending", "queued", "streaming"].contains(status)
-                let itemFailed = ["failed", "error", "declined", "denied", "rejected"].contains(status) || item["success"] as? Bool == false
+                let exitFailed = type == "commandExecution" && status.isEmpty && ((item["exitCode"] as? Int).map { $0 != 0 } ?? false)
+                let itemFailed = ["failed", "error", "declined", "denied", "rejected"].contains(status) || item["success"] as? Bool == false || exitFailed
                 let toolName = item["tool"] as? String ?? item["name"] as? String ?? type
                 if summary.reportedModel == nil { summary.reportedModel = ProcessTrace.name(item["model"] as? String) }
+                if type == "userMessage" || type == "agentCommentary" { continue }
+                if type == "agentMessage" {
+                    summary.answerCharacters += (item["text"] as? String ?? "").count
+                    summary.assistantMessageID = key
+                    continue
+                }
                 let fields = ProcessTrace.codexFields(item: item, type: type, tool: toolName)
                 let kind: SessionProgress.Step.Kind
                 let title: String
                 let icon: String
                 switch type {
-                case "userMessage":
-                    kind = .request; title = "Запрос отправлен"; icon = "paperplane.fill"
-                case "agentMessage":
-                    if item["phase"] as? String == "commentary" {
-                        kind = .event; title = "Сообщение о ходе работы"; icon = "bubble.left"
-                    } else {
-                        kind = .answer; title = running && itemIndex == items.count - 1 ? "Пишу ответ…" : "Ответ агента"; icon = "text.bubble"
-                    }
-                    summary.answerCharacters += (item["text"] as? String ?? "").count
-                    summary.assistantMessageID = key
                 case "reasoning":
                     kind = .reasoning; title = "Анализ модели"; icon = "brain.head.profile"
                     summary.reasoningCount += 1
                 case "commandExecution":
-                    kind = .tool; title = "Команда терминала"; icon = "terminal"
-                    summary.toolCount += 1
-                case "fileChange":
-                    kind = .tool; title = "Изменения файлов"; icon = "square.and.pencil"
-                    summary.toolCount += 1
-                case "webSearch":
-                    kind = .tool; title = "Поиск в интернете"; icon = "globe"
-                    summary.toolCount += 1
-                case "dynamicToolCall":
                     kind = .tool
-                    switch item["tool"] as? String {
-                    case "opened_generate_image": title = "Генерация изображения"; icon = "photo"
-                    case "opened_web_search", "opened_research_search": title = "Поиск в интернете"; icon = "globe"
-                    case "opened_browser", "mcp__steel__opened_browser": title = "Браузер Steel"; icon = "safari"
-                    case "opened_open_ui": title = "Open UI"; icon = "rectangle.on.rectangle.angled"
-                    case "opened_design": title = "Генерация дизайна"; icon = "paintbrush"
-                    case "xtool_build": title = "Сборка приложений"; icon = "hammer"
-                    default: title = "Инструмент"; icon = "wrench.and.screwdriver"
-                    }
+                    let action = ProcessActionKind.command(item["command"] as? String,
+                        nativeActions: item["commandActions"] as? [CodexJSON] ?? item["parsedCmd"] as? [CodexJSON] ?? [])
+                    title = action.title; icon = action.icon
                     summary.toolCount += 1
-                case "mcpToolCall", "collabAgentToolCall", "imageView", "imageGeneration", "toolCall":
+                case "fileChange", "webSearch", "dynamicToolCall", "mcpToolCall", "collabAgentToolCall", "imageView", "imageGeneration", "toolCall":
                     kind = .tool
+                    let action: ProcessActionKind
                     switch type {
-                    case "mcpToolCall": title = "MCP-инструмент"; icon = "puzzlepiece.extension"
-                    case "collabAgentToolCall": title = "Подзадача агента"; icon = "person.2"
-                    case "imageView": title = "Просмотр изображения"; icon = "photo"
-                    case "imageGeneration": title = "Генерация изображения"; icon = "photo.badge.plus"
+                    case "fileChange": action = .edit
+                    case "webSearch": action = .web
+                    case "collabAgentToolCall": action = .subtask
+                    case "imageView": action = .imageView
+                    case "imageGeneration": action = .image
                     default:
-                        switch toolName.lowercased() {
-                        case "read", "read_file", "list", "list_files": title = "Чтение файлов"; icon = "doc.text.magnifyingglass"
-                        case "glob", "grep", "search": title = "Поиск в проекте"; icon = "magnifyingglass"
-                        case "bash", "shell", "terminal": title = "Команда терминала"; icon = "terminal"
-                        case "write", "edit", "patch": title = "Изменения файлов"; icon = "square.and.pencil"
-                        default: title = "Инструмент"; icon = "wrench.and.screwdriver"
-                        }
+                        let named = ProcessActionKind.named(toolName)
+                            ?? (type == "mcpToolCall" ? .mcp : .tool)
+                        if named == .terminal {
+                            let input = (item["arguments"] as? CodexJSON) ?? (item["input"] as? CodexJSON) ?? [:]
+                            action = ProcessActionKind.command(input["command"] as? String ?? input["cmd"] as? String
+                                ?? fields.first(where: { $0.kind == .request })?.value)
+                        } else { action = named }
                     }
+                    title = action.title; icon = action.icon
                     summary.toolCount += 1
-                case "agentCommentary": kind = .event; title = "Сообщение о ходе работы"; icon = "bubble.left"
                 case "teamStart": kind = .event; title = "Команда агентов запущена"; icon = "person.2"
                 case "plan": kind = .event; title = "План работы"; icon = "checklist"
                 case "enteredReviewMode", "exitedReviewMode": kind = .event; title = "Проверка кода"; icon = "checkmark.seal"
@@ -198,10 +182,7 @@ enum ProcessHistory {
                 default:
                     continue
                 }
-                let state: ProcessTrace.Outcome
-                if type == "userMessage" { state = .completed }
-                else if type == "agentMessage" { state = failed ? .failed : (interrupted ? .interrupted : (running && itemIndex == items.count - 1 ? .running : .completed)) }
-                else { state = ProcessTrace.outcome(status, executing: executing, failed: itemFailed) }
+                let state = ProcessTrace.outcome(status, executing: executing, failed: itemFailed)
                 summary.steps.append(.init(id: key, kind: kind, title: title, subtitle: ProcessTrace.preview(fields), detail: nil,
                     icon: icon, startedAt: itemStart, finishedAt: itemEnd,
                     isRunning: state == .running, isFailed: state == .failed, fields: fields, outcome: state))

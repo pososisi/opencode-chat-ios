@@ -52,7 +52,7 @@ enum IntegrationBrand {
             ("openai", 0x10A37F), ("groq", 0xF55036), ("speechmatics", 0x7358F0),
             ("exa", 0x4864FD), ("tavily", 0x0FAF9E), ("firecrawl", 0xF97316), ("steel", 0x6C7BFF),
             ("stability", 0x9F58D6), ("recraft", 0x0D9D74), ("juice", 0xE45A9B),
-            ("xtool", 0xF05138)
+            ("xtool", 0xF05138), ("telegram", 0x26A5E4)
         ]
         return palette.first(where: { value == $0.0 || value.hasPrefix($0.0 + " ") }).map { color($0.1) }
     }
@@ -208,6 +208,8 @@ struct IntegrationMetadata {
         case "juice": return .init(address: "api.tryjuice.ai", hashtags: ["#api", design, "#ui"])
         case "github": return .init(address: "api.github.com", hashtags: ["#api/token", "#git", "#ci/cd"])
         case "codemagic": return .init(address: "api.codemagic.io", hashtags: ["#api/token", "#ci/cd", builds, "#ipa"])
+        case "telegram": return .init(address: "github.com/gotd/cli", hashtags: ["#cli", t("#аккаунт", "#account", "#акаунт"), "#local"])
+        case "cli-hub": return .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"])
         case "context-mode": return .init(address: "github.com/mksglu/context-mode", hashtags: ["#mcp", "#context", "#local"])
         case "xtool": return .init(address: "github.com/xtool-org/xtool", hashtags: ["#swift", builds, "#ios"])
         default: return .init()
@@ -332,6 +334,7 @@ struct IntegrationDetailHeader: View {
     var status: String? = nil
     var colorOverride: Color? = nil
     var confirmation: IntegrationConfirmation? = nil
+    var embeddedInSection = false
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -360,10 +363,12 @@ struct IntegrationDetailHeader: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(18)
+        .padding(embeddedInSection ? 4 : 18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if reduceTransparency {
+            if embeddedInSection {
+                Color.clear
+            } else if reduceTransparency {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemBackground))
             } else {
@@ -375,8 +380,8 @@ struct IntegrationDetailHeader: View {
                     }
             }
         }
-        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-        .listRowBackground(Color.clear)
+        .listRowInsets(embeddedInSection ? EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16) : EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(embeddedInSection ? AppTheme.cardBackground : Color.clear)
         .accessibilityElement(children: .combine)
     }
 }

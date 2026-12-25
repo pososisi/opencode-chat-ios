@@ -20,18 +20,21 @@ struct ChatView: View {
     @State private var outgoing: [OutgoingMessage] = []
     @State private var failures: [FailedMessage] = []
     @State private var attachmentError: String?
+    @State private var showTelegramSessionWarning = false
     @State private var isLoadingAttachments = false
     @State private var isPreparingSession = false
     @State private var isDropTargeted = false
     @State private var showDocumentPicker = false
     @State private var showPhotoPicker = false
     @State private var showCamera = false
-    @State private var showAttachmentIntegrations = false
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var sessionModels: [ModelInfo] = []
     @State private var switchingVariant = false
+    @State private var switchingAccess = false
+    @AppStorage(EngineRegistry.shared.activeProfile?.storageKey(OpenCodeAgentMode.defaultPlanKey) ?? OpenCodeAgentMode.defaultPlanKey) private var planByDefault = false
     @State private var reasoningRequest: ReasoningSliderRequest?
+    @State private var normalVariantsBeforeFast: [String: String] = [:]
     @State private var showProcess = false
     @State private var showProcessHistory = false
     @State private var selectedProcessID: String?
@@ -75,11 +78,10 @@ struct ChatView: View {
         _draftSession = State(initialValue: session)
         _activeID = State(initialValue: session.id)
         _draft = State(initialValue: saved.text)
-        _attachments = State(
-            initialValue: initialAttachments.isEmpty
-                ? saved.attachments
-                : saved.attachments + initialAttachments
-        )
+        let all = saved.attachments + initialAttachments
+        let filtered = all.filter { !TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }
+        _attachments = State(initialValue: filtered)
+        _showTelegramSessionWarning = State(initialValue: all.count != filtered.count)
     }
 
     private var currentSession: SessionInfo {
@@ -347,6 +349,7 @@ struct ChatView: View {
     }
 
     private var modelName: String {
+        if store.isOpenCodeFree { return "OmniRoute" }
         guard let ref = currentSession.model else { return L10n.text("Модель не выбрана") }
         if let match = sessionModelInfo ?? store.models.first(where: { $0.providerID == ref.providerID && $0.id == ref.id }) {
             return match.name
@@ -364,9 +367,8 @@ struct ChatView: View {
         return (sessionModelInfo?.variants ?? []).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
     }
 
-    // Keep arbitrary server-defined variants (including fast modes) in the
-    // existing mode menu. Only actual named reasoning levels belong on a
-    // depth axis; no synthetic high/low settings are submitted.
+    // Only actual named reasoning levels belong on the depth axis.
+    // Fast and custom variants have their own, non-overlapping controls.
     private var reasoningVariants: [ModelVariant] {
         let ordered = ReasoningDepth.ordered(availableModelVariants.filter {
             !$0.isFast && ReasoningDepth.rank($0.id) != nil
@@ -374,9 +376,19 @@ struct ChatView: View {
         return ordered.compactMap { id in availableModelVariants.first { $0.id == id } }
     }
 
+    private var fastVariants: [ModelVariant] { availableModelVariants.filter(\.isFast) }
+
+    private var selectedFastVariant: Bool {
+        fastVariants.contains { $0.id == currentSession.model?.variant }
+    }
+
+    private var fastModeActive: Bool {
+        selectedFastVariant || sessionModelInfo?.experimental?.speed?.faster == true
+    }
+
     private var otherVariants: [ModelVariant] {
         let depths = Set(reasoningVariants.map(\.id))
-        return availableModelVariants.filter { !depths.contains($0.id) }
+        return availableModelVariants.filter { !$0.isFast && !depths.contains($0.id) }
     }
 
     private func openReasoningSlider() {
@@ -386,14 +398,17 @@ struct ChatView: View {
             + reasoningVariants.map { ReasoningSliderOption(value: $0.id, title: ReasoningDepth.title($0.id)) }
         reasoningRequest = ReasoningSliderRequest(
             modelID: model.id, providerID: model.providerID, scope: store.storageKey(activeID),
-            modelTitle: modelName, options: options, selectedValue: model.variant
+            modelTitle: modelName, options: options, selectedValue: model.variant,
+            note: selectedFastVariant ? CatalogLanguage.text("Выбор глубины заменит быстрый вариант этой модели.", "Choosing a depth replaces this model’s fast variant.", "Вибір глибини замінить швидкий варіант цієї моделі.") : nil
         )
     }
 
     private var selectedVariantName: String? {
+        if store.isOpenCodeFree { return store.omniRouteMode(currentSession.model).label }
         guard let id = currentSession.model?.variant, !id.isEmpty else {
             return availableModelVariants.isEmpty ? nil : L10n.text("Авто")
         }
+        if selectedFastVariant { return nil } // The separate lightning badge shows speed.
         return availableModelVariants.first(where: { $0.id == id })?.title ?? ModelVariant.title(for: id)
     }
 
@@ -409,18 +424,36 @@ struct ChatView: View {
     }
 
     private func selectSpeed(_ model: ModelInfo) {
-        guard !switchingVariant, speedModels.contains(model), let ref = currentSession.model else { return }
+        guard !switchingVariant, !isBusy, speedModels.contains(model), let ref = currentSession.model else { return }
         let variant = ref.variant.flatMap { value in
-            model.variants?.contains(where: { $0.id == value }) == true ? value : nil
+            model.variants?.contains(where: {
+                $0.id == value && (!$0.isFast || model.experimental?.speed?.faster == true)
+            }) == true ? value : nil
         }
         applyModelSelection(ModelRef(id: model.id, providerID: model.providerID, variant: variant))
     }
 
     private func selectVariant(_ variant: String?) {
-        guard !switchingVariant, let ref = currentSession.model,
+        guard !switchingVariant, !isBusy, let ref = currentSession.model,
               variant == nil || availableModelVariants.contains(where: { $0.id == variant })
         else { return }
         applyModelSelection(ModelRef(id: ref.id, providerID: ref.providerID, variant: variant))
+    }
+
+    private func selectFastVariant(_ value: String?) {
+        guard !switchingVariant, !isBusy, let ref = currentSession.model else { return }
+        let key = store.storageKey(activeID) + "|" + ref.providerID + "|" + ref.id
+        if let value {
+            guard fastVariants.contains(where: { $0.id == value }) else { return }
+            if !selectedFastVariant { normalVariantsBeforeFast[key] = ref.variant }
+            selectVariant(value)
+        } else {
+            guard selectedFastVariant else { return }
+            let previous = normalVariantsBeforeFast[key].flatMap { saved in
+                availableModelVariants.contains(where: { $0.id == saved && !$0.isFast }) ? saved : nil
+            }
+            selectVariant(previous)
+        }
     }
 
     private func applyModelSelection(_ selection: ModelRef) {
@@ -436,7 +469,25 @@ struct ChatView: View {
         }
     }
 
+    private func selectOpenCodeAgent(_ mode: OpenCodeAgentMode) {
+        guard !isBusy, !isPreparingSession, !switchingAccess, currentSession.agent != mode.rawValue else { return }
+        if isDraft {
+            draftSession = draftSession.withAgent(mode.rawValue)
+            return
+        }
+        let expected = activeID
+        switchingAccess = true
+        Task { @MainActor in
+            defer { switchingAccess = false }
+            if let confirmed = await store.switchOpenCodeAgent(sessionID: expected, to: mode),
+               activeID == expected {
+                draftSession = draftSession.withAgent(confirmed.agent)
+            }
+        }
+    }
+
     private var providerName: String {
+        if store.isOpenCodeFree { return "OmniRoute" }
         guard let ref = currentSession.model else { return L10n.text("Провайдер не выбран") }
         return store.providers.first(where: { $0.id == ref.providerID })?.name ?? ref.providerID
     }
@@ -493,14 +544,7 @@ struct ChatView: View {
                     onPhotos: loadPhotos
                 )
             )
-            .sheet(isPresented: $showAttachmentIntegrations) {
-                NavigationStack {
-                    OpenedMenuDestination(service: "integrations", api: nil, directory: sessionDirectory ?? "")
-                        .toolbar { ToolbarItem(placement: .cancellationAction) {
-                            Button("Закрыть") { showAttachmentIntegrations = false }
-                        } }
-                }
-            }
+            .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: nil, directory: project?.canonical ?? ""))
             .task {
                 if isDraft {
                     store.prepareDraftMessages(sessionID: activeID)
@@ -615,25 +659,21 @@ struct ChatView: View {
     }
 
     private var mainContent: some View {
-        // A single full-screen backdrop continues under the status bar and
-        // header. Keep the transcript in its own bounded viewport so a
-        // transparent header never exposes scrolling text behind the buttons.
-        VStack(spacing: 0) {
-            topInset
-            scrollingMessages
-                .clipped()
-                .safeAreaInset(edge: .bottom) {
-                    bottomInset
-                }
-        }
-            .background { AppBackdrop() }
+        // One transparent transcript underneath the floating header and
+        // composer, with safe insets so their content never covers the end.
+        scrollingMessages
+            .chatFloatingChrome(keyboardFocused: composerFocused) {
+                topInset
+            } footer: {
+                bottomInset
+            }
             .background(
                 InteractivePopGesture()
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
             )
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar(composerFocused ? .hidden : .visible, for: .tabBar)
             .alert("Название чата", isPresented: $isRenaming) {
                 TextField("Название", text: $newName)
                 Button("Отмена", role: .cancel) {}
@@ -690,7 +730,6 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             messageScroll
                 .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectHiddenIfAvailable()
                 .simultaneousGesture(
                     TapGesture().onEnded {
                         composerFocused = false
@@ -740,6 +779,7 @@ struct ChatView: View {
             }
         }
         .chatBottomAnchoring(chatScroll)
+        .chatTranscriptEdges()
     }
 
     @ViewBuilder
@@ -764,6 +804,9 @@ struct ChatView: View {
             case .message(let message):
                 messageRow(message)
                     .environment(\.chatWordScope, wordScope(for: message))
+            case .browser(let activity):
+                SteelBrowserCard(activity: activity, api: nil, threadID: activeID)
+                    .frame(maxWidth: 320, alignment: .leading)
             case .codemagic(let record):
                 CodemagicBuildBubble(
                     record: record,
@@ -897,13 +940,6 @@ struct ChatView: View {
                     message: message,
                     text: text
                 )
-            }
-
-            if message.isAssistant {
-                ForEach((message.content ?? []).compactMap { SteelBrowserSession.parse($0.steelBrowserResult) }) { browser in
-                    SteelBrowserCard(session: browser, api: nil, threadID: activeID)
-                        .frame(maxWidth: 320, alignment: .leading)
-                }
             }
 
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
@@ -1095,7 +1131,7 @@ struct ChatView: View {
             title: currentSession.displayTitle,
             subtitle: [modelName, selectedVariantName].compactMap { $0 }.joined(separator: " · "),
             connected: store.connection != nil,
-            fast: sessionModelInfo?.experimental?.speed?.faster == true,
+            fast: store.isOpenCodeFree ? store.omniRouteMode(currentSession.model) == .fast : fastModeActive,
             onBack: { dismiss() }
         ) {
             Menu { chatMenu } label: { ChatHeaderButtonGlyph(symbol: "ellipsis") }
@@ -1487,8 +1523,74 @@ struct ChatView: View {
         return ordered + chosen.subtracting(known).sorted()
     }
 
+    /// A real provider speed tier or speed model is separate from reasoning.
+    /// A fast variant occupies the one native variant slot, so a provider
+    /// with multiple alternatives needs a picker rather than a fabricated toggle.
+    @ViewBuilder
+    private var fastModeControl: some View {
+        let faster = speedModels.filter { $0.experimental?.speed?.faster == true }
+        let normal = speedModels.filter { $0.experimental?.speed?.faster != true }
+        if fastVariants.isEmpty, faster.count == 1, normal.count == 1,
+           let fastModel = faster.first, let baseModel = normal.first {
+            Toggle(isOn: Binding(get: { fastModeActive }, set: { enabled in
+                selectSpeed(enabled ? fastModel : baseModel)
+            })) {
+                Label("Быстрый режим", systemImage: fastModeActive ? "bolt.fill" : "bolt")
+            }
+            .disabled(switchingVariant || isBusy)
+        } else if speedModels.isEmpty, fastVariants.count == 1, let variant = fastVariants.first {
+            Toggle(isOn: Binding(get: { selectedFastVariant }, set: { enabled in
+                selectFastVariant(enabled ? variant.id : nil)
+            })) {
+                Label("Быстрый режим", systemImage: selectedFastVariant ? "bolt.fill" : "bolt")
+            }
+            .disabled(switchingVariant || isBusy)
+        } else if !speedModels.isEmpty || !fastVariants.isEmpty {
+            Menu {
+                ForEach(speedModels, id: \.uniqueKey) { model in
+                    Button { selectSpeed(model) } label: {
+                        Label(model.experimental?.speed?.faster == true ? model.name : L10n.text("Обычная скорость"),
+                              systemImage: currentSession.model?.id == model.id && !selectedFastVariant ? "checkmark" :
+                                (model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer"))
+                    }
+                }
+                if !fastVariants.isEmpty {
+                    if !speedModels.isEmpty { Divider() }
+                    Button { selectFastVariant(nil) } label: {
+                        Label(CatalogLanguage.text("Без быстрого варианта", "No fast variant", "Без швидкого варіанта"),
+                              systemImage: !selectedFastVariant ? "checkmark" : "speedometer")
+                    }
+                    ForEach(fastVariants) { variant in
+                        Button { selectFastVariant(variant.id) } label: {
+                            Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : "bolt.fill")
+                        }
+                    }
+                }
+            } label: {
+                Label("Быстрый режим", systemImage: fastModeActive ? "bolt.fill" : "bolt")
+            }
+            .disabled(switchingVariant || isBusy)
+        }
+    }
+
     @ViewBuilder
     private var chatMenu: some View {
+        if store.isOpenCodeFree {
+            Menu {
+                ForEach(OmniRoutePriority.allCases) { priority in
+                    Button {
+                        applyModelSelection(store.omniRouteRef(priority))
+                    } label: {
+                        Label(priority.displayTitle, systemImage: store.omniRouteMode(currentSession.model) == priority ? "checkmark" : priority.symbol)
+                    }
+                    .disabled(!store.omniRoutePriorityReady(priority))
+                }
+            } label: {
+                Label(CatalogLanguage.text("Приоритет", "Priority", "Пріоритет") + " · " + store.omniRouteMode(currentSession.model).label,
+                    systemImage: "arrow.triangle.branch")
+            }
+            .disabled(switchingVariant || isBusy)
+        } else {
         OpenCodeInlineModelMenu(
             models: sessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) },
             providers: store.providers,
@@ -1508,27 +1610,14 @@ struct ChatView: View {
         .disabled(switchingVariant || isBusy)
 
 
-        if !speedModels.isEmpty {
-            Menu {
-                ForEach(speedModels, id: \.uniqueKey) { model in
-                    Button { selectSpeed(model) } label: {
-                        Label(model.experimental?.speed?.faster == true ? model.name : L10n.text("Обычная скорость"),
-                              systemImage: currentSession.model?.id == model.id ? "checkmark" :
-                                (model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer"))
-                    }
-                }
-            } label: {
-                Label("Скорость", systemImage: "bolt")
-            }
-            .disabled(switchingVariant || isBusy)
-        }
-
         if !reasoningVariants.isEmpty {
             Button(action: openReasoningSlider) {
                 Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
             }
             .disabled(switchingVariant || isBusy)
         }
+
+        fastModeControl
 
         if !otherVariants.isEmpty {
             Menu {
@@ -1539,7 +1628,7 @@ struct ChatView: View {
                 }
                 ForEach(otherVariants) { variant in
                     Button { selectVariant(variant.id) } label: {
-                        Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : (variant.isFast ? "bolt.fill" : "brain"))
+                        Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : "brain")
                     }
                 }
             } label: {
@@ -1547,6 +1636,28 @@ struct ChatView: View {
             }
             .disabled(switchingVariant || isBusy)
         }
+
+        }
+
+        Divider()
+
+        Menu {
+            ForEach(OpenCodeAgentMode.allCases) { mode in
+                Button { selectOpenCodeAgent(mode) } label: {
+                    Label(mode.title, systemImage: currentSession.agent == mode.rawValue ? "checkmark" : mode.symbol)
+                }
+            }
+            Divider()
+            Toggle(isOn: $planByDefault) {
+                Text(verbatim: CatalogLanguage.text("Plan для новых чатов", "Plan for new chats", "Plan для нових чатів"))
+            }
+        } label: {
+            Label(CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента") + " · " +
+                  (currentSession.agent.flatMap(OpenCodeAgentMode.init(rawValue:))?.title ??
+                   currentSession.agent ?? CatalogLanguage.text("По умолчанию", "Default", "За замовчуванням")),
+                  systemImage: "hand.raised")
+        }
+        .disabled(isBusy || isPreparingSession || switchingAccess)
 
         Divider()
 
@@ -1673,11 +1784,6 @@ struct ChatView: View {
                             }
 
                             Divider()
-
-                            Button {
-                                composerFocused = false
-                                showAttachmentIntegrations = true
-                            } label: { Label("Интеграции", systemImage: "square.grid.2x2") }
 
                             Menu {
                                 Button {
@@ -1835,27 +1941,12 @@ struct ChatView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { attachment in
-                    if isComposerMedia(attachment) {
-                        ComposerMediaTile(data: attachment.data, identity: attachment.id,
-                                          mimeType: attachment.mimeType, name: attachment.name,
-                                          onRemove: { attachments.removeAll { $0.id == attachment.id } })
-                    } else {
-                        attachmentChip(attachment)
-                    }
-                }
-                if !attachments.isEmpty {
-                    Button {
-                        attachments = []
-                        attachmentError = nil
-                    } label: {
-                        Text("Очистить")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(Color.secondary.opacity(0.1)))
-                    }
-                    .buttonStyle(.plain)
+                    ComposerMediaTile(data: attachment.data, identity: attachment.id,
+                                      mimeType: attachment.mimeType, name: attachment.name,
+                                      onRemove: {
+                        attachments.removeAll { $0.id == attachment.id }
+                        if attachments.isEmpty { attachmentError = nil }
+                    })
                 }
             }
             .padding(.horizontal, 3)
@@ -1871,45 +1962,9 @@ struct ChatView: View {
         max(0, 20 - attachments.filter(isComposerMedia).count)
     }
 
-    private func attachmentChip(_ attachment: PromptAttachment) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: iconName(for: attachment.mimeType))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(attachment.name)
-                    .font(.caption2.weight(.medium))
-                    .lineLimit(1)
-                Text(AppFormat.bytes(attachment.byteCount))
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-            }
-
-            Button {
-                attachments.removeAll { $0.id == attachment.id }
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 1)
-        )
-        .frame(maxWidth: 230)
-    }
-
     private var canSend: Bool {
         !isBusy
+            && !switchingAccess
             && !isPreparingSession
             && !isLoadingAttachments
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
@@ -2108,6 +2163,7 @@ struct ChatView: View {
     private func openVoice() {
         guard activeAgentForm == nil,
               !isBusy,
+              !switchingAccess,
               !isPreparingSession,
               !isLoadingAttachments else { return }
 
@@ -2127,7 +2183,8 @@ struct ChatView: View {
                 guard let created = await store.createSession(
                     in: project,
                     directory: pending.location?.directory,
-                    model: pending.model
+                    model: pending.model,
+                    agent: pending.agent.flatMap(OpenCodeAgentMode.init(rawValue:))
                 ) else {
                     isPreparingSession = false
                     store.errorMessage = store.errorMessage
@@ -2165,6 +2222,10 @@ struct ChatView: View {
     }
 
     private func performSend(text: String, files: [PromptAttachment]) {
+        guard !files.contains(where: { TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }) else {
+            showTelegramSessionWarning = true
+            return
+        }
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
@@ -2197,7 +2258,8 @@ struct ChatView: View {
                 guard let created = await store.createSession(
                     in: project,
                     directory: session.location?.directory,
-                    model: session.model
+                    model: session.model,
+                    agent: session.agent.flatMap(OpenCodeAgentMode.init(rawValue:))
                 ) else {
                     let message = store.errorMessage ?? "Не удалось создать чат на сервере."
                     store.clearError()
@@ -2326,6 +2388,8 @@ struct ChatView: View {
                     if let attachment = try await attachment(from: provider) {
                         loaded.append(attachment)
                     }
+                } catch is TelegramSessionWarning {
+                    showTelegramSessionWarning = true
                 } catch {
                     errors.append(error.localizedDescription)
                 }
@@ -2398,12 +2462,17 @@ struct ChatView: View {
                 if URL(fileURLWithPath: name).pathExtension.isEmpty {
                     name += ".\(ext)"
                 }
+                guard !TelegramSessionAttachment.looksLikeSession(name: name, data: data) else {
+                    continuation.resume(throwing: TelegramSessionWarning.sessionFile)
+                    return
+                }
                 continuation.resume(returning: PromptAttachment(name: name, mimeType: mime, data: data))
             }
         }
     }
 
     private static func readAttachment(at url: URL) throws -> PromptAttachment {
+        if TelegramSessionAttachment.sensitiveName(url.lastPathComponent) { throw TelegramSessionWarning.sessionFile }
         let access = url.startAccessingSecurityScopedResource()
         defer {
             if access {
@@ -2424,6 +2493,7 @@ struct ChatView: View {
             throw AttachmentError("Файл больше 20 МБ.")
         }
 
+        guard !TelegramSessionAttachment.looksLikeSession(name: url.lastPathComponent, data: data) else { throw TelegramSessionWarning.sessionFile }
         let type = UTType(filenameExtension: url.pathExtension)
         let mime = type?.preferredMIMEType ?? "application/octet-stream"
         return PromptAttachment(name: url.lastPathComponent, mimeType: mime, data: data)
@@ -2462,6 +2532,9 @@ struct ChatView: View {
         var slots = remainingMediaSlots
 
         for item in newItems {
+            if TelegramSessionAttachment.looksLikeSession(name: item.name, data: item.data) {
+                showTelegramSessionWarning = true; continue
+            }
             if isComposerMedia(item), slots == 0 {
                 messages.append(CatalogLanguage.text("Не более 20 медиафайлов.", "At most 20 media files.", "Не більше 20 медіафайлів."))
                 continue
@@ -2497,6 +2570,8 @@ struct ChatView: View {
             for url in urls {
                 do {
                     loaded.append(try Self.readAttachment(at: url))
+                } catch is TelegramSessionWarning {
+                    showTelegramSessionWarning = true
                 } catch {
                     errors.append(error.localizedDescription)
                 }
@@ -2565,14 +2640,7 @@ struct ChatView: View {
         appendAttachments([attachment], errors: [])
     }
 
-    private func iconName(for mime: String) -> String {
-        if mime.hasPrefix("image/") { return "photo" }
-        if mime.hasPrefix("audio/") { return "waveform" }
-        if mime.hasPrefix("video/") { return "film" }
-        if mime.contains("pdf") { return "doc.richtext" }
-        if mime.contains("json") || mime.hasPrefix("text/") { return "doc.text" }
-        return "doc"
-    }
+
 }
 
 private struct AttachmentError: LocalizedError {
@@ -2590,6 +2658,7 @@ private struct AttachmentError: LocalizedError {
 private struct ChatTimelineEntry: Identifiable {
     enum Content {
         case message(OpenCodeMessage)
+        case browser(SteelBrowserActivity)
         case codemagic(CodemagicBuildRecord)
         case github(GitHubWorkflowRunRecord)
     }
@@ -2606,10 +2675,72 @@ private final class ChatTimelineCache {
     private var sortedBuilds: [CodemagicBuildRecord] = []
     private var sortedRuns: [GitHubWorkflowRunRecord] = []
     private var sortedEntries: [ChatTimelineEntry] = []
+    private var browserEntries: [ChatTimelineEntry] = []
+    private var browserRevision = 0
+    private var sortedBrowserRevision = -1
+
+    // Fold every Steel command (including tabs, retries and stop) into the
+    // original card. A reused session keeps its first timeline identity.
+    private func collectBrowsers(_ raw: [OpenCodeMessage]) -> [ChatTimelineEntry] {
+        var groups: [(date: Date, activity: SteelBrowserActivity)] = []
+        var grouping = SteelBrowserGrouping()
+        var groupIndexes: [String: Int] = [:]
+        var turnID = "initial"
+        let ordered = raw.enumerated().sorted { lhs, rhs in
+            let l = lhs.element.createdAt ?? .distantPast, r = rhs.element.createdAt ?? .distantPast
+            return l == r ? lhs.offset < rhs.offset : l < r
+        }.map { $0.element }
+        // Resolve a session reference before rendering the first tool row.
+        // An earlier failed start in the same request must not leave a
+        // second error card when the agent resumes an existing session.
+        var firstReference: [String: String] = [:]
+        for message in ordered {
+            if message.isUser && !message.isAgentEvent { turnID = message.id }
+            guard message.isAssistant, firstReference[turnID] == nil else { continue }
+            for part in (message.content ?? []) where part.isSteelBrowserTool {
+                if let reference = SteelBrowserSession.parse(part.steelBrowserResult)?.id ??
+                    part.state?.input?.firstString(["sessionId"]), UUID(uuidString: reference) != nil {
+                    firstReference[turnID] = reference
+                    break
+                }
+            }
+        }
+        turnID = "initial"
+        for message in ordered {
+            if message.isUser && !message.isAgentEvent { turnID = message.id }
+            guard message.isAssistant else { continue }
+            for part in (message.content ?? []) where part.isSteelBrowserTool {
+                let result = SteelBrowserSession.parse(part.steelBrowserResult)
+                let reference = result?.id ?? part.state?.input?.firstString(["sessionId"]) ?? firstReference[turnID]
+                let groupID = grouping.group(for: turnID, session: reference)
+                let index: Int
+                if let known = groupIndexes[groupID] { index = known }
+                else {
+                    index = groups.count
+                    groupIndexes[groupID] = index
+                    groups.append((message.createdAt ?? .distantPast,
+                                   SteelBrowserActivity(id: groupID, session: nil, status: .checking)))
+                }
+                if let result {
+                    if let prior = groups[index].activity.session, prior.id == result.id && prior.status != "live" && result.status == "live" {
+                        // Old replayed navigation results cannot resurrect a stopped session.
+                    } else {
+                        groups[index].activity.session = result
+                    }
+                }
+                groups[index].activity.status = SteelBrowserActivity.toolStatus(part.state?.status)
+            }
+        }
+        return groups.map { group in
+            ChatTimelineEntry(id: group.activity.id, date: group.date, content: .browser(group.activity))
+        }
+    }
 
     func visibleMessages(_ raw: [OpenCodeMessage]) -> [OpenCodeMessage] {
         if raw != rawMessages {
             rawMessages = raw
+            browserEntries = collectBrowsers(raw)
+            browserRevision += 1
             filtered = raw.filter { $0.isVisible && !$0.isAgentEvent }
         }
         return filtered
@@ -2617,15 +2748,18 @@ private final class ChatTimelineCache {
 
     func entries(messages: [OpenCodeMessage], builds: [CodemagicBuildRecord],
                  runs: [GitHubWorkflowRunRecord]) -> [ChatTimelineEntry] {
-        guard sortedMessages != messages || sortedBuilds != builds || sortedRuns != runs else {
+        guard sortedMessages != messages || sortedBuilds != builds || sortedRuns != runs ||
+                sortedBrowserRevision != browserRevision else {
             return sortedEntries
         }
         sortedMessages = messages
         sortedBuilds = builds
         sortedRuns = runs
+        sortedBrowserRevision = browserRevision
         var entries = messages.map {
             ChatTimelineEntry(id: "message-\($0.id)", date: $0.createdAt ?? .distantPast, content: .message($0))
         }
+        entries.append(contentsOf: browserEntries)
         entries.append(contentsOf: builds.map {
             ChatTimelineEntry(id: "codemagic-\($0.id)", date: $0.completedAt ?? $0.createdAt, content: .codemagic($0))
         })

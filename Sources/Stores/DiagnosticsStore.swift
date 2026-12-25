@@ -19,11 +19,25 @@ enum DiagnosticsOutcome: String, Codable, Sendable {
     case success, failure, cancelled
 }
 
+enum DiagnosticsProcessState: String, Codable, Sendable {
+    case exited, timeout, killed, unknown
+
+    static func completed(_ raw: String) -> Self? {
+        switch raw {
+        case "running": return nil
+        case "exited", "finished": return .exited
+        case "timeout": return .timeout
+        case "killed": return .killed
+        default: return .unknown
+        }
+    }
+}
+
 /// A deliberately closed schema: all operation names are constants picked by the
 /// client. Never preserve a request URL, parameters, error description or ID.
 enum DiagnosticsOperation {
     static let rpc: Set<String> = [
-        "health", "presence", "challenge", "pair", "rpc", "status", "login", "diagnostics/logs", "gateway/start", "unknown",
+        "health", "presence", "challenge", "pair", "rpc", "status", "login", "diagnostics/logs", "backup/credentials", "gateway/start", "unknown",
         "account/read", "account/logout", "account/rateLimits/read", "model/list",
         "thread/list", "thread/read", "thread/start", "thread/resume",
         "turn/start", "turn/interrupt", "project/create", "provider/status",
@@ -78,6 +92,7 @@ enum DiagnosticsOperation {
     }
 
     static func validated(_ operation: String, engine: DiagnosticsEngine) -> String {
+        if operation == "shell/result" { return operation }
         guard engine == .opencode else { return gateway(operation) }
         let allowed = (verbs.union(["OTHER"])).contains { verb in
             routes.contains { operation == verb + " " + $0 }
@@ -95,21 +110,26 @@ struct DiagnosticsEntry: Codable, Identifiable, Sendable {
     let outcome: DiagnosticsOutcome
     let httpStatus: Int?
     let durationMs: Int
+    let processState: DiagnosticsProcessState?
+    let exitCode: Int?
 
-    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int, profileID: UUID? = nil) {
+    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int, profileID: UUID? = nil, processState: DiagnosticsProcessState? = nil, exitCode: Int? = nil) {
         self.timestamp = timestamp
         self.engine = engine
         self.profileID = profileID
-        self.operation = DiagnosticsOperation.validated(operation, engine: engine)
+        let validatedOperation = DiagnosticsOperation.validated(operation, engine: engine)
+        self.operation = validatedOperation
         self.outcome = outcome
         self.httpStatus = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
         self.durationMs = min(86_400_000, max(0, durationMs))
+        self.processState = validatedOperation == "shell/result" ? processState : nil
+        self.exitCode = validatedOperation == "shell/result" ? exitCode.flatMap { (-255...255).contains($0) ? $0 : nil } : nil
     }
 
     // Re-validate even persisted values; no untrusted string reaches the UI.
     var sanitized: Self {
         var value = Self(timestamp: timestamp, engine: engine, operation: operation, outcome: outcome,
-                         httpStatus: httpStatus, durationMs: durationMs, profileID: profileID)
+                         httpStatus: httpStatus, durationMs: durationMs, profileID: profileID, processState: processState, exitCode: exitCode)
         value.id = id
         return value
     }
@@ -154,6 +174,9 @@ final class DiagnosticsStore: ObservableObject {
     private var clearedAt: [DiagnosticsEngine: Date] = [:]
     private var profileClearedAt: [UUID: Date] = [:]
     private var allClearedAt = Date.distantPast
+    // Only used in memory to deduplicate a terminal's last poll. Never saved
+    // or displayed with the record; bounded independently of the log ring.
+    private var observedProcessKeys: Set<String> = []
 
     private init() {
         let saved = UserDefaults.standard.data(forKey: Self.storageKey)
@@ -180,6 +203,21 @@ final class DiagnosticsStore: ObservableObject {
            entry.timestamp < profileClearedAt[profileID, default: .distantPast] { return }
         entries = Self.trim(entries + [entry])
         save()
+    }
+
+    func recordProcessCompletion(engine: DiagnosticsEngine, profileID: UUID?, observationID: String,
+                                 state: DiagnosticsProcessState, exitCode: Int?, durationMs: Int) {
+        guard !observationID.isEmpty, observationID.utf8.count <= 128 else { return }
+        let key = engine.rawValue + "|" + (profileID?.uuidString ?? "") + "|" + observationID
+        if observedProcessKeys.count >= 1024 { observedProcessKeys.removeAll(keepingCapacity: true) }
+        guard observedProcessKeys.insert(key).inserted else { return }
+        let outcome: DiagnosticsOutcome
+        if state == .killed { outcome = .cancelled }
+        else if state == .exited && exitCode == 0 { outcome = .success }
+        else { outcome = .failure }
+        append(.init(timestamp: Date(), engine: engine, operation: "shell/result",
+                     outcome: outcome, httpStatus: nil, durationMs: durationMs,
+                     profileID: profileID, processState: state, exitCode: exitCode))
     }
 
     func clear(_ engine: DiagnosticsEngine?) {

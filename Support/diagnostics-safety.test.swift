@@ -37,12 +37,26 @@ import Foundation
             }
             precondition(store.entries.filter { $0.engine == engine }.count == 125)
         }
-        precondition(store.entries.count == 500)
+        precondition(store.entries.count == DiagnosticsEngine.allCases.count * 125)
         store.clear(.codex)
-        precondition(store.entries.count == 375 && !store.entries.contains { $0.engine == .codex })
+        precondition(store.entries.count == (DiagnosticsEngine.allCases.count - 1) * 125 && !store.entries.contains { $0.engine == .codex })
         store.clear(nil)
         precondition(store.entries.isEmpty)
 
+        precondition(DiagnosticsProcessState.completed("running") == nil)
+        let process = DiagnosticsEntry(timestamp: Date(), engine: .opencode, operation: "shell/result",
+            outcome: .failure, httpStatus: nil, durationMs: 3000, processState: .exited, exitCode: 1)
+        precondition(process.operation == "shell/result" && process.exitCode == 1 && process.httpStatus == nil)
+        let invalidExit = DiagnosticsEntry(timestamp: Date(), engine: .opencode, operation: "GET /api/info",
+            outcome: .success, httpStatus: 200, durationMs: 10, processState: .exited, exitCode: 255)
+        precondition(invalidExit.exitCode == nil && invalidExit.processState == nil)
+        store.recordProcessCompletion(engine: .opencode, profileID: nil, observationID: secret,
+            state: .exited, exitCode: 1, durationMs: 3000)
+        store.recordProcessCompletion(engine: .opencode, profileID: nil, observationID: secret,
+            state: .exited, exitCode: 1, durationMs: 3000)
+        precondition(store.entries.count == 1 && store.entries[0].outcome == .failure)
+        precondition(!String(decoding: try! JSONEncoder().encode(store.entries), as: UTF8.self).contains(secret))
+        store.clear(nil)
         let first = UUID(), second = UUID()
         for profile in [first, second] {
             for _ in 0..<130 {

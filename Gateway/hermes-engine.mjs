@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { safeProcessPreview, processSensitivePath } from './agent-instructions.mjs'
+import { safeProcessPreview, processSensitivePath, advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 
 const uuid = () => randomUUID()
 const now = () => Math.floor(Date.now()/1000)
@@ -147,7 +147,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         const t=get(params.threadId)
         if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('Hermes project does not match chat')
-        if(!nativeTools||params.sandboxPolicy?.type!=='dangerFullAccess')throw Error('Hermes requires explicit native tool access; Codex read-only/workspace sandbox is not supported')
+        const {planning}=nativeAccessMode(params.sandboxPolicy,nativeTools)
         if(t.uncertain)throw Error('A previous Hermes execution is uncertain. Confirm its outcome directly in Hermes before starting another chat.');if(t.turns.some(x=>active.has(x.status)))throw Error('An existing Hermes turn is still active')
         if(!Array.isArray(params.input)||!params.input.length||params.input.some(x=>x.type!=='text'||typeof x.text!=='string'))throw Error('Hermes adapter currently supports text input only')
         const input=params.input.map(x=>x.text).join('\n');if(!input.trim())throw Error('Empty Hermes input')
@@ -160,13 +160,13 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         const modelOptions={...(effort?{reasoning_effort:effort}:{}),...(tier?{service_tier:tier==='fast'?'priority':'default'}:{})}
         const routing=selected?.provider?{model:selected.providerModel,provider:selected.provider}:{}
 
-        const instructions=typeof toolInstructions==='function'?await toolInstructions({threadId:t.id,cwd:t.cwd,writable:true}):toolInstructions
+        const instructions=typeof toolInstructions==='function'?await toolInstructions({threadId:t.id,cwd:t.cwd,writable:!planning}):toolInstructions
         const turn={id:uuid(),status:'inProgress',startedAt:now(),items:[{id:uuid(),type:'userMessage',content:[{type:'text',text:safe(input)}]}]}
         turn.submissionKey=turn.id;t.turns.push(turn);if(!t.preview)t.preview=safe(input.slice(0,120));t.updatedAt=now();save()
         // /v1/models exposes the agent alias, not a provider model ID. Omitting
         // model preserves the owner's configured Hermes default rather than
         // sending that alias to the underlying inference provider.
-        try{const r=await request('/v1/runs',{input,session_id:t.id,...routing,...(Object.keys(modelOptions).length?{model_options:modelOptions}:{}),instructions:`The selected project directory is ${t.cwd}. Work primarily in this directory; native Hermes tool permissions apply.\n${instructions}\n${params.openedClientReceiptContext||''}`},timeout,{'Idempotency-Key':turn.submissionKey});if(typeof r.run_id!=='string'||!r.run_id)throw Error('Hermes returned no run identifier');turn.runId=r.run_id;save();void observe(t,turn);return {turn:{id:turn.id,status:turn.status,items:turn.items}}}catch(e){turn.status='failed';turn.error={message:safe(`Hermes submission status is uncertain: ${e.message}. Check the server before retrying.`)};t.uncertain=true;save();throw e}
+        try{const r=await request('/v1/runs',{input,session_id:t.id,...routing,...(Object.keys(modelOptions).length?{model_options:modelOptions}:{}),instructions:`The selected project directory is ${t.cwd}. Work primarily in this directory; native Hermes tool permissions apply.\n${instructions}\n${params.openedClientReceiptContext||''}\n${planning?advisoryPlanInstruction:''}`},timeout,{'Idempotency-Key':turn.submissionKey});if(typeof r.run_id!=='string'||!r.run_id)throw Error('Hermes returned no run identifier');turn.runId=r.run_id;save();void observe(t,turn);return {turn:{id:turn.id,status:turn.status,items:turn.items}}}catch(e){turn.status='failed';turn.error={message:safe(`Hermes submission status is uncertain: ${e.message}. Check the server before retrying.`)};t.uncertain=true;save();throw e}
       }
       case 'turn/interrupt':{const t=get(params.threadId);const turn=t.turns.find(x=>x.id===params.turnId);if(!turn?.runId||!active.has(turn.status))throw Error('No active Hermes turn');await request(`/v1/runs/${encodeURIComponent(turn.runId)}/stop`,{},timeout);turn.status='stopping';save();return {}}
       case 'account/logout':return {} // Local Hermes credentials are managed by the owner, never deleted by this adapter.

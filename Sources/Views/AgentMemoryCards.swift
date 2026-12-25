@@ -498,7 +498,17 @@ struct AgentMemorySettings: View {
             rows("commands", title: t("Команды агента", "Agent commands", "Команди агента"), idKey: "name", kind: "command", symbol: "terminal")
             rows("keys", title: t("API-ключи", "API keys", "API-ключі"), idKey: "id", kind: "key", symbol: "key")
             if loading { ProgressView().frame(maxWidth: .infinity) }
-            if failure { Text(verbatim: t("Не удалось загрузить память сервера", "Could not load server memory", "Не вдалося завантажити пам’ять сервера")).foregroundStyle(AppTheme.danger) }
+            if failure && !loading {
+                Section {
+                    Label(t("Не удалось загрузить команды и API-ключи", "Could not load commands and API keys", "Не вдалося завантажити команди й API-ключі"), systemImage: "exclamationmark.circle")
+                        .foregroundStyle(AppTheme.danger)
+                    Text(verbatim: t("Подключённые нативные MCP проверяются отдельно.", "Connected native MCP tools are checked separately.", "Підключені нативні MCP перевіряються окремо."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button { Task { await reload(force: true) } } label: {
+                        Label(t("Повторить проверку", "Check again", "Повторити перевірку"), systemImage: "arrow.clockwise")
+                    }.tint(AppTheme.accent)
+                }.listRowBackground(AppTheme.cardBackground)
+            }
         }
         .integrationSurface()
         .navigationTitle(t("Инструменты MCP", "MCP tools", "Інструменти MCP"))
@@ -653,11 +663,18 @@ struct AgentMemorySettings: View {
         guard !loading else { return }
         loading = true
         defer { loading = false }
+        let originalScope = api?.menuReceiptScope ?? store.menuReceiptScope
         do {
-            if let api { data = try await api.call("custom/list") }
-            else { data = try await store.agentMemoryList() }
+            let loaded: CodexJSON
+            if let api { loaded = try await api.call("custom/list") }
+            else { loaded = try await store.agentMemoryList() }
+            guard !Task.isCancelled, originalScope == (api?.menuReceiptScope ?? store.menuReceiptScope) else { return }
+            data = loaded
             failure = false
-        } catch { failure = true }
+        } catch {
+            guard !Task.isCancelled, originalScope == (api?.menuReceiptScope ?? store.menuReceiptScope) else { return }
+            failure = true
+        }
         await reloadNative(force: force)
     }
 
@@ -701,7 +718,7 @@ struct AgentMemorySettings: View {
             defer { changing = nil }
             do {
                 try await store.setCatalogMCPEnabled(entry.name, enabled: enabled)
-                await reloadNative()
+                await reload()
                 if enabled, nativeOpenCode.contains(where: { $0.name == entry.name && $0.isConnected }),
                    activations[entry.name]?.connected == true {
                     confirmations[entry.name] = .init(kind: .connected)
@@ -716,7 +733,8 @@ struct AgentMemorySettings: View {
         do {
             if let api { data = try await api.call("custom/" + deletionKind + "/delete", payload) }
             else { data = try await store.updateAgentMemory(operation: deletionKind + "/delete", payload: payload) }
-        } catch { failure = true }
+            failure = false
+        } catch { if !Task.isCancelled { failure = true } }
         deletion = nil
     }
 }

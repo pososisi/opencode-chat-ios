@@ -77,10 +77,10 @@ private struct EngineWorkspace: View {
 
     private static func makeStore(_ profile: EngineProfile) -> AppStore {
         let credentials = EngineRegistry.shared.credentials(for: profile.id)
-        let connection = profile.kind == .openCode ? credentials.map {
+        let connection = profile.kind.usesOpenCode ? credentials.map {
             OpenCodeConnection(baseURL: $0.address, password: $0.secret)
         } : nil
-        return AppStore(initialConnection: connection, persistLegacy: false, storageScope: profile.storageScope, diagnosticsProfileID: profile.id)
+        return AppStore(initialConnection: connection, persistLegacy: false, storageScope: profile.storageScope, diagnosticsProfileID: profile.id, isOpenCodeFree: profile.kind == .openCodeFree)
     }
 
     private struct Lifecycle: Equatable {
@@ -94,9 +94,9 @@ private struct EngineWorkspace: View {
 
     var body: some View {
         Group {
-            if profile.kind == .openCode && opened {
+            if profile.kind.usesOpenCode && opened {
                 OpenCodeTabs()
-            } else if profile.kind != .openCode && gateway.ready {
+            } else if !profile.kind.usesOpenCode && gateway.ready {
                 CodexTabs { engines.remove(profile.id) }.environmentObject(gateway)
             } else {
                 startup
@@ -107,6 +107,7 @@ private struct EngineWorkspace: View {
             store.setNetworkActive(canConnect)
             gateway.setNetworkActive(canConnect)
             guard canConnect else {
+                engines.clearMeasurement(for: profile.id)
                 backupScheduled = false
                 autoBackup.disconnect(profileID: profile.id)
                 return
@@ -114,16 +115,16 @@ private struct EngineWorkspace: View {
             await connect()
         }
         .onDisappear {
+            engines.clearMeasurement(for: profile.id)
             autoBackup.disconnect(profileID: profile.id)
             store.setNetworkActive(false)
             gateway.setNetworkActive(false)
         }
         .onChange(of: autoBackupEnabled) { enabled in
-            if enabled { scheduleBackupOnce() }
-            else { backupScheduled = false }
+            if enabled { backupScheduled = false; scheduleBackupOnce() }
         }
         .onChange(of: store.connectionQuality) { quality in
-            guard profile.kind == .openCode else { return }
+            guard profile.kind.usesOpenCode else { return }
             guard canConnect else { return }
             engines.measure(quality, latency: store.latencyMilliseconds, for: profile.id)
             if opened, quality == .offline {
@@ -136,16 +137,16 @@ private struct EngineWorkspace: View {
             }
         }
         .onChange(of: store.latencyMilliseconds) { latency in
-            guard profile.kind == .openCode else { return }
+            guard profile.kind.usesOpenCode, canConnect else { return }
             engines.measure(store.connectionQuality, latency: latency, for: profile.id)
         }
         .onChange(of: gateway.ready) { ready in
-            guard canConnect, profile.kind != .openCode, ready, gateway.reachable, !connecting else { return }
+            guard canConnect, !profile.kind.usesOpenCode, ready, gateway.reachable, !connecting else { return }
             engines.report(.idle, for: profile.id)
             scheduleBackupOnce()
         }
         .onChange(of: gateway.reachable) { reachable in
-            guard canConnect, profile.kind != .openCode else { return }
+            guard canConnect, !profile.kind.usesOpenCode else { return }
             if reachable, !gateway.ready { engines.report(.connecting, for: profile.id) }
             if reachable, gateway.ready, engines.wakeStatus == .offline {
                 engines.measure(.unknown, latency: nil, for: profile.id)
@@ -180,6 +181,10 @@ private struct EngineWorkspace: View {
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
+                    if store.omniRouteSettingUp {
+                        ProgressView(CatalogLanguage.text("Подключаем OmniRoute…", "Setting up OmniRoute…", "Підключаємо OmniRoute…"))
+                            .listRowBackground(AppTheme.cardBackground)
+                    }
                     if let connectionError {
                         Text(verbatim: connectionError).font(.footnote).foregroundStyle(.secondary)
                             .listRowBackground(AppTheme.cardBackground)
@@ -210,15 +215,15 @@ private struct EngineWorkspace: View {
     }
 
     private func scheduleBackupOnce() {
-        guard canConnect, autoBackup.enabled, !backupScheduled,
+        guard canConnect, !backupScheduled,
               engines.wakeStatus == .idle else { return }
-        if profile.kind == .openCode {
+        if profile.kind.usesOpenCode {
             guard opened, store.connectionQuality != .offline else { return }
         } else {
             guard gateway.ready, gateway.reachable else { return }
         }
         backupScheduled = true
-        autoBackup.schedule(profile: profile, store: store, api: profile.kind == .openCode ? nil : gateway)
+        autoBackup.schedule(profile: profile, store: store, api: profile.kind.usesOpenCode ? nil : gateway)
     }
 
     private func connect() async {
@@ -231,10 +236,15 @@ private struct EngineWorkspace: View {
             guard let credentials = engines.credentials(for: profile.id) else {
                 throw GatewayError(CatalogLanguage.text("Нет сохранённого ключа", "Saved key is missing", "Немає збереженого ключа"))
             }
-            if profile.kind == .openCode {
+            if profile.kind.usesOpenCode {
                 let reachable = await store.wakeForUse()
                 guard canConnect, !Task.isCancelled else { return }
                 guard reachable else { throw OpenCodeError.unreachable }
+                if profile.kind == .openCodeFree {
+                    engines.report(.loading, for: profile.id)
+                    await store.ensureManagedOmniRoute()
+                    guard canConnect, !Task.isCancelled else { return }
+                }
                 if !opened {
                     engines.report(.loading, for: profile.id)
                     await store.refreshAll()

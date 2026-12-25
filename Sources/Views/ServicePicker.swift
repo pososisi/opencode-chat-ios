@@ -52,7 +52,7 @@ struct WelcomePage<Content: View>: View {
     @ViewBuilder private var versionLabel: some View {
         if landing, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-            Text("v\(version) (\(build))")
+            Text("v\(version) (\(build)) · Beta")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
@@ -140,6 +140,8 @@ struct ServicePicker: View {
                 VStack(spacing: 0) {
                     row(.openCode)
                     Divider().padding(.leading, 74)
+                    row(.openCodeFree)
+                    Divider().padding(.leading, 74)
                     row(.codex)
                     Divider().padding(.leading, 74)
                     row(.claude)
@@ -166,9 +168,9 @@ struct ServicePicker: View {
                 }
             }
             .navigationDestination(for: Destination.self) { destination in
-                if destination == .openCode {
-                    LinkServerView(name: $name) { credentials in
-                        register(.openCode, credentials: credentials)
+                if destination.usesOpenCode {
+                    LinkServerView(name: $name, kind: destination) { credentials in
+                        register(destination, credentials: credentials)
                     }
                 } else { server(destination) }
             }
@@ -206,6 +208,23 @@ struct ServicePicker: View {
         name = engines.entries.suggestedName(for: destination)
     }
 
+    private func engineDescription(_ destination: Destination) -> String {
+        switch destination {
+        case .openCode:
+            return CatalogLanguage.text("Популярный движок для ИИ-моделей", "Popular engine for AI models", "Популярний рушій для ШІ-моделей")
+        case .openCodeFree:
+            return CatalogLanguage.text("Автоподбор бесплатных моделей через OmniRouter", "Automatic free model selection via OmniRouter", "Автодобір безкоштовних моделей через OmniRouter")
+        case .codex:
+            return CatalogLanguage.text("Агенты OpenAI с уникальными функциями", "OpenAI agents with unique features", "Агенти OpenAI з унікальними функціями")
+        case .claude:
+            return CatalogLanguage.text("Агенты Anthropic с уникальными функциями", "Anthropic agents with unique features", "Агенти Anthropic з унікальними функціями")
+        case .hermes:
+            return CatalogLanguage.text("Универсальный движок", "All-purpose engine", "Універсальний рушій")
+        case .ensemble:
+            return CatalogLanguage.text("Коллективный интеллект для сложных проектов", "Collective intelligence for complex projects", "Колективний інтелект для складних проєктів")
+        }
+    }
+
     private func row(_ destination: Destination) -> some View {
         Button {
             prepare(destination)
@@ -217,16 +236,15 @@ struct ServicePicker: View {
                     .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: destination.title).font(.title3.bold())
-                    Text("Сервер и рабочие проекты").font(.subheadline).foregroundStyle(.secondary)
+                    Text(verbatim: engineDescription(destination))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
             }.padding(14).contentShape(Rectangle()).accessibilityElement(children: .combine)
         }.buttonStyle(.plain)
-    }
-
-    private func quickStart(_ destination: Destination) -> String {
-        #"bash -c "$(curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/"# + destination.rawValue + #"-setup.sh)""#
     }
 
     private func server(_ destination: Destination) -> some View {
@@ -286,15 +304,29 @@ struct ServicePicker: View {
                 Text("Команда ниже предложит запустить локальный Hermes вместе с Opened Chat или подключиться к уже работающему API. Для инструментов потребуется ваше подтверждение.")
             }
             if destination == .ensemble {
-                Text(verbatim: CatalogLanguage.text("Настройте Ensemble и агенты на выделенном сервере. API Ensemble должен слушать только 127.0.0.1:23000. Разрешения задаются в самом Ensemble; каждый запуск команды требует отдельного подтверждения.", "Configure Ensemble and its agents on a dedicated server. Its API must listen only on 127.0.0.1:23000. Permissions are configured in Ensemble; every team launch requires separate confirmation.", "Налаштуйте Ensemble та агентів на виділеному сервері. API має слухати лише 127.0.0.1:23000. Дозволи задаються в Ensemble; кожен запуск команди потребує окремого підтвердження."))
+                Text(verbatim: CatalogLanguage.text("Команда автоматически установит и запустит Ensemble. Для работы команды войдите в нужные агенты на сервере. Каждый запуск команды требует подтверждения.", "The command installs and starts Ensemble automatically. Sign in to the required agent CLIs on the server. Each team run requires confirmation.", "Команда автоматично встановить і запустить Ensemble. Для роботи команди увійдіть у потрібні агенти на сервері. Кожен запуск команди потребує підтвердження."))
                 Link("Ensemble Docs", destination: URL(string: "https://michelhelsdingen.github.io/ensemble/getting-started")!)
             }
-            SetupCommand(display: quickStart(destination), command: quickStart(destination))
-            Text("Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне; повторный запуск покажет меню управления.")
+            ServerLifecycleCommands(kind: destination)
+            Text("Введите адрес или выберите сохранённый. Сервер продолжит работу в фоне.")
             Label("Не делитесь ссылкой. Она даёт доступ к файлам и командам.", systemImage: "lock.fill")
                 .font(.footnote).foregroundStyle(.secondary)
             if destination == .codex { Button("Сервер с App Attest") { reset(); legacy = true } }
         }.font(.subheadline).padding(.top, 12)
+    }
+}
+
+/// Copyable, explicit actions; these commands do not contact the server from
+/// the iPhone or wake an inactive profile.
+struct ServerLifecycleCommands: View {
+    let kind: EngineKind
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: CatalogLanguage.text("Запуск", "Start", "Запуск")).font(.headline)
+            SetupCommand(display: kind.lifecycleCommand(.start), command: kind.lifecycleCommand(.start))
+            Text(verbatim: CatalogLanguage.text("Остановка", "Stop", "Зупинка")).font(.headline)
+            SetupCommand(display: kind.lifecycleCommand(.stop), command: kind.lifecycleCommand(.stop))
+        }
     }
 }
 

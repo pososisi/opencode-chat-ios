@@ -113,3 +113,48 @@ test('Steel browser is discoverable and native bridge does not require confirmat
   assert.match(buildAgentInstructions({confirmedTools:true,enabled:{steel:true},browserMode:'mcp'}),/mcp__steel__opened_list_actions/)
   assert.match(buildAgentInstructions({confirmedTools:true,enabled:{steel:true},browserMode:'cli',browserCommand:'node bridge.mjs'}),/node bridge.mjs/)
 })
+
+test('CLI-Hub exact slug, catalog and receipt work on all five engines without executing installs', () => {
+  for (const engine of ['codex','opencode','claude','hermes','ensemble']) {
+    assert(openedMenuCatalogScoped(engine).categories.some(x=>x.id==='cli'))
+    const info=openedMenuCatalogScoped(engine,{service:'cli-hub'})
+    assert.equal(info.configured,false)
+    assert(info.tools.some(x=>x.slug==='shotcut'&&x.entry==='cli-anything-shotcut'))
+    assert(info.tools.some(x=>x.slug==='libreoffice'))
+    assert.match(info.commands,/check --help/i)
+    assert.deepEqual(JSON.parse(info.example.slice('[[opened-menu: '.length,-2)), {action:'connect',service:'cli-hub',plugin:'shotcut'})
+  }
+  for (const bad of ['unknown', '../shotcut','shotcut;touch /tmp/file','safari','https://evil.test']) {
+    assert.throws(()=>openedMenuProposal({action:'connect',service:'cli-hub',plugin:bad}))
+  }
+  const context=openedMenuReceiptContext([
+    {service:'cli-hub',state:'installed',plugin:'shotcut'},
+    {service:'cli-hub',state:'not-configured',plugin:'blender'},
+    {service:'cli-hub',state:'installed',plugin:'unknown'},
+    {service:'plugins',state:'verified',plugin:'shotcut'},
+  ])
+  assert.match(context,/"service":"cli-hub","state":"installed","plugin":"shotcut"/)
+  assert.match(context,/"service":"cli-hub","state":"not-configured","plugin":"blender"/)
+  assert.match(context,/"service":"plugins","state":"verified","plugin":"shotcut"/)
+  assert.doesNotMatch(context,/"plugin":"unknown"/)
+})
+
+test('Telegram account catalog uses one engine-specific location and never claims authorization',()=>{
+  const engines=['opencode','opencode-free','codex','claude','hermes','ensemble']
+  for(const engine of engines){
+    const native=engine==='opencode-free'?'opencode':engine
+    const category=openedMenuCatalogScoped(native,{category:'accounts'},{},engine)
+    assert.deepEqual(category.services.map(x=>x.id),['telegram'])
+    const tg=openedMenuCatalogScoped(native,{service:'telegram'},{},engine)
+    assert.equal(tg.configured,false)
+    assert(tg.commands.includes('/accounts/'+engine+'/telegram/tg'))
+    assert(tg.commands.includes('/accounts/'+engine+'/telegram/gotd.cli.yaml'))
+    assert.match(tg.commands,/explicit owner confirmation/)
+    assert.match(tg.commands,/create a separate Telegram account/)
+    assert.match(tg.commands,/never send tdata/)
+    for(const other of engines.filter(x=>x!==engine))assert(!tg.commands.includes('/accounts/'+other+'/telegram/'))
+    assert.equal(tg.connect,'[[opened-menu: {"action":"connect","service":"telegram"}]]')
+  }
+  assert.throws(()=>openedMenuProposal({action:'connect',service:'telegram',plugin:'other'}))
+  assert.match(openedMenuReceiptContext([{service:'telegram',state:'verified'}]),/"service":"telegram","state":"verified"/)
+})

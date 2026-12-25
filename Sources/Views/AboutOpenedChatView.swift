@@ -45,13 +45,14 @@ private final class AboutIconMotion: ObservableObject {
     }
 }
 
+@MainActor
 private struct AboutIconHero: View {
     let size: CGFloat
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var motion = AboutIconMotion()
-    @State private var preview = AppIconVariant.standard.previewName
+    @ObservedObject private var iconSelection = AppIconSelection.shared
     @State private var visible = false
     @GestureState private var drag = CGSize.zero
     private let clock = Timer.publish(every: 1.0 / 30, on: .main, in: .common).autoconnect()
@@ -66,8 +67,7 @@ private struct AboutIconHero: View {
     }
 
     private func refresh() {
-        preview = AppIconVariant.allCases.first { $0.alternateName == UIApplication.shared.alternateIconName }?.previewName
-            ?? AppIconVariant.standard.previewName
+        iconSelection.sync()
         if visible && phase == .active && !reduceMotion {
             motion.start()
         } else {
@@ -94,7 +94,7 @@ private struct AboutIconHero: View {
                     shape.fill(Color.black.opacity(0.48))
                         .offset(y: CGFloat(5 - layer) * 1.2)
                 }
-                Image(preview)
+                Image(iconSelection.selected.previewName)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFill()
@@ -152,7 +152,7 @@ struct AboutOpenedChatView: View {
     static var version: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        return "\(version) (\(build))"
+        return "\(version) (\(build)) · Beta"
     }
 
     private let repository = URL(string: "https://github.com/pososisi/opencode-chat-ios")!
@@ -213,8 +213,8 @@ struct AboutOpenedChatView: View {
 
     private var features: some View {
         VStack(spacing: 0) {
-            feature(t("Пять движков", "Five engines", "П’ять рушіїв"),
-                    "OpenCode · Codex · Claude Code · Hermes · Ensemble", symbol: "cpu")
+            feature(t("Шесть движков", "Six engines", "Шість рушіїв"),
+                    "OpenCode · OpenCode FREE · Codex · Claude Code · Hermes · Ensemble", symbol: "cpu")
             Divider().overlay(AppTheme.glassStroke).padding(.leading, 63)
             feature(t("От замысла до сборки", "From idea to build", "Від ідеї до збірки"),
                     t("Workspace, терминал, GitHub и сборки.", "Workspace, terminal, GitHub and builds.", "Workspace, термінал, GitHub і збірки."),

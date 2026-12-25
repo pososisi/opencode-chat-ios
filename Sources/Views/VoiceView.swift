@@ -9,6 +9,7 @@ struct VoiceView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var audio = VoiceAudioEngine()
 
@@ -16,6 +17,7 @@ struct VoiceView: View {
     @State private var lastUserText = ""
     @State private var lastAgentText = ""
     @State private var autoLoop = true
+    @State private var resumeAfterBackground = false
     @State private var prepared = false
     @State private var didTeardown = false
     @State private var didSwitchModel = false
@@ -157,6 +159,17 @@ struct VoiceView: View {
         .task {
             await prepare()
         }
+        .onChange(of: scenePhase) { next in
+            if next == .background {
+                let shouldResume = autoLoop && (phase == .listening || phase == .speaking || phase == .preparing)
+                resumeAfterBackground = shouldResume
+                stopTurn()
+                audio.stopAll()
+            } else if next == .active, resumeAfterBackground {
+                resumeAfterBackground = false
+                if autoLoop, phase == .paused { startListening() }
+            }
+        }
         .onDisappear {
             teardown()
         }
@@ -190,11 +203,10 @@ struct VoiceView: View {
             Button {
                 autoLoop.toggle()
                 AppHaptics.light()
-                if !autoLoop {
-                    vadTask?.cancel()
-                } else if case .paused = phase {
-                    startListening()
-                }
+                // Metering stays active in manual mode. Only automatic
+                // endpoint/renewal decisions change; toggling back works
+                // even during an in-progress listening turn.
+                if autoLoop, case .paused = phase { startListening() }
             } label: {
                 Text(LocalizedStringKey(autoLoop ? "Авто" : "Вручную"))
                     .font(.caption.weight(.semibold))
@@ -220,7 +232,8 @@ struct VoiceView: View {
         VStack(spacing: 6) {
             VoiceSessionCaption(
                 model: modelRef == nil ? L10n.text(modelName) : modelName,
-                provider: store.voiceSpeechModelTitle,
+                provider: store.voiceDialogueProviderTitle,
+                speechModel: store.voiceDialogueSpeechModel,
                 status: L10n.text(statusTitle),
                 problem: statusDetail
             )
@@ -394,6 +407,8 @@ struct VoiceView: View {
         case .listening:
             if hasSpeechInTurn {
                 finishListening()
+            } else if !autoLoop {
+                finishListening(allowUndetected: true)
             } else {
                 pauseListening()
             }
@@ -422,7 +437,7 @@ struct VoiceView: View {
     }
 
     private func prepare() async {
-        guard !prepared else { return }
+        guard !prepared, !didTeardown else { return }
         prepared = true
         phase = .preparing
         UIApplication.shared.isIdleTimerDisabled = true
@@ -431,20 +446,24 @@ struct VoiceView: View {
     }
 
     private func startAfterSetup() async {
+        guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
         guard store.voiceProviderConfigured else {
             phase = .needsSetup
             return
         }
 
         phase = .preparing
-        if store.speechProvider == .groq, store.groqKeyPresent {
+        if !store.isOpenCodeFree, store.speechProvider == .groq, store.groqKeyPresent {
             await store.refreshGroqModels()
             await ensureGroqModel()
         }
 
+        guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
         await store.setVoiceMode(true, sessionID: sessionID)
+        guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
 
         let granted = await audio.requestPermission()
+        guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
         guard granted else {
             phase = .permissionDenied
             return
@@ -471,6 +490,7 @@ struct VoiceView: View {
     }
 
     private func startListening() {
+        guard !didTeardown, scenePhase != .background else { return }
         guard store.voiceProviderConfigured else {
             phase = .needsSetup
             return
@@ -493,66 +513,47 @@ struct VoiceView: View {
 
     private func startVoiceDetection() {
         vadTask?.cancel()
-
         vadTask = Task { @MainActor in
-            var speechFrames = 0
-            var silenceFrames = 0
-            var totalFrames = 0
-            var noiseFloor: CGFloat = 0.06
-
+            var detector = VoiceTurnDetector()
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                guard !Task.isCancelled else { break }
-                guard case .listening = phase else { break }
-
-                totalFrames += 1
-                let level = audio.userLevel
-                let threshold = max(0.16, noiseFloor + 0.09)
-
-                if level > threshold {
-                    speechFrames += 1
-                    silenceFrames = 0
-                    if speechFrames == 5 {
-                        hasSpeechInTurn = true
-                    }
-                } else {
-                    noiseFloor = noiseFloor * 0.92 + level * 0.08
-                    if speechFrames >= 5 {
-                        silenceFrames += 1
-                    }
+                do { try await Task.sleep(nanoseconds: VoiceTurnDetector.intervalNanoseconds) }
+                catch { break }
+                guard !Task.isCancelled, !didTeardown, phase == .listening else { break }
+                guard audio.isRecording else {
+                    fail("Запись прервана. Нажмите, чтобы продолжить.")
+                    break
                 }
-
-                if speechFrames >= 5, silenceFrames >= 9 {
+                let action = detector.sample(level: Double(audio.userLevel), automatic: autoLoop)
+                if hasSpeechInTurn != detector.heardSpeech { hasSpeechInTurn = detector.heardSpeech }
+                switch action {
+                case .keepListening: continue
+                case .finish:
                     finishListening()
-                    break
+                case .recycleSilence:
+                    // Keep waiting without network calls or growing temp files.
+                    audio.discardRecording()
+                    startListening()
+                case .manualLimit:
+                    fail("Достигнут лимит записи. Начните новый разговор.")
                 }
-
-                if totalFrames >= 350 {
-                    if hasSpeechInTurn {
-                        finishListening()
-                    } else {
-                        pauseListening()
-                    }
-                    break
-                }
+                break
             }
         }
     }
 
-    private func finishListening() {
+    private func finishListening(allowUndetected: Bool = false) {
         guard case .listening = phase else { return }
 
-        if !hasSpeechInTurn {
+        if !hasSpeechInTurn && !allowUndetected {
             pauseListening()
             return
         }
 
         vadTask?.cancel()
         vadTask = nil
-        AppHaptics.light()
-
+        // No physical haptic on automatic endpoint or silent renewal.
         guard let url = audio.stopRecording() else {
-            phase = .paused
+            fail("Запись прервана. Нажмите, чтобы продолжить.")
             return
         }
 
@@ -567,7 +568,7 @@ struct VoiceView: View {
 
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
-                    startListening()
+                    if autoLoop { startListening() } else { audio.stopAll(); phase = .paused }
                     return
                 }
 
@@ -587,7 +588,7 @@ struct VoiceView: View {
         vadTask?.cancel()
         vadTask = nil
         hasSpeechInTurn = false
-        _ = audio.stopRecording()
+        audio.stopAll()
         phase = .paused
     }
 
@@ -671,13 +672,14 @@ struct VoiceView: View {
     ) async {
         guard !didTeardown, !Task.isCancelled else { return }
 
+        speechPipeline.cancelAll()
         let ticket = UUID()
         speechTicket = ticket
         phaseAfterSpeech = finishPhase
         let spoken = AgentActionMarker.speakRequests(in: rawText)
             .joined(separator: "\n\n")
         let source = spoken.isEmpty ? rawText : spoken
-        let text = cleanForSpeech(source, fallback: fallback)
+        let text = VoiceSpeechText.clean(source, fallback: fallback ?? "Готово. Подробности в чате.")
         guard !text.isEmpty else {
             finishSpeaking()
             return
@@ -685,25 +687,12 @@ struct VoiceView: View {
 
         phase = .speaking
 
-        if let engine = speechEngine(for: text) {
-            await speakChunks(speechChunks(text), index: 0, engine: engine, ticket: ticket)
-            return
-        }
-
-        do {
-            let data = try await audio.synthesizeSystemSpeech(text: text)
-            guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
-            try audio.play(data: data) {
-                guard speechTicket == ticket, phase == .speaking else { return }
-                finishSpeaking()
-            }
-        } catch {
-            guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
-            fail(error.localizedDescription)
-        }
+        let engine = speechEngine(for: text) ?? .system
+        await speakChunks(VoiceSpeechText.chunks(text), index: 0, engine: engine, ticket: ticket)
     }
 
-    private enum SpeechEngine {
+    private enum SpeechEngine: Equatable {
+        case system
         case openAI
         case groq
         case speechmatics
@@ -736,8 +725,10 @@ struct VoiceView: View {
             return
         }
 
-        prefetchChunk(index, chunks: chunks, engine: engine)
-        prefetchChunk(index + 1, chunks: chunks, engine: engine)
+        if engine != .system {
+            prefetchChunk(index, chunks: chunks, engine: engine)
+            prefetchChunk(index + 1, chunks: chunks, engine: engine)
+        }
 
         do {
             let data = try await speechPipeline.data(
@@ -749,8 +740,9 @@ struct VoiceView: View {
             )
             guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
 
-            prefetchChunk(index + 1, chunks: chunks, engine: engine)
-            prefetchChunk(index + 2, chunks: chunks, engine: engine)
+            if engine != .system {
+                prefetchChunk(index + 1, chunks: chunks, engine: engine)
+            }
 
             try audio.play(data: data) {
                 guard speechTicket == ticket, phase == .speaking else { return }
@@ -761,16 +753,11 @@ struct VoiceView: View {
         } catch {
             guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
             speechPipeline.cancelAll()
-            let remaining = chunks.dropFirst(index).joined(separator: " ")
-            do {
-                let data = try await audio.synthesizeSystemSpeech(text: remaining)
-                guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
-                try audio.play(data: data) {
-                    guard speechTicket == ticket, phase == .speaking else { return }
-                    finishSpeaking()
-                }
-            } catch {
-                guard !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
+            // Fall back only for the remaining chunks. System synthesis is
+            // serialized, avoiding multiple AVSpeechSynthesizer writers.
+            if engine != .system {
+                await speakChunks(chunks, index: index, engine: .system, ticket: ticket)
+            } else {
                 fail(error.localizedDescription)
             }
         }
@@ -786,6 +773,7 @@ struct VoiceView: View {
 
     private func synthesizeSpeech(_ text: String, engine: SpeechEngine) async throws -> Data {
         switch engine {
+        case .system: return try await audio.synthesizeSystemSpeech(text: text)
         case .openAI: return try await store.voiceSpeech(text: text)
         case .groq:
             return try await store.groqSpeech(text: text)
@@ -798,23 +786,25 @@ struct VoiceView: View {
 
     private func finishSpeaking() {
         guard !didTeardown else { return }
+        speechPipeline.cancelAll()
 
         if let nextPhase = phaseAfterSpeech {
             phaseAfterSpeech = nil
+            audio.stopAll()
             phase = nextPhase
             return
         }
 
-        if autoLoop {
+        if autoLoop, scenePhase != .background {
             phase = .preparing
             turnTask?.cancel()
             turnTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 420_000_000)
-                guard !Task.isCancelled else { return }
-                guard case .preparing = phase else { return }
-                startListening()
+                do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+                guard !didTeardown, !Task.isCancelled, phase == .preparing else { return }
+                if autoLoop { startListening() } else { audio.stopAll(); phase = .paused }
             }
         } else {
+            audio.stopAll()
             phase = .paused
         }
     }
@@ -851,8 +841,7 @@ struct VoiceView: View {
         playbackTask = nil
         phaseAfterSpeech = nil
         speechPipeline.cancelAll()
-        audio.stopPlayback()
-        _ = audio.stopRecording()
+        audio.stopAll()
 
         if wasThinking {
             Task { @MainActor in await store.interrupt(sessionID: sessionID) }
@@ -862,8 +851,10 @@ struct VoiceView: View {
     }
 
     private func fail(_ message: String) {
-        audio.stopPlayback()
-        _ = audio.stopRecording()
+        vadTask?.cancel()
+        vadTask = nil
+        speechPipeline.cancelAll()
+        audio.stopAll()
         lastAgentText = ""
         phase = .error(message)
     }
@@ -880,6 +871,7 @@ struct VoiceView: View {
     private func teardown() {
         guard !didTeardown else { return }
         didTeardown = true
+        resumeAfterBackground = false
 
         prepared = false
         vadTask?.cancel()
@@ -916,83 +908,7 @@ struct VoiceView: View {
         }
     }
 
-    private func speechChunks(_ text: String) -> [String] {
-        var result: [String] = []
-        var remaining = text
 
-        while !remaining.isEmpty {
-            if remaining.count <= 190 {
-                let trimmed = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { result.append(trimmed) }
-                break
-            }
-
-            let limit = remaining.index(remaining.startIndex, offsetBy: 190)
-            let prefix = remaining[..<limit]
-            let cut = prefix.lastIndex(where: { ".!?;:".contains($0) })
-                ?? prefix.lastIndex(where: { $0 == " " })
-                ?? limit
-            let chunk = remaining[..<cut]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !chunk.isEmpty { result.append(chunk) }
-            remaining = String(remaining[cut...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        return result
-    }
-
-    private func cleanForSpeech(_ rawText: String, fallback: String? = nil) -> String {
-        var text = rawText
-
-        text = text.replacingOccurrences(
-            of: "(?s)```.*?```",
-            with: " Код в чате. ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: "\\[\\[[^\\]]*\\]\\]",
-            with: " ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: "\\[([^\\]]+)\\]\\([^)]+\\)",
-            with: "$1",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: "https?://\\S+",
-            with: " ссылка ",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(
-            of: "(?m)^\\s{0,3}#{1,6}\\s*",
-            with: "",
-            options: .regularExpression
-        )
-        text = text.replacingOccurrences(of: "`", with: "")
-        text = text.replacingOccurrences(of: "*", with: "")
-        text = text.replacingOccurrences(of: "_", with: "")
-        text = text.replacingOccurrences(of: ">", with: "")
-        text = text.replacingOccurrences(
-            of: "\\s+",
-            with: " ",
-            options: .regularExpression
-        )
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if text.isEmpty {
-            text = fallback ?? "Готово. Подробности в чате."
-        }
-
-        if text.count > 6000 {
-            let limit = text.index(text.startIndex, offsetBy: 6000)
-            text = String(text[..<limit])
-                .trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-        }
-
-        return text
-    }
 }
 
 private struct ExpandedTranscript: Identifiable {

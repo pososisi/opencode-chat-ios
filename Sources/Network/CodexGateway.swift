@@ -58,8 +58,10 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var reachable = false
     @Published private(set) var nativeAccessRequired = false
     @Published private(set) var nativeToolsAvailable = false
+    @Published private(set) var supportsAdvisoryPlan = false
     @Published private(set) var supportsImages = true
     @Published private(set) var supportsVideoAttachments = false
+    @Published private(set) var supportsVoiceConversationContext = false
     @Published private(set) var supportsThreadManagement = false
     @Published private(set) var supportsWorkspaceTrash = false
     @Published private(set) var confirmedIntegrations = false
@@ -352,6 +354,7 @@ final class CodexGateway: ObservableObject {
     @Published var xtoolEnabled = false
     @Published var buildWatch = UUID()
     private(set) var projectsEnabled = false
+    private var projectLayoutVersion = 0
     @Published private(set) var workspaceToolsSupported = false
     @Published private(set) var fullServerBrowsingSupported = false
     @Published private(set) var serverBrowsingRequiresUpgrade = true
@@ -589,7 +592,7 @@ final class CodexGateway: ObservableObject {
         }
     }
 
-    func call(_ method: String, _ params: CodexJSON = [:]) async throws -> CodexJSON {
+    func call(_ method: String, _ params: CodexJSON = [:], allowWakeRetry: Bool = true) async throws -> CodexJSON {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         var params = params
         if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "thread/name/set", "thread/delete", "thread/archive", "turn/start", "turn/interrupt", "model/list"].contains(method) {
@@ -600,6 +603,10 @@ final class CodexGateway: ObservableObject {
             if method == "integration/save", let name = params["name"] as? String,
                result[name] as? Bool == true, let key = params["key"] as? String {
                 SharedIntegrationCredentials.save(key, name: name, account: params["account"] as? String)
+                SharedIntegrationCredentials.setSyncSuppressed(false, name: name, scope: profileScope)
+            }
+            if method == "integration/delete", let name = params["name"] as? String {
+                SharedIntegrationCredentials.setSyncSuppressed(true, name: name, scope: profileScope)
             }
             if ["custom/key/save", "custom/key/delete"].contains(method), params["confirmed"] as? Bool == true,
                let id = params["id"] as? String {
@@ -622,7 +629,7 @@ final class CodexGateway: ObservableObject {
                 "terminal/status", "plugin/catalog", "plugin/actionStatus", "plugin/details", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
-            guard retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
+            guard allowWakeRetry, retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
             try await wakeServer()
             return try await callOnce(method, params)
         }
@@ -665,7 +672,17 @@ final class CodexGateway: ObservableObject {
         let submittedConnection = connectionID
         let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history")
         let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60), diagnosticMethod: method)
-        if submittedConnection == connectionID { observeLiveWork(method: method, parameters: params, result: result) }
+        if submittedConnection == connectionID {
+            observeLiveWork(method: method, parameters: params, result: result)
+            if ["terminal/status", "terminal/start", "terminal/stop"].contains(method),
+               let raw = result["state"] as? String, let completion = DiagnosticsProcessState.completed(raw),
+               let id = result["id"] as? String {
+                DiagnosticsStore.shared.recordProcessCompletion(
+                    engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, profileID: diagnosticsProfileID,
+                    observationID: id, state: completion, exitCode: result["exitCode"] as? Int,
+                    durationMs: result["durationMs"] as? Int ?? 0)
+            }
+        }
         if method == "turn/start", submittedScope == loadedModelScope,
            (!multiProviderSupported || (params["openedProvider"] as? String) == providerID),
            let requestedModel = params["model"] as? String, let thread = params["threadId"] as? String {
@@ -720,6 +737,42 @@ final class CodexGateway: ObservableObject {
 
     /// Native Codex app-server schemas and the earliest Opened Chat gateways
     /// share these fs aliases. Never assume a new workspace/ route exists.
+    func projectDirectories() async throws -> [String] {
+        let root = cwd
+        let first = ProjectLayout.defaultPath(root: root)
+        guard !first.isEmpty else { throw WorkspaceError.invalidPath }
+        if projectLayoutVersion >= 2 {
+            let result = try await call("project/list")
+            guard cwd == root, result["root"] as? String == root,
+                  let paths = result["paths"] as? [String] else { throw WorkspaceError.invalidPath }
+            let directories = ProjectLayout.ordered(paths, root: root)
+            guard directories.contains(first) else { throw WorkspaceError.invalidPath }
+            return directories
+        }
+        func paths(_ entries: [CodexJSON]) -> [String] {
+            ProjectLayout.ordered(entries.compactMap { entry in
+                guard entry["isDirectory"] as? Bool == true,
+                      let name = (entry["fileName"] ?? entry["name"]) as? String,
+                      !name.isEmpty, !name.contains("/") else { return nil }
+                return (root as NSString).appendingPathComponent(name)
+            }, root: root)
+        }
+        var directories = paths(try await workspaceDirectory(path: root))
+        if !directories.contains(first) {
+            // Older gateways don't provision the first folder on startup.
+            do { _ = try await call("project/create", ["name": ProjectLayout.defaultFolder]) }
+            catch {
+                // A concurrent CREATE may have succeeded. Verify instead of
+                // retrying blindly or opening work itself as a project.
+                let verified = paths(try await workspaceDirectory(path: root))
+                guard verified.contains(first) else { throw error }
+            }
+            directories = paths(try await workspaceDirectory(path: root))
+        }
+        guard cwd == root, directories.contains(first) else { throw WorkspaceError.invalidPath }
+        return directories
+    }
+
     func workspaceDirectory(path: String, fullAccess: Bool = false) async throws -> [CodexJSON] {
         if fullAccess && !fullServerBrowsingSupported { throw WorkspaceError.upgradeRequired }
         let params: CodexJSON = fullAccess ? ["path": path, "fullAccess": true] : ["path": path]
@@ -750,7 +803,7 @@ final class CodexGateway: ObservableObject {
         return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
-    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true) async throws {
+    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true, credentialCaptureOnly: Bool = false) async throws {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         guard ["codex", "claude", "hermes", "ensemble"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
@@ -783,17 +836,21 @@ final class CodexGateway: ObservableObject {
         featherAvailable = fields[1] == "system"
         secret = fields[2]
         signingKey = nil
+        let digest = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
+        let label = personal ? "codex.personal." + digest
+            : "codex.attest." + url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let saved = KeychainStore.read(label)
+        let missing = GatewayError("Сервер уже привязан к другому устройству. Проверьте ссылку или сбросьте привязку на сервере.")
+        // A manual credential backup can reuse a known pairing only. Never
+        // enroll a new device or start an OAuth flow just to read keys.
+        if credentialCaptureOnly && (saved == nil || !personal && !attest.isSupported) { throw missing }
         try await wakeServer()
         let info = try await challenge()
         guard let nonce = info["challenge"] as? String, let enrolled = info["enrolled"] as? Bool,
               personal == (info["mode"] as? String == "personal") else {
             throw GatewayError("Проверьте ссылку и режим подключения")
         }
-        let digest = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
-        let label = personal ? "codex.personal." + digest
-            : "codex.attest." + url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let saved = KeychainStore.read(label)
-        let missing = GatewayError("Сервер уже привязан к другому устройству. Проверьте ссылку или сбросьте привязку на сервере.")
+        if credentialCaptureOnly && !enrolled { throw missing }
         if personal {
             let signer: P256.Signing.PrivateKey
             if let saved, let raw = Data(base64Encoded: saved) {
@@ -829,6 +886,13 @@ final class CodexGateway: ObservableObject {
             ])
             _ = try await post("pair", data)
         }
+        if credentialCaptureOnly {
+            let status = try await call("status")
+            guard (status["engine"] as? String ?? "codex") == expectedEngine else {
+                throw GatewayError("The saved address belongs to a different engine.")
+            }
+            return
+        }
         if try await check() == false {
             guard engine == "codex" else {
                 if engine == "ensemble" { throw GatewayError("Ensemble: start the configured local service on 127.0.0.1:23000.") }
@@ -850,8 +914,10 @@ final class CodexGateway: ObservableObject {
         engineID = actual
         nativeAccessRequired = status["nativeAccessRequired"] as? Bool == true
         nativeToolsAvailable = status["nativeTools"] as? Bool == true
+        supportsAdvisoryPlan = status["advisoryPlan"] as? Bool == true
         supportsImages = status["images"] as? Bool ?? (actual == "codex")
         supportsVideoAttachments = status["mediaAttachments"] as? Bool == true
+        supportsVoiceConversationContext = status["voiceConversationContext"] as? Bool == true
         supportsThreadManagement = status["threadManagement"] as? Bool == true
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
@@ -872,6 +938,7 @@ final class CodexGateway: ObservableObject {
         supportsToolSetup = status["toolSetup"] as? Bool == true
         supportsXtoolImport = status["xtoolImport"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
+        projectLayoutVersion = status["projectLayout"] as? Int ?? 0
         workspaceToolsSupported = status["workspaceTools"] as? Bool == true
         fullServerBrowsingSupported = status["fullServerBrowsing"] as? Bool == true
         serverBrowsingRequiresUpgrade = status["fullServerBrowsing"] == nil
@@ -899,7 +966,7 @@ final class CodexGateway: ObservableObject {
             providerID = data["active"] as? String ?? "chatgpt"
         }
     }
-    func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String) async throws {
+    func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String, refreshModels: Bool = true) async throws {
         var params: CodexJSON = ["name":name,"model":model,"baseURL":baseURL,"key":key]
         if multiProviderSupported { params["id"] = id ?? "new" }
         let result = try await call("provider/save", params)
@@ -910,7 +977,7 @@ final class CodexGateway: ObservableObject {
         }), let savedID = match["id"] as? String, let endpoint = match["baseURL"] as? String {
             ProviderKeyVault.save(scope: profileScope, record: .init(id: savedID, name: name, baseURL: endpoint, models: [model], key: key))
         }
-        try await loadModels()
+        if refreshModels { try await loadModels() }
     }
     func deleteProvider(id: String? = nil) async throws {
         let deletedID = id ?? (multiProviderSupported ? providerID : "custom")

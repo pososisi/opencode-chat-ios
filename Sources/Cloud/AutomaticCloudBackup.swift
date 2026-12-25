@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Opt-in foreground backup of the currently connected profile. It never
+/// Foreground Keychain sync and opt-in MEGA backup of the connected profile. It never
 /// connects, pings or wakes an inactive engine, and never runs paid model calls.
 @MainActor
 final class AutomaticCloudBackup: ObservableObject {
@@ -67,7 +67,7 @@ final class AutomaticCloudBackup: ObservableObject {
         guard enabled != value else { return }
         enabled = value
         UserDefaults.standard.set(value, forKey: Self.settingKey)
-        if !value { queued = nil; cancel() }
+        if !value && ownsMegaOperation { cancel() }
     }
 
     func schedule(profile: EngineProfile, store: AppStore, api: CodexGateway?) {
@@ -99,9 +99,7 @@ final class AutomaticCloudBackup: ObservableObject {
     }
 
     private func eligible(_ request: Request) -> Bool {
-        enabled && EngineRegistry.shared.activeProfile?.id == request.profile.id &&
-        request.store.isNetworkActive &&
-        (request.api.map { $0.isNetworkActive && $0.ready && $0.reachable } ?? true)
+        KeychainRecovery.connected(store: request.store, api: request.api, profile: request.profile)
     }
 
     private func check(_ request: Request) throws {
@@ -144,11 +142,13 @@ final class AutomaticCloudBackup: ObservableObject {
                 // server cannot expose its configured server-side keys.
                 _ = try EngineRegistry.shared.saveKeychainBackup()
                 try check(request)
-                _ = try await KeychainRecovery.save(store: request.store, api: request.api)
+                try await KeychainRecovery.synchronize(store: request.store, api: request.api, profile: request.profile)
                 try check(request)
                 update(id, .keychain, keychain: Date())
 
+                guard enabled else { update(id, .complete); return }
                 try await waitForIdle(request)
+                guard enabled else { update(id, .complete); return }
                 ownsMegaOperation = true
                 if mega.account == nil {
                     update(id, .signingIn)

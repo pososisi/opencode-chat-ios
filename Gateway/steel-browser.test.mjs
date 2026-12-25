@@ -36,3 +36,32 @@ test('Steel starts bounded isolated browser, acts on fresh refs and releases',as
   assert(!JSON.stringify(browser.records('one')).includes('private-token'))
   assert.equal(steelViewerURL('https://example.com/v1/sessions/'+id+'/player/token',id),'')
 })
+
+test('one browser survives tab switches and viewer refresh; invalid or expired viewer never starts another browser',async()=>{
+  let starts=0, commands=0, status=200, updated=debug
+  const fetcher=async(url,options)=>{
+    if(url.endsWith('/sessions')){starts++;return Response.json({id,status:'live',debugUrl:debug})}
+    if(url.endsWith('/'+id))return status===200?Response.json({id,status:'live',debugUrl:updated}):Response.json({},{status})
+    if(url.endsWith('/commands')){
+      commands++
+      const command=JSON.parse(options.body).commands[0]
+      return Response.json({id:'x-1',state:'completed',page:{tab:command.tab||'t1'},results:[{ok:true,tabs:[{tab:'t1'},{tab:'t2'}]}]})
+    }
+    throw Error('Unexpected request '+url)
+  }
+  const browser=new SteelBrowser({fetcher})
+  await browser.run('chat','key',{action:'start'})
+  await browser.run('chat','key',{action:'tabs',sessionId:id})
+  await browser.run('chat','key',{action:'navigate',sessionId:id,tab:'t2',url:'https://example.com'})
+  await browser.run('chat','key',{action:'snapshot',sessionId:id,tab:'t1'})
+  assert.equal(starts,1);assert.equal(commands,3)
+  assert.equal(browser.records('chat').length,1)
+  updated=debug+'-rotated'
+  assert.equal((await browser.view('chat',id,'key')).debugUrl,updated)
+  updated='https://example.com/private'
+  assert.equal((await browser.view('chat',id,'key')).debugUrl,debug+'-rotated')
+  status=404
+  assert.equal((await browser.view('chat',id,'key')).status,'ended')
+  assert.equal((await browser.view('chat',id,'key')).debugUrl,'')
+  assert.equal(starts,1)
+})

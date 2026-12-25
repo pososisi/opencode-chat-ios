@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.71"
-    CURRENT_PROJECT_VERSION: "82"
+    MARKETING_VERSION: "0.9.72"
+    CURRENT_PROJECT_VERSION: "83"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -29,6 +29,8 @@ targets:
       - path: Gateway/steel-browser.mjs
         buildPhase: resources
       - path: Gateway/agent-memory.mjs
+        buildPhase: resources
+      - path: Gateway/telegram-login.payload
         buildPhase: resources
       - path: Gateway/claude-engine.mjs
         buildPhase: resources
@@ -65,6 +67,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -16,7 +16,7 @@ export PATH="$testdir:$PATH"
 cat > "$testdir/opencode" <<'PY'
 #!/usr/bin/env python3
 import os,sys,http.server,base64
-assert os.getcwd()==os.environ["OPENED_PROJECTS_ROOT"]
+assert os.getcwd()==os.path.join(os.environ["OPENED_PROJECTS_ROOT"],"new-project")
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         token=base64.b64encode(("opencode:"+os.environ["OPENCODE_PASSWORD"]).encode()).decode()

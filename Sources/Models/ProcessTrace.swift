@@ -135,7 +135,7 @@ enum ProcessTrace {
     }
 
     private static func target(_ input: [String: Any]) -> String? {
-        for k in ["file_path", "filePath", "filepath", "path", "directory", "cwd", "pattern", "query", "url"] {
+        for k in ["file_path", "filePath", "filepath", "path", "directory", "pattern", "query", "url"] {
             if let value = display(input[k]), !value.isEmpty { return value }
         }
         return nil
@@ -145,8 +145,8 @@ enum ProcessTrace {
         var result: [Field] = []
         if let item = field(.tool, tool) { result.append(item) }
         let destination = target(input)
-        let command = ["command", "cmd", "description", "query", "pattern", "action", "prompt", "url"].compactMap { display(input[$0]) }.first
-        let sensitive = (destination.map(confidentialPath) ?? false) || (command.map(confidentialPath) ?? false)
+        let command = ["command", "cmd", "query", "pattern", "action", "prompt", "url", "description"].compactMap { display(input[$0]) }.first
+        let sensitive = (destination.map(confidentialPath) ?? false) || (command.map(confidentialPath) ?? false) || (display(input["cwd"]).map(confidentialPath) ?? false)
         if !sensitive {
             if let destination, let item = field(.target, destination, limit: 250) { result.append(item) }
             // Only task-relevant parameters, not arbitrary raw tool arguments.
@@ -167,7 +167,7 @@ enum ProcessTrace {
     }
 
     static func preview(_ fields: [Field]) -> String? {
-        for kind in [FieldKind.target, .request, .summary, .response, .agent, .tool] {
+        for kind in [FieldKind.request, .target, .summary, .error, .response, .plan, .agent, .tool] {
             if let value = fields.first(where: { $0.kind == kind })?.value {
                 return text(value.replacingOccurrences(of: "\n", with: " "), limit: 170)
             }
@@ -177,15 +177,8 @@ enum ProcessTrace {
 
     static func codexFields(item: CodexJSON, type: String, tool: String) -> [Field] {
         switch type {
-        case "userMessage":
-            let content = item["content"] as? [CodexJSON] ?? []
-            let request = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
-            var fields = [field(.request, request)].compactMap { $0 }
-            let attached = content.filter { ["image", "localImage", "file"].contains($0["type"] as? String ?? "") }.count
-            if attached > 0 { fields.append(.init(kind: .attachments, value: String(attached))) }
-            return fields
-        case "agentMessage":
-            return [field(.model, item["model"] as? String), field(.response, ChatContextTitle.stripping(from: item["text"] as? String ?? ""), limit: 2000)].compactMap { $0 }
+        case "userMessage", "agentMessage", "agentCommentary":
+            return []
         case "reasoning":
             // The backend's explicitly exposed summary only. Never use
             // reasoning.content, hidden thinking, encrypted or raw tokens.
@@ -217,8 +210,6 @@ enum ProcessTrace {
                 "url": action["url"] ?? "", "action": action["type"] ?? ""], output: nil, error: item["error"])
         case "plan":
             return [field(.plan, display(item["text"] ?? item["plan"]), limit: 1500)].compactMap { $0 }
-        case "agentCommentary":
-            return [field(.summary, item["text"] as? String, limit: 1200)].compactMap { $0 }
         case "teamStart":
             let members = (item["members"] as? [String] ?? []).compactMap(name)
             return [field(.tool, "Ensemble"), field(.agent, members.joined(separator: ", "))].compactMap { $0 }

@@ -1,11 +1,12 @@
 import Foundation
 
 enum EngineKind: String, Codable, CaseIterable, Hashable {
-    case openCode, codex, claude, hermes, ensemble
+    case openCode, openCodeFree, codex, claude, hermes, ensemble
 
     var title: String {
         switch self {
         case .openCode: return "OpenCode"
+        case .openCodeFree: return "OpenCode FREE"
         case .codex: return "Codex"
         case .claude: return "Claude Code"
         case .hermes: return "Hermes Agent"
@@ -16,6 +17,7 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
     var symbol: String {
         switch self {
         case .openCode: return "chevron.left.forwardslash.chevron.right"
+        case .openCodeFree: return "arrow.triangle.branch"
         case .codex: return "terminal"
         case .claude: return "sparkle"
         case .hermes: return "brain.head.profile"
@@ -23,7 +25,22 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
         }
     }
 
-    var port: Int { self == .claude ? 8788 : self == .hermes ? 8789 : self == .ensemble ? 8790 : 8787 }
+    var usesOpenCode: Bool { self == .openCode || self == .openCodeFree }
+
+    var port: Int { usesOpenCode ? 4096 : self == .claude ? 8788 : self == .hermes ? 8789 : self == .ensemble ? 8790 : 8787 }
+
+    enum LifecycleAction: String { case start, stop }
+
+    func lifecycleCommand(_ action: LifecycleAction) -> String {
+        let script: String
+        switch self {
+        case .openCode: script = "opencode"
+        case .openCodeFree: script = "opencode-free"
+        case .codex, .claude, .hermes, .ensemble: script = rawValue
+        }
+        let url = "https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/" + script + "-setup.sh"
+        return #"script=$(curl -fsS "# + url + #") && bash -c "$script" -- "# + action.rawValue
+    }
 }
 
 struct EngineProfile: Codable, Hashable, Identifiable {
@@ -90,5 +107,38 @@ enum EngineProbePolicy {
         return numbers[0] == 127 || numbers[0] == 10 ||
             (numbers[0] == 192 && numbers[1] == 168) ||
             (numbers[0] == 172 && (16...31).contains(numbers[1]))
+    }
+}
+
+/// Immutable model aliases, not physical model IDs. The free coding alias is
+/// the default; the remaining modes require a free-only configured router.
+enum OmniRoutePriority: String, Codable, CaseIterable, Identifiable {
+    case balanced = "auto"
+    case fast = "auto/fast"
+    case coding = "auto/coding"
+    case freeCoding = "auto/coding:free"
+    case fillFirst = "opened-free-fill"
+
+    static let providerID = "opened-omniroute"
+    static let defaultMode: Self = .freeCoding
+    var id: String { rawValue }
+    var label: String { self == .fillFirst ? "fill-first" : rawValue }
+    static func accepts(provider: String, model: String) -> Bool {
+        provider == providerID && Self(rawValue: model) != nil
+    }
+
+    // Only fixed aliases are usable in the FREE engine. For fill-first the
+    // operator creates the named combo with free-only targets on OmniRoute.
+    static func normalizedEndpoint(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(), let host = components.host?.lowercased(),
+              !host.isEmpty, components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)) else { return nil }
+        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard path.isEmpty || path == "v1" else { return nil }
+        components.path = "/v1"
+        return components.string
     }
 }

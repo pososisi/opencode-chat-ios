@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, unlinkSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, unlinkSync, readdirSync, symlinkSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
@@ -106,6 +106,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal((await call('status',{})).xtoolEnabled,false)
   assert.equal((await call('xtool/pending',{})).id,undefined)
   assert.equal((await call('status',{})).xtoolImport,true)
+  assert.equal((await call('status',{})).voiceConversationContext,true)
   const archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(350000,0xa7)])
   const target=home+'/Downloads/Xcode.xip'
   assert.equal((await call('xtool/importStart',{size:archive.length})).status,400)
@@ -167,12 +168,34 @@ echo @missing
   assert.equal((await call('account/rateLimits/read',{})).windows.length,2)
   assert.deepEqual((await call('account/rateLimits/read',{})).windows,[])
   const {path} = await call('project/create',{name:'Проект 1'})
-  assert.equal(path,home+'/work/Проект 1')
+  assert.equal(path,home+'/work/Проект-1')
+  assert.equal((await call('thread/start',{})).cwd,home+'/work/new-project')
+  const first=home+'/work/new-project'
+  mkdirSync(first+'/agent-folder')
+  symlinkSync(first,home+'/work/alias')
+  const listing=await call('project/list')
+  assert.equal(listing.root,home+'/work')
+  assert.equal(listing.defaultProject,first)
+  assert.deepEqual(new Set(listing.paths),new Set([first,path]))
+  assert.equal((await call('thread/start',{cwd:first+'/agent-folder'})).status,400)
+  assert.equal((await call('thread/start',{cwd:home+'/work/alias'})).status,400)
+  const backupList=await call('workspace/backupList',{path:home+'/work'})
+  assert(backupList.entries.some(entry=>entry.fileName==='new-project'&&entry.isDirectory))
+  // A history exported from a different VPS keeps its project-relative path.
+  const archived=Buffer.from(JSON.stringify({id:'layout-fixture',name:'Fixture',cwd:'/old/work/Проект-1',turns:[]}))
+  const historyUpload=await call('backup/historyStart',{confirmed:true,source:'layout-fixture',sourceRoot:'/old/work',targetRoot:home+'/work',size:archived.length,sha256:createHash('sha256').update(archived).digest('hex')})
+  await call('backup/historyChunk',{id:historyUpload.id,offset:0,dataBase64:archived.toString('base64')})
+  assert.equal((await call('backup/historyFinish',{id:historyUpload.id})).imported,true)
+  const restoredID='restored-'+createHash('sha256').update('layout-fixture\0layout-fixture').digest('hex').slice(0,32)
+  assert.equal((await call('thread/read',{threadId:restoredID})).thread.cwd,path)
+
   assert.equal((await call('thread/start',{cwd:path})).cwd,path)
   assert.equal((await call('thread/resume',{cwd:path})).cwd,path)
-  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'},{service:'github',state:'secret payload'}],openedClientReceiptContext:'not trusted'})
+  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'},{service:'github',state:'secret payload'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true})
   assert.equal(turn.cwd,path)
   assert(!('openedMenuReceipts' in turn))
+  assert(!('openedVoiceConversation' in turn))
+  assert.match(turn.additionalContext['opened-chat-integrations'].value,/live voice conversation/)
   assert(!('openedClientReceiptContext' in turn))
   assert.match(turn.additionalContext['opened-chat-integrations'].value,/"service":"exa","state":"enabled"/)
   assert.doesNotMatch(turn.additionalContext['opened-chat-integrations'].value,/secret payload|not trusted/)

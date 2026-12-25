@@ -36,7 +36,41 @@ function save(value) {
 
 const mode = personal ? 'personal' : 'attest'
 if (device && (device.mode ?? 'attest') !== mode) throw Error('Wrong device profile')
-const cwd = resolve(WORKSPACE)
+// Keep WORKSPACE as the container for file browsing and portable backups.
+const cwd = realpathSync(resolve(WORKSPACE))
+if(cwd==='/')throw Error('Workspace cannot be the server root')
+const defaultProject=resolve(cwd,'new-project')
+function ensureDefaultProject(){
+  try{mkdirSync(defaultProject,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
+  const st=lstatSync(defaultProject)
+  if(!st.isDirectory()||st.isSymbolicLink()||realpathSync(defaultProject)!==defaultProject)throw Error('Invalid default project directory')
+  return defaultProject
+}
+ensureDefaultProject()
+function projectSlug(value){
+  if(typeof value!=='string')throw Error('Проверьте имя папки')
+  const name=value.trim().replace(/\s+/gu,'-')
+  if(!/^[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,79}$/u.test(name))throw Error('Проверьте имя папки')
+  return name
+}
+function newThreadFolder(path){
+  if(path===undefined||path===null||path===''||path===cwd)return ensureDefaultProject()
+  if(typeof path!=='string'||!isAbsolute(path))throw Error('Выберите папку проекта')
+  const candidate=resolve(path)
+  if(dirname(candidate)!==cwd||basename(candidate).startsWith('.')||
+      lstatSync(candidate).isSymbolicLink()||!statSync(candidate).isDirectory()||realpathSync(candidate)!==candidate)
+    throw Error('Выберите папку проекта')
+  return candidate
+}
+function restoredProjectFolder(original,sourceRoot,targetRoot){
+  const prefix=sourceRoot+'/'
+  const leaf=typeof original==='string'&&original.startsWith(prefix)?original.slice(prefix.length).split('/')[0]:''
+  if(leaf&&leaf!=='.'&&leaf!=='..'&&!leaf.startsWith('.')){
+    const candidate=resolve(targetRoot,leaf)
+    try{if(dirname(candidate)===cwd&&newThreadFolder(candidate)===candidate)return candidate}catch{}
+  }
+  return ensureDefaultProject()
+}
 const env = { ...process.env }
 env.PATH = [env.PATH, ...['.local/bin','.local/share/swiftly/bin','.swiftly/bin','bin'].map(p=>resolve(homedir(),p)), '/usr/local/bin'].filter(Boolean).join(':')
 delete env.OPENED_SETUP
@@ -68,7 +102,7 @@ if(!['codex','claude','hermes','ensemble'].includes(openedEngine))throw Error('U
 const diagnosticEntries=[]
 const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read',
   'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt',
-  'command/exec','fs/readDirectory','fs/readFile','project/create','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail',
+  'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail',
   'terminal/start','terminal/status','terminal/stop','terminal/write',
   'integration/status','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
@@ -483,7 +517,7 @@ function checkPhonePath(path,fullAccess){
   if(!fullAccess)return
   const home=realpathSync(homedir()), uid=process.getuid?.()
   const privateRoots=['/proc','/sys','/dev','/root','/run/secrets','/var/run/secrets',
-    '/var/lib/docker','/var/lib/kubelet', ...['.opened-chat','.codex','.claude','.hermes','.ensemble','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
+    '/var/lib/docker','/var/lib/kubelet', ...['.opened-chat','.codex','.claude','.hermes','.ensemble','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/openedchat/accounts','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
       .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp')]
   if(process.env.OPENED_TLS)privateRoots.push(resolve(process.env.OPENED_TLS))
   if(env.CODEX_HOME)privateRoots.push(resolve(env.CODEX_HOME))
@@ -667,11 +701,7 @@ async function restoreFile(method,params){
         if(realpathSync(job.temp)!==job.temp||(job.history?workspacePath(job.target,{directory:true}):workspacePath(job.target,{newFile:true}))!==job.target)throw Error('Restore path changed')
         if(job.history){
           const thread=JSON.parse(readFileSync(job.temp,'utf8'))
-          const old=typeof thread.cwd==='string'?thread.cwd:job.sourceRoot
-          const suffix=old===job.sourceRoot?'':old.startsWith(job.sourceRoot+'/')?old.slice(job.sourceRoot.length):''
-          let folder=job.target
-          try{const candidate=workspacePath(job.target+suffix,{directory:true});if(containsPath(job.target,candidate))folder=candidate}catch{}
-          thread.cwd=folder
+          thread.cwd=restoredProjectFolder(thread.cwd,job.sourceRoot,job.target)
           return importRestoredHistory(thread,job.source)
         }
         chmodSync(job.temp,job.mode)
@@ -862,10 +892,10 @@ function appendTerminalOutput(params){
     addOutput(job,job.decoders[stream].write(Buffer.from(params.deltaBase64,'base64')))
   }
 }
-function terminalPublic(job){return{id:job.id,cwd:job.cwd,state:job.state,output:job.output,exitCode:job.exitCode??null,direct:job.direct}}
+function terminalPublic(job){return{id:job.id,cwd:job.cwd,state:job.state,output:job.output,exitCode:job.exitCode??null,durationMs:Math.max(0,(job.finishedAt??Date.now())-job.started),direct:job.direct}}
 function terminalFinish(job,code){
   for(const d of Object.values(job.decoders))addOutput(job,d.end())
-  job.exitCode=Number.isInteger(code)?code:-1;job.state='finished'
+  job.exitCode=Number.isInteger(code)?code:-1;job.finishedAt=Date.now();job.state='finished'
 }
 function startTerminal(params){
   const direct=params?.direct===true
@@ -1812,7 +1842,8 @@ function historyList(){
 function importRestoredHistory(t,source){
   if(!t||typeof t.id!=='string'||!Array.isArray(t.turns)||typeof source!=='string'||source.length>100)throw Error('Invalid history archive')
   if(t.turns.some(turn=>['inProgress','running','pending','queued','stopping'].includes(turn?.status)))throw Error('Cannot restore a running chat')
-  const path=workspacePath(t.cwd,{directory:true})
+  const requested=workspacePath(t.cwd,{directory:true})
+  const path=workspacePath(restoredProjectFolder(requested,cwd,cwd),{directory:true})
   const targetID='restored-'+createHash('sha256').update(source+'\0'+t.id).digest('hex').slice(0,32)
   mkdirSync(historyDir,{recursive:true,mode:0o700})
   const target=historyPath(targetID),now=Math.floor(Date.now()/1000)
@@ -1969,9 +2000,14 @@ async function dispatch(method, params) {
   if(method==="backup/importHistory"||(typeof method==='string'&&method.startsWith('backup/history'))||(historyName(params?.threadId)&&(method.startsWith("thread/")||method.startsWith("turn/"))))return restoredHistory(method,params)
   // Consume the signed client receipt at the gateway; never forward unknown
   // Opened Chat RPC fields or accept caller-supplied internal context.
-  const receiptContext = method === 'turn/start' ? openedMenuReceiptContext(params?.openedMenuReceipts) : ''
+  const voiceContext = method === 'turn/start' && params?.openedVoiceConversation === true
+    ? 'The user is in a live voice conversation. Answer naturally for speech: normally two to four concise spoken sentences, no restating the question, long lists, markdown or links unless requested. Keep necessary permission requests and important details intact.'
+    : ''
+  const receiptContext = method === 'turn/start'
+    ? [openedMenuReceiptContext(params?.openedMenuReceipts),voiceContext].filter(Boolean).join('\n')
+    : ''
   if(params && typeof params==='object'){
-    const {openedMenuReceipts,openedClientReceiptContext,...remaining}=params
+    const {openedMenuReceipts,openedClientReceiptContext,openedVoiceConversation,...remaining}=params
     params=remaining
   }
   // The signed idle poll needs no Codex round trip and never issues a ticket.
@@ -1981,10 +2017,10 @@ async function dispatch(method, params) {
   const codexMode=openedEngine==='codex'
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
-    return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,quotas:codexMode,xtool:true,
+    return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
       toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
-      workspaceTools:true,mediaAttachments:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
-      nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
+      workspaceTools:true,mediaAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
+      advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
@@ -2049,9 +2085,14 @@ async function dispatch(method, params) {
   if (codexMode && loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
   if (codexMode && loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))
+  if(loggedIn && method==='project/list'){
+    ensureDefaultProject()
+    const paths=readdirSync(cwd,{withFileTypes:true}).filter(item=>item.isDirectory()&&!item.name.startsWith('.'))
+      .map(item=>resolve(cwd,item.name)).filter(path=>{try{return newThreadFolder(path)===path}catch{return false}})
+    return {root:cwd,defaultProject,paths}
+  }
   if (loggedIn && method === 'project/create') {
-    const name = params?.name
-    if (typeof name !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N} ._-]{0,79}$/u.test(name)) throw Error('Проверьте имя папки')
+    const name = projectSlug(params?.name)
     const path = resolve(cwd,name)
     mkdirSync(path,{mode:0o700})
     return {path}
@@ -2066,6 +2107,7 @@ async function dispatch(method, params) {
       if(codexMode&&activeTurns.size)throw Error('Wait for active tasks to finish before removing a chat')
     }
   }
+  if(loggedIn && method==='thread/start')params={...params,cwd:newThreadFolder(params?.cwd)}
   if(!codexMode){
     if(!loggedIn)throw Error('Sign in and configure the selected agent on the server')
     const methods=['model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/archive','turn/start','turn/interrupt']

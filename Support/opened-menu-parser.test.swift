@@ -1,5 +1,5 @@
 // Run on any Swift 5.9+ host:
-// swiftc Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o /tmp/opened-menu-test && /tmp/opened-menu-test
+// swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o /tmp/opened-menu-test && /tmp/opened-menu-test
 import Foundation
 
 @main struct OpenedMenuParserTests {
@@ -15,7 +15,27 @@ import Foundation
         precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"codemagic-bind"}]]"#) != nil)
         precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"connect","service":"plugins","plugin":"public-plugin"}]]"#)?.plugin == "public-plugin")
         precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"connect","service":"plugins"}]]"#) != nil)
+        precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"connect","service":"telegram"}]]"#)?.service == "telegram")
+        precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"settings","service":"accounts"}]]"#)?.service == "accounts")
+        precondition(OpenedMenuRequest.parse(line: #"[[opened-menu: {"action":"connect","service":"accounts"}]]"#) == nil)
+        precondition(TelegramAccount.engines.count == 6)
+        precondition(Set(TelegramAccount.engines.compactMap(TelegramAccount.base)).count == 6)
+        precondition(TelegramAccount.command("../other", install: true) == nil)
+        precondition(TelegramAccount.loginCommand("opencode-free")?.contains("/opencode-free/telegram") == true)
+        precondition(OpenedMenuRequest.catalog(engine: "codex").contains("/accounts/codex/telegram"))
+        let cli = #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]]"#
+        precondition(OpenedMenuRequest.parse(line: cli)?.plugin == "shotcut")
+        precondition(CLIHubCatalog.tools.count == 79)
+        let shotcut = CLIHubCatalog.tool("shotcut")!
+        precondition(shotcut.canInstall && shotcut.relativeExecutable.hasSuffix("/shotcut/bin/cli-anything-shotcut"))
+        precondition(CLIHubCatalog.install(shotcut, installDependencies: false)?.contains(CLIHubCatalog.revision) == true)
+        precondition(CLIHubCatalog.install(shotcut, installDependencies: false)?.contains("apt-get install") == false)
+        precondition(CLIHubCatalog.install(shotcut, installDependencies: true)?.contains("apt-get install") == true)
+        precondition(CLIHubCatalog.install(CLIHubCatalog.tool("safari")!, installDependencies: false) == nil)
         for invalid in [
+            #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"unknown"}]]"#,
+            #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"safari"}]]"#,
+            #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"../shotcut"}]]"#,
             #"[[opened-menu: {"action":"connect","service":"exa","plugin":"public-plugin"}]]"#,
             #"[[opened-menu: {"action":"settings","service":"plugins","plugin":"bad/url"}]]"#,
             #"[[opened-menu: {"action":"settings","service":"plugins","plugin":"https://example.test"}]]"#,

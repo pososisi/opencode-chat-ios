@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 // Expandable action timeline based on the layout principles of AI Elements
 // Tool/Task and LangSmith trajectory views. Rendering is local SwiftUI.
@@ -57,11 +56,11 @@ private enum ProcessSummaryPresentation {
         switch kind {
         case .tool: return CatalogLanguage.text("Инструмент", "Tool", "Інструмент")
         case .model: return CatalogLanguage.text("Модель", "Model", "Модель")
-        case .target: return CatalogLanguage.text("Цель действия", "Target", "Ціль дії")
+        case .target: return CatalogLanguage.text("Файлы", "Files", "Файли")
         case .request: return CatalogLanguage.text("Запрос", "Input", "Запит")
         case .response: return CatalogLanguage.text("Результат", "Output", "Результат")
         case .error: return CatalogLanguage.text("Ошибка", "Error", "Помилка")
-        case .exitCode: return CatalogLanguage.text("Код выхода", "Exit code", "Код виходу")
+        case .exitCode: return CatalogLanguage.text("Ошибка", "Error", "Помилка")
         case .plan: return CatalogLanguage.text("План", "Plan", "План")
         case .summary: return CatalogLanguage.text("Сводка модели", "Model summary", "Стислий висновок моделі")
         case .attachments: return CatalogLanguage.text("Вложения", "Attachments", "Вкладення")
@@ -74,23 +73,54 @@ private enum ProcessSummaryPresentation {
         }
     }
 
-    static func request(_ progress: SessionProgress) -> SessionProgress.Step? { progress.steps.first { $0.kind == .request } }
-    static func response(_ progress: SessionProgress) -> SessionProgress.Step? { progress.steps.last { $0.kind == .answer } }
-
     static func actions(_ progress: SessionProgress) -> [SessionProgress.Step] {
-        let finalID = response(progress)?.id
-        return progress.steps.filter { step in
-            if step.kind == .request || step.id == finalID { return false }
-            // An undisclosed reasoning block is not a reportable action.
-            if step.kind == .reasoning && step.evidence.isEmpty && !step.isRunning { return false }
-            return true
+        progress.steps.filter { step in
+            // Old archives may still contain the former dialogue rows.
+            step.kind != .request && step.kind != .answer &&
+            step.title != "Сообщение о ходе работы"
         }
     }
 
-    static func preview(_ step: SessionProgress.Step?) -> String? {
-        guard let step else { return nil }
-        return ProcessTrace.preview(step.evidence) ?? step.subtitle
+    static func actionLabels(_ steps: [SessionProgress.Step]) -> [String] {
+        var seen = Set<String>()
+        return steps.map(\.title).filter { seen.insert($0).inserted }
     }
+
+    static func fields(_ step: SessionProgress.Step) -> [ProcessTrace.Field] {
+        var seen = Set<ProcessTrace.Field>()
+        let evidence = step.evidence
+        let tool = evidence.first { $0.kind == .tool }?.value ?? ""
+        let shell = ProcessActionKind.named(tool) == .terminal || step.title == "Команда терминала"
+        return evidence.compactMap { field -> ProcessTrace.Field? in
+            // Keep only useful evidence. Working directory/exit code/tool ID
+            // are not independent cards. Nonzero exits still affect status.
+            if [.tool, .exitCode, .model, .resultSize].contains(field.kind) { return nil }
+            var item = field
+            if field.kind == .target {
+                if shell { return nil }
+                let hasRequest = evidence.contains { $0.kind == .request }
+                if evidence.contains(where: { $0.kind == .request && $0.value == field.value }) { return nil }
+                let fileAction = ["doc.text.magnifyingglass", "square.and.pencil", "folder"].contains(step.icon)
+                if !fileAction {
+                    if hasRequest { return nil }
+                    item = ProcessTrace.Field(kind: .request, value: field.value)
+                }
+            }
+            return seen.insert(item).inserted ? item : nil
+        }
+    }
+
+    static func preview(_ step: SessionProgress.Step) -> String? {
+        let visible = fields(step)
+        return ProcessTrace.preview(visible)
+    }
+
+    static func toolName(_ step: SessionProgress.Step) -> String? {
+        guard ["Инструмент", "MCP-инструмент", "Инструмент завершён", "Работаю с инструментом"].contains(step.title)
+        else { return nil }
+        return step.evidence.first { $0.kind == .tool }?.value
+    }
+
 }
 
 struct ProcessSummaryView: View {
@@ -115,15 +145,7 @@ struct ProcessSummaryView: View {
                                         .font(.footnote).foregroundStyle(.secondary)
                                 }.frame(maxWidth: .infinity).padding(10).processCard()
                             }
-                            if let request = ProcessSummaryPresentation.request(progress),
-                               let preview = ProcessSummaryPresentation.preview(request) {
-                                evidenceCard(request, heading: CatalogLanguage.text("Задача", "Task", "Завдання"), preview: preview)
-                            }
                             actionTimeline(progress)
-                            if let answer = ProcessSummaryPresentation.response(progress),
-                               let preview = ProcessSummaryPresentation.preview(answer) {
-                                evidenceCard(answer, heading: CatalogLanguage.text("Ответ агента", "Agent response", "Відповідь агента"), preview: preview)
-                            }
                         }
                         .padding(16)
                         .padding(.bottom, 20)
@@ -199,22 +221,6 @@ struct ProcessSummaryView: View {
             .background(color.opacity(0.09), in: Capsule())
     }
 
-    private func evidenceCard(_ step: SessionProgress.Step, heading: String, preview: String) -> some View {
-        NavigationLink {
-            ProcessStepDetailView(step: step)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(verbatim: heading).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                }
-                Text(verbatim: preview).font(.body).foregroundStyle(AppTheme.primaryInk).lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(14).processCard()
-        }.buttonStyle(.plain)
-    }
-
     private func actionTimeline(_ progress: SessionProgress) -> some View {
         let actions = ProcessSummaryPresentation.actions(progress)
         return VStack(alignment: .leading, spacing: 0) {
@@ -262,8 +268,8 @@ struct ProcessSummaryView: View {
                 }
                 if let preview = ProcessSummaryPresentation.preview(step) {
                     Text(verbatim: preview).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                } else if let tool = step.evidence.first(where: { $0.kind == .tool }) {
-                    Text(verbatim: tool.value).font(.caption.monospaced()).foregroundStyle(.secondary)
+                } else if let tool = ProcessSummaryPresentation.toolName(step) {
+                    Text(verbatim: tool).font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }.padding(.vertical, 4).padding(.bottom, last ? 0 : 12)
             Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary).padding(.top, 10)
@@ -278,16 +284,7 @@ struct ProcessStepDetailView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let step: SessionProgress.Step
 
-    private var fields: [ProcessTrace.Field] {
-        // De-duplicate matching native and adapter fields without removing the
-        // original order or constructing an imaginary result.
-        var seen = Set<ProcessTrace.Field>()
-        return step.evidence.filter { seen.insert($0).inserted }
-    }
-
-    private var copyText: String {
-        fields.map { ProcessSummaryPresentation.label($0.kind) + ":\n" + $0.value }.joined(separator: "\n\n")
-    }
+    private var fields: [ProcessTrace.Field] { ProcessSummaryPresentation.fields(step) }
 
     var body: some View {
         let _ = paletteRevision
@@ -303,6 +300,9 @@ struct ProcessStepDetailView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: L10n.text(step.title)).font(.headline).foregroundStyle(AppTheme.primaryInk)
                         Text(verbatim: ProcessSummaryPresentation.status(step)).font(.footnote.weight(.medium)).foregroundStyle(tint)
+                        if let tool = ProcessSummaryPresentation.toolName(step) {
+                            Text(verbatim: tool).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 0)
                 }.padding(14).processCard()
@@ -327,28 +327,16 @@ struct ProcessStepDetailView: View {
         .background { AppBackdrop().ignoresSafeArea() }
         .navigationTitle(Text(verbatim: CatalogLanguage.text("Детали действия", "Action details", "Деталі дії")))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                if !copyText.isEmpty {
-                    Button { UIPasteboard.general.string = copyText } label: { Image(systemName: "doc.on.doc") }
-                        .accessibilityLabel("Скопировать")
-                }
-            }
-        }
     }
 
     private func fieldCard(_ field: ProcessTrace.Field) -> some View {
         let code = field.kind.monospace || (step.kind == .tool && [.request, .response, .error].contains(field.kind))
         return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(verbatim: ProcessSummaryPresentation.label(field.kind)).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = field.value
-                } label: {
-                    Image(systemName: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }.buttonStyle(.plain).accessibilityLabel("Скопировать")
-            }
+            Text(verbatim: field.kind == .request &&
+                ProcessActionKind.named(step.evidence.first { $0.kind == .tool }?.value ?? "") == .terminal
+                ? CatalogLanguage.text("Команда", "Command", "Команда")
+                : ProcessSummaryPresentation.label(field.kind))
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             Text(verbatim: field.value)
                 .font(code ? .system(.subheadline, design: .monospaced) : .body)
                 .foregroundStyle(field.kind == .error ? AppTheme.warning : AppTheme.primaryInk)
@@ -390,12 +378,12 @@ struct ProcessHistoryMenu: View {
                             Image(systemName: ProcessSummaryPresentation.icon(progress))
                                 .font(.title3).foregroundStyle(ProcessSummaryPresentation.color(progress))
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(verbatim: ProcessSummaryPresentation.preview(ProcessSummaryPresentation.request(progress))
-                                     ?? ProcessSummaryPresentation.status(progress))
+                                let actions = ProcessSummaryPresentation.actions(progress)
+                                let labels = ProcessSummaryPresentation.actionLabels(actions)
+                                Text(verbatim: labels.isEmpty
+                                     ? CatalogLanguage.text("Без отдельных действий", "No separate actions", "Без окремих дій")
+                                     : labels.prefix(3).map { L10n.text($0) }.joined(separator: " · "))
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.primaryInk).lineLimit(2)
-                                if let preview = ProcessSummaryPresentation.preview(ProcessSummaryPresentation.response(progress)) {
-                                    Text(verbatim: preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
                                 HStack(spacing: 9) {
                                     Text(verbatim: ProcessSummaryPresentation.status(progress))
                                         .foregroundStyle(ProcessSummaryPresentation.color(progress))
