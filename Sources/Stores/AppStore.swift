@@ -4510,7 +4510,7 @@ final class AppStore: ObservableObject {
     private func visibleModels(_ catalog: [ModelInfo]) -> [ModelInfo] {
         catalog.filter { model in
             let route = OmniRoutePriority.accepts(provider: model.providerID, model: model.id)
-            return ($0.enabled ?? true) && (isOpenCodeFree ? route : (model.providerID != OmniRoutePriority.providerID && isModelEnabled(model)))
+            return (model.enabled ?? true) && (isOpenCodeFree ? route : (model.providerID != OmniRoutePriority.providerID && isModelEnabled(model)))
         }
     }
 

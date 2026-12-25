@@ -67,7 +67,7 @@ struct OmniRouteSettingsView: View {
                                 try await store.refreshOmniRouteFillFirst()
                                 failed = false; status = t("Готово", "Ready", "Готово")
                             } catch {
-                                failed = true; status = t("Нет доступных бесплатных моделей для fill-first.", "No eligible free models for fill-first yet.", "Немає доступних безкоштовних моделей для fill-first."")
+                                failed = true; status = t("Нет доступных бесплатных моделей для fill-first.", "No eligible free models for fill-first yet.", "Немає доступних безкоштовних моделей для fill-first.")
                             }
                         }
                     } label: {
