@@ -45,6 +45,8 @@ struct EngineProfileTests {
             precondition(!EngineProbePolicy.isDirectAddress(host))
         }
         precondition(EngineKind.allCases.count == 6)
+        precondition(Set(EngineKind.allCases.filter(\.isUntested)) == Set([.openCodeFree, .claude, .hermes, .ensemble]))
+        precondition(!EngineKind.openCode.isUntested && !EngineKind.codex.isUntested)
         let scripts = ["opencode", "opencode-free", "codex", "claude", "hermes", "ensemble"]
         for (kind, script) in zip(EngineKind.allCases, scripts) {
             precondition(kind.lifecycleCommand(.start).contains("/" + script + "-setup.sh)"))

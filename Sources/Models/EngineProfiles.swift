@@ -25,6 +25,14 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
         }
     }
 
+    /// Release testing status of the Opened Chat integration, not of the upstream engine.
+    var isUntested: Bool {
+        switch self {
+        case .openCode, .codex: return false
+        case .openCodeFree, .claude, .hermes, .ensemble: return true
+        }
+    }
+
     var usesOpenCode: Bool { self == .openCode || self == .openCodeFree }
 
     var port: Int { usesOpenCode ? 4096 : self == .claude ? 8788 : self == .hermes ? 8789 : self == .ensemble ? 8790 : 8787 }

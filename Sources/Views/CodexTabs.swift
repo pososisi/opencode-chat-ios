@@ -52,7 +52,7 @@ struct CodexSettings: View {
         List {
             Section {
                 SettingsIdentityCard(name: engines.activeProfile?.name ?? api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
-                                     symbol: engines.activeProfile?.kind.symbol ?? "terminal")
+                                     symbol: engines.activeProfile?.kind.symbol ?? "terminal", kind: engines.activeProfile?.kind)
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {

@@ -309,7 +309,10 @@ private struct EngineOrderRow: View {
                 engines.select(profile.id)
             } label: {
                 HStack(spacing: 12) {
-                    Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk).lineLimit(1)
+                        EngineTestingBadge(kind: profile.kind)
+                    }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 }.frame(minHeight: 44).contentShape(Rectangle())

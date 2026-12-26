@@ -10,8 +10,8 @@ for file in install.sh server.mjs agent-instructions.mjs claude-engine.mjs herme
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
 ad153a92f7ef092c0bd44bf0730015f86bae0a786f1edb435668c9caf825b223  install.sh
-a800dd9bb7e9136df2e7ceefa4d20c977fed4e0b30b13dea7ffef96507211df3  server.mjs
-7ae22690b59280ecc6fb1881fe91758723ad298e7162e89a04675f5f5fe9f4b2  agent-instructions.mjs
+50893c9cc17fd624fc77dc6c168574d5d5f0fdd9dce6ca1217e4f3e10b70c7cb  server.mjs
+be052da20e825f4cc664283e6ab8eac7d8b3250a73d9524e069a6fa8d0e2b47c  agent-instructions.mjs
 27d0587d91144211f61e7a488f84de41a723b361a7a7b159f3ff236f55610d81  claude-engine.mjs
 45b2a7e0e33eec509d6d4091d250e44ba46388f6bf68642fd890a841bfed9d96  hermes-engine.mjs
 b81239ed9993bd62eae59ddd5e05f1f9b151f78eddccdf9e5af414d071917c8b  steel-browser.mjs

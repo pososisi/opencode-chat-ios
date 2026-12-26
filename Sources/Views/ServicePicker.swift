@@ -118,6 +118,25 @@ struct SetupCommand: View {
     }
 }
 
+/// A small release-testing warning, consistent in the chooser and Settings.
+/// Keeps the engine name and description unchanged.
+struct EngineTestingBadge: View {
+    let kind: EngineKind?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if kind?.isUntested == true {
+            Text(verbatim: CatalogLanguage.text("Не протестирован", "Untested", "Не протестовано"))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(colorScheme == .dark ? Color.orange : Color(red: 0.58, green: 0.28, blue: 0.03))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct ServicePicker: View {
     @Environment(\.paletteRevision) private var paletteRevision
     private typealias Destination = EngineKind
@@ -236,6 +255,7 @@ struct ServicePicker: View {
                     .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: destination.title).font(.title3.bold())
+                    EngineTestingBadge(kind: destination)
                     Text(verbatim: engineDescription(destination))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

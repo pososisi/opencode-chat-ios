@@ -18,7 +18,7 @@ struct SettingsView: View {
         List {
             Section {
                 SettingsIdentityCard(name: engines.activeProfile?.name ?? "OpenCode", subtitle: store.connection?.baseURL ?? "Не подключено",
-                                     symbol: engines.activeProfile?.kind.symbol ?? "chevron.left.forwardslash.chevron.right")
+                                     symbol: engines.activeProfile?.kind.symbol ?? "chevron.left.forwardslash.chevron.right", kind: engines.activeProfile?.kind)
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
@@ -163,6 +163,7 @@ struct SettingsIdentityCard: View {
     let name: String
     let subtitle: String
     let symbol: String
+    var kind: EngineKind? = nil
 
     var body: some View {
         let _ = paletteRevision
@@ -175,6 +176,7 @@ struct SettingsIdentityCard: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(name).font(.title2.weight(.semibold)).foregroundStyle(AppTheme.primaryInk).accessibilityAddTraits(.isHeader)
+                EngineTestingBadge(kind: kind)
                 Text(verbatim: L10n.text(subtitle, locale: locale)).font(.subheadline).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }

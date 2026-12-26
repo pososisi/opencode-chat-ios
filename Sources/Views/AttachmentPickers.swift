@@ -175,9 +175,9 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Shared photo entry point. iOS 17+ embeds Apple's privacy-preserving photo
-/// picker in a draggable mini gallery. Only the selected items become
-/// available to the app, and only after the owner taps Add.
+/// Apple's native inline photo picker, bounded to a bottom panel over the actual
+/// chat destination. A system sheet can expand to full screen on iOS and obscure
+/// the transcript; this panel deliberately never replaces the chat.
 struct ComposerPhotoPickerModifier: ViewModifier {
     @Binding var isPresented: Bool
     let maxSelectionCount: Int
@@ -185,39 +185,80 @@ struct ComposerPhotoPickerModifier: ViewModifier {
     var allowsImages = true
     var onPick: ([PhotosPickerItem]) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingGallery = false
     @State private var legacyItems: [PhotosPickerItem] = []
     @State private var pendingItems: [PhotosPickerItem] = []
+    @State private var showingGallery = false
+    @State private var overlayEngaged = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 17.0, *) {
             content
-                .sheet(isPresented: $showingGallery, onDismiss: {
-                    isPresented = false
-                    let confirmed = pendingItems
-                    pendingItems = []
-                    if !confirmed.isEmpty { onPick(confirmed) }
-                }) {
-                    ComposerMiniGallery(maxSelectionCount: maxSelectionCount, allowsVideos: allowsVideos, allowsImages: allowsImages) { items in
-                        pendingItems = items
-                        showingGallery = false
+                .accessibilityHidden(overlayEngaged)
+                .overlay {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .bottom) {
+                            if overlayEngaged {
+                                // Hit shield only: absolutely transparent,
+                                // no material, dimming or backdrop vignette.
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { close([]) }
+                                    .accessibilityHidden(true)
+                            }
+                            if showingGallery {
+                                ComposerMiniGallery(
+                                    maxSelectionCount: maxSelectionCount,
+                                    allowsVideos: allowsVideos,
+                                    allowsImages: allowsImages,
+                                    availableHeight: max(1, geometry.size.height - 12),
+                                    onCancel: { close([]) },
+                                    onPick: { close($0) }
+                                )
+                                .frame(maxWidth: min(560, max(1, geometry.size.width - 16)))
+                                .padding(.bottom, 8)
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                                .zIndex(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
                     }
+                    .allowsHitTesting(overlayEngaged)
                 }
                 .task(id: isPresented) {
                     if isPresented {
                         pendingItems = []
-                        // Let the paperclip Menu dismiss its native vignette
-                        // before the original system sheet animates upward.
-                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 220_000_000) }
+                        overlayEngaged = true
+                        // Let the attachment menu's native dismissal and
+                        // keyboard animation finish before the gallery rises.
+                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 180_000_000) }
                         catch { return }
                         guard isPresented, !Task.isCancelled else { return }
-                        showingGallery = true
-                    } else {
-                        showingGallery = false
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.27)) {
+                            showingGallery = true
+                        }
+                    } else if overlayEngaged {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            showingGallery = false
+                        }
+                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 230_000_000) }
+                        catch { return }
+                        guard !isPresented, !Task.isCancelled else { return }
+                        overlayEngaged = false
+                        let confirmed = pendingItems
+                        pendingItems = []
+                        if !confirmed.isEmpty { onPick(confirmed) }
                     }
                 }
+                .onDisappear {
+                    showingGallery = false
+                    overlayEngaged = false
+                    pendingItems = []
+                    isPresented = false
+                }
         } else {
+            // iOS 16 does not offer inline PhotosPicker.
             content
                 .photosPicker(isPresented: $isPresented, selection: $legacyItems,
                               maxSelectionCount: maxSelectionCount, matching: allowsVideos ? (allowsImages ? .any(of: [.images, .videos]) : .videos) : .images)
@@ -228,49 +269,63 @@ struct ComposerPhotoPickerModifier: ViewModifier {
                 }
         }
     }
+
+    private func close(_ items: [PhotosPickerItem]) {
+        guard isPresented else { return }
+        pendingItems = Array(items.prefix(maxSelectionCount))
+        isPresented = false
+    }
 }
 
 @available(iOS 17.0, *)
 private struct ComposerMiniGallery: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let maxSelectionCount: Int
     let allowsVideos: Bool
     let allowsImages: Bool
+    let availableHeight: CGFloat
+    let onCancel: () -> Void
     let onPick: ([PhotosPickerItem]) -> Void
     @State private var items: [PhotosPickerItem] = []
-    @State private var detent: PresentationDetent = .fraction(0.52)
+    @State private var expanded = false
     @State private var delivered = false
+    @GestureState private var dragOffset: CGFloat = 0
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
+    private var maximumHeight: CGFloat { max(1, availableHeight) }
+    private var compactHeight: CGFloat { min(maximumHeight, max(260, availableHeight * 0.55)) }
+    private var height: CGFloat {
+        min(maximumHeight, max(min(220, compactHeight), (expanded ? maximumHeight : compactHeight) - dragOffset))
+    }
+
+    private func setExpanded(_ value: Bool) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
+            expanded = value
+        }
+    }
 
     var body: some View {
         VStack(spacing: 5) {
-            HStack(spacing: 10) {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .background(ChromeCircleBackground(diameter: 40))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: t("Закрыть", "Close", "Закрити")))
-                Spacer()
-                if detent != .large {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) {
-                            detent = .large
+            Capsule()
+                .fill(Color.secondary.opacity(0.45))
+                .frame(width: 38, height: 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .updating($dragOffset) { value, state, _ in state = value.translation.height }
+                    .onEnded { value in
+                        if value.predictedEndTranslation.height < -50 { setExpanded(true) }
+                        else if value.predictedEndTranslation.height > 65 {
+                            if expanded { setExpanded(false) }
+                            else { onCancel() }
                         }
-                    } label: {
-                        Text(verbatim: t("Все фото", "All photos", "Усі фото"))
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 15).padding(.vertical, 10)
-                            .background(GlassPillBackground())
-                    }.buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
+                    })
+                .onTapGesture { setExpanded(!expanded) }
+                .accessibilityLabel(Text(verbatim: t("Размер галереи", "Gallery size", "Розмір галереї")))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(Text(verbatim: t("Потяните вверх для расширения, вниз для закрытия", "Drag up to expand, down to dismiss", "Потягніть вгору для розгортання, вниз для закриття")))
+                .accessibilityAction(named: Text(verbatim: t("Закрыть", "Close", "Закрити"))) { onCancel() }
 
             PhotosPicker(selection: $items, maxSelectionCount: maxSelectionCount,
                          selectionBehavior: .continuous,
@@ -280,8 +335,9 @@ private struct ComposerMiniGallery: View {
             }
             .photosPickerStyle(.inline)
             .photosPickerDisabledCapabilities(.selectionActions)
-            .photosPickerAccessoryVisibility(detent == .large ? .automatic : .hidden)
+            .photosPickerAccessoryVisibility(expanded ? .automatic : .hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
             Group {
                 if items.isEmpty {
@@ -323,12 +379,21 @@ private struct ComposerMiniGallery: View {
             }
             .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: items.count)
             .padding(.horizontal, 12)
-            .padding(.bottom, 7)
+            .padding(.bottom, 10)
         }
-        .presentationBackground(AppTheme.chatBackground)
-        .presentationBackgroundInteraction(.enabled(upThrough: .large))
-        .presentationDetents([.fraction(0.52), .large], selection: $detent)
-        .presentationDragIndicator(.visible)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background {
+            // Solid surface, no sampling of or blur across the chat.
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(AppTheme.chatBackground)
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(AppTheme.cardBackground))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 1))
+        .contentShape(Rectangle())
+        .accessibilityAction(.escape) { onCancel() }
     }
 }
 

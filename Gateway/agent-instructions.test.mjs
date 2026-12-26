@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildAgentInstructions, openedMenuCatalog, openedMenuCatalogScoped, openedMenuProposal, menuTools, openedMenuReceiptContext } from './agent-instructions.mjs'
+import { buildAgentInstructions, openedMenuCatalog, openedMenuCatalogScoped, openedMenuProposal, menuTools, openedMenuReceiptContext, openedMenuCatalogLive, telegramAccountStatus } from './agent-instructions.mjs'
 
 test('integration context is compact and scoped catalog has actual status',()=>{
   const text=buildAgentInstructions({dynamicTools:true,enabled:{exa:true,openai:true,tavily:true}})
@@ -146,15 +146,104 @@ test('Telegram account catalog uses one engine-specific location and never claim
     const category=openedMenuCatalogScoped(native,{category:'accounts'},{},engine)
     assert.deepEqual(category.services.map(x=>x.id),['telegram'])
     const tg=openedMenuCatalogScoped(native,{service:'telegram'},{},engine)
-    assert.equal(tg.configured,false)
+    assert.equal(tg.configured,null)
+    assert.equal(tg.status,'unverified')
     assert(tg.commands.includes('/accounts/'+engine+'/telegram/tg'))
     assert(tg.commands.includes('/accounts/'+engine+'/telegram/gotd.cli.yaml'))
     assert.match(tg.commands,/explicit owner confirmation/)
-    assert.match(tg.commands,/create a separate Telegram account/)
-    assert.match(tg.commands,/never send tdata/)
+    const missing=openedMenuCatalogScoped(native,{service:'telegram'},{},engine,'sign-in-required')
+    assert.match(missing.commands,/create a separate Telegram account/)
+    assert.match(missing.commands,/never send tdata/)
     for(const other of engines.filter(x=>x!==engine))assert(!tg.commands.includes('/accounts/'+other+'/telegram/'))
-    assert.equal(tg.connect,'[[opened-menu: {"action":"connect","service":"telegram"}]]')
+    assert.equal(tg.connect,undefined)
+    assert.equal(missing.connect,'[[opened-menu: {"action":"connect","service":"telegram"}]]')
   }
   assert.throws(()=>openedMenuProposal({action:'connect',service:'telegram',plugin:'other'}))
   assert.match(openedMenuReceiptContext([{service:'telegram',state:'verified'}]),/"service":"telegram","state":"verified"/)
+})
+
+test('Telegram live status distinguishes verified login, absent account and network failure',async()=>{
+  const {mkdtemp,mkdir,writeFile,chmod,rm,symlink}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {createHash}=await import('node:crypto')
+  const home=await mkdtemp(join(tmpdir(),'opened-tg-status-'))
+  try{
+    const base=engine=>join(home,'.local/share/openedchat/accounts',engine,'telegram')
+    const script='#!/bin/sh\n[ "$3" = "--account" ] && [ "$4" = "default" ] && [ "$5" = "whoami" ] || exit 9\necho PRIVATE_ACCOUNT_ID >&2\nexit 0\n'
+    const hash=createHash('sha256').update(script).digest('hex')
+    const check=engine=>telegramAccountStatus(engine,{home,hash})
+    assert.equal(await check('opencode'),'not-installed')
+    await mkdir(base('opencode'),{recursive:true})
+    await writeFile(join(base('opencode'),'tg'),script,{mode:0o700})
+    assert.equal(await check('opencode'),'sign-in-required')
+    await writeFile(join(base('opencode'),'gotd.cli.yaml'),'fixture')
+    await writeFile(join(base('opencode'),'gotd.session.default.user.fixture.json'),'fixture')
+    const connected=await openedMenuCatalogLive('opencode',{service:'telegram'},{},'opencode',check)
+    assert.equal(connected.configured,true)
+    assert.equal(connected.status,'connected')
+    assert.equal(connected.connect,undefined)
+    assert.match(connected.commands,/No new login/)
+    assert.doesNotMatch(JSON.stringify(connected),/PRIVATE_ACCOUNT_ID/)
+    const category=await openedMenuCatalogLive('opencode',{category:'accounts'},{},'opencode',check)
+    assert.equal(category.services[0].configured,true)
+    const free=await openedMenuCatalogLive('opencode',{service:'telegram'},{telegram:true},'opencode-free',check)
+    assert.equal(free.status,'not-installed')
+    assert.equal(free.configured,false)
+    assert(free.connect)
+    await mkdir(join(base('claude'),'..'),{recursive:true})
+    await symlink(base('opencode'),base('claude'))
+    assert.equal(await check('claude'),'unverified')
+    const fail=script.replace('exit 0','exit 1')
+    await writeFile(join(base('opencode'),'tg'),fail)
+    const failHash=createHash('sha256').update(fail).digest('hex')
+    const unverified=await openedMenuCatalogLive('opencode',{service:'telegram'},{},'opencode',
+      engine=>telegramAccountStatus(engine,{home,hash:failHash}))
+    assert.equal(unverified.status,'unverified')
+    assert.equal(unverified.configured,null)
+    assert.equal(unverified.connect,undefined)
+    assert.equal(await check('opencode'),'unverified') // replaced executable rejected
+    await openedMenuCatalogLive('opencode',{service:'exa'},{},'opencode',()=>{throw Error('unexpected Telegram probe')})
+  }finally{await rm(home,{recursive:true,force:true})}
+})
+
+test('OpenCode bundled MCP tool reports a verified account without exposing identity',async()=>{
+  const {mkdtemp,mkdir,writeFile,readFile,rm}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {createHash}=await import('node:crypto')
+  const {spawn}=await import('node:child_process')
+  const home=await mkdtemp(join(tmpdir(),'opened-tg-mcp-'))
+  let child
+  try{
+    const base=join(home,'.local/share/openedchat/accounts/opencode/telegram')
+    await mkdir(base,{recursive:true})
+    const script='#!/bin/sh\necho PRIVATE_TELEGRAM_ID\nexit 0\n'
+    const hash=createHash('sha256').update(script).digest('hex')
+    await writeFile(join(base,'tg'),script,{mode:0o700})
+    await writeFile(join(base,'gotd.cli.yaml'),'fixture')
+    await writeFile(join(base,'gotd.session.default.user.fixture.json'),'fixture')
+    const swift=await readFile(new URL('../Sources/Views/OpenCodeAgentMemoryTool.swift',import.meta.url),'utf8')
+    const quotes=String.fromCharCode(34).repeat(3)
+    const shell=swift.split('#'+quotes)[1].split(quotes+'#')[0]
+    const [memory,instructions]=await Promise.all(['agent-memory.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
+    const module=join(home,'catalog.mjs')
+    await writeFile(module,memory+'\n'+instructions.replace(/(x64:|arm64:)'[a-f0-9]{64}'/g,(_,arch)=>arch+"'"+hash+"'")+'\n'+shell)
+    child=spawn(process.execPath,[module],{env:{HOME:home,PATH:process.env.PATH,OPENED_ACCOUNT_ENGINE:'opencode'},stdio:['pipe','pipe','pipe']})
+    const result=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('MCP fixture timed out')),10000)
+      let output='',errors=''
+      child.stderr.on('data',data=>{errors+=data})
+      child.on('error',reject)
+      child.on('exit',code=>{clearTimeout(timer);if(!output.includes('\n'))reject(Error('MCP fixture exited: '+code+' '+errors))})
+      child.stdout.on('data',data=>{output+=data;if(output.includes('\n')){clearTimeout(timer);resolve(JSON.parse(output.split('\n')[0]))}})
+      child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'opened_list_actions',arguments:{service:'telegram'}}})+'\n')
+    })
+    assert.equal(result.result.isError,false)
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE_TELEGRAM_ID/)
+    const status=JSON.parse(result.result.content[0].text)
+    assert.equal(status.status,'connected')
+    assert.equal(status.configured,true)
+    assert.equal(status.connect,undefined)
+  }finally{child?.kill();await rm(home,{recursive:true,force:true})}
 })

@@ -1,6 +1,6 @@
 import { customToolSchema, customToolDescription, memoryPublic, ownerChange, readMemory, saveMemory, useMemory, memoryInstruction } from './agent-memory.mjs'
 import { SteelBrowser, steelBrowserSchema, steelBrowserDescription } from './steel-browser.mjs'
-import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogScoped, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
+import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream, writeSync, linkSync } from 'node:fs'
@@ -218,7 +218,7 @@ async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
       try {
         const args=msg.params.arguments
         if(msg.params.tool==='opened_list_actions'){
-          reply(true,JSON.stringify(openedMenuCatalogScoped(openedEngine,args,publicIntegrations())))
+          void openedMenuCatalogLive(openedEngine,args,publicIntegrations()).then(value=>reply(true,JSON.stringify(value))).catch(e=>reply(false,e.message))
         } else reply(true,openedMenuProposal(args))
       } catch(e){reply(false,e.message)}
       return
@@ -1379,7 +1379,7 @@ async function steelBridgeEndpoint(){
         let size=0;const chunks=[]
         for await(const chunk of req){size+=chunk.length;if(size>16000){send(413,{error:'Invalid browser request'});return}chunks.push(chunk)}
         const call=JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if(call.tool==='opened_list_actions'){send(200,openedMenuCatalogScoped(openedEngine,call.arguments,publicIntegrations()));return}
+        if(call.tool==='opened_list_actions'){send(200,await openedMenuCatalogLive(openedEngine,call.arguments,publicIntegrations()));return}
         if(call.tool==='opened_custom'){send(200,await useMemory(customMemory(),call.arguments));return}
         reloadIntegrationKeys()
         if(call.tool==='opened_open_ui'){

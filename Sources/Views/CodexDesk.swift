@@ -268,6 +268,12 @@ struct CodexDesk: View {
                         composer
                     }
                 .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
+                .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: 1,
+                                                       allowsVideos: api.supportsVideoAttachments, allowsImages: api.supportsImages) { items in
+                    guard (api.supportsImages || api.supportsVideoAttachments), let item = items.first else { return }
+                    focus = true
+                    photo = item
+                })
                 .sheet(item: $composerTool) { tool in
                     gatewayComposerTool(tool)
                 }
@@ -350,12 +356,6 @@ struct CodexDesk: View {
         }) {
             gatewayVoicePanel
         }
-        .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: 1,
-                                               allowsVideos: api.supportsVideoAttachments, allowsImages: api.supportsImages) { items in
-            guard (api.supportsImages || api.supportsVideoAttachments), let item = items.first else { return }
-            focus = true
-            photo = item
-        })
         .sheet(isPresented: $chooseCamera) {
             CameraPicker(onCancel: { chooseCamera = false }) { captured in
                 chooseCamera = false

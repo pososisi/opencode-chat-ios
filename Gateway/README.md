@@ -181,7 +181,10 @@ users if strong isolation is required. An agent must obtain owner approval for
 external actions, respect Telegram API terms and never request login codes or
 session files. Revoke the session in Telegram → Devices; the sign-out command
 also removes the local session. The agent discovers the exact CLI path from
-the `accounts` category of the integration catalog.
+the `accounts` category of the integration catalog. An account lookup checks
+the selected engine’s pinned CLI with a bounded, silent `whoami`. A successful
+check reports connected; a failed network or authorization check is unverified,
+not a demand to sign in again. No identity or session data is returned.
 
 Run `python3 Gateway/telegram-account.test.py` to verify the installer and
 account separation with a local fixture. No Telegram credentials are needed.
