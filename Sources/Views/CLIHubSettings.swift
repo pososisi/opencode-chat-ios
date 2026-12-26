@@ -10,9 +10,21 @@ private extension CLIHubTool {
         case .cpu: return cliText("CPU", "CPU", "CPU")
         case .heavy: return cliText("CPU / тяжёлый", "CPU / demanding", "CPU / вимогливий")
         case .service: return cliText("Отдельный сервис", "External service", "Окремий сервіс")
-        case .manual: return cliText("Проверить зависимости", "Check requirements", "Перевірити залежності")
+        case .manual: return cliText("Нужна настройка", "Setup required", "Потрібне налаштування")
         case .platform: return cliText("Другая платформа", "Other platform", "Інша платформа")
         }
+    }
+    var localizedDetail: String {
+        if id == "browser" {
+            return cliText("Управление Chrome через DOMShell MCP: страницы, элементы и действия браузера.", "Control Chrome through DOMShell MCP: pages, elements and browser actions.", "Керування Chrome через DOMShell MCP: сторінки, елементи й дії браузера.")
+        }
+        return detail
+    }
+    var localizedRequirements: String {
+        if id == "browser" {
+            return cliText("Node.js, npx и Chrome с расширением DOMShell.", "Node.js, npx and Chrome with the DOMShell extension.", "Node.js, npx і Chrome з розширенням DOMShell.")
+        }
+        return requirements
     }
     var symbol: String {
         switch category {
@@ -49,7 +61,7 @@ struct CLIHubSettings: View {
         let search = CatalogQuery(query)
         return CLIHubCatalog.tools.filter {
             (!readyOnly || $0.canInstall) &&
-                search.matches([$0.id, $0.name, $0.detail, $0.requirements, $0.category, $0.badge])
+                search.matches([$0.id, $0.name, $0.detail, $0.requirements, $0.localizedDetail, $0.localizedRequirements, $0.category, $0.badge])
         }.sorted { a, b in
             if a.canInstall != b.canInstall { return a.canInstall }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
@@ -68,9 +80,9 @@ struct CLIHubSettings: View {
         } else {
             List {
                 Section {
-                    IntegrationDetailHeader(title: "CLI-Hub", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]))
+                    IntegrationDetailHeader(title: "CLI-Hub", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]), embeddedInSection: true)
                     IntegrationDocumentationLink(title: cliText("Открыть каталог CLI-Hub", "Open CLI-Hub catalog", "Відкрити каталог CLI-Hub"), destination: URL(string: "https://clianything.cc/")!)
-                }
+                }.listRowBackground(AppTheme.cardBackground)
                 Section {
                     CatalogSearchField(text: $query, placeholder: cliText("Название или категория", "Name or category", "Назва або категорія"))
                     Toggle(cliText("Доступна установка в приложении", "Installable in the app", "Доступне встановлення в застосунку"), isOn: $readyOnly)
@@ -125,7 +137,7 @@ struct CLIHubSettings: View {
                 else if state == .notConfigured { installed.remove(tool.id) }
             })
         } label: {
-            IntegrationCatalogRow(title: tool.name, detail: tool.badge + " · " + tool.detail,
+            IntegrationCatalogRow(title: tool.name, detail: tool.badge + " · " + tool.localizedDetail,
                 symbol: tool.symbol, metadata: .init(hashtags: ["#" + tool.category, tool.canInstall ? "#cli" : "#manual"]))
         }
     }
@@ -183,6 +195,7 @@ private struct CLIHubProbe {
     let apt: Bool
     let missing: [String]
     let installed: Bool
+    let browserFound: Bool?
 
     init?(_ output: String) {
         let lines = output.components(separatedBy: .newlines)
@@ -197,8 +210,20 @@ private struct CLIHubProbe {
         git = value("OPENED_CLI_GIT") == "1"
         apt = value("OPENED_CLI_APT") == "1"
         installed = value("OPENED_CLI_INSTALLED") == "1"
+        browserFound = value("OPENED_CLI_BROWSER").map { $0 == "1" }
         missing = lines.filter { $0.hasPrefix("OPENED_CLI_MISSING=") }.map { String($0.dropFirst("OPENED_CLI_MISSING=".count)) }
     }
+}
+
+private struct CLIHubInstallPreview: Identifiable {
+    let id = UUID()
+    let scope: String
+    let requestedPackages: [String]
+    let resolvedPackages: [String]
+    let hash: String?
+    let downloadBytes: Int64?
+    let manualRequirements: [String]
+    let note: String?
 }
 
 @MainActor
@@ -211,10 +236,7 @@ private struct CLIHubDetail: View {
     @EnvironmentObject private var store: AppStore
     @State private var probe: CLIHubProbe?
     @State private var busy = false
-    @State private var confirm = false
-    @State private var confirmationScope = ""
-    @State private var approvedDependencies = false
-    @State private var installDependencies = false
+    @State private var installPreview: CLIHubInstallPreview?
     @State private var status = ""
     @State private var log = ""
     @State private var jobID: String?
@@ -223,25 +245,26 @@ private struct CLIHubDetail: View {
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var key: String { OpenCodeXtool.key(scope, "cli-hub." + tool.id) }
     private var connected: Bool { api.map { $0.ready && $0.terminalToolsSupported } ?? (store.connection != nil) }
-    private var needsBase: Bool { probe.map { !$0.python || !$0.git } ?? false }
-    private var aptAvailable: Bool { probe?.apt == true && (needsBase || (!tool.packages.isEmpty && !(probe?.missing.isEmpty ?? true))) }
-    private var mayInstall: Bool {
-        connected && tool.canInstall && probe?.os == "Linux" && probe?.installed != true && !busy && jobID == nil &&
-            (!needsBase || (aptAvailable && installDependencies))
+    private var mayPrepare: Bool {
+        connected && tool.canInstall && !busy && jobID == nil && probe?.installed != true
     }
     private var executablePath: String { "$HOME/" + tool.relativeExecutable }
 
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: tool.name, detail: tool.detail, symbol: tool.symbol, metadata: .init(address: "clianything.cc", hashtags: ["#" + tool.category, "#cli"]))
+                IntegrationDetailHeader(title: tool.name, detail: tool.localizedDetail, symbol: tool.symbol, metadata: .init(address: "clianything.cc", hashtags: ["#" + tool.category, "#cli"]), embeddedInSection: true)
                 Label(tool.badge, systemImage: "cpu")
-                if !tool.requirements.isEmpty {
-                    Text(verbatim: tool.requirements).font(.footnote).foregroundStyle(.secondary)
+                if !tool.localizedRequirements.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: cliText("Для работы нужно", "Requirements", "Для роботи потрібно"))
+                            .font(.subheadline.weight(.semibold))
+                        Text(verbatim: tool.localizedRequirements).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Text(verbatim: "CLI " + tool.version)
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section {
                 if let probe {
                     Label(probe.os + " · " + probe.arch, systemImage: "server.rack")
@@ -254,32 +277,19 @@ private struct CLIHubDetail: View {
                         Text(cliText("Наличие CLI не гарантирует готовность внешней программы или API.", "CLI presence does not guarantee that the software or API is ready.", "Наявність CLI не гарантує готовність зовнішньої програми або API."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if needsBase || !probe.missing.isEmpty {
-                        let missing = (probe.python ? [] : ["python3 + venv"]) + (probe.git ? [] : ["git"]) + probe.missing
-                        Text(verbatim: cliText("Отсутствует: ", "Missing: ", "Відсутнє: ") + missing.joined(separator: ", "))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if aptAvailable {
-                        Toggle(cliText("Установить зависимости APT", "Install APT dependencies", "Встановити залежності APT"), isOn: $installDependencies)
-                            .tint(AppTheme.accent)
-                        Text(verbatim: (["python3", "python3-venv", "git"] + tool.packages).joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    dependencyRows(probe)
                 } else {
                     Text(cliText("Совместимость ещё не проверена.", "Compatibility not checked yet.", "Сумісність ще не перевірено."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Button {
-                    Task { await check() }
-                } label: {
-                    Label(cliText("Проверить сервер", "Check server", "Перевірити сервер"), systemImage: "arrow.clockwise")
-                }.disabled(!connected || busy || jobID != nil)
                 if tool.canInstall {
-                    Button { confirmationScope = scope; approvedDependencies = installDependencies; confirm = true } label: {
-                        IntegrationCredentialActionLabel(title: cliText("Установить CLI", "Install CLI", "Встановити CLI"), busy: busy)
-                    }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!mayInstall)
+                    if probe?.installed != true {
+                        Button { Task { await prepareInstall() } } label: {
+                            IntegrationCredentialActionLabel(title: cliText("Установить", "Install", "Встановити"), busy: busy)
+                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!mayPrepare)
+                    }
                 } else {
-                    Text(cliText("Эта запись доступна для просмотра; автоматическая установка не проверена.", "Catalog only; automatic installation has not been reviewed.", "Цей запис доступний для перегляду; автоматичне встановлення не перевірено."))
+                    Text(cliText("Автоматическая установка этого инструмента пока недоступна. Требования указаны выше.", "Automatic installation is not available for this entry. See the requirements above.", "Автоматичне встановлення цього інструмента поки недоступне. Вимоги наведено вище."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if jobID != nil {
@@ -305,7 +315,7 @@ private struct CLIHubDetail: View {
                 }
             } header: {
                 Text(cliText("Выбранный сервер", "Selected server", "Вибраний сервер"))
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section {
                 IntegrationDocumentationLink(title: "GitHub · CLI-Anything", destination: URL(string: "https://github.com/HKUDS/CLI-Anything")!)
                 IntegrationDocumentationLink(title: "CLI-Hub", destination: URL(string: "https://clianything.cc/")!)
@@ -315,18 +325,99 @@ private struct CLIHubDetail: View {
         }
         .integrationSurface()
         .navigationTitle(tool.name).navigationBarTitleDisplayMode(.inline)
-        .alert(cliText("Установить на сервер?", "Install on server?", "Встановити на сервер?"), isPresented: $confirm) {
-            Button(cliText("Установить", "Install", "Встановити")) { Task { await install() } }
-            Button(cliText("Отмена", "Cancel", "Скасувати"), role: .cancel) { onObserved?(.canceled) }
-        } message: {
-            Text(verbatim: tool.name + "\n" + cliText("Будет загружен код CLI-Anything с GitHub и зависимости Python. Сторонний код выполняется с правами пользователя сервера.", "Downloads CLI-Anything from GitHub and Python dependencies. Third-party code runs with the server user's permissions.", "Завантажиться код CLI-Anything з GitHub та залежності Python. Сторонній код виконується з правами користувача сервера.") +
-                (installDependencies ? "\n" + cliText("APT с правами администратора: ", "APT with administrator permissions: ", "APT з правами адміністратора: ") + (["python3", "python3-venv", "git"] + tool.packages).joined(separator: ", ") : ""))
+        .sheet(item: $installPreview) { preview in
+            confirmationCard(preview)
+                .integrationSheetBackdrop()
+                .interactiveDismissDisabled()
         }
         .task(id: scope) {
-            probe = nil; installDependencies = false
+            probe = nil; installPreview = nil
             await resume()
-            if jobID == nil && connected && !Task.isCancelled { await check() }
         }
+
+    }
+
+    private func confirmationCard(_ preview: CLIHubInstallPreview) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label(tool.name + " · CLI " + tool.version, systemImage: tool.symbol)
+                        .font(.headline)
+                    Text(verbatim: cliText("Код CLI-Anything и Python-пакеты будут установлены в отдельное окружение.", "CLI-Anything and Python packages will be installed in an isolated environment.", "CLI-Anything і пакети Python буде встановлено в окреме середовище."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: { Text(cliText("Будет установлено", "Will be installed", "Буде встановлено")) }
+                if !preview.requestedPackages.isEmpty {
+                    Section {
+                        if preview.resolvedPackages.isEmpty {
+                            Text(verbatim: cliText("Новые APT-пакеты не требуются.", "No new APT packages needed.", "Нові APT-пакети не потрібні."))
+                        }
+                        ForEach(preview.resolvedPackages, id: \.self) { Text(verbatim: $0).font(.subheadline.monospaced()) }
+                    } header: { Text(cliText("Системные пакеты APT", "System APT packages", "Системні пакети APT")) } footer: {
+                        Text(verbatim: cliText("Установка с правами администратора; существующие пакеты не обновляются и не удаляются.", "Administrator installation; existing packages are not upgraded or removed.", "Встановлення з правами адміністратора; наявні пакети не оновлюються та не видаляються."))
+                    }
+                }
+                Section {
+                    LabeledContent(cliText("Загрузка APT", "APT download", "Завантаження APT"),
+                        value: preview.downloadBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                            ?? cliText("Не определён", "Unknown", "Не визначено"))
+                    LabeledContent(cliText("CLI и Python-пакеты", "CLI and Python packages", "CLI та пакети Python"),
+                        value: cliText("Неизвестно заранее", "Not known yet", "Невідомо заздалегідь"))
+                    Text(verbatim: cliText("Точный размер Python-окружения будет показан после установки.", "The actual Python environment size is shown after installation.", "Точний розмір Python-середовища буде показано після встановлення."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } header: { Text(cliText("Размер", "Size", "Розмір")) }
+                if !preview.manualRequirements.isEmpty || preview.note != nil {
+                    Section {
+                        ForEach(preview.manualRequirements, id: \.self) { item in
+                            Label(item, systemImage: "exclamationmark.circle").foregroundStyle(AppTheme.warning)
+                        }
+                        if let note = preview.note { Text(verbatim: note).font(.footnote) }
+                    } header: { Text(cliText("Потребуется отдельно", "Required separately", "Потрібно окремо")) }
+                }
+                Section {
+                    Text(verbatim: cliText("Сторонний код выполняется с правами пользователя сервера.", "Third-party code runs with the server user's permissions.", "Сторонній код виконується з правами користувача сервера."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button {
+                        installPreview = nil
+                        Task { await install(preview) }
+                    } label: {
+                        IntegrationCredentialActionLabel(title: cliText("Установить", "Install", "Встановити"), busy: false)
+                    }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    Button(cliText("Отмена", "Cancel", "Скасувати"), role: .cancel) {
+                        installPreview = nil
+                        onObserved?(.canceled)
+                    }
+                }
+            }
+            .integrationSurface()
+            .navigationTitle(cliText("Установка", "Installation", "Встановлення"))
+        }
+    }
+
+    @ViewBuilder private func dependencyRows(_ probe: CLIHubProbe) -> some View {
+        if tool.canInstall {
+            dependencyRow("Python 3 + venv", found: probe.python)
+            dependencyRow("Git", found: probe.git)
+        }
+        ForEach(tool.dependencies, id: \.self) { dependency in
+            let name = dependency == "node" ? "Node.js" : dependency
+            dependencyRow(name, found: !probe.missing.contains(dependency))
+        }
+        if tool.id == "browser" {
+            if let found = probe.browserFound { dependencyRow("Chrome / Chromium", found: found) }
+            Text(verbatim: cliText("DOMShell: расширение в Chrome нужно подключить отдельно.", "DOMShell: connect the Chrome extension separately.", "DOMShell: розширення в Chrome потрібно під’єднати окремо."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func dependencyRow(_ title: String, found: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: found ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(found ? AppTheme.mint : AppTheme.warning)
+            Text(verbatim: title)
+            Spacer(minLength: 5)
+            Text(verbatim: found ? cliText("Найдено", "Found", "Знайдено") : cliText("Не найдено", "Missing", "Не знайдено"))
+                .font(.caption).foregroundStyle(.secondary)
+        }.font(.subheadline)
     }
 
     private func start(_ command: String, original: String) async throws -> (String, String) {
@@ -344,9 +435,11 @@ private struct CLIHubDetail: View {
         return (shell.id, path)
     }
 
-    private func poll(_ id: String, path: String, original: String) async throws -> Bool {
+    private func poll(_ id: String, path: String, original: String, timeout: TimeInterval? = nil) async throws -> Bool {
         var cursor = 0
+        let deadline = timeout.map { Date().addingTimeInterval($0) }
         while !Task.isCancelled, scope == original {
+            if let deadline, Date() >= deadline { throw GatewayError("Сервер не завершил подготовку вовремя.") }
             let running: Bool
             let success: Bool
             if let api {
@@ -358,11 +451,14 @@ private struct CLIHubDetail: View {
             } else {
                 let r = try await store.shellStatus(id: id, directory: path)
                 guard scope == original else { throw CancellationError() }
-                running = r.isRunning; success = !running && r.exit == 0 && !r.failed
+                running = r.isRunning || ["queued", "pending", "starting"].contains(r.status); success = !running && !r.failed
                 repeat {
                     let page = try await store.shellOutput(id: id, directory: path, cursor: cursor)
                     guard scope == original else { throw CancellationError() }
-                    guard page.cursor > cursor else { break }
+                    if page.cursor <= cursor {
+                        if cursor == 0 && !page.output.isEmpty { log = String(page.output.suffix(20000)) }
+                        break
+                    }
                     cursor = page.cursor; log = String((log + page.output).suffix(20000))
                 } while !running
             }
@@ -372,6 +468,23 @@ private struct CLIHubDetail: View {
         throw CancellationError()
     }
 
+    private func readOnlyJob(_ command: String, original: String) async throws -> String {
+        log = ""
+        let (id, path) = try await start(command, original: original)
+        do {
+            let success = try await poll(id, path: path, original: original, timeout: 45)
+            if api == nil, scope == original { try? await store.stopShell(id: id, directory: path) }
+            guard success else { throw GatewayError(log.isEmpty ? "Не удалось подготовить установку." : log) }
+            return log
+        } catch {
+            if scope == original {
+                if let api { _ = try? await api.call("terminal/stop", ["id": id]) }
+                else { try? await store.stopShell(id: id, directory: path) }
+            }
+            throw error
+        }
+    }
+
     private func check() async {
         guard connected, !busy, jobID == nil else { return }
         let original = scope
@@ -379,20 +492,79 @@ private struct CLIHubDetail: View {
         status = cliText("Проверяем сервер…", "Checking server…", "Перевіряємо сервер…")
         defer { busy = false }
         do {
-            let (id, path) = try await start(CLIHubCatalog.check(tool), original: original)
-            let success = try await poll(id, path: path, original: original)
-            guard success, let result = CLIHubProbe(log) else { throw GatewayError("Could not verify CLI environment") }
+            let output = try await readOnlyJob(CLIHubCatalog.check(tool), original: original)
+            guard let result = CLIHubProbe(output), output.contains("OPENED_CLI_CHECK_OK") else { throw GatewayError("Не удалось прочитать состояние сервера") }
+            guard scope == original, !Task.isCancelled else { return }
             probe = result; log = ""; status = ""
             onObserved?(result.installed ? .installed : (result.os != "Linux" || !tool.canInstall ? .unsupported : .notConfigured))
         } catch {
             guard !Task.isCancelled, scope == original else { return }
-            status = error.localizedDescription; onObserved?(.unverified)
+            if log.isEmpty { log = error.localizedDescription }
+            status = cliText("Не удалось проверить сервер. См. журнал.", "Could not check the server. See log.", "Не вдалося перевірити сервер. Див. журнал.")
+            onObserved?(.unverified)
         }
     }
 
-    private func install() async {
-        guard mayInstall, scope == confirmationScope, approvedDependencies == installDependencies,
-              let command = CLIHubCatalog.install(tool, installDependencies: approvedDependencies) else { return }
+    private func prepareInstall() async {
+        guard mayPrepare else { return }
+        let original = scope
+        await check()
+        guard scope == original, !Task.isCancelled, let probe, !probe.installed else { return }
+        guard probe.os == "Linux" else { status = cliText("Нужен Linux-сервер.", "Linux server required.", "Потрібен Linux-сервер."); return }
+        var packages: [String] = []
+        if !probe.python { packages += ["python3", "python3-venv"] }
+        if !probe.git { packages.append("git") }
+        var manual = probe.missing
+        if !probe.missing.isEmpty && !tool.packages.isEmpty && probe.apt {
+            packages += tool.packages
+            // The reviewed package list provides the corresponding external commands.
+            manual = []
+        }
+        if tool.id == "browser" {
+            if probe.browserFound != true { manual.append("Chrome / Chromium") }
+            manual.append("DOMShell extension")
+        } else if !tool.localizedRequirements.isEmpty && (tool.compatibility == .service || tool.compatibility == .manual || tool.dependencies.isEmpty) {
+            manual.append(tool.localizedRequirements)
+        }
+        if !packages.isEmpty && !probe.apt {
+            status = cliText("Не хватает Python или Git; автоматическая установка APT недоступна.", "Python or Git is missing and APT installation is unavailable.", "Бракує Python або Git; автоматичне встановлення APT недоступне.")
+            return
+        }
+        packages = Array(Set(packages)).sorted()
+        if packages.isEmpty {
+            installPreview = CLIHubInstallPreview(scope: original, requestedPackages: [], resolvedPackages: [],
+                                                  hash: nil, downloadBytes: 0, manualRequirements: Array(Set(manual)).sorted(), note: nil)
+            return
+        }
+        guard let command = CLIHubCatalog.plan(tool, packages: packages) else { return }
+        busy = true
+        status = cliText("Рассчитываем размер загрузки…", "Calculating download size…", "Розраховуємо розмір завантаження…")
+        defer { busy = false }
+        do {
+            let output = try await readOnlyJob(command, original: original)
+            let lines = output.components(separatedBy: .newlines)
+            func value(_ key: String) -> String? { lines.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) } }
+            guard lines.contains("OPENED_CLI_PLAN_OK"), let hash = value("OPENED_CLI_APT_HASH"), hash.count == 64 else {
+                throw GatewayError("Не удалось рассчитать список APT-пакетов.")
+            }
+            guard scope == original, !Task.isCancelled else { return }
+            let resolved = lines.filter { $0.hasPrefix("OPENED_CLI_APT_PACKAGE=") }.map { String($0.dropFirst("OPENED_CLI_APT_PACKAGE=".count)) }
+            guard let count = value("OPENED_CLI_APT_COUNT").flatMap({ Int($0) }), count == resolved.count else {
+                throw GatewayError("Список пакетов APT получен не полностью.")
+            }
+            installPreview = CLIHubInstallPreview(scope: original, requestedPackages: packages, resolvedPackages: Array(Set(resolved)).sorted(),
+                hash: hash, downloadBytes: value("OPENED_CLI_APT_BYTES").flatMap { Int64($0) }, manualRequirements: Array(Set(manual)).sorted(), note: nil)
+            status = ""; log = ""
+        } catch {
+            if scope == original && !Task.isCancelled {
+                status = cliText("Не удалось рассчитать APT. Обновите списки пакетов сервера или проверьте журнал.", "Could not resolve APT packages. Update the server package lists or check the log.", "Не вдалося розрахувати пакети APT. Оновіть списки пакетів сервера або перевірте журнал.")
+            }
+        }
+    }
+
+    private func install(_ preview: CLIHubInstallPreview) async {
+        guard mayPrepare, scope == preview.scope,
+              let command = CLIHubCatalog.install(tool, packages: preview.requestedPackages, approvedPlanHash: preview.hash) else { return }
         let original = scope, savedKey = key
         busy = true; log = ""
         status = cliText("Устанавливаем…", "Installing…", "Встановлюємо…")
@@ -407,7 +579,11 @@ private struct CLIHubDetail: View {
             if !Task.isCancelled && scope == original { status = error.localizedDescription; onObserved?(.unverified) }
         }
         busy = false
-        if jobID == nil && scope == original && !Task.isCancelled && status == cliText("Установка завершена", "Installation complete", "Встановлення завершено") { await check() }
+        if jobID == nil && scope == original && !Task.isCancelled && status.hasPrefix(cliText("Установка завершена", "Installation complete", "Встановлення завершено")) {
+            let result = status
+            await check()
+            if probe?.installed == true { status = result }
+        }
     }
 
     private func resume() async {
@@ -432,6 +608,10 @@ private struct CLIHubDetail: View {
         jobID = nil
         let verified = success && log.components(separatedBy: .newlines).contains("OPENED_CLI_INSTALL_OK")
         status = verified ? cliText("Установка завершена", "Installation complete", "Встановлення завершено") : cliText("Установка не подтверждена. Проверьте журнал.", "Installation not verified. Check the log.", "Встановлення не підтверджено. Перевірте журнал.")
+        if verified, let line = log.components(separatedBy: .newlines).first(where: { $0.hasPrefix("OPENED_CLI_INSTALLED_KIB=") }),
+           let kib = Int64(line.dropFirst("OPENED_CLI_INSTALLED_KIB=".count)), kib >= 0, kib <= Int64.max / 1024 {
+            status += " · CLI: " + ByteCountFormatter.string(fromByteCount: kib * 1024, countStyle: .file)
+        }
         onObserved?(verified ? .installed : .unverified)
     }
 

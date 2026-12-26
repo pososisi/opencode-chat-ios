@@ -20,6 +20,9 @@ import Foundation
         precondition(OpenCodeConfigSnapshot.createMissingCommand(path: path)?.contains("set -C") == true)
         precondition(OpenCodeConfigSnapshot.createMissingCommand(path: "/tmp/secret.txt") == nil)
         precondition(OpenCodeConfigSnapshot.createMissingCommand(path: "/home/../opencode.json") == nil)
+        precondition(OpenCodeConfigSnapshot.existenceCommand(path: path)?.contains("OPENED_CONFIG_PRESENT") == true)
+        precondition(OpenCodeConfigSnapshot.fallbackReadCommand(path: path)?.contains("1048576") == true)
+        precondition(OpenCodeConfigSnapshot.fallbackReadCommand(path: "/home/agent/private.key") == nil)
         print("OpenCode config snapshot guards passed")
     }
 }

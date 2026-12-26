@@ -596,17 +596,23 @@ function mediaRPC(method,params){
     }finally{closeSync(fd)}
   }
   if(method==='workspace/mediaStart'){
-    const size=params?.size,ext=params?.extension
-    if(!Number.isSafeInteger(size)||size<16||size>mediaMaxSize||!['mp4','mov','m4v'].includes(ext))throw Error('Select an MP4/MOV/M4V video up to 20 MB')
+    const size=params?.size,ext=params?.extension,name=params?.fileName
+    const generic=name!==undefined
+    if(!Number.isSafeInteger(size)||size<(generic?0:16)||size>mediaMaxSize)throw Error('File must be at most 20 MB')
+    if(generic){
+      if(typeof name!=='string'||!name||Buffer.byteLength(name)>240||name==='.'||name==='..'||name==='.attachment.part'||/[\\/\x00-\x1f\x7f]/.test(name))throw Error('Invalid attachment filename')
+    }else if(!['mp4','mov','m4v'].includes(ext))throw Error('Select an MP4/MOV/M4V video up to 20 MB')
     if(mediaJobs.size>=2)throw Error('Finish the active media uploads first')
-    const {dir}=mediaRoot(params.project)
+    const {root,dir:media}=mediaRoot(params.project)
+    if(generic && dirname(root)!==realpathSync(cwd))throw Error('Select a project folder')
+    const dir=generic?resolve(root,'OpenedChatAttachments'):media
     try{mkdirSync(dir,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
     checkedMediaDirectory(dir)
     const id=randomBytes(16).toString('hex'),folder=resolve(dir,id)
     mkdirSync(folder,{mode:0o700});checkedMediaDirectory(folder)
-    const temp=resolve(folder,'.video.part'),target=resolve(folder,'video.'+ext)
+    const temp=resolve(folder,generic?'.attachment.part':'.video.part'),target=resolve(folder,generic?name:'video.'+ext)
     const fd=openSync(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600)
-    const job={id,folder,temp,target,fd,size,offset:0,hash:createHash('sha256'),ext}
+    const job={id,folder,temp,target,fd,size,offset:0,hash:createHash('sha256'),ext,generic,name}
     mediaJobs.set(id,job);touchMediaJob(job)
     return{id,chunkSize:mediaChunkSize}
   }
@@ -621,7 +627,7 @@ function mediaRPC(method,params){
     if(typeof raw!=='string'||raw.length>4*Math.ceil(mediaChunkSize/3)||params.offset!==job.offset)throw Error('Invalid media offset')
     const bytes=Buffer.from(raw,'base64')
     if(bytes.toString('base64')!==raw||!bytes.length||bytes.length>mediaChunkSize||job.offset+bytes.length>job.size)throw Error('Invalid media chunk')
-    if(job.offset===0&&(bytes.length<8||!['ftyp','moov','mdat','wide','free','skip'].includes(bytes.subarray(4,8).toString('ascii'))))throw Error('Invalid MP4/MOV container')
+    if(!job.generic&&job.offset===0&&(bytes.length<8||!['ftyp','moov','mdat','wide','free','skip'].includes(bytes.subarray(4,8).toString('ascii'))))throw Error('Invalid MP4/MOV container')
     let written=0
     try{while(written<bytes.length){const n=writeSync(job.fd,bytes,written,bytes.length-written,job.offset+written);if(!n)throw Error('Short write');written+=n}}catch(e){clearMediaJob(job);throw e}
     job.hash.update(bytes);job.offset+=written
@@ -629,6 +635,11 @@ function mediaRPC(method,params){
   }
   if(method==='workspace/mediaFinish'){
     if(job.offset!==job.size||fstatSync(job.fd).size!==job.size||job.hash.copy().digest('hex')!==params?.sha256)throw Error('Incomplete or corrupted media')
+    if(job.generic){
+      try{linkSync(job.temp,job.target)}catch(e){clearMediaJob(job);throw e}
+      clearMediaJob(job)
+      return{id:job.id,path:'OpenedChatAttachments/'+job.id+'/'+job.name}
+    }
     const frames=params?.frames
     if(!Array.isArray(frames)||frames.length<1||frames.length>4)throw Error('Missing video preview frames')
     const decoded=frames.map(raw=>{
@@ -2019,7 +2030,7 @@ async function dispatch(method, params) {
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
       toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
-      workspaceTools:true,mediaAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
+      workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})

@@ -198,7 +198,7 @@ struct ChatsView: View {
                 }
 
                 ToolbarItem(placement: .principal) {
-                    WorkspaceBrandHeader()
+                    WorkspaceBrandHeader(showsBeta: true)
                 }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -738,11 +738,28 @@ private enum ChatAge {
 }
 
 struct WorkspaceBrandHeader: View {
+    @Environment(\.paletteRevision) private var paletteRevision
+    var showsBeta = false
+
     var body: some View {
-        Text(verbatim: "Opened Chat")
-            .font(.title2.weight(.bold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .accessibilityAddTraits(.isHeader)
+        let _ = paletteRevision
+        HStack(spacing: 6) {
+            Text(verbatim: "Opened Chat")
+                .font(.title2.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(showsBeta ? 0.58 : 0.75)
+            if showsBeta {
+                Text(verbatim: "BETA")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(AppTheme.actionInk)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.accent, in: Capsule())
+                    .fixedSize(horizontal: true, vertical: true)
+                    .layoutPriority(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }

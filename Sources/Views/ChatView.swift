@@ -23,9 +23,11 @@ struct ChatView: View {
     @State private var showTelegramSessionWarning = false
     @State private var isLoadingAttachments = false
     @State private var isPreparingSession = false
+    @State private var sendAttemptID = UUID()
     @State private var isDropTargeted = false
     @State private var showDocumentPicker = false
     @State private var showPhotoPicker = false
+    @State private var showAttachmentPopup = false
     @State private var showCamera = false
     @State private var isRenaming = false
     @State private var newName = ""
@@ -556,6 +558,9 @@ struct ChatView: View {
             .task(id: activeID) { reloadProcessHistory() }
             .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
+            .onChange(of: isBusy) { busy in
+                if busy { isPreparingSession = false }
+            }
             .onChange(of: selectedProcessID) { key in
                 processDetailTask?.cancel()
                 loadingProcessDetails = false
@@ -667,6 +672,7 @@ struct ChatView: View {
             } footer: {
                 bottomInset
             }
+            .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
             .background(
                 InteractivePopGesture()
                     .frame(width: 0, height: 0)
@@ -1758,60 +1764,7 @@ struct ChatView: View {
                             )
                             .accessibilityHidden(true)
                     } else {
-                        Menu {
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                Button {
-                                    composerFocused = false
-                                    showCamera = true
-                                } label: {
-                                    Label("Камера", systemImage: "camera")
-                                }
-                            }
-
-                            Button {
-                                composerFocused = false
-                                showPhotoPicker = true
-                            } label: {
-                                Label(CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео"), systemImage: "photo.on.rectangle")
-                            }
-                            .disabled(remainingMediaSlots == 0 || isLoadingAttachments)
-
-                            Button {
-                                composerFocused = false
-                                showDocumentPicker = true
-                            } label: {
-                                Label("Файлы", systemImage: "folder")
-                            }
-
-                            Divider()
-
-                            Menu {
-                                Button {
-                                    insertComposerSymbol("@")
-                                } label: {
-                                    Label("@ — файл проекта", systemImage: "at")
-                                }
-
-                                Button {
-                                    insertComposerSymbol("/")
-                                } label: {
-                                    Label("/ — команды", systemImage: "terminal")
-                                }
-
-                                Button {
-                                    insertComposerSymbol("!")
-                                } label: {
-                                    Label("! — терминал проекта", systemImage: "chevron.left.forwardslash.chevron.right")
-                                }
-                            } label: {
-                                Label("Команды", systemImage: "command")
-                            }
-                        } label: {
-                            ChatComposerGlyph(symbol: "plus")
-                        }
-                        .menuIndicator(.hidden)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Прикрепить файл или команду")
+                        ComposerAttachmentButton(presented: $showAttachmentPopup)
                     }
 
                     TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
@@ -2070,6 +2023,31 @@ struct ChatView: View {
         return .prompt
     }
 
+    private var attachmentMenuActions: [ComposerAttachmentAction] {
+        var actions = [
+            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder") {
+                composerFocused = false; showDocumentPicker = true
+            },
+            ComposerAttachmentAction(id: "photos", title: CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео"), symbol: "photo.on.rectangle", enabled: remainingMediaSlots > 0 && !isLoadingAttachments) {
+                composerFocused = false; showPhotoPicker = true
+            }
+        ]
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera") {
+                composerFocused = false; showCamera = true
+            })
+        }
+        return actions
+    }
+
+    private var attachmentCommandActions: [ComposerAttachmentAction] {
+        [
+            ComposerAttachmentAction(id: "mention", title: L10n.text("@ — файл проекта"), symbol: "at") { insertComposerSymbol("@") },
+            ComposerAttachmentAction(id: "commands", title: L10n.text("/ — команды"), symbol: "terminal") { insertComposerSymbol("/") },
+            ComposerAttachmentAction(id: "shell", title: L10n.text("! — терминал проекта"), symbol: "chevron.left.forwardslash.chevron.right") { insertComposerSymbol("!") }
+        ]
+    }
+
     private func insertComposerSymbol(_ symbol: String) {
         if draft.isEmpty || draft.last?.isWhitespace == true {
             draft += symbol
@@ -2208,24 +2186,25 @@ struct ChatView: View {
 
         let text = draft
         let files = attachments
+        // Reject sensitive attachments before consuming the draft.
+        guard !files.contains(where: { TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }) else {
+            showTelegramSessionWarning = true
+            return
+        }
         draftSaveTask?.cancel()
         draftSaveTask = nil
         attachmentSaveTask?.cancel()
         attachmentSaveTask = nil
-        store.clearDraft(sessionID: activeID)
         draft = ""
         attachments = []
         attachmentError = nil
+        store.clearDraft(sessionID: activeID)
         AppHaptics.light()
 
         performSend(text: text, files: files)
     }
 
     private func performSend(text: String, files: [PromptAttachment]) {
-        guard !files.contains(where: { TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }) else {
-            showTelegramSessionWarning = true
-            return
-        }
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
@@ -2248,9 +2227,16 @@ struct ChatView: View {
         }
 
         let pendingSession = currentSession
-        isPreparingSession = pendingSession.isDraft
+        // Reserve the composer synchronously, even for existing sessions.
+        // Model validation can suspend before the store marks a turn busy.
+        let attempt = UUID()
+        sendAttemptID = attempt
+        isPreparingSession = true
 
         Task { @MainActor in
+            defer {
+                if sendAttemptID == attempt { isPreparingSession = false }
+            }
             var session = pendingSession
 
             if session.isDraft {
@@ -2266,16 +2252,14 @@ struct ChatView: View {
                     outgoing.removeAll { $0.id == echo.id }
                     runningShell = nil
                     failures.append(FailedMessage(text: text, attachments: files, message: message))
-                    isPreparingSession = false
                     return
                 }
                 draftSession = created
                 activeID = created.id
                 session = created
-                await store.syncProjectInstructions(sessionID: created.id, session: created)
+                // sendPrompt synchronizes instructions before submitting.
+                // Do not repeat that network round trip for a new chat.
             }
-
-            isPreparingSession = false
 
             switch kind {
             case .prompt:
@@ -2317,6 +2301,11 @@ struct ChatView: View {
     }
 
     private func retry(_ item: FailedMessage) {
+        guard !isBusy, !isPreparingSession, !switchingAccess else { return }
+        guard !item.attachments.contains(where: { TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }) else {
+            showTelegramSessionWarning = true
+            return
+        }
         failures.removeAll { $0.id == item.id }
         performSend(text: item.text, files: item.attachments)
     }
@@ -2425,7 +2414,7 @@ struct ChatView: View {
                             continuation.resume(returning: nil)
                             return
                         }
-                        continuation.resume(returning: try Self.readAttachment(at: url))
+                        continuation.resume(returning: try ComposerDocumentReader.readAttachment(at: url))
                     } catch {
                         continuation.resume(throwing: error)
                     }
@@ -2468,60 +2457,6 @@ struct ChatView: View {
                 }
                 continuation.resume(returning: PromptAttachment(name: name, mimeType: mime, data: data))
             }
-        }
-    }
-
-    private static func readAttachment(at url: URL) throws -> PromptAttachment {
-        if TelegramSessionAttachment.sensitiveName(url.lastPathComponent) { throw TelegramSessionWarning.sessionFile }
-        let access = url.startAccessingSecurityScopedResource()
-        defer {
-            if access {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-        if values?.isDirectory == true {
-            throw AttachmentError("Папки пока нельзя прикреплять.")
-        }
-        if let size = values?.fileSize, size > 20 * 1024 * 1024 {
-            throw AttachmentError("Файл больше 20 МБ.")
-        }
-
-        let data = try readCoordinatedData(at: url)
-        guard data.count <= 20 * 1024 * 1024 else {
-            throw AttachmentError("Файл больше 20 МБ.")
-        }
-
-        guard !TelegramSessionAttachment.looksLikeSession(name: url.lastPathComponent, data: data) else { throw TelegramSessionWarning.sessionFile }
-        let type = UTType(filenameExtension: url.pathExtension)
-        let mime = type?.preferredMIMEType ?? "application/octet-stream"
-        return PromptAttachment(name: url.lastPathComponent, mimeType: mime, data: data)
-    }
-
-    private static func readCoordinatedData(at url: URL) throws -> Data {
-        var coordinatorError: NSError?
-        var result: Result<Data, Error>?
-
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readURL in
-            do {
-                result = .success(try Data(contentsOf: readURL, options: [.mappedIfSafe]))
-            } catch {
-                result = .failure(error)
-            }
-        }
-
-        if let coordinatorError {
-            throw coordinatorError
-        }
-        guard let result else {
-            throw AttachmentError("Не удалось прочитать файл. Попробуйте выбрать его из «На iPhone» или iCloud Drive.")
-        }
-
-        do {
-            return try result.get()
-        } catch {
-            return try Data(contentsOf: url, options: [.mappedIfSafe])
         }
     }
 
@@ -2569,7 +2504,7 @@ struct ChatView: View {
             var errors: [String] = []
             for url in urls {
                 do {
-                    loaded.append(try Self.readAttachment(at: url))
+                    loaded.append(try ComposerDocumentReader.readAttachment(at: url))
                 } catch is TelegramSessionWarning {
                     showTelegramSessionWarning = true
                 } catch {
@@ -2643,7 +2578,7 @@ struct ChatView: View {
 
 }
 
-private struct AttachmentError: LocalizedError {
+struct AttachmentError: LocalizedError {
     let message: String
 
     init(_ message: String) {

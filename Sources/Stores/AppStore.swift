@@ -586,9 +586,20 @@ final class AppStore: ObservableObject {
 
     func setOpenCodeOpenUIEnabled(_ enabled: Bool) async throws {
         guard busySessions.isEmpty else { throw GatewayError("Wait for the current task to finish") }
-        let config = try await openCodeMemoryConfig()
-        try await writeAgentMemory(config, state: config.4, install: true, openUIEnabled: enabled, allowMissingNode: !enabled)
-        agentMemoryFlagsSignature = ""
+        let originalScope = menuReceiptScope
+        for attempt in 0..<3 {
+            guard originalScope == menuReceiptScope, !Task.isCancelled, busySessions.isEmpty else { throw CancellationError() }
+            let config = try await openCodeMemoryConfig()
+            do {
+                try await writeAgentMemory(config, state: config.4, install: true, openUIEnabled: enabled, allowMissingNode: !enabled)
+                agentMemoryFlagsSignature = ""
+                return
+            } catch OpenCodeError.conflict {
+                guard attempt < 2 else { throw GatewayError("Конфигурация меняется параллельно. Повторите подключение после завершения текущих изменений.") }
+                try await Task.sleep(nanoseconds: 150_000_000)
+                // Never reuse the stale root, vault or MCP definitions.
+            }
+        }
     }
 
     private func writeAgentMemory(_ config: (String, CodexJSON, CodexJSON, CodexJSON, CodexJSON, [String: String], OpenCodeConfigSnapshot, String),
@@ -1271,19 +1282,35 @@ final class AppStore: ObservableObject {
         if directory.isEmpty { path = try await openCodeProjectsRoot() } else { path = directory }
         guard path.hasPrefix("/"), path != "/", menuReceiptScope == expectedScope, isNetworkActive, currentLease === lease else { throw CancellationError() }
         let job = try await privateClient.createShell(directory: path, command: command)
-        for _ in 0..<60 {
-            guard !Task.isCancelled, isNetworkActive, currentLease === lease, menuReceiptScope == expectedScope else { throw CancellationError() }
-            let status = try await privateClient.shellStatus(id: job.id, directory: path)
-            if !status.isRunning {
-                guard status.exit == 0, !status.failed else { throw GatewayError("Telegram login command failed") }
-                let result = try await privateClient.shellOutput(id: job.id, directory: path, cursor: 0)
-                try? await privateClient.removeShell(id: job.id, directory: path)
-                guard isNetworkActive, currentLease === lease, menuReceiptScope == expectedScope else { throw CancellationError() }
-                return result.output
+        do {
+            var cursor = 0
+            var output = ""
+            for _ in 0..<90 {
+                guard !Task.isCancelled, isNetworkActive, currentLease === lease, menuReceiptScope == expectedScope else { throw CancellationError() }
+                let status = try await privateClient.shellStatus(id: job.id, directory: path)
+                let running = status.isRunning || ["queued", "pending", "starting"].contains(status.status)
+                let page = try await privateClient.shellOutput(id: job.id, directory: path, cursor: cursor)
+                guard !page.truncated, output.utf8.count + page.output.utf8.count < 8192 else { throw GatewayError("Telegram login unavailable") }
+                if page.cursor > cursor {
+                    output += page.output; cursor = page.cursor
+                } else if cursor == 0, !page.output.isEmpty { output = page.output }
+                if !running, cursor >= page.size {
+                    // Some OpenCode versions omit the exit code for a completed job.
+                    // Require a valid structured reply, never infer success from HTTP 200.
+                    guard !status.failed, TelegramPhoneLogin.parse(output) != nil else { throw GatewayError("Telegram login command failed") }
+                    try? await privateClient.removeShell(id: job.id, directory: path)
+                    guard isNetworkActive, currentLease === lease, menuReceiptScope == expectedScope else { throw CancellationError() }
+                    return output
+                }
+                try await Task.sleep(nanoseconds: 500_000_000)
             }
-            try await Task.sleep(nanoseconds: 500_000_000)
+            throw GatewayError("Telegram login command timed out")
+        } catch {
+            if isNetworkActive, currentLease === lease, menuReceiptScope == expectedScope {
+                try? await privateClient.removeShell(id: job.id, directory: path)
+            }
+            throw error
         }
-        throw GatewayError("Telegram login command timed out")
     }
 
     func createShell(command: String, directory: String) async throws -> ShellCommandInfo {
@@ -4069,6 +4096,7 @@ final class AppStore: ObservableObject {
     }
 
     func stopConnectionMonitor() {
+        latencySamples.removeAll()
         applyConnection(quality: .unknown, latency: nil)
     }
 
@@ -4098,16 +4126,17 @@ final class AppStore: ObservableObject {
     }
 
     func ping() async {
-        guard let client else {
-            applyConnection(quality: .offline, latency: nil)
-            return
-        }
-
+        guard isNetworkActive, !Task.isCancelled, let client else { return }
+        let currentLease = lease
+        let expectedTransport = transport
         let startedAt = Date()
         do {
-            _ = try await client.fetchInfo()
+            _ = try await client.fetchInfo(timeout: 6)
+            guard isNetworkActive, !Task.isCancelled, lease === currentLease, transport === expectedTransport else { return }
             recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
+            guard isNetworkActive, !Task.isCancelled, lease === currentLease, transport === expectedTransport else { return }
+            latencySamples.removeAll()
             applyConnection(quality: .offline, latency: nil)
         }
     }
@@ -4115,9 +4144,8 @@ final class AppStore: ObservableObject {
     /// Publishes only real changes. The monitor runs every few seconds, and
     /// re-publishing identical values re-rendered the whole chat for nothing.
     private func applyConnection(quality: ConnectionQuality, latency: Int?) {
-        if connectionQuality != quality {
-            connectionQuality = quality
-        }
+        let qualityChanged = connectionQuality != quality
+        if qualityChanged { connectionQuality = quality }
 
         guard let latency else {
             if latencyMilliseconds != nil {
@@ -4126,7 +4154,7 @@ final class AppStore: ObservableObject {
             return
         }
 
-        if let current = latencyMilliseconds, abs(current - latency) < 50 {
+        if !qualityChanged, let current = latencyMilliseconds, abs(current - latency) < 50 {
             return
         }
         latencyMilliseconds = latency

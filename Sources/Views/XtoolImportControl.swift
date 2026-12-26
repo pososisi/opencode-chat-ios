@@ -22,80 +22,6 @@ private final class XtoolPickerReceipt {
     }
 }
 
-/// Present Files directly from the visible UIKit controller. On recent iOS
-/// builds the SwiftUI sheet + multi-selection document-browser combination
-/// can leave the system Open button stuck before returning any URL.
-@MainActor
-private final class XtoolNativePicker: NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    private weak var picker: UIDocumentPickerViewController?
-    private var completion: ((XtoolPickerReceipt?) -> Void)?
-
-    func present(type: UTType, completion: @escaping (XtoolPickerReceipt?) -> Void) -> Bool {
-        guard picker == nil, self.completion == nil,
-              let window = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .filter({ $0.activationState == .foregroundActive })
-                .flatMap(\.windows).first(where: \.isKeyWindow),
-              var presenter = window.rootViewController else { return false }
-        while let presented = presenter.presentedViewController {
-            guard !presented.isBeingDismissed else { return false }
-            presenter = presented
-        }
-        guard presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed,
-              !presenter.isBeingPresented else { return false }
-
-        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [type], asCopy: false)
-        // This import accepts one archive. Selecting the item should return
-        // directly instead of entering the multi-select/Open workflow.
-        controller.allowsMultipleSelection = false
-        controller.shouldShowFileExtensions = true
-        controller.delegate = self
-        controller.modalPresentationStyle = .formSheet
-        self.picker = controller
-        self.completion = completion
-        presenter.present(controller, animated: true)
-        controller.presentationController?.delegate = self
-        return true
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        // Claim access synchronously while the selected URL is still valid.
-        let receipt = urls.count == 1 ? urls.first.map(XtoolPickerReceipt.init(url:)) : nil
-        finish(controller, receipt: receipt)
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        finish(controller, receipt: nil)
-    }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        guard let picker, presentationController.presentedViewController === picker else { return }
-        finish(picker, receipt: nil)
-    }
-
-    private func finish(_ controller: UIDocumentPickerViewController, receipt: XtoolPickerReceipt?) {
-        guard picker === controller, let callback = completion else { return }
-        completion = nil
-        picker = nil
-        var delivered = false
-        let deliver = {
-            guard !delivered else { return }
-            delivered = true
-            callback(receipt)
-        }
-        // Run exactly once after the native picker has dismissed. No nested
-        // SwiftUI alerts/sheets or stale onDismiss callbacks own the URL.
-        if controller.isBeingDismissed, let transition = controller.transitionCoordinator {
-            let registered = transition.animate(alongsideTransition: nil) { _ in deliver() }
-            if !registered { DispatchQueue.main.async { deliver() } }
-        } else if controller.presentingViewController != nil, !controller.isBeingDismissed {
-            controller.dismiss(animated: true) { deliver() }
-        } else {
-            DispatchQueue.main.async { deliver() }
-        }
-    }
-}
-
 /// Optional direct import fallback for a misbehaving Files provider. This is
 /// the app's own public Documents/Xcode folder, not a directory picker. Never
 /// enumerate or expose other files in the app container.
@@ -130,7 +56,6 @@ struct XtoolImportControl: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var theme = ThemeStore.shared
     @State private var choosing = false
-    @StateObject private var nativePicker = XtoolNativePicker()
     @Environment(\.scenePhase) private var scenePhase
     @State private var localArchives: [URL] = []
     @State private var localFolderError: String?
@@ -242,6 +167,19 @@ struct XtoolImportControl: View {
                 Text(verbatim: errorText).font(.caption).foregroundStyle(AppTheme.danger).textSelection(.enabled)
             }
         }
+        .sheet(isPresented: $choosing) {
+            // Use the exact Files picker and import-as-copy mode that works in
+            // the OpenCode composer. Keep the filter XIP-only and accept one.
+            DocumentPicker(allowsMultipleSelection: true, contentTypes: [xipContentType], asCopy: true) { urls in
+                if urls.count == 1, let url = urls.first {
+                    accept(XtoolPickerReceipt(url: url))
+                } else if !urls.isEmpty {
+                    errorText = tr("Выберите только один архив XIP.", "Select only one XIP archive.", "Оберіть лише один архів XIP.")
+                }
+                choosing = false
+            }
+            .ignoresSafeArea()
+        }
         .onAppear { refreshLocalArchives() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { refreshLocalArchives() }
@@ -263,13 +201,6 @@ struct XtoolImportControl: View {
         guard !choosing, task == nil else { return }
         errorText = nil
         choosing = true
-        if !nativePicker.present(type: xipContentType, completion: { receipt in
-            if let receipt { accept(receipt) }
-            choosing = false
-        }) {
-            choosing = false
-            errorText = tr("Не удалось открыть «Файлы». Повторите попытку.", "Could not open Files. Try again.", "Не вдалося відкрити «Файли». Спробуйте ще раз.")
-        }
     }
 
     private func accept(_ receipt: XtoolPickerReceipt) {

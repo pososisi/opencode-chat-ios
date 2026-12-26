@@ -91,6 +91,20 @@ struct EngineProfileList: Codable, Equatable {
         return true
     }
 
+    /// Reorder the inactive rows only, preserving the active profile's slot and identity.
+    @discardableResult
+    mutating func moveInactive(_ source: UUID, to target: UUID) -> Bool {
+        guard source != target, source != activeID, target != activeID else { return false }
+        let positions = profiles.indices.filter { profiles[$0].id != activeID }
+        var inactive = positions.map { profiles[$0] }
+        guard let from = inactive.firstIndex(where: { $0.id == source }),
+              let to = inactive.firstIndex(where: { $0.id == target }) else { return false }
+        let profile = inactive.remove(at: from)
+        inactive.insert(profile, at: to)
+        for (position, entry) in zip(positions, inactive) { profiles[position] = entry }
+        return true
+    }
+
     mutating func remove(_ id: UUID) {
         profiles.removeAll { $0.id == id }
         if activeID == id { activeID = profiles.first?.id }

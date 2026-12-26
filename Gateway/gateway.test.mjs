@@ -190,6 +190,21 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal((await call('workspace/mediaThumbnail',{project:dir,id:media.id})).status,400)
   assert.equal((await call('workspace/mediaStart',{project,size:21*1024*1024,extension:'mp4'})).status,400)
   assert.equal((await call('workspace/mediaStart',{project:dir,size:movieBytes.length,extension:'mp4'})).status,400)
+  assert.equal(advertised.fileAttachments,true)
+  const attachmentProject=project+'/new-project'
+  const bytes=Buffer.from([0,255,42,7]),name='тест.pdf'
+  const generic=await(await call('workspace/mediaStart',{project:attachmentProject,size:bytes.length,fileName:name})).json()
+  assert.match(generic.id,/^[a-f0-9]{32}$/)
+  assert.equal((await call('workspace/mediaChunk',{id:generic.id,offset:1,dataBase64:bytes.toString('base64')})).status,400)
+  assert.equal((await call('workspace/mediaChunk',{id:generic.id,offset:0,dataBase64:bytes.toString('base64')})).status,200)
+  assert.equal((await call('workspace/mediaFinish',{id:generic.id,sha256:'bad'})).status,400)
+  const attachment=await(await call('workspace/mediaFinish',{id:generic.id,sha256:createHash('sha256').update(bytes).digest('hex')})).json()
+  assert.equal(attachment.path,'OpenedChatAttachments/'+generic.id+'/'+name)
+  assert.deepEqual(readFileSync(attachmentProject+'/'+attachment.path),bytes)
+  for(const bad of ['../escape','a/b','a\\b','.attachment.part','..'])assert.equal((await call('workspace/mediaStart',{project:attachmentProject,size:4,fileName:bad})).status,400)
+  assert.equal((await call('workspace/mediaStart',{project:dir,size:4,fileName:'x'})).status,400)
+  assert.equal((await call('workspace/mediaStart',{project,size:4,fileName:'x'})).status,400)
+  assert.equal((await call('workspace/mediaStart',{project:attachmentProject,size:21*1024*1024,fileName:'x'})).status,400)
   assert.equal((await call('workspace/createDirectory',{path:project+'/newfolder'})).status,200)
   const nested=project+'/newfolder'
   const hidden=nested+'/.profile'

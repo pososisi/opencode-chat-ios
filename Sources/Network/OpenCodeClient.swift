@@ -1528,20 +1528,73 @@ struct OpenCodeClient {
         return text
     }
 
+    private func configExists(path: String) async throws -> Bool {
+        guard let command = OpenCodeConfigSnapshot.existenceCommand(path: path) else { throw OpenCodeError.decoding }
+        let state = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
+        if state == "OPENED_CONFIG_PRESENT" { return true }
+        if state == "OPENED_CONFIG_ABSENT" { return false }
+        throw GatewayError("OpenCode не подтвердил состояние файла конфигурации.")
+    }
+
     private func readConfigFile(path: String) async throws -> String? {
         guard OpenCodeConfigSnapshot.validPath(path) else { throw OpenCodeError.decoding }
-        // Preserve the leading slash and encode only path components; the
-        // endpoint distinguishes absolute paths from location-relative paths.
-        let encoded = path.split(separator: "/", omittingEmptySubsequences: false)
+        let encoded = path.split(separator: "/", omittingEmptySubsequences: true)
             .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))) ?? String($0) }
             .joined(separator: "/")
-        do {
-            let data = try await performRaw(path: "/api/fs/read/" + encoded, method: "GET",
-                query: [], body: nil, contentType: nil, timeout: 20, missingConfigPath: path)
+        func read(_ route: String, directory: String?) async throws -> String {
+            let data = try await performRaw(path: "/api/fs/read/" + route, method: "GET",
+                query: locationQuery(directory), body: nil, contentType: nil, timeout: 20, missingConfigPath: path)
             guard let text = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
             return text
+        }
+
+        // Use the same location-scoped API as the working file browser.
+        // The old double-slash URL is only a compatibility fallback.
+        do {
+            return try await read(encoded, directory: "/")
         } catch OpenCodeConfigSnapshot.Failure.missing {
-            return nil
+            guard try await configExists(path: path) else { return nil }
+        } catch OpenCodeError.server(let message) {
+            let relative = String(path.dropFirst())
+            guard message == "File not found: " + relative || message == "Not Found" else { throw OpenCodeError.server(message) }
+            guard try await configExists(path: path) else { return nil }
+        }
+        // The file is known to exist; a false 404 must never trigger creation.
+        let parent = (path as NSString).deletingLastPathComponent
+        let leaf = encoded.split(separator: "/").last.map(String.init) ?? ""
+        do {
+            return try await read(leaf, directory: parent)
+        } catch OpenCodeConfigSnapshot.Failure.missing {
+            // Verify again before attempting the legacy endpoint.
+            guard try await configExists(path: path) else { return nil }
+        } catch OpenCodeError.server(let message) {
+            guard message == "File not found: " + path || message == "File not found: " + (path as NSString).lastPathComponent || message == "Not Found" else {
+                throw OpenCodeError.server(message)
+            }
+        }
+        do {
+            return try await read("/" + encoded, directory: nil)
+        } catch OpenCodeConfigSnapshot.Failure.missing {
+            guard try await configExists(path: path) else { return nil }
+        } catch OpenCodeError.server(let message) {
+            guard message == "Not Found" || message == "File not found: " + path else { throw OpenCodeError.server(message) }
+        }
+        // All Files routes falsely reported missing. The server already
+        // confirmed the file exists, so use a bounded read, not a new config.
+        guard let command = OpenCodeConfigSnapshot.fallbackReadCommand(path: path) else {
+            throw GatewayError("Конфигурация существует, но OpenCode не смог её прочитать. Файл не изменён.")
+        }
+        do {
+            let encodedText = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
+            try Task.checkCancellation()
+            guard let bytes = Data(base64Encoded: encodedText), bytes.count <= 1_048_576,
+                  let text = String(data: bytes, encoding: .utf8) else { throw OpenCodeError.decoding }
+            return text
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Never display the raw shell output: config may contain secrets.
+            throw GatewayError("Не удалось безопасно прочитать существующую конфигурацию OpenCode. Файл не изменён.")
         }
     }
 
@@ -1594,7 +1647,14 @@ struct OpenCodeClient {
             guard let command = OpenCodeConfigSnapshot.createMissingCommand(path: snapshot.path) else {
                 throw GatewayError("Cannot create an unrecognized OpenCode config path.")
             }
-            _ = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
+            do {
+                _ = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
+            } catch {
+                // Another integration may have created the config since the
+                // snapshot was taken. Never overwrite it; retry a fresh merge.
+                if (try? await configExists(path: snapshot.path)) == true { throw OpenCodeError.conflict }
+                throw error
+            }
             guard try await readConfigFile(path: snapshot.path) == "{}\n" else { throw OpenCodeError.conflict }
         }
         try await writeTextFile(path: snapshot.path, text: text)

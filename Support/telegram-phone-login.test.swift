@@ -24,6 +24,15 @@ import Security
         precondition(!TelegramPhoneLogin.isHTTPS("https://user:pass@example.test"))
         precondition(TelegramPhoneLogin.parse(#"OPENED_TG_LOGIN={"state":"code","step":2}"#)?.step == 2)
         precondition(TelegramPhoneLogin.parse(#"OPENED_TG_LOGIN={"state":"fake","step":2}"#) == nil)
-        print("TelegramPhoneLogin Security framework tests passed")
+        precondition(TelegramPhoneLogin.normalizedPhone("+1 (202) 555-0123") == "+12025550123")
+        precondition(TelegramPhoneLogin.normalizedPhone("+91 00000 00000") == "+910000000000")
+        precondition(TelegramPhoneLogin.normalizedPhone("+1\u{00A0}202 555 0123") == "+12025550123")
+        precondition(TelegramPhoneLogin.normalizedPhone("12025550123") == nil)
+        precondition(TelegramPhoneLogin.normalizedPhone("+1abc2025550123") == nil)
+        precondition(TelegramPhoneLogin.normalizedPhone("+0123456789") == nil)
+        precondition(TelegramPhoneLogin.normalizedAPIID(" 123456\n") == "123456")
+        precondition(TelegramPhoneLogin.normalizedAPIHash("  " + String(repeating: "a", count: 32) + "\n") == String(repeating: "a", count: 32))
+        precondition(TelegramPhoneLogin.normalizedAPIHash("") == nil)
+        print("TelegramPhoneLogin Security framework and input validation tests passed")
     }
 }

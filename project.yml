@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.72"
-    CURRENT_PROJECT_VERSION: "83"
+    MARKETING_VERSION: "0.9.73"
+    CURRENT_PROJECT_VERSION: "84"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -68,6 +68,11 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: true
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.openedchat.engine-order
+            UTTypeDescription: Opened Chat engine order
+            UTTypeConformsTo:
+              - public.data
         UIFileSharingEnabled: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

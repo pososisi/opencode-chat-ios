@@ -92,6 +92,10 @@ private struct EngineWorkspace: View {
         phase == .active && !engines.adding && engines.activeProfile?.id == profile.id
     }
 
+    private var canMonitorConnection: Bool {
+        canConnect && !connecting && (profile.kind.usesOpenCode ? opened : gateway.ready)
+    }
+
     var body: some View {
         Group {
             if profile.kind.usesOpenCode && opened {
@@ -113,6 +117,10 @@ private struct EngineWorkspace: View {
                 return
             }
             await connect()
+        }
+        .task(id: canMonitorConnection) {
+            guard canMonitorConnection else { return }
+            await monitorConnection()
         }
         .onDisappear {
             engines.clearMeasurement(for: profile.id)
@@ -149,7 +157,9 @@ private struct EngineWorkspace: View {
             guard canConnect, !profile.kind.usesOpenCode else { return }
             if reachable, !gateway.ready { engines.report(.connecting, for: profile.id) }
             if reachable, gateway.ready, engines.wakeStatus == .offline {
-                engines.measure(.unknown, latency: nil, for: profile.id)
+                if engines.measurements[profile.id]?.quality == .offline {
+                    engines.measure(.unknown, latency: nil, for: profile.id)
+                }
                 engines.report(.idle, for: profile.id)
                 if !connecting { scheduleBackupOnce() }
             }
@@ -210,6 +220,33 @@ private struct EngineWorkspace: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) { WorkspaceBrandHeader() }
+            }
+        }
+    }
+
+    /// One lightweight heartbeat for the selected, foreground workspace only.
+    /// Never refresh the settings list, wake another profile, or retry in a tight loop.
+    private func monitorConnection() async {
+        while canMonitorConnection, !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            guard canMonitorConnection, !Task.isCancelled else { return }
+            if profile.kind.usesOpenCode {
+                await store.ping()
+            } else {
+                do {
+                    guard let latency = try await gateway.probeLatency(), canMonitorConnection, !Task.isCancelled else { continue }
+                    let quality: ConnectionQuality = latency < 300 ? .excellent : latency < 700 ? .good : latency < 1400 ? .fair : .poor
+                    engines.measure(quality, latency: latency, for: profile.id)
+                    if engines.wakeStatus == .offline {
+                        engines.report(.idle, for: profile.id)
+                        scheduleBackupOnce()
+                    }
+                } catch {
+                    guard canMonitorConnection, !Task.isCancelled else { return }
+                    backupScheduled = false
+                    autoBackup.disconnect(profileID: profile.id)
+                    engines.report(.offline, for: profile.id)
+                }
             }
         }
     }

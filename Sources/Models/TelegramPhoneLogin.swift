@@ -12,6 +12,25 @@ enum TelegramPhoneLogin {
         let needsConfig: Bool?
     }
 
+    /// Accept display formatting from the system telephone keyboard or pasted contacts.
+    /// Never infer a country code or discard arbitrary characters.
+    static func normalizedPhone(_ input: String) -> String? {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-()."))
+        let phone = input.components(separatedBy: separators).joined()
+        guard phone.range(of: "^\\+[1-9][0-9]{6,14}$", options: .regularExpression) != nil else { return nil }
+        return phone
+    }
+
+    static func normalizedAPIID(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.range(of: "^[1-9][0-9]{0,9}$", options: .regularExpression) != nil ? value : nil
+    }
+
+    static func normalizedAPIHash(_ input: String) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.range(of: "^[a-fA-F0-9]{32}$", options: .regularExpression) != nil ? value : nil
+    }
+
     static func attemptID() -> String {
         UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }

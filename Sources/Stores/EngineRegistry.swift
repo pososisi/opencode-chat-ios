@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum EngineWakeStatus: Equatable {
     case idle, pinging, connecting, loading, offline
@@ -151,6 +152,13 @@ final class EngineRegistry: ObservableObject {
         persist()
     }
 
+    func moveInactive(_ source: UUID, to target: UUID) {
+        var updated = entries
+        guard updated.moveInactive(source, to: target) else { return }
+        entries = updated
+        persist()
+    }
+
     func rename(_ id: UUID, name: String) {
         var updated = entries
         guard updated.rename(id, name: name) else { return }
@@ -260,7 +268,7 @@ struct EngineConnectionRows: View {
             Text(verbatim: profile.name + "\n" + CatalogLanguage.text("Будет удалено только подключение на этом iPhone.", "Only the connection on this iPhone will be removed.", "Буде видалено лише підключення на цьому iPhone."))
         }
         ForEach(others) { profile in
-            engineRow(profile)
+            EngineOrderRow(profile: profile, siblings: others.map(\.id))
                 .listRowBackground(AppTheme.cardBackground)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button(role: .destructive) { removeProfile = profile } label: {
@@ -269,26 +277,86 @@ struct EngineConnectionRows: View {
                 }
         }
     }
+}
 
-    private func engineRow(_ profile: EngineProfile) -> some View {
-        // Inactive means no live connection from this client. We do not
-        // probe its remote state or reuse the previous live measurement.
-        Button {
-            engines.select(profile.id)
-        } label: {
-            HStack(spacing: 12) {
-                ConnectionPulse(quality: .unknown, latency: nil, compact: true)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk).lineLimit(1)
-                    Text(verbatim: EngineWakeStatus.offline.title)
-                        .font(.caption).foregroundStyle(.secondary)
+/// Drag only the leading grip. Tapping the name still selects the engine;
+/// reordering never checks a server, changes selection or starts a connection.
+@MainActor
+private struct EngineOrderRow: View {
+    @ObservedObject private var engines = EngineRegistry.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dropTargeted = false
+    let profile: EngineProfile
+    let siblings: [UUID]
+    private static let orderType = UTType(exportedAs: "com.openedchat.engine-order", conformingTo: .data)
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "line.3.horizontal")
+                .font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+                .frame(width: 36, height: 44)
+                .contentShape(Rectangle())
+                .onDrag { dragProvider() } preview: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "line.3.horizontal")
+                        Text(verbatim: profile.name).lineLimit(1)
+                    }.padding(14).background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-            }.frame(minHeight: 44).contentShape(Rectangle())
+                .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Изменить порядок", "Reorder", "Змінити порядок") + ": " + profile.name))
+                .accessibilityAction(named: Text(verbatim: CatalogLanguage.text("Выше", "Move up", "Вище"))) { moveBy(-1) }
+                .accessibilityAction(named: Text(verbatim: CatalogLanguage.text("Ниже", "Move down", "Нижче"))) { moveBy(1) }
+            Button {
+                engines.select(profile.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Text(verbatim: profile.name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .background {
+            if dropTargeted { RoundedRectangle(cornerRadius: 12).fill(AppTheme.accent.opacity(0.12)) }
+        }
+        .onDrop(of: [Self.orderType], isTargeted: $dropTargeted) { providers in
+            acceptDrop(providers)
+        }
     }
 
+    private func dragProvider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        let data = Data(profile.id.uuidString.utf8)
+        provider.registerDataRepresentation(forTypeIdentifier: Self.orderType.identifier, visibility: .ownProcess) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+
+    private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Self.orderType.identifier) }) else { return false }
+        let target = profile.id
+        let expectedActive = engines.entries.activeID
+        provider.loadDataRepresentation(forTypeIdentifier: Self.orderType.identifier) { data, _ in
+            guard let data, data.count == 36, let string = String(data: data, encoding: .utf8), let source = UUID(uuidString: string) else { return }
+            Task { @MainActor in
+                guard engines.entries.activeID == expectedActive else { return }
+                move(source, target: target)
+            }
+        }
+        return true
+    }
+
+    private func moveBy(_ offset: Int) {
+        guard let index = siblings.firstIndex(of: profile.id), siblings.indices.contains(index + offset) else { return }
+        move(profile.id, target: siblings[index + offset])
+    }
+
+    private func move(_ source: UUID, target: UUID) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            engines.moveInactive(source, to: target)
+        }
+    }
 }

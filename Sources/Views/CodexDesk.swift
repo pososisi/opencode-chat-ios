@@ -133,6 +133,8 @@ struct CodexDesk: View {
     @State private var unsent: [String:String] = [:]
     @Environment(\.scenePhase) private var phase
     @State private var showFile = false
+    @State private var showAttachmentPopup = false
+    @State private var composerTool: GatewayComposerTool?
     @State private var showTelegramSessionWarning = false
     @State private var photo: PhotosPickerItem?
     @State private var image: Data?
@@ -141,6 +143,8 @@ struct CodexDesk: View {
     @State private var movieReceipt: DeskMovieReference?
     @State private var mediaUploadProgress: Double?
     @State private var fileText = ""
+    @State private var documentAttachments: [PromptAttachment] = []
+    @State private var documentReceipts: [UUID: String] = [:]
     @State private var filename = ""
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.permission.readOnly") ?? "openedchat.permission.readOnly") private var readOnly = false
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey(NativeChatAccessMode.storageKey) ?? NativeChatAccessMode.storageKey) private var nativeModeRaw = NativeChatAccessMode.confirm.rawValue
@@ -246,7 +250,7 @@ struct CodexDesk: View {
                     }.disabled(api.busy || !projects.contains(currentFolder)).accessibilityLabel("Новый чат")
                 }
                 ToolbarItem(placement: .principal) {
-                    WorkspaceBrandHeader()
+                    WorkspaceBrandHeader(showsBeta: true)
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button { showModels = true } label: { Image(systemName: "cpu") }
@@ -263,6 +267,10 @@ struct CodexDesk: View {
                     } footer: {
                         composer
                     }
+                .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
+                .sheet(item: $composerTool) { tool in
+                    gatewayComposerTool(tool)
+                }
                 .background(InteractivePopGesture().frame(width: 0, height: 0).allowsHitTesting(false))
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.hidden, for: .navigationBar)
@@ -366,7 +374,12 @@ struct CodexDesk: View {
                 speakNextReply = false
             }
         }
-        .fileImporter(isPresented: $showFile, allowedContentTypes: api.supportsVideoAttachments ? [.text, .json, .sourceCode, .movie, .zip] : [.text, .json, .sourceCode, .zip]) { importText($0) }
+        .sheet(isPresented: $showFile) {
+            DocumentPicker { urls in
+                showFile = false
+                importDocuments(urls)
+            }.ignoresSafeArea()
+        }
         .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: api, directory: currentFolder))
         .onChange(of: photo) { item in
             if let item { Task { await importPhoto(item) } }
@@ -936,6 +949,19 @@ struct CodexDesk: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(spacing: 4) {
+                if !documentAttachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(documentAttachments) { attachment in
+                                ComposerMediaTile(data: attachment.data, identity: attachment.id,
+                                                  mimeType: attachment.mimeType, name: attachment.name, onRemove: {
+                                    documentAttachments.removeAll { $0.id == attachment.id }
+                                    documentReceipts.removeValue(forKey: attachment.id)
+                                }).disabled(api.busy || loadingPhotoAttachment)
+                            }
+                        }.padding(.horizontal, 4).padding(.top, 6)
+                    }
+                }
                 if !filename.isEmpty {
                     if let movie {
                         ComposerMediaTile(data: movie.data, identity: attachmentImportToken,
@@ -964,34 +990,8 @@ struct CodexDesk: View {
                 }
 
                 HStack(alignment: .bottom, spacing: 9) {
-                    Menu {
-                        if api.supportsImages {
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                Button { focus = false; chooseCamera = true } label: { Label("Камера", systemImage: "camera") }
-                            }
-                        }
-                        if api.supportsImages || api.supportsVideoAttachments {
-                            Button { focus = false; choosePhoto = true } label: {
-                                Label(api.supportsVideoAttachments
-                                      ? (api.supportsImages ? CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео") : CatalogLanguage.text("Видео", "Videos", "Відео"))
-                                      : CatalogLanguage.text("Фотографии", "Photos", "Фотографії"),
-                                      systemImage: "photo.on.rectangle")
-                            }
-                        }
-                        Button { focus = false; showFile = true } label: { Label("Файлы", systemImage: "folder") }
-                        Divider()
-                        Button {
-                            focus = false
-                            voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
-                        } label: { Label("Записать голосовое сообщение", systemImage: "mic") }
-                        .disabled(voice.busy || api.busy || !active.isEmpty)
-                        Button { openVoiceConversation() } label: {
-                            Label("Голосовой режим", systemImage: "waveform")
-                        }
-                    } label: { ChatComposerGlyph(symbol: "plus") }
-                    .buttonStyle(.plain).menuIndicator(.hidden)
-                    .disabled(api.busy || loadingPhotoAttachment)
-                    .accessibilityLabel(Text(verbatim: L10n.text("Добавить вложение")))
+                    ComposerAttachmentButton(presented: $showAttachmentPopup)
+                        .disabled(api.busy || loadingPhotoAttachment)
 
                     TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
                         .font(.body).textFieldStyle(.plain)
@@ -1011,7 +1011,6 @@ struct CodexDesk: View {
                             voice.stop()
                             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
                         } else if canSend {
-                            voice.stop()
                             send()
                         } else if voiceShortcut {
                             openVoiceConversation()
@@ -1039,6 +1038,65 @@ struct CodexDesk: View {
                 .strokeBorder(focus ? AppTheme.accent.opacity(0.45) : .clear, lineWidth: 1.1))
         }
         .padding(.horizontal, 12).padding(.vertical, 2)
+    }
+
+    private var attachmentMenuActions: [ComposerAttachmentAction] {
+        var actions = [
+            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder") {
+                focus = false; showFile = true
+            }
+        ]
+        if api.supportsImages || api.supportsVideoAttachments {
+            let title = api.supportsVideoAttachments
+                ? (api.supportsImages ? CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео") : CatalogLanguage.text("Видео", "Videos", "Відео"))
+                : CatalogLanguage.text("Фотографии", "Photos", "Фотографії")
+            actions.append(ComposerAttachmentAction(id: "photos", title: title, symbol: "photo.on.rectangle") {
+                focus = false; choosePhoto = true
+            })
+        }
+        if api.supportsImages && UIImagePickerController.isSourceTypeAvailable(.camera) {
+            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera") {
+                focus = false; chooseCamera = true
+            })
+        }
+        return actions
+    }
+
+    private var attachmentCommandActions: [ComposerAttachmentAction] {
+        let ready = !api.busy && active.isEmpty && projects.contains(currentFolder)
+        return [
+            ComposerAttachmentAction(id: "mention", title: L10n.text("@ — файл проекта"), symbol: "at", enabled: ready) { focus = false; composerTool = .file },
+            ComposerAttachmentAction(id: "commands", title: L10n.text("/ — команды"), symbol: "terminal", enabled: ready) { focus = false; composerTool = .commands },
+            ComposerAttachmentAction(id: "shell", title: L10n.text("! — терминал проекта"), symbol: "chevron.left.forwardslash.chevron.right", enabled: ready) { focus = false; composerTool = .terminal }
+        ]
+    }
+
+    @ViewBuilder private func gatewayComposerTool(_ tool: GatewayComposerTool) -> some View {
+        let opened = selection
+        let scope = api.profileScope
+        let directory = currentFolder
+        switch tool {
+        case .file:
+            GatewayComposerFilePicker(api: api, project: directory) { relative in
+                guard opened == selection, scope == api.profileScope, directory == currentFolder else { return }
+                appendComposerText("@" + (relative.contains(where: { $0.isWhitespace }) ? String(reflecting: relative) : relative))
+            }
+        case .commands:
+            GatewayComposerCommandPicker(api: api) { name in
+                guard opened == selection, scope == api.profileScope, directory == currentFolder else { return }
+                appendComposerText(CatalogLanguage.text("Выполни сохранённую команду агента «\(name)».", "Run the saved agent command ‘\(name)’.", "Виконай збережену команду агента «\(name)»."))
+            }
+        case .terminal:
+            NavigationStack {
+                TerminalTabView(codex: api, projectDirectory: directory, embedsNavigation: false)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { composerTool = nil } } }
+            }
+        }
+    }
+
+    private func appendComposerText(_ text: String) {
+        if !draft.isEmpty && draft.last?.isWhitespace != true { draft += " " }
+        draft += text + " "
     }
 
     private var gatewayVoicePanel: some View {
@@ -1070,7 +1128,7 @@ struct CodexDesk: View {
 
     private func openVoiceConversation() {
         guard nativeLaunchAllowed, !api.busy, active.isEmpty, !loading, !loadingPhotoAttachment, !retry else { return }
-        guard prepared.isEmpty, image == nil, movie == nil, filename.isEmpty else {
+        guard prepared.isEmpty, image == nil, movie == nil, filename.isEmpty, documentAttachments.isEmpty else {
             api.error = CatalogLanguage.text("Сначала отправьте или уберите черновик и вложения.", "Send or remove the draft and attachments first.", "Спочатку надішліть або приберіть чернетку та вкладення.")
             return
         }
@@ -1082,7 +1140,7 @@ struct CodexDesk: View {
     private func submitVoiceTranscript(_ text: String) -> Bool {
         guard nativeLaunchAllowed, showVoiceMode, !api.busy, active.isEmpty, !loading, !retry,
               !loadingPhotoAttachment, image == nil, movie == nil,
-              fileText.isEmpty, filename.isEmpty, api.visibleIDs.contains(api.model) else { return false }
+              fileText.isEmpty, filename.isEmpty, documentAttachments.isEmpty, api.visibleIDs.contains(api.model) else { return false }
         draft = text
         if api.nativeAccessRequired {
             // Keep the dialogue on screen but wait for explicit approval
@@ -1102,14 +1160,14 @@ struct CodexDesk: View {
     }
 
     private var voiceShortcut: Bool {
-        nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil && movie == nil
+        nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil && movie == nil && documentAttachments.isEmpty
     }
 
     private var prepared: String {
         [draft.trimmingCharacters(in: .whitespacesAndNewlines), fileText].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     private var canSend: Bool {
-        !api.busy && !loading && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil)))
+        !api.busy && !loading && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil || !documentAttachments.isEmpty)))
     }
 
     private func clearAttachment() {
@@ -1125,45 +1183,38 @@ struct CodexDesk: View {
         fileText = ""
     }
 
-    private func importText(_ result: Result<URL, Error>) {
-        do {
-            let url = try result.get()
-            if TelegramSessionAttachment.sensitiveName(url.lastPathComponent) { throw TelegramSessionWarning.sessionFile }
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            if api.supportsVideoAttachments, UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
-                let picked = try ComposerPickedMovie.readFile(url)
-                let token = UUID()
-                attachmentImportToken = token
-                let threadSelection = selection
-                loadingPhotoAttachment = true
-                Task { @MainActor in
-                    defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
-                    do { try await applyMovie(picked, token: token, threadSelection: threadSelection) }
-                    catch { if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription } }
-                }
-                return
+    private func importDocuments(_ urls: [URL]) {
+        guard !urls.isEmpty, !loadingPhotoAttachment else { return }
+        let threadSelection = selection
+        let token = UUID()
+        attachmentImportToken = token
+        loadingPhotoAttachment = true
+        Task { @MainActor in
+            defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
+            var errors: [String] = []
+            let slots = max(0, 20 - documentAttachments.count)
+            if urls.count > slots { errors.append("Не более 20 файлов.") }
+            for url in urls.prefix(slots) {
+                do {
+                    let item = try await Task.detached(priority: .userInitiated) {
+                        try ComposerDocumentReader.readAttachment(at: url)
+                    }.value
+                    guard token == attachmentImportToken, threadSelection == selection else { return }
+                    let total = documentAttachments.reduce(0) { $0 + $1.byteCount } + (image?.count ?? 0) + (movie?.data.count ?? 0)
+                    guard total + item.byteCount <= 20 * 1024 * 1024 else {
+                        errors.append("«\(item.name)»: лимит вложений 20 МБ.")
+                        continue
+                    }
+                    documentAttachments.append(item)
+                } catch is TelegramSessionWarning {
+                    guard token == attachmentImportToken, threadSelection == selection else { return }
+                    showTelegramSessionWarning = true
+                } catch { errors.append(error.localizedDescription) }
             }
-            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .zip) == true {
-                let values = try url.resourceValues(forKeys: [.fileSizeKey])
-                if let size = values.fileSize, size <= 20 * 1024 * 1024,
-                   let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-                   TelegramSessionAttachment.looksLikeSession(name: url.lastPathComponent, data: data) {
-                    throw TelegramSessionWarning.sessionFile
-                }
-                throw GatewayError("Архив не отправлен. Выберите текстовый файл.")
-            }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            guard let data = try handle.read(upToCount: 48001), data.count <= 48000,
-                  let text = String(data: data, encoding: .utf8) else {
-                throw GatewayError("Выберите файл UTF-8 до 48 КБ")
-            }
-            clearAttachment()
-            filename = url.lastPathComponent
-            fileText = "Файл \(filename)\n" + text
-        } catch is TelegramSessionWarning { showTelegramSessionWarning = true }
-        catch { api.error = error.localizedDescription }
+            guard token == attachmentImportToken, threadSelection == selection else { return }
+            if !errors.isEmpty { api.error = errors.joined(separator: "\n") }
+            if !documentAttachments.isEmpty { focus = true }
+        }
     }
 
     private func importPhoto(_ item: PhotosPickerItem) async {
@@ -1191,6 +1242,7 @@ struct CodexDesk: View {
     }
 
     private func applyMovie(_ picked: ComposerPickedMovie, token: UUID, threadSelection: UUID) async throws {
+        guard documentAttachments.reduce(0, { $0 + $1.byteCount }) + picked.data.count <= 20 * 1024 * 1024 else { throw GatewayError("Лимит вложений 20 МБ.") }
         let frames = try await picked.agentFrames()
         guard token == attachmentImportToken, threadSelection == selection, api.supportsVideoAttachments else { return }
         image = nil
@@ -1225,6 +1277,7 @@ struct CodexDesk: View {
             throw GatewayError("Выберите изображение меньшего размера")
         }
         guard token == attachmentImportToken, threadSelection == selection, api.supportsImages else { return }
+        guard documentAttachments.reduce(0, { $0 + $1.byteCount }) + jpg.count <= 20 * 1024 * 1024 else { throw GatewayError("Лимит вложений 20 МБ.") }
         fileText = ""
         movie = nil
         movieFrames = []
@@ -1241,6 +1294,8 @@ struct CodexDesk: View {
 
     private func resetThread(at path: String, entry: DeskEntry? = nil) {
         voice.stop()
+        showAttachmentPopup = false
+        composerTool = nil
         speakNextReply = false
         unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
         folder = path
@@ -1256,6 +1311,7 @@ struct CodexDesk: View {
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
         clearAttachment()
+        documentAttachments = []; documentReceipts = [:]
         ipaJob = ""
         ipaPath = ""
         messages = []
@@ -1408,6 +1464,19 @@ struct CodexDesk: View {
             }
             guard confirmedNative else { confirmNativeTurn = true; return }
         }
+        let pickedDocuments = documentAttachments
+        var legacyDocuments: [String] = []
+        if !api.supportsFileAttachments {
+            var bytes = 0
+            for item in pickedDocuments {
+                bytes += item.byteCount
+                guard bytes <= 48000, let text = String(data: item.data, encoding: .utf8), !text.contains("\0") else {
+                    api.error = CatalogLanguage.text("Обновите сервер для отправки любых файлов.", "Update the server to send arbitrary files.", "Оновіть сервер для надсилання будь-яких файлів.")
+                    return
+                }
+                legacyDocuments.append("Файл " + item.name + "\n" + text)
+            }
+        }
         let text = prepared
         let original = draft
         let wasNew = id.isEmpty
@@ -1434,8 +1503,14 @@ struct CodexDesk: View {
         }
         guard !api.busy, !loadingPhotoAttachment, active.isEmpty else { return }
         let opening = selection
-        let optimisticText = text + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
+        let optimisticText = ([text] + pickedDocuments.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
+        let draftKey = wasNew ? "new." + directory : id
+        // Commit the composer locally before any thread or upload request.
+        // The request owns its snapshot, not the live text field.
+        draft = ""
+        unsent.removeValue(forKey: draftKey)
+        if voice.busy && !speakNextReply { voice.stop() }
         focus = false
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
@@ -1446,10 +1521,20 @@ struct CodexDesk: View {
                                     moviePoster: pickedMovie == nil ? nil : frames.first))
         api.run {
             var submitted = false
+            var recoveryKey = draftKey
             defer {
                 if opening == selection { mediaUploadProgress = nil }
+                if !submitted {
+                    // Never erase new typing or leak a failed draft into
+                    // another chat if the user navigates away during send.
+                    if opening == selection {
+                        messages.removeAll { $0.id == optimisticID }
+                        draft = [original, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    } else if !original.isEmpty {
+                        unsent[recoveryKey] = [original, unsent[recoveryKey] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    }
+                }
                 if !submitted, opening == selection {
-                    messages.removeAll { $0.id == optimisticID }
                     if speakNextReply {
                         speakNextReply = false
                         voice.conversationFailed("Сообщение не отправлено. Проверьте подключение и повторите.")
@@ -1465,6 +1550,7 @@ struct CodexDesk: View {
                 guard opening == selection else { return }
                 resumed = true
                 id = key
+                recoveryKey = key
                 if wasNew { markNewTitle(key) }
                 api.bindThread(key)
             }
@@ -1485,7 +1571,27 @@ struct CodexDesk: View {
                     movieReceipt = uploaded
                 }
             }
-            let prompt = [text, reference?.instruction ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            var documentInstructions = legacyDocuments
+            if api.supportsFileAttachments {
+                let total = max(1, pickedDocuments.reduce(0) { $0 + $1.byteCount })
+                var prior = 0
+                for file in pickedDocuments {
+                    guard opening == selection, pickedToken == attachmentImportToken, currentFolder == directory else { return }
+                    let path: String
+                    if let receipt = documentReceipts[file.id] { path = receipt }
+                    else {
+                        mediaUploadProgress = Double(prior) / Double(total)
+                        path = try await api.uploadChatAttachment(file, directory: directory,
+                            stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
+                            progress: { sent, _ in mediaUploadProgress = Double(prior + sent) / Double(total) })
+                        guard opening == selection, pickedToken == attachmentImportToken else { return }
+                        documentReceipts[file.id] = path
+                    }
+                    prior += file.byteCount
+                    documentInstructions.append("User attached a file in the project: " + String(reflecting: path))
+                }
+            }
+            let prompt = ([text, reference?.instruction ?? ""] + documentInstructions).filter { !$0.isEmpty }.joined(separator: "\n\n")
             var input: [CodexJSON] = []
             if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
             if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
@@ -1502,8 +1608,8 @@ struct CodexDesk: View {
             let result = try await api.call("turn/start", params)
             guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
             else { throw GatewayError("Нет идентификатора ответа") }
-            guard opening == selection else { return }
             submitted = true
+            guard opening == selection else { return }
             restoredCanChooseProvider = false
             active = key
             let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
@@ -1514,9 +1620,8 @@ struct CodexDesk: View {
                 messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
                                               movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first)
             }
-            if wasNew { unsent.removeValue(forKey: "new." + directory) }
-            if draft == original { draft = "" }
             clearAttachment()
+            documentAttachments = []; documentReceipts = [:]
         }
     }
 

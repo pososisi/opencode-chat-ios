@@ -284,6 +284,6 @@ struct AboutOpenedChatView: View {
         .navigationTitle(t("О приложении", "About", "Про застосунок"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        // Keep the parent settings tab bar visible throughout the navigation transition.
     }
 }

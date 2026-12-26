@@ -18,15 +18,19 @@ entries = json.loads(re.search(r'const cliHubTools = Object.freeze\((.+)\)\n', g
 assert {slug: exe for slug, exe, _ in installable} == {key: value["entry"] for key, value in entries.items()}
 inventory = re.search(r'static var inventory: String \{[\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 check = re.search(r'static func check\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
+plan = re.search(r'static func plan\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 install = re.search(r'static func install\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
+prepare = re.search(r'let prepare = packages.isEmpty \? "" : """\n([\s\S]*?)\n        """', swift)[1]
 slug, exe, source = next(row for row in installable if row[0] == "shotcut")
 replacements = {
     r'\(items)': ' '.join(shlex.quote(a + ':' + b) for a, b, _ in installable),
     r"""\(deps.isEmpty ? "''" : deps)""": "'melt' 'ffmpeg'",
     r'\(tool.relativeExecutable)': ".local/share/openedchat/cli-hub/" + slug + "/bin/" + exe,
     r'\(tool.id)': slug,
+    r'\(quote(tool.id))': shlex.quote(slug),
     r'\(tool.executable)': exe,
     r'\(prepare)': "",
+    r'\(args)': "ffmpeg",
     r'\(quote(revision))': shlex.quote(revision),
     r'\(quote(source))': shlex.quote("git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + source),
 }
@@ -81,4 +85,36 @@ chmod +x "$3/bin/python"
     marker.write_text("wrong revision")
     assert "OPENED_CLI_INSTALLED=1" not in run(check)
     assert "OPENED_CLI_FOUND=shotcut" not in run(inventory)
+    # Browser probe detects executable presence only, never starts Chrome or
+    # reads the user's browser profile/extension credentials.
+    browser_check = render(check).replace("if [ shotcut = browser ];", "if [ browser = browser ];")
+    assert "OPENED_CLI_BROWSER=" in subprocess.check_output(["sh", "-c", browser_check], env=env, text=True)
+    chrome = binpath / "google-chrome"
+    chrome.write_text("#!/bin/sh\nexit 71\n")
+    chrome.chmod(0o755)
+    assert "OPENED_CLI_BROWSER=1" in subprocess.check_output(["sh", "-c", browser_check], env=env, text=True)
+    # APT estimate fixture: preview must not perform any package installation.
+    # A transitive package counts toward transfer size; changed/unsafe plans fail.
+    apt = binpath / "apt-get"
+    apt.write_text("""#!/bin/sh
+case "$*" in
+  *--print-uris*) printf "'https://example.test/a.deb' a.deb 1234 hash\\n'http://example.test/b.deb' b.deb 2000 hash\\n" ;;
+  *-s*) if [ -f "$HOME/upgrade" ]; then echo 'Inst ffmpeg [old] (new Debian)'; elif [ -f "$HOME/changed" ]; then echo 'Inst different (2 Debian)'; else printf 'Inst ffmpeg (1 Debian)\\nInst libfixture (1 Debian)\\n'; fi ;;
+  *) echo 'UNEXPECTED INSTALL'; exit 99 ;;
+esac
+""")
+    apt.chmod(0o755)
+    preview = run(plan)
+    assert 'OPENED_CLI_PLAN_OK' in preview and 'OPENED_CLI_APT_COUNT=2' in preview
+    assert 'OPENED_CLI_APT_PACKAGE=ffmpeg' in preview and 'OPENED_CLI_APT_PACKAGE=libfixture' in preview
+    assert 'OPENED_CLI_APT_BYTES=3234' in preview, preview
+    fingerprint = re.search(r'OPENED_CLI_APT_HASH=([a-f0-9]{64})', preview)[1]
+    protected = prepare.replace(r'\(args)', 'ffmpeg').replace(r'\(quote(approvedPlanHash ?? ""))', shlex.quote(fingerprint)).replace(r'\\n', r'\n')
+    (tmp / 'changed').touch()
+    failure = subprocess.run(["sh","-c",protected], env=env, text=True, capture_output=True)
+    assert failure.returncode != 0 and 'planned packages changed' in failure.stdout and 'UNEXPECTED INSTALL' not in failure.stdout
+    (tmp / 'changed').unlink()
+    (tmp / 'upgrade').touch()
+    failure = subprocess.run(["sh","-c",render(plan)], env=env, text=True, capture_output=True)
+    assert failure.returncode != 0 and 'upgrade or remove' in failure.stdout
 print("CLI-Hub catalog parity, shell syntax and isolated install/verify smoke passed")

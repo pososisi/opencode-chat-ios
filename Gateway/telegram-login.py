@@ -2,7 +2,7 @@
 The client sends RSA-OAEP encrypted one-time input through a short shell job.
 No CLI output, passwords, OTPs or account identity are returned to the client log.
 """
-import base64, fcntl, hashlib, json, os, re, select, shutil, stat, subprocess, sys, time, zlib, tempfile
+import base64, fcntl, hashlib, json, os, re, select, shutil, stat, subprocess, sys, time, zlib, tempfile, socket, concurrent.futures
 from pathlib import Path
 
 ENGINES = ("opencode", "opencode-free", "codex", "claude", "hermes", "ensemble")
@@ -10,6 +10,18 @@ HASHES = {"x86_64":"2896bb1146396e680c0268700dc122b1860316958a0bd64aaf8e100b36e3
           "aarch64":"84528147849cc03269608903fffd076d027035707f965f4bb54dcafedc67098c",
           "arm64":"84528147849cc03269608903fffd076d027035707f965f4bb54dcafedc67098c"}
 WRAPPER = "import sys,base64,zlib;src=zlib.decompress(base64.b64decode(sys.argv.pop(1))).decode();exec(src)"
+PHASE_TIMEOUT=60
+# Direct TCP reachability to the pinned gotd/td v0.165.0 production DCs.
+# Only run during a stalled, owner-initiated login; never send credentials.
+def telegram_reachable():
+    hosts=("149.154.175.52","149.154.167.41","149.154.175.100","149.154.167.91","91.108.56.191",
+           "2001:0b28:f23d:f001::a","2001:067c:04e8:f002::a")
+    def connect(host):
+        try:
+            with socket.create_connection((host,443),timeout=3): return True
+        except OSError: return False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        return any(list(pool.map(connect,hosts)))
 os.umask(0o077)
 
 def proc(args, **kw):
@@ -51,7 +63,7 @@ def get_state(job):
     if state not in ("form","working","code","password","connected","failed","expired","canceled") or type(step)!=int or not 0<=step<=100:
         raise ValueError()
     result={"state":state,"step":step}
-    if reason in ("login","code","password","flood","setup","existing"): result["reason"]=reason
+    if reason in ("login","code","password","flood","setup","existing","decrypt","config","api","phone","blocked","delivery","network","direct_network","response_timeout","verify","cli"): result["reason"]=reason
     return result
 
 def clean_env():
@@ -62,12 +74,21 @@ def worker(base,job,attempt):
     child=None
     step=0
     terminal="failed"
-    reason="login"
+    reason="setup"
+    # Return fixed categories only, never raw Telegram/CLI output or phone data.
+    errors=(("flood",(b"FLOOD_WAIT",b"PHONE_NUMBER_FLOOD",b"PHONE_PASSWORD_FLOOD")),
+            ("api",(b"API_ID_INVALID",b"API_ID_PUBLISHED_FLOOD",b"APP_ID_INVALID")),
+            ("blocked",(b"PHONE_NUMBER_BANNED",b"PHONE_NUMBER_APP_SIGNUP_FORBIDDEN")),
+            ("phone",(b"PHONE_NUMBER_INVALID",b"PHONE_NUMBER_UNOCCUPIED")),
+            ("delivery",(b"SEND_CODE_UNAVAILABLE",b"AUTH_RESTART",b"UPDATE_APP_TO_LOGIN")),
+            ("code",(b"PHONE_CODE_INVALID",b"PHONE_CODE_EXPIRED",b"PHONE_CODE_EMPTY",b"PHONE_HASH_EXPIRED")),
+            ("password",(b"PASSWORD_HASH_INVALID",)),
+            ("network",(b"CONNECTION REFUSED",b"I/O TIMEOUT",b"NO ROUTE TO HOST",b"NETWORK IS UNREACHABLE",b"CONTEXT DEADLINE EXCEEDED",b"TLS HANDSHAKE TIMEOUT")))
     def check():
         if (job/"cancel").exists(): raise InterruptedError()
         if time.monotonic()>deadline: raise TimeoutError()
     def ask(state):
-        nonlocal step
+        nonlocal step,reason
         step+=1
         set_state(job,state,step)
         msg=job/("input-"+str(step))
@@ -77,6 +98,7 @@ def worker(base,job,attempt):
             time.sleep(.15)
         check()
         set_state(job,"working",step)
+        reason="decrypt"
         if not secure(msg): raise ValueError()
         blob=msg.read_bytes(); msg.unlink()
         p=subprocess.run(["openssl","pkeyutl","-decrypt","-inkey",str(job/"key.pem"),
@@ -90,46 +112,61 @@ def worker(base,job,attempt):
         args=[str(base/"tg"),"--config",str(base/"gotd.cli.yaml"),"--account","default"]
         form=ask("form")
         phone=form.get("phone","")
+        reason="phone"
         if not re.fullmatch(r"\+[1-9][0-9]{6,14}",phone): raise ValueError()
         intended_phone=phone.lstrip("+")
         config=base/"gotd.cli.yaml"
+        reason="config"
         if not config.exists():
             api_id=str(form.get("api_id","")); api_hash=form.get("api_hash","")
+            reason="api"
             if not re.fullmatch(r"[1-9][0-9]{0,9}",api_id) or not re.fullmatch(r"[0-9a-fA-F]{32}",api_hash): raise ValueError()
+            reason="config"
             if proc(args+["init"],env=dict(clean_env(),APP_ID=api_id,APP_HASH=api_hash)).returncode: raise ValueError()
         if not secure(config): raise ValueError()
         form.clear()
         api_id=api_hash=""
+        reason="cli"
         child=subprocess.Popen(args+["login","--phone="],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE,env=clean_env(),start_new_session=True)
         buffer=b""
+        phase_deadline=time.monotonic()+PHASE_TIMEOUT
         targets=(b"Phone (international, e.g. +123456789): ",b"Code (sent via Telegram): ",b"2FA password: ")
         while True:
             check()
+            if time.monotonic()>phase_deadline:
+                if reason not in ("flood","api","blocked","phone","network"):
+                    reason="response_timeout" if telegram_reachable() else "direct_network"
+                raise ValueError()
             readable,_,_=select.select([child.stderr],[],[],.25)
             if readable:
                 chunk=os.read(child.stderr.fileno(),4096)
                 if chunk:
                     buffer=(buffer+chunk)[-8192:]
-                    if b"FLOOD_WAIT" in buffer: reason="flood"
-                    elif b"PHONE_CODE_INVALID" in buffer or b"PHONE_CODE_EXPIRED" in buffer: reason="code"
-                    elif b"PASSWORD_HASH_INVALID" in buffer: reason="password"
+                    upper=buffer.upper()
+                    for category,tokens in errors:
+                        if any(token in upper for token in tokens):
+                            reason=category; break
                     for index,prompt in enumerate(targets):
                         if prompt not in buffer: continue
                         buffer=b""
-                        if index==0: value=phone; phone=""
+                        if index==0:
+                            value=phone; phone=""; reason="delivery"
                         else:
                             d=ask("code" if index==1 else "password")
                             value=d.get("value",""); d.clear()
+                            reason="code" if index==1 else "password"
                             if index==1 and not re.fullmatch(r"[0-9]{4,10}",value): raise ValueError()
                             if index==2 and (not value or len(value.encode())>200 or "\n" in value or "\r" in value): raise ValueError()
                         child.stdin.write((value+"\n").encode()); child.stdin.flush(); value=""
+                        phase_deadline=time.monotonic()+PHASE_TIMEOUT
                 elif child.poll() is not None: break
             elif child.poll() is not None: break
         if child.wait()!=0: raise ValueError()
         check()
         # Confirm that this is the intended user, not a previously authorized
         # account. The identity is consumed privately and never returned.
+        reason="verify"
         identity=subprocess.run(args+["whoami","--output","json"],stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=25,env=clean_env(),check=True)
         account=json.loads(identity.stdout).get("data",{})

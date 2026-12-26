@@ -55,6 +55,18 @@ struct TelegramPhoneLoginView: View {
         case "canceled": return loginText("Вход отменён", "Sign-in canceled", "Вхід скасовано")
         case "failed":
             switch reason {
+            case "api": return loginText("Telegram не принял api_id или api_hash.", "Telegram rejected api_id or api_hash.", "Telegram не прийняв api_id або api_hash.")
+            case "phone": return loginText("Telegram не принял номер телефона.", "Telegram rejected the phone number.", "Telegram не прийняв номер телефону.")
+            case "blocked": return loginText("Telegram ограничил вход для этого номера.", "Telegram restricted sign-in for this number.", "Telegram обмежив вхід для цього номера.")
+            case "delivery": return loginText("Не удалось запросить код у Telegram.", "Could not request a code from Telegram.", "Не вдалося запросити код у Telegram.")
+            case "direct_network": return loginText("Прямое соединение сервера с Telegram недоступно (TCP 443).", "Server cannot reach Telegram directly (TCP 443).", "Пряме з’єднання сервера з Telegram недоступне (TCP 443).")
+            case "response_timeout": return loginText("Telegram не ответил за 60 секунд.", "Telegram did not respond within 60 seconds.", "Telegram не відповів за 60 секунд.")
+            case "network": return loginText("Сервер не смог связаться с Telegram.", "The server could not reach Telegram.", "Сервер не зміг зв’язатися з Telegram.")
+            case "config": return loginText("Не удалось настроить клиент Telegram на сервере.", "Could not configure Telegram on the server.", "Не вдалося налаштувати Telegram на сервері.")
+            case "decrypt": return loginText("Сервер не смог расшифровать данные входа.", "The server could not decrypt sign-in data.", "Сервер не зміг розшифрувати дані входу.")
+            case "verify": return loginText("Не удалось проверить авторизацию Telegram.", "Could not verify Telegram authorization.", "Не вдалося перевірити авторизацію Telegram.")
+            case "cli": return loginText("Клиент Telegram завершился до запроса кода.", "Telegram client stopped before requesting a code.", "Клієнт Telegram завершився до запиту коду.")
+            case "setup": return loginText("Не удалось выполнить команду входа на сервере.", "Could not run the sign-in command on the server.", "Не вдалося виконати команду входу на сервері.")
             case "code": return loginText("Неверный или просроченный код", "Invalid or expired code", "Неправильний або прострочений код")
             case "password": return loginText("Не удалось проверить пароль", "Could not verify password", "Не вдалося перевірити пароль")
             case "existing": return loginText("Не удалось подтвердить номер. Если уже выполнен вход, сначала выйдите.", "Could not confirm the number. If already signed in, sign out first.", "Не вдалося підтвердити номер. Якщо вже виконано вхід, спочатку вийдіть.")
@@ -65,13 +77,23 @@ struct TelegramPhoneLoginView: View {
         }
     }
 
+    private var formProblem: String? {
+        if needsConfig, TelegramPhoneLogin.normalizedAPIID(apiID) == nil {
+            return loginText("Введите api_id.", "Enter api_id.", "Введіть api_id.")
+        }
+        if needsConfig, TelegramPhoneLogin.normalizedAPIHash(apiHash) == nil {
+            return loginText("Введите api_hash (32 символа).", "Enter api_hash (32 characters).", "Введіть api_hash (32 символи).")
+        }
+        if TelegramPhoneLogin.normalizedPhone(phone) == nil {
+            return loginText("Введите номер с кодом страны, например +1…", "Enter a number with country code, e.g. +1…", "Введіть номер з кодом країни, наприклад +1…")
+        }
+        return nil
+    }
+
     private var canSubmit: Bool {
         guard !busy, sameServer, publicKey != nil else { return false }
         switch stage {
-        case "form":
-            return phone.range(of: "^\\+[1-9][0-9]{6,14}$", options: .regularExpression) != nil &&
-                (!needsConfig || (apiID.range(of: "^[1-9][0-9]{0,9}$", options: .regularExpression) != nil &&
-                                  apiHash.range(of: "^[a-fA-F0-9]{32}$", options: .regularExpression) != nil))
+        case "form": return formProblem == nil
         case "code": return verification.range(of: "^[0-9]{4,10}$", options: .regularExpression) != nil
         case "password": return !password.isEmpty && password.utf8.count <= 200 && !password.contains("\n") && !password.contains("\r")
         default: return false
@@ -91,10 +113,16 @@ struct TelegramPhoneLoginView: View {
                         if needsConfig {
                             IntegrationDocumentationLink(title: loginText("Получить api_id и api_hash", "Get api_id and api_hash", "Отримати api_id та api_hash"),
                                 destination: URL(string: "https://my.telegram.org/apps")!)
-                            TextField("api_id", text: $apiID).keyboardType(.numberPad)
-                            SecureField("api_hash", text: $apiHash).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("api_id").font(.caption).foregroundStyle(.secondary)
+                                TextField("api_id", text: $apiID).keyboardType(.numberPad)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("api_hash").font(.caption).foregroundStyle(.secondary)
+                                SecureField("api_hash", text: $apiHash).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
                         }
-                        TextField("+380…", text: $phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
+                        TextField("+1…", text: $phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     } else if stage == "code" {
                         SecureField(loginText("Код подтверждения", "Verification code", "Код підтвердження"), text: $verification)
@@ -108,8 +136,19 @@ struct TelegramPhoneLoginView: View {
                             loginText("Продолжить", "Continue", "Продовжити")) {
                             Task { await submit() }
                         }.disabled(!canSubmit)
+                        if stage == "form", !busy, let problem = formProblem {
+                            Text(verbatim: problem).font(.footnote).foregroundStyle(.secondary)
+                        } else if !busy, !sameServer {
+                            Text(verbatim: loginText("Нет подключения к выбранному серверу.", "Selected server is disconnected.", "Немає підключення до вибраного сервера."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                     if !localError.isEmpty { Text(verbatim: localError).foregroundStyle(.secondary).font(.footnote) }
+                    if (stage == "failed" && reason != "flood" && reason != "blocked") || stage == "expired" {
+                        Button(loginText("Повторить вход", "Try again", "Повторити вхід")) {
+                            Task { await retry() }
+                        }.disabled(busy || !sameServer)
+                    }
                 }
                 if !terminal {
                     Section {
@@ -137,6 +176,13 @@ struct TelegramPhoneLoginView: View {
         phone = ""; apiID = ""; apiHash = ""; verification = ""; password = ""
     }
 
+    private func retry() async {
+        guard !busy, sameServer, terminal else { return }
+        clearInputs(); publicKey = nil; localError = ""; reason = ""
+        attempt = TelegramPhoneLogin.attemptID(); step = 0; started = false; stage = "preparing"
+        await begin()
+    }
+
     private func begin() async {
         guard !started, sameServer else { stage = "failed"; reason = "setup"; return }
         started = true
@@ -161,7 +207,14 @@ struct TelegramPhoneLoginView: View {
         let fields: [String: String]
         switch stage {
         case "form":
-            fields = ["phone": phone, "api_id": apiID, "api_hash": apiHash]
+            guard let normalized = TelegramPhoneLogin.normalizedPhone(phone) else { return }
+            if needsConfig {
+                guard let id = TelegramPhoneLogin.normalizedAPIID(apiID),
+                      let hash = TelegramPhoneLogin.normalizedAPIHash(apiHash) else { return }
+                fields = ["phone": normalized, "api_id": id, "api_hash": hash]
+            } else {
+                fields = ["phone": normalized]
+            }
         case "code": fields = ["value": verification]
         case "password": fields = ["value": password]
         default: return

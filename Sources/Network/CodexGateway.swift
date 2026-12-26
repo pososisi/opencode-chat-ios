@@ -61,6 +61,7 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var supportsAdvisoryPlan = false
     @Published private(set) var supportsImages = true
     @Published private(set) var supportsVideoAttachments = false
+    @Published private(set) var supportsFileAttachments = false
     @Published private(set) var supportsVoiceConversationContext = false
     @Published private(set) var supportsThreadManagement = false
     @Published private(set) var supportsWorkspaceTrash = false
@@ -106,7 +107,7 @@ final class CodexGateway: ObservableObject {
         warming?.cancel()
         warming = nil
         wakeGeneration = UUID()
-        ready = false; reachable = false; code = ""; supportsVideoAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
+        ready = false; reachable = false; code = ""; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
     }
     func setNetworkActive(_ active: Bool) {
         guard isNetworkActive != active else { return }
@@ -345,6 +346,47 @@ final class CodexGateway: ObservableObject {
         try await wakeServer()
         return max(0, Int(Date().timeIntervalSince(start) * 1000))
     }
+    /// Periodic measurement uses presence, not /health's worker-warming side effect.
+    /// Legacy gateways can use /health when /presence is missing.
+    func probeLatency() async throws -> Int? {
+        guard isNetworkActive, ready, !Task.isCancelled, let base, warming == nil else { return nil }
+        let current = wakeGeneration
+        let expectedSession = session
+        let started = Date()
+        let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "presence", profileID: diagnosticsProfileID)
+        var outcome = DiagnosticsOutcome.failure
+        var httpStatus: Int?
+        defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
+        func validScope() -> Bool {
+            isNetworkActive && ready && wakeGeneration == current && session === expectedSession && !Task.isCancelled
+        }
+        do {
+            for endpoint in ["presence", "health"] {
+                guard validScope() else { throw CancellationError() }
+                var request = URLRequest(url: base.appendingPathComponent(endpoint))
+                request.httpMethod = "GET"
+                request.timeoutInterval = 6
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                let (data, response) = try await expectedSession.data(for: request)
+                guard validScope() else { throw CancellationError() }
+                httpStatus = (response as? HTTPURLResponse)?.statusCode
+                if httpStatus == 200,
+                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any], result["ok"] as? Bool == true {
+                    if !reachable { reachable = true }
+                    outcome = .success
+                    return max(0, Int(Date().timeIntervalSince(started) * 1000))
+                }
+                if endpoint == "presence", let httpStatus, [403, 404, 405].contains(httpStatus) { continue }
+                throw GatewayError("Server presence unavailable")
+            }
+            throw GatewayError("Server presence unavailable")
+        } catch {
+            guard validScope() else { throw CancellationError() }
+            if reachable { reachable = false }
+            throw error
+        }
+    }
+
     private(set) var email = ""
     private(set) var plan = ""
     private(set) var supportsXtool = false
@@ -407,6 +449,58 @@ final class CodexGateway: ObservableObject {
             }
             try verifyConnection()
             return (id, frames.count)
+        } catch {
+            if isNetworkActive, expected == connectionID, address == serverAddress {
+                _ = try? await Task { @MainActor in try await call("workspace/mediaCancel", ["id": id]) }.value
+            }
+            throw error
+        }
+    }
+
+    func uploadChatAttachment(_ file: PromptAttachment, directory: String,
+                              stillSelected: () -> Bool, progress: (Int, Int) -> Void) async throws -> String {
+        guard ready, supportsFileAttachments, isNetworkActive, file.byteCount <= 20 * 1024 * 1024,
+              !TelegramSessionAttachment.looksLikeSession(name: file.name, data: file.data) else {
+            throw GatewayError("Обновите сервер или выберите обычный файл до 20 МБ.")
+        }
+        let name = file.name
+        guard !name.isEmpty, name.utf8.count <= 240, ![".", "..", ".attachment.part"].contains(name),
+              !name.contains("/"), !name.contains("\\"),
+              name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
+            throw GatewayError("Недопустимое имя файла.")
+        }
+        let expected = connectionID, address = serverAddress
+        func verify() throws {
+            try Task.checkCancellation()
+            guard isNetworkActive, connectionID == expected, serverAddress == address, ready, stillSelected() else { throw CancellationError() }
+        }
+        try verify()
+        let start = try await call("workspace/mediaStart", ["project": directory, "size": file.byteCount, "fileName": name])
+        guard let id = start["id"] as? String, id.count == 32,
+              id.unicodeScalars.allSatisfy({ "0123456789abcdef".unicodeScalars.contains($0) }),
+              let chunk = start["chunkSize"] as? Int, (4096...1048576).contains(chunk) else {
+            throw GatewayError("Invalid attachment upload receipt")
+        }
+        do {
+            var offset = 0
+            while offset < file.byteCount {
+                try verify()
+                let end = min(file.byteCount, offset + chunk)
+                let result = try await call("workspace/mediaChunk", ["id": id, "offset": offset,
+                    "dataBase64": file.data.subdata(in: offset..<end).base64EncodedString()])
+                try verify()
+                guard result["offset"] as? Int == end else { throw GatewayError("Unexpected attachment upload offset") }
+                offset = end; progress(offset, file.byteCount)
+            }
+            try verify()
+            let hash = SHA256.hash(data: file.data).map { String(format: "%02x", $0) }.joined()
+            let response = try await call("workspace/mediaFinish", ["id": id, "sha256": hash])
+            let path = "OpenedChatAttachments/\(id)/\(name)"
+            guard response["id"] as? String == id, response["path"] as? String == path else {
+                throw GatewayError("Attachment upload was not confirmed")
+            }
+            try verify()
+            return path
         } catch {
             if isNetworkActive, expected == connectionID, address == serverAddress {
                 _ = try? await Task { @MainActor in try await call("workspace/mediaCancel", ["id": id]) }.value
@@ -917,6 +1011,7 @@ final class CodexGateway: ObservableObject {
         supportsAdvisoryPlan = status["advisoryPlan"] as? Bool == true
         supportsImages = status["images"] as? Bool ?? (actual == "codex")
         supportsVideoAttachments = status["mediaAttachments"] as? Bool == true
+        supportsFileAttachments = status["fileAttachments"] as? Bool == true
         supportsVoiceConversationContext = status["voiceConversationContext"] as? Bool == true
         supportsThreadManagement = status["threadManagement"] as? Bool == true
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true

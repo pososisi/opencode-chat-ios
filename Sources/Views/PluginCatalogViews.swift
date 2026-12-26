@@ -260,18 +260,38 @@ struct CodexPlugins: View {
         return unique.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    private var visible: [CatalogPlugin] {
-        let query = CatalogQuery(search)
-        return entries.filter { item in
-            !item.installed && query.matches([item.title, item.about, item.developer, item.marketplace, item.category, item.source, item.status] + item.metadata.hashtags + item.keywords)
+    private var query: CatalogQuery { CatalogQuery(search) }
+
+    private var matchingPackages: [CatalogPlugin] {
+        entries.filter { item in
+            let fields = [item.title, item.name, item.pluginID, item.about, item.fullDescription,
+                          item.developer, item.marketplace, item.category, item.source, item.status]
+            let tags = item.metadata.hashtags + item.keywords + item.capabilities
+            return query.matches(fields + tags)
         }
     }
+
+    private var visible: [CatalogPlugin] { matchingPackages.filter { !$0.installed } }
+    private var visibleInstalled: [CatalogPlugin] { matchingPackages.filter { $0.installed } }
 
     private var activeAppRows: [NativeCodexApp] {
         apps.filter { $0.installed || $0.accessible == true }
     }
     private var discoverableAppRows: [NativeCodexApp] {
         apps.filter { !$0.installed && $0.accessible != true }
+    }
+    private var matchingApps: [NativeCodexApp] {
+        (activeAppRows + discoverableAppRows).filter { app in
+            query.matches([app.name, app.status, app.installURL?.path ?? "",
+                           pt("Приложение аккаунта", "Account app", "Застосунок облікового запису")])
+        }
+    }
+    private var catalogLoading: Bool {
+        [localState, remoteState, appState, runtimeState].contains("loading")
+    }
+    private var catalogIncomplete: Bool {
+        [localState, remoteState, appState, runtimeState].contains { $0 != "ready" }
+            || localWarning || remoteWarning || appWarning
     }
 
     var body: some View {
@@ -324,13 +344,33 @@ struct CodexPlugins: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        Section {
-            DisclosureGroup {
-                nativeAppsSection
-            } label: {
-                Label(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису") + " · " + String(activeAppRows.count), systemImage: "person.crop.circle")
+        if query.isEmpty {
+            Section {
+                DisclosureGroup {
+                    nativeAppsSection
+                } label: {
+                    Label(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису") + " · " + String(activeAppRows.count), systemImage: "person.crop.circle")
+                }
+            } header: { Text(verbatim: pt("Дополнительно", "More", "Додатково")) }
+        } else if !matchingApps.isEmpty {
+            // Search exposes both connected and discoverable apps directly,
+            // without requiring the user to expand two disclosure groups.
+            Section(pt("Приложения аккаунта", "Account apps", "Застосунки облікового запису")) {
+                ForEach(matchingApps) { app in nativeAppRow(app) }
             }
-        } header: { Text(verbatim: pt("Дополнительно", "More", "Додатково")) }
+        }
+        if !query.isEmpty && matchingPackages.isEmpty && matchingApps.isEmpty {
+            Section {
+                if catalogLoading {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if catalogIncomplete {
+                    Text(verbatim: pt("Нет совпадений в загруженной части каталога.", "No matches in the loaded catalog.", "Немає збігів у завантаженій частині каталогу."))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: pt("Ничего не найдено", "No matches", "Нічого не знайдено")).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private var nativeAppsSection: some View {
@@ -377,34 +417,39 @@ struct CodexPlugins: View {
     }
 
     @ViewBuilder private var packageSections: some View {
-        Section(pt("Установленные плагины", "Installed plugins", "Встановлені плагіни")) {
-            ForEach(entries.filter { $0.installed }) { plugin in row(plugin) }
-            if entries.filter({ $0.installed }).isEmpty && localState == "ready" && remoteState == "ready" {
-                Text(verbatim: pt("Установленные пакеты не обнаружены.", "No installed packages found.", "Встановлені пакунки не виявлено.")).foregroundStyle(.secondary)
+        if query.isEmpty || !visibleInstalled.isEmpty {
+            Section(pt("Установленные плагины", "Installed plugins", "Встановлені плагіни")) {
+                ForEach(visibleInstalled) { plugin in row(plugin) }
+                if visibleInstalled.isEmpty && localState == "ready" && remoteState == "ready" {
+                    Text(verbatim: pt("Установленные пакеты не обнаружены.", "No installed packages found.", "Встановлені пакунки не виявлено.")).foregroundStyle(.secondary)
+                }
             }
         }
+        // The clear search row belongs to its own section. Combining it
+        // with opaque result rows removes the latter's native top corners.
         Section(pt("Каталоги плагинов", "Plugin catalog", "Каталоги плагінів")) {
             CatalogSearchField(text: $search, placeholder: pt("Название или категория", "Name or category", "Назва або категорія"))
-                .padding(.bottom, 8)
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
-            if visible.isEmpty {
-                if !CatalogQuery(search).isEmpty {
-                    Text(verbatim: pt("Ничего не найдено", "No matches", "Нічого не знайдено")).foregroundStyle(.secondary)
-                } else if localState == "loading" || remoteState == "loading" {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Text(verbatim: pt("Нет доступных плагинов", "No available plugins", "Немає доступних плагінів")).foregroundStyle(.secondary)
+        }
+        if !visible.isEmpty || query.isEmpty {
+            Section {
+                if visible.isEmpty {
+                    if localState == "loading" || remoteState == "loading" {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Text(verbatim: pt("Нет доступных плагинов", "No available plugins", "Немає доступних плагінів")).foregroundStyle(.secondary)
+                    }
                 }
-            }
-            ForEach(visible) { plugin in
-                NavigationLink { CodexPluginDetail(plugin: plugin) { reloadToken = UUID() } } label: {
-                    HStack {
-                        PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 36)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: plugin.title)
-                            Text(verbatim: plugin.status).font(.caption).foregroundStyle(.secondary)
+                ForEach(visible) { plugin in
+                    NavigationLink { CodexPluginDetail(plugin: plugin) { reloadToken = UUID() } } label: {
+                        HStack(spacing: 10) {
+                            PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor, size: 36)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: plugin.title)
+                                Text(verbatim: plugin.status).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

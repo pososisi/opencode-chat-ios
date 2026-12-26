@@ -28,10 +28,13 @@ import Foundation
         precondition(CLIHubCatalog.tools.count == 79)
         let shotcut = CLIHubCatalog.tool("shotcut")!
         precondition(shotcut.canInstall && shotcut.relativeExecutable.hasSuffix("/shotcut/bin/cli-anything-shotcut"))
-        precondition(CLIHubCatalog.install(shotcut, installDependencies: false)?.contains(CLIHubCatalog.revision) == true)
-        precondition(CLIHubCatalog.install(shotcut, installDependencies: false)?.contains("apt-get install") == false)
-        precondition(CLIHubCatalog.install(shotcut, installDependencies: true)?.contains("apt-get install") == true)
-        precondition(CLIHubCatalog.install(CLIHubCatalog.tool("safari")!, installDependencies: false) == nil)
+        precondition(CLIHubCatalog.install(shotcut)?.contains(CLIHubCatalog.revision) == true)
+        precondition(CLIHubCatalog.install(shotcut)?.contains("apt-get install") == false)
+        precondition(CLIHubCatalog.plan(shotcut, packages: ["ffmpeg"])?.contains("--print-uris") == true)
+        precondition(CLIHubCatalog.install(shotcut, packages: ["ffmpeg"]) == nil)
+        precondition(CLIHubCatalog.install(shotcut, packages: ["ffmpeg"], approvedPlanHash: String(repeating: "a", count: 64))?.contains("apt-get install") == true)
+        precondition(CLIHubCatalog.plan(shotcut, packages: ["unreviewed"]) == nil)
+        precondition(CLIHubCatalog.install(CLIHubCatalog.tool("safari")!) == nil)
         for invalid in [
             #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"unknown"}]]"#,
             #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"safari"}]]"#,

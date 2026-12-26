@@ -34,7 +34,7 @@ enum CLIHubCatalog {
         CLIHubTool(id: "audacity", name: "Audacity", version: "1.0.0", detail: "Audio editing and processing via sox", requirements: "sox (apt install sox)", category: "audio", executable: "cli-anything-audacity", sourcePath: "audacity/agent-harness", compatibility: .cpu, dependencies: ["sox"], packages: ["sox"]),
         CLIHubTool(id: "wavetone", name: "WaveTone", version: "1.0.0", detail: "Prepare WaveTone 2.61 audio transcription manifests, probe audio files, and launch the real Windows WaveTone executable", requirements: "WaveTone 2.61 extracted on Windows; set WAVETONE_EXE or WAVETONE_HOME", category: "audio", executable: "cli-anything-wavetone", sourcePath: "", compatibility: .platform, dependencies: [], packages: []),
         CLIHubTool(id: "blender", name: "Blender", version: "1.0.0", detail: "3D modeling, animation, and rendering via blender --background --python", requirements: "blender >= 4.2", category: "3d", executable: "cli-anything-blender", sourcePath: "blender/agent-harness", compatibility: .heavy, dependencies: ["blender"], packages: ["blender"]),
-        CLIHubTool(id: "browser", name: "Browser", version: "1.0.0", detail: "Browser automation via DOMShell MCP server. Maps Chrome's Accessibility Tree to a virtual filesystem for agent-native navigation.", requirements: "Node.js, npx, Chrome + DOMShell extension", category: "web", executable: "cli-anything-browser", sourcePath: "browser/agent-harness", compatibility: .manual, dependencies: ["node", "npx"], packages: []),
+        CLIHubTool(id: "browser", name: "Browser", version: "1.0.0", detail: "Browser automation via DOMShell MCP server. Maps Chrome's Accessibility Tree to a virtual filesystem for agent-native navigation.", requirements: "Node.js, npx, Chrome + DOMShell extension", category: "web", executable: "cli-anything-browser", sourcePath: "browser/agent-harness", compatibility: .manual, dependencies: ["node", "npx"], packages: ["nodejs", "npm"]),
         CLIHubTool(id: "web-yu-pri", name: "Web Yu-pri", version: "0.1.0", detail: "Japan Post Web Yu-pri browser workflow automation for login, inspection, screenshots, dry-run planning, and contents-form filling", requirements: "Japan Post Web Yu-pri account, Playwright, Microsoft Edge/Chrome or Playwright Chromium", category: "web", executable: "cli-anything-web-yu-pri", sourcePath: "", compatibility: .manual, dependencies: [], packages: []),
         CLIHubTool(id: "comfyui", name: "ComfyUI", version: "1.0.0", detail: "AI image generation workflow management via ComfyUI REST API", requirements: "ComfyUI running at http://localhost:8188", category: "ai", executable: "cli-anything-comfyui", sourcePath: "comfyui/agent-harness", compatibility: .service, dependencies: [], packages: []),
         CLIHubTool(id: "drawio", name: "Draw.io", version: "1.0.0", detail: "Diagram creation and export via draw.io CLI", requirements: "draw.io desktop app", category: "diagrams", executable: "cli-anything-drawio", sourcePath: "drawio/agent-harness", compatibility: .manual, dependencies: ["drawio"], packages: []),
@@ -139,19 +139,70 @@ enum CLIHubCatalog {
         for dep in \(deps.isEmpty ? "''" : deps); do
           [ -z "$dep" ] || command -v "$dep" >/dev/null 2>&1 || printf 'OPENED_CLI_MISSING=%s\\n' "$dep"
         done
+        if [ \(quote(tool.id)) = browser ]; then
+          browser=0
+          for app in google-chrome google-chrome-stable chromium chromium-browser chrome; do
+            if command -v "$app" >/dev/null 2>&1; then browser=1; break; fi
+          done
+          printf 'OPENED_CLI_BROWSER=%s\\n' "$browser"
+        fi
         if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null && { [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && sudo -n true >/dev/null 2>&1; }; }; then echo OPENED_CLI_APT=1; fi
         if [ -x "$HOME/\(tool.relativeExecutable)" ] && [ "$(cat "$HOME/.local/share/openedchat/cli-hub/\(tool.id)/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then echo OPENED_CLI_INSTALLED=1; fi
+        echo OPENED_CLI_CHECK_OK
         """)
     }
 
-    static func install(_ tool: CLIHubTool, installDependencies: Bool) -> String? {
-        guard tool.canInstall, self.tool(tool.id) == tool else { return nil }
+    private static func validPackages(_ packages: [String], for tool: CLIHubTool) -> Bool {
+        tool.canInstall && self.tool(tool.id) == tool
+            && Set(packages).count == packages.count
+            && Set(packages).isSubset(of: Set(["python3", "python3-venv", "git"] + tool.packages))
+    }
+
+    /// Read only: resolve against the server's current APT indexes, not the
+    /// network, and measure the archives that APT would fetch. No sudo/update,
+    /// install or Python build occurs until the user accepts the preview.
+    static func plan(_ tool: CLIHubTool, packages: [String]) -> String? {
+        guard !packages.isEmpty, validPackages(packages, for: tool) else { return nil }
+        let args = packages.map(quote).joined(separator: " ")
+        return shell("""
+        set -eu
+        export LC_ALL=C
+        plan=$(apt-get -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
+        changes=$(printf '%s\\n' "$plan" | awk '/^Inst / || /^Remv / {print}')
+        if printf '%s\\n' "$changes" | awk '$1=="Remv" || ($1=="Inst" && substr($3,1,1)=="[") {bad=1} END{exit !bad}'; then
+          echo 'APT would upgrade or remove existing packages; manual setup required.'; exit 1
+        fi
+        printf '%s\\n' "$changes" | awk '/^Inst / { print "OPENED_CLI_APT_PACKAGE=" $2 }'
+        printf '%s\\n' "$changes" | awk '/^Inst / {n++} END {printf "OPENED_CLI_APT_COUNT=%d\\n",n}'
+        fingerprint=$(printf '%s\\n' "$changes" | sha256sum | cut -d ' ' -f 1)
+        printf 'OPENED_CLI_APT_HASH=%s\\n' "$fingerprint"
+        if uris=$(apt-get --print-uris --yes --download-only -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args)); then
+          printf '%s\\n' "$uris" | awk 'substr($1,1,1)==sprintf("%c",39) && $3 ~ /^[0-9]+$/ {sum+=$3} END {printf "OPENED_CLI_APT_BYTES=%.0f\\n",sum}'
+        fi
+        echo OPENED_CLI_PLAN_OK
+        """)
+    }
+
+    static func install(_ tool: CLIHubTool, packages: [String] = [], approvedPlanHash: String? = nil) -> String? {
+        guard validPackages(packages, for: tool) else { return nil }
+        if !packages.isEmpty {
+            guard let approvedPlanHash, approvedPlanHash.count == 64,
+                  approvedPlanHash.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
+        }
         let source = "git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + tool.sourcePath
-        let packages = (["python3", "python3-venv", "git"] + tool.packages).map(quote).joined(separator: " ")
-        let prepare = installDependencies ? """
-        if [ "$(id -u)" = 0 ]; then apt-get update && apt-get install -y -- \(packages)
-        else sudo -n apt-get update && sudo -n apt-get install -y -- \(packages); fi
-        """ : ""
+        let args = packages.map(quote).joined(separator: " ")
+        let prepare = packages.isEmpty ? "" : """
+        export LC_ALL=C
+        plan=$(apt-get -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
+        changes=$(printf '%s\\n' "$plan" | awk '/^Inst / || /^Remv / {print}')
+        if printf '%s\\n' "$changes" | awk '$1=="Remv" || ($1=="Inst" && substr($3,1,1)=="[") {bad=1} END{exit !bad}'; then
+          echo 'APT would upgrade or remove existing packages; manual setup required.'; exit 1
+        fi
+        hash=$(printf '%s\\n' "$changes" | sha256sum | cut -d ' ' -f 1)
+        [ "$hash" = \(quote(approvedPlanHash ?? "")) ] || { echo 'The planned packages changed; reopen installation and confirm again.'; exit 1; }
+        if [ "$(id -u)" = 0 ]; then apt-get install -y --no-remove --no-upgrade --no-install-recommends -- \(args)
+        else sudo -n apt-get install -y --no-remove --no-upgrade --no-install-recommends -- \(args); fi
+        """
         return shell("""
         set -eu
         [ "$(uname -s)" = Linux ] || { echo 'Linux setup only'; exit 1; }
@@ -175,6 +226,7 @@ enum CLIHubCatalog {
         test -x "$target/bin/\(tool.executable)"
         "$target/bin/\(tool.executable)" --help >/dev/null
         printf '%s\\n' \(quote(revision)) > "$target/.opened-ready"
+        du -sk "$target" 2>/dev/null | awk '{print "OPENED_CLI_INSTALLED_KIB=" $1}' || true
         echo OPENED_CLI_INSTALL_OK
         """)
     }

@@ -70,6 +70,24 @@ struct EngineProfileTests {
         precondition(OmniRoutePriority.normalizedEndpoint("http://remote.example/v1") == nil)
         precondition(OmniRoutePriority.normalizedEndpoint("https://user:password@router.example/v1") == nil)
         precondition(OmniRoutePriority.normalizedEndpoint("https://router.example/v1/chat/completions") == nil)
+        // Moving only inactive servers preserves active profile (including its slot),
+        // credentials identity and persisted order in both drag directions.
+        var order = EngineProfileList()
+        let a = order.add(kind: .openCode, name: "A")
+        let b = order.add(kind: .codex, name: "B")
+        let c = order.add(kind: .claude, name: "C")
+        let d = order.add(kind: .hermes, name: "D")
+        order.activeID = b.id
+        precondition(order.moveInactive(a.id, to: d.id))
+        precondition(order.profiles.map(\.id) == [c.id, b.id, d.id, a.id])
+        precondition(order.moveInactive(a.id, to: c.id))
+        precondition(order.profiles.map(\.id) == [a.id, b.id, c.id, d.id])
+        precondition(!order.moveInactive(a.id, to: b.id))
+        precondition(!order.moveInactive(b.id, to: c.id))
+        precondition(!order.moveInactive(a.id, to: a.id))
+        precondition(!order.moveInactive(UUID(), to: d.id))
+        precondition(order.activeID == b.id)
+        precondition(try! JSONDecoder().decode(EngineProfileList.self, from: JSONEncoder().encode(order)) == order)
         print("engine profiles: OK")
     }
 }
