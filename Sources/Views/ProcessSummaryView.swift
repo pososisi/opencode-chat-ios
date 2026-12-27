@@ -228,8 +228,8 @@ struct ProcessSummaryView: View {
             detailSource.progress = progress
             detailSource.approval = approval
         }
-        .onChange(of: progress) { _, next in detailSource.progress = next }
-        .onChange(of: approval) { _, next in detailSource.approval = next }
+        .onChange(of: progress) { next in detailSource.progress = next }
+        .onChange(of: approval) { next in detailSource.approval = next }
     }
 
     private func overview(_ progress: SessionProgress) -> some View {

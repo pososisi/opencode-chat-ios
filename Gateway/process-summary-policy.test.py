@@ -26,7 +26,7 @@ assert '.textSelection(.enabled)' in view
 assert '@StateObject private var detailSource = ProcessDetailSource()' in view
 assert '@ObservedObject var source: ProcessDetailSource' in view
 assert 'source.progress?.steps.first(where: { $0.id == initialStep.id })' in view
-assert '.onChange(of: progress) { _, next in detailSource.progress = next }' in view
+assert '.onChange(of: progress) { next in detailSource.progress = next }' in view
 assert 'HermesApprovalCard' in view
 for lang in ('ru','en','uk'):
     strings = (root/f'Resources/{lang}.lproj/Localizable.strings').read_text()
