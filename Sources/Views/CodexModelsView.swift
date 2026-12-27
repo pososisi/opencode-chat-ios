@@ -73,11 +73,30 @@ struct CodexModelsView: View {
     private struct ProviderGroup: Identifiable {
         let card: ProviderCard
         let models: [ModelEntry]
-        var id: String { card.id }
+        var groupID: String? = nil
+        var allIDs: [String]? = nil
+        var id: String { groupID ?? card.id }
     }
 
     private var filteredGroups: [ProviderGroup] {
         let query = CatalogQuery(search)
+        if api.engineID == "hermes" {
+            let modelsByProvider = Dictionary(grouping: api.hermesCatalogModels, by: \.providerID)
+            return api.hermesCatalogProviders.compactMap { provider in
+                let all = modelsByProvider[provider.id] ?? []
+                let matchesProvider = query.matches([provider.name, provider.id])
+                let matching = matchesProvider ? all : all.filter { query.matches([provider.name, $0.name, $0.modelID]) }
+                guard matchesProvider || !matching.isEmpty else { return nil }
+                let native = api.hermesProviders.first { ($0["id"] as? String) == provider.id }
+                let card = ProviderCard(id: api.engineID, name: provider.name,
+                                        active: all.isEmpty ? native?["hasKey"] as? Bool == true : all.contains { $0.enabled == true },
+                                        info: native)
+                let entries = matching.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }.map { ModelEntry(id: $0.id, title: $0.name) }
+                return ProviderGroup(card: card, models: entries, groupID: provider.id, allIDs: all.map(\.id))
+            }
+        }
         return providerCards.compactMap { card -> ProviderGroup? in
             let providerFields = [card.name, card.id]
             let matchesProvider = query.matches(providerFields)
@@ -87,7 +106,7 @@ struct CodexModelsView: View {
                 return (id, item["displayName"] as? String ?? item["name"] as? String ?? id)
             }, uniquingKeysWith: { first, _ in first })
             let models = api.IDs(for: card.id).compactMap { id -> ModelEntry? in
-                let title = titles[id] ?? id
+                let title = api.engineID == "hermes" ? api.modelTitle(id) : (titles[id] ?? id)
                 guard matchesProvider || query.matches(providerFields + [id, title]) else { return nil }
                 return ModelEntry(id: id, title: title)
             }
@@ -153,7 +172,13 @@ struct CodexModelsView: View {
         let groups = filteredGroups
         ModelCatalogSurface(search: $search, refresh: refreshModels) {
             if api.engineID == "ensemble" { ensembleRoster }
-            if api.engineID == "hermes" { hermesProviderSection }
+            if api.engineID == "hermes" {
+                if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(AppTheme.danger) }
+                if !api.hermesProvidersSupported {
+                    Text(verbatim: CatalogLanguage.text("Для управления провайдерами обновите сервер Hermes.", "Update the Hermes server to manage providers.", "Для керування провайдерами оновіть сервер Hermes."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
 
             if api.busy && modelIDs.isEmpty {
                 HStack(spacing: 10) {
@@ -161,7 +186,15 @@ struct CodexModelsView: View {
                     Text("Загружаем модели…").foregroundStyle(.secondary)
                 }.listRowBackground(AppTheme.cardBackground)
             }
-            if groups.isEmpty {
+            if groups.isEmpty && api.engineID == "hermes" && modelIDs.isEmpty {
+                if api.hermesProvidersSupported {
+                    Button { openEditor(nil) } label: {
+                        Label("Добавить провайдера", systemImage: "plus.circle")
+                    }.disabled(api.busy).listRowBackground(AppTheme.cardBackground)
+                }
+                Text(verbatim: CatalogLanguage.text("Подключите провайдера для выбора модели.", "Connect a provider to choose a model.", "Підключіть провайдера для вибору моделі."))
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+            } else if groups.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.largeTitle).foregroundStyle(.secondary)
@@ -249,81 +282,42 @@ struct CodexModelsView: View {
         }
     }
 
-    private var hermesProviderSection: some View {
-        Section {
-            if api.hermesProvidersSupported {
-                ForEach(api.hermesProviders.compactMap { row -> HermesProviderRow? in
-                    guard let id = row["id"] as? String,
-                          CatalogQuery(search).matches([row["name"] as? String ?? "", row["model"] as? String ?? ""]) else { return nil }
-                    return HermesProviderRow(id: id, data: row)
-                }) { item in
-                    let row = item.data
-                    let active = row["active"] as? Bool == true
-                    let editable = row["editable"] as? Bool == true
-                    HStack {
-                        Button {
-                            if editable && !active { api.run { try await api.selectHermesProvider(item.id) } }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: row["name"] as? String ?? item.id).font(.headline)
-                                Text(verbatim: row["model"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain).disabled(api.busy || !editable)
-                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
-                        if editable {
-                            Menu {
-                                Button("Редактировать провайдера") { openEditor(row) }
-                                Button("API-ключи") { openEditor(row, keyOnly: true) }
-                                Button("Удалить провайдера", role: .destructive) { deletingID = item.id; confirmDelete = true }
-                            } label: { ModelProviderMenuIcon() }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-                Button { openEditor(nil) } label: {
-                    Label("Добавить провайдера", systemImage: "plus.circle")
-                }
-                .disabled(api.busy)
-                if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(.secondary) }
-                Text(verbatim: CatalogLanguage.text("Ключи и модели сохраняются в Hermes на выбранном сервере. Можно подключить собственный совместимый API.", "Keys and models are saved in Hermes on the selected server. Connect your own compatible API.", "Ключі та моделі зберігаються в Hermes на вибраному сервері. Підключіть власний сумісний API."))
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Text(verbatim: CatalogLanguage.text("Для управления провайдерами обновите управляемый сервер Hermes.", "Update the managed Hermes server to configure providers.", "Для керування провайдерами оновіть керований сервер Hermes."))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        } header: { Text("Провайдеры") }
-        .listRowBackground(AppTheme.cardBackground)
-    }
-
-    private struct HermesProviderRow: Identifiable {
-        let id: String
-        let data: CodexJSON
-    }
-
     private func providerSection(_ group: ProviderGroup) -> some View {
         let provider = group.card
-        return ModelProviderSection {
+        let ids = group.allIDs ?? api.IDs(for: provider.id)
+        let enabledCount = ids.filter { !api.hiddenIDs(for: provider.id).contains($0) }.count
+        return ModelProviderSection(footer: api.engineID == "hermes" && !provider.active && !ids.isEmpty
+                                    ? L10n.text("Провайдер выключен — его модели скрыты в выборе модели в чате.") : nil) {
             ModelProviderHeader(
                 title: provider.name,
-                subtitle: api.multiProviderSupported || provider.active
-                    ? "\(api.IDs(for: provider.id, visibleOnly: true).count) / \(api.IDs(for: provider.id).count)"
+                subtitle: api.engineID == "hermes" || api.multiProviderSupported || provider.active
+                    ? "\(enabledCount) / \(ids.count)"
                     : L10n.text("Выберите провайдера, чтобы увидеть модели"),
                 active: provider.active,
-                onActivation: api.engineID == "codex" && api.providersSupported ? {
+                onActivation: api.engineID == "hermes" && !ids.isEmpty ? {
+                    if let groupID = group.groupID { api.setHermesProviderVisible(groupID, !provider.active) }
+                } : (api.engineID == "codex" && api.providersSupported ? {
                     if api.multiProviderSupported { api.setProviderVisible(provider.id, !provider.active) }
                     else if !provider.active { api.run { try await api.chooseProvider(provider.id) } }
-                } : nil
+                } : nil)
             ) {
-                if let info = provider.info {
+                if let info = provider.info, api.engineID != "hermes" || info["editable"] as? Bool == true {
                     Menu {
+                        if api.engineID == "hermes", (info["active"] as? Bool) != true,
+                           let id = info["id"] as? String {
+                            Button {
+                                api.run { try await api.selectHermesProvider(id) }
+                            } label: {
+                                Label(CatalogLanguage.text("Использовать по умолчанию", "Use as default", "Використовувати за замовчуванням"), systemImage: "checkmark.circle")
+                            }
+                        }
                         Button { openEditor(info) } label: {
                             Label("Редактировать провайдера", systemImage: "pencil")
                         }
                         Button { openEditor(info, keyOnly: true) } label: {
                             Label("API-ключи", systemImage: "key.horizontal")
                         }
-                        Button(role: .destructive) { deletingID = provider.id; confirmDelete = true } label: {
+                        Button(role: .destructive) { deletingID = info["id"] as? String ?? provider.id; confirmDelete = true } label: {
                             Label("Удалить провайдера", systemImage: "trash")
                         }
                     } label: { ModelProviderMenuIcon() }
@@ -337,9 +331,9 @@ struct CodexModelsView: View {
                 let enabled = !api.hiddenIDs(for: provider.id).contains(id)
                 ModelToggleRow(
                     title: entry.title,
-                    subtitle: id == entry.title ? "" : id,
+                    subtitle: id == entry.title || api.engineID == "hermes" ? "" : id,
                     isEnabled: enabled,
-                    isAvailable: !api.busy,
+                    isAvailable: !api.busy && (api.engineID != "hermes" || provider.active),
                     onToggle: { api.setModelVisible(id, provider: provider.id, !enabled) }
                 )
             }
@@ -492,6 +486,12 @@ struct CodexModelMenu: View {
     var turnRunning = false
     var canManageChat = false
     @Binding var readOnly: Bool
+    private func nativeAccessTitle(_ mode: NativeChatAccessMode) -> String {
+        if api.engineID == "hermes" && mode == .confirm {
+            return CatalogLanguage.text("Работа", "Work", "Робота")
+        }
+        return mode.title
+    }
     @Binding var nativeMode: NativeChatAccessMode
     var accessLocked = false
     var onRename: () -> Void = {}
@@ -516,7 +516,7 @@ struct CodexModelMenu: View {
         guard !options.isEmpty else { return }
         reasoningRequest = ReasoningSliderRequest(
             modelID: api.model, providerID: api.providerID, scope: api.menuReceiptScope,
-            modelTitle: api.selected["displayName"] as? String ?? api.model,
+            modelTitle: api.engineID == "hermes" ? api.modelTitle(api.model) : (api.selected["displayName"] as? String ?? api.model),
             options: options, selectedValue: api.effort
         )
     }
@@ -541,8 +541,8 @@ struct CodexModelMenu: View {
         } else {
             ForEach(api.visibleIDs, id: \.self) { model in
                 Button { api.select(model) } label: {
-                    if model == api.model { Label(model, systemImage: "checkmark") }
-                    else { Text(model) }
+                    if model == api.model { Label(api.modelTitle(model), systemImage: "checkmark") }
+                    else { Text(api.modelTitle(model)) }
                 }
             }
         }
@@ -550,12 +550,23 @@ struct CodexModelMenu: View {
 
     var body: some View {
         Menu {
-            Menu {
-                modelChoices
-            } label: {
-                Label([api.providerName, api.model].filter { !$0.isEmpty }.joined(separator: " | "), systemImage: "cpu")
+            if api.engineID == "hermes" {
+                let visible = api.hermesCatalogModels.filter { $0.enabled == true }
+                let selected = visible.first { $0.id == api.model }
+                OpenCodeInlineModelMenu(models: visible, providers: api.hermesCatalogProviders,
+                                        current: selected.map { ModelRef(id: $0.id, providerID: $0.providerID) },
+                                        title: [api.providerName, api.modelTitle(api.model)].filter { !$0.isEmpty }.joined(separator: " | "),
+                                        onPick: { api.select($0.id) },
+                                        refresh: { api.run { try await api.loadModels(); try await api.loadHermesProviders() } })
+                    .disabled(locked)
+            } else {
+                Menu {
+                    modelChoices
+                } label: {
+                    Label([api.providerName, api.modelTitle(api.model)].filter { !$0.isEmpty }.joined(separator: " | "), systemImage: "cpu")
+                }
+                .disabled(locked)
             }
-            .disabled(locked)
             if !levels.isEmpty {
                 Button(action: openReasoningSlider) {
                     Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
@@ -575,7 +586,7 @@ struct CodexModelMenu: View {
                 if api.nativeAccessRequired {
                     ForEach(NativeChatAccessMode.allCases) { mode in
                         Button { nativeMode = mode } label: {
-                            Label(mode.title, systemImage: nativeMode == mode ? "checkmark" : mode.symbol)
+                            Label(nativeAccessTitle(mode), systemImage: nativeMode == mode ? "checkmark" : mode.symbol)
                         }
                         .disabled(mode == .plan && !api.supportsAdvisoryPlan)
                     }
@@ -593,7 +604,7 @@ struct CodexModelMenu: View {
                 }
             } label: {
                 Label(CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента") + " · " +
-                      (api.nativeAccessRequired ? nativeMode.title : (readOnly ? readAccessTitle : writeAccessTitle)),
+                      (api.nativeAccessRequired ? nativeAccessTitle(nativeMode) : (readOnly ? readAccessTitle : writeAccessTitle)),
                       systemImage: "hand.raised")
             }
             .disabled(locked || accessLocked)

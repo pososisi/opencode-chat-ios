@@ -67,6 +67,8 @@ private struct EngineWorkspace: View {
     @State private var connecting = false
     @State private var opened = false
     @State private var connectionError: String?
+    @State private var showClaudeAPIForm = false
+    @State private var claudeAPIKey = ""
 
     init(profile: EngineProfile) {
         self.profile = profile
@@ -192,6 +194,21 @@ private struct EngineWorkspace: View {
                         Text(verbatim: connectionError).font(.footnote).foregroundStyle(.secondary)
                             .listRowBackground(AppTheme.cardBackground)
                     }
+                    if profile.kind == .claude && (connectionError != nil || (!gateway.ready && !connecting && gateway.claudeAPIKeySupported)) {
+                        if showClaudeAPIForm {
+                            ClaudeAPIKeyField(key: $claudeAPIKey)
+                        }
+                        Button(ClaudeAPIKeyField.loginTitle) {
+                            if !showClaudeAPIForm { showClaudeAPIForm = true; return }
+                            gateway.error = nil
+                            gateway.run {
+                                guard let credentials = engines.credentials(for: profile.id) else { throw GatewayError("Saved key is missing") }
+                                try await gateway.connect(credentials.address, credentials.secret, engine: "claude", rememberLegacy: false, claudeAPIKey: claudeAPIKey)
+                                claudeAPIKey = ""; showClaudeAPIForm = false; connectionError = nil
+                            }
+                        }.disabled(connecting || gateway.busy || (showClaudeAPIForm && claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        if let error = gateway.error { Text(verbatim: L10n.diagnostic(error)).font(.footnote).foregroundStyle(.secondary) }
+                    }
                     if !gateway.code.isEmpty {
                         Text(verbatim: gateway.code).font(.title.monospaced())
                         Link("Ввести код в ChatGPT", destination: URL(string: "https://auth.openai.com/codex/device")!)
@@ -204,7 +221,7 @@ private struct EngineWorkspace: View {
                         }
                     }
                 }
-                if engines.wakeStatus == .offline || !gateway.code.isEmpty {
+                if engines.wakeStatus == .offline || !gateway.code.isEmpty || (profile.kind == .claude && !gateway.ready && !connecting) {
                     Section { EngineConnectionRows() }
                 }
             }

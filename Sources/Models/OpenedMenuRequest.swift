@@ -20,7 +20,7 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static let services = [
-        "telegram", "github", "codemagic", "xtool", "context-mode", "cli-hub", "exa", "brave", "tavily", "perplexity",
+        "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "agent-skills", "cli-hub", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
@@ -31,6 +31,8 @@ struct OpenedMenuRequest: Hashable {
         "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
         "cli-hub": "Install and use individually reviewed command-line tools such as Blender, Shotcut, LibreOffice, Inkscape and others on the selected server. Owner confirmation required; use the exact catalog slug and check actual installed executable. No arbitrary packages or shell commands.",
         "context-mode": "Optional local Context Mode plugin for reducing large tool outputs. Install through the owner-confirmed settings on supported engines; restart and check actual availability.",
+        "agent-skills": "26 bundled engineering skills. Request only the relevant skill by exact ID from the read-only catalog; no automatic actions or hooks.",
+        "graphify": "Local code knowledge graph. Install the CLI through owner-confirmed settings, then use it in the selected project to map code relationships and query architecture; no API key for code-only extraction.",
         "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
         "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
         "brave": "Independent web index; general web discovery, documentation links and current public information.",
@@ -56,7 +58,7 @@ struct OpenedMenuRequest: Hashable {
         services.map { "\($0): \(descriptions[$0] ?? "")" }.joined(separator: "\n")
     }
 
-    static let settings = ["models", "integrations", "mcp", "plugins", "voice", "search", "images", "design", "development", "accounts"]
+    static let settings = ["models", "integrations", "mcp", "plugins", "voice", "search", "images", "design", "development", "builds", "accounts"]
 
     static func repoSlug(_ value: String) -> String? {
         let slug: String
@@ -149,6 +151,8 @@ struct OpenedMenuRequest: Hashable {
         \(pluginNote)
         Reviewed CLI-Hub tools (slug: executable): \(CLIHubCatalog.tools.filter(\.canInstall).map { $0.id + ": " + $0.executable }.joined(separator: ", ")).
         CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the executable at $HOME/.local/share/openedchat/cli-hub/<slug>/bin/<entry-point> and its --help; never install directly or assume backend readiness.
+        Agent Skills: query opened_list_actions with service agent-skills for the compact index, then specify the exact skill ID to read that one Markdown file. No automatic installs, permissions, commits or releases.
+        Graphify: offer the owner-confirmed graphify settings card if the CLI is missing. Check "$HOME/.local/share/openedchat/graphify/current/bin/graphify" --help using the permitted project terminal. From the selected project, use extract . --code-only, query, path and explain; confirm the actual graph exists. No automatic hooks, native skill registration, external semantic API, or paid service is enabled. Do not read credentials or index other projects.
         Telegram: inspect the live catalog service telegram first; only request [[opened-menu: {"action":"connect","service":"telegram"}]] when sign-in or installation is required, and recommend a separate account. If connected, do not ask to reconnect; unverified is unknown, not disconnected. Never ask for a tdata file in chat. With a verified login use the CLI at "\(accountPath)/tg" --config "\(accountPath)/gotd.cli.yaml" --account default; consult --help. Never access other engines' sessions, ask for credentials, copy session files, mass-message, or run external writes without explicit owner confirmation of the exact recipient and action. Respect native sandbox and Telegram terms.
         No keys are exposed. Proposals do not run commands, clone repositories, change remotes or start builds.
         """

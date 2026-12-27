@@ -77,6 +77,10 @@ final class CodexGateway: ObservableObject {
         }
     }
     var providerName: String {
+        if engineID == "hermes" {
+            if !selected.isEmpty { return hermesProviderIdentity(selected).name }
+            return engineName
+        }
         if engineID != "codex" { return engineName }
         return providerID == "chatgpt" ? "ChatGPT" : (customProvider?["name"] as? String ?? providerID)
     }
@@ -148,6 +152,8 @@ final class CodexGateway: ObservableObject {
         }
     }
 
+    @Published private(set) var claudeAPIKeySupported = false
+    @Published private(set) var claudeAPIKeyConfigured = false
     @Published var ready = false
     @Published var error: String?
     @Published var code = ""
@@ -899,11 +905,12 @@ final class CodexGateway: ObservableObject {
         return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
-    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true, credentialCaptureOnly: Bool = false) async throws {
+    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true, credentialCaptureOnly: Bool = false, claudeAPIKey: String? = nil) async throws {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         guard ["codex", "claude", "hermes", "ensemble"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
         engineID = engine
+        claudeAPIKeySupported = false; claudeAPIKeyConfigured = false
         warming?.cancel(); warming = nil; wakeGeneration = UUID(); reachable = false
         let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "#", omittingEmptySubsequences: false)
@@ -990,7 +997,19 @@ final class CodexGateway: ObservableObject {
             }
             return
         }
-        if try await check() == false {
+        if engine == "claude", let claudeAPIKey {
+            try await loginClaudeAPIKey(claudeAPIKey, refresh: false)
+        }
+        var authenticated = try await check()
+        // Restoring a saved key is restricted to the exact existing profile,
+        // absent server credentials, and an upgraded Claude gateway.
+        if !authenticated, engine == "claude", claudeAPIKey == nil, claudeAPIKeySupported, !claudeAPIKeyConfigured,
+           !profileScope.isEmpty,
+           let record = ProviderKeyVault.records(scope: profileScope).first(where: { $0.id == "claude-api" && $0.baseURL == "https://api.anthropic.com" }) {
+            try await loginClaudeAPIKey(record.key, refresh: false)
+            authenticated = try await check()
+        }
+        if !authenticated {
             guard engine == "codex" else {
                 if engine == "ensemble" { throw GatewayError("Ensemble: start the configured local service on 127.0.0.1:23000.") }
                 throw GatewayError(L10n.text("Войдите в аккаунт выбранного агента на сервере и повторите подключение."))
@@ -1020,6 +1039,8 @@ final class CodexGateway: ObservableObject {
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
         hermesProvidersSupported = actual == "hermes" && status["hermesProviders"] as? Bool == true
+        claudeAPIKeySupported = actual == "claude" && status["claudeAPIKeyAuth"] as? Bool == true
+        claudeAPIKeyConfigured = actual == "claude" && status["claudeAPIKeyConfigured"] as? Bool == true
         guard status["loggedIn"] as? Bool == true else { return false }
         LiveWork.clear(prefix: "gateway.")
         connectionID = UUID()
@@ -1046,10 +1067,47 @@ final class CodexGateway: ObservableObject {
         providersSupported = status["modelProviders"] as? Bool == true
         if providersSupported { applyProvider(try await call("provider/status")) }
         else { providerID = engineID == "codex" ? "chatgpt" : engineID; customProviders = []; multiProviderSupported = false; catalogByProvider = [:] }
+        if hermesProvidersSupported { try? await loadHermesProviders() }
         try await loadModels()
         code = ""
         ready = true
         return true
+    }
+
+    func loginClaudeAPIKey(_ raw: String, refresh: Bool = true) async throws {
+        guard expectedEngine == "claude", engineID == "claude" else { throw GatewayError("This operation requires Claude Code") }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.hasPrefix("sk-ant-api"), key.count <= 522 else {
+            throw GatewayError(CatalogLanguage.text("Введите API-ключ Anthropic", "Enter an Anthropic API key", "Введіть API-ключ Anthropic"))
+        }
+        // Capability check before sending the key, so older or mismatched
+        // servers never receive secrets they cannot handle.
+        let capability: CodexJSON
+        do { capability = try await call("claude/auth/status") }
+        catch {
+            throw GatewayError(CatalogLanguage.text("Обновите сервер Claude Code для входа по API.", "Update the Claude Code server to sign in with an API key.", "Оновіть сервер Claude Code для входу за API."))
+        }
+        guard capability["configured"] is Bool else { throw GatewayError("Update the Claude Code server.") }
+        let result = try await call("claude/auth/apiKey", ["key": key, "confirmed": true], allowWakeRetry: false)
+        guard result["configured"] as? Bool == true else { throw GatewayError("Claude API authentication was not confirmed") }
+        claudeAPIKeySupported = true; claudeAPIKeyConfigured = true
+        if !profileScope.isEmpty {
+            _ = ProviderKeyVault.save(scope: profileScope, record: .init(id: "claude-api", name: "Anthropic", baseURL: "https://api.anthropic.com", models: ["default"], key: key, runtime: "anthropic_messages"))
+        }
+        if refresh {
+            guard try await check() else { throw GatewayError("Claude API authentication was not confirmed") }
+        }
+    }
+
+    func removeClaudeAPIKey() async throws {
+        guard engineID == "claude", claudeAPIKeySupported else { throw GatewayError("Update the Claude Code server.") }
+        let result = try await call("claude/auth/removeAPIKey", ["confirmed": true], allowWakeRetry: false)
+        guard result["configured"] as? Bool == false else { throw GatewayError("Claude API key removal was not confirmed") }
+        claudeAPIKeyConfigured = false
+        ProviderKeyVault.remove(scope: profileScope, id: "claude-api")
+        ready = false
+        // Existing terminal/CLI login remains available.
+        _ = try await check()
     }
 
     func loadHermesProviders() async throws {
@@ -1089,8 +1147,13 @@ final class CodexGateway: ObservableObject {
         guard let row = hermesProviders.first(where: { ($0["active"] as? Bool) == true }),
               let id = row["id"] as? String, let name = row["model"] as? String else { return }
         let candidates = [id + "/" + name, "custom:" + id + "/" + name]
-        if let target = candidates.first(where: { visibleIDs.contains($0) }) { select(target) }
-        else if visibleIDs.contains("hermes-agent") { select("hermes-agent") }
+        if let target = candidates.first(where: { visibleIDs.contains($0) }) { select(target); return }
+        // A user may enter the short name (e.g. gpt-oss-20b). Match only an
+        // unambiguous model actually advertised for this endpoint.
+        let matches = visibleIDs.filter { value in
+            (value.hasPrefix(id + "/") || value.hasPrefix("custom:" + id + "/")) && value.hasSuffix("/" + name)
+        }
+        if matches.count == 1, let target = matches.first { select(target) }
     }
 
     private func applyProvider(_ data: CodexJSON) {
@@ -1172,6 +1235,7 @@ final class CodexGateway: ObservableObject {
         }
         guard !models.isEmpty else {
             model = ""; effort = ""; fast = false
+            if engineID == "hermes" { return } // Provider configuration must remain reachable.
             throw GatewayError("Сервер не вернул доступных моделей")
         }
         applyChoice(threadChoice)
@@ -1190,6 +1254,7 @@ final class CodexGateway: ObservableObject {
         }
         return catalog.filter { item in
             guard let name = item["model"] as? String else { return false }
+            if engineID == "hermes" && name == "hermes-agent" { return false }
             return engineID != "codex" || (provider ?? providerID) != "chatgpt" || name.lowercased().hasPrefix("gpt-")
         }
     }
@@ -1200,6 +1265,74 @@ final class CodexGateway: ObservableObject {
     }
 
     var selected: CodexJSON { models.first { $0["model"] as? String == model } ?? [:] }
+    func modelTitle(_ id: String) -> String {
+        guard engineID == "hermes" else { return id }
+        let title = models.first { ($0["model"] as? String) == id }?["displayName"] as? String ?? id
+        return hermesDisplayTitle(title, id: id)
+    }
+
+    private func hermesDisplayTitle(_ title: String, id: String) -> String {
+        // Sanitize display from older Hermes bridges too. Keep the full ID for RPC.
+        if let provider = id.split(separator: "/", maxSplits: 1).first {
+            let suffix = " · " + String(provider)
+            if title.hasSuffix(suffix) { return String(title.dropLast(suffix.count)) }
+        }
+        if let range = title.range(of: #" · (custom:)?openedchat-[0-9a-f]{32}$"#, options: .regularExpression) {
+            return String(title[..<range.lowerBound])
+        }
+        if let range = title.range(of: #"^(custom:)?openedchat-[0-9a-f]{32}/"#, options: .regularExpression) {
+            return String(title[range.upperBound...])
+        }
+        return title
+    }
+
+    // One projection for both the settings catalogue and the OpenCode-style
+    // native chat menu. UUIDs and wire IDs are identifiers, not display text.
+    private func hermesProviderIdentity(_ item: CodexJSON) -> ProviderInfo {
+        let id = item["model"] as? String ?? ""
+        let native = hermesProviders.first { row in
+            guard let providerID = row["id"] as? String else { return false }
+            return id.hasPrefix(providerID + "/") || id.hasPrefix("custom:" + providerID + "/")
+        }
+        if let nativeID = native?["id"] as? String {
+            return ProviderInfo(id: nativeID, name: native?["name"] as? String ?? "API")
+        }
+        let group = item["openedProviderID"] as? String ?? "hermes-models"
+        let rawName = item["openedProviderName"] as? String ?? L10n.text("Модели")
+        let name = rawName.range(of: #"^(custom:)?openedchat-[0-9a-f]{32}$"#, options: .regularExpression) != nil ? "API" : rawName
+        return ProviderInfo(id: group, name: name)
+    }
+    var hermesCatalogModels: [ModelInfo] {
+        guard engineID == "hermes" else { return [] }
+        var seen = Set<String>()
+        return models.compactMap { item in
+            guard let id = item["model"] as? String, id != "hermes-agent", seen.insert(id).inserted else { return nil }
+            let provider = hermesProviderIdentity(item)
+            let name = hermesDisplayTitle(item["displayName"] as? String ?? id, id: id)
+            return ModelInfo(id: id, modelID: name, providerID: provider.id, name: name,
+                             enabled: !hiddenModelIDs.contains(id), status: nil, variants: nil, experimental: nil, limit: nil)
+        }
+    }
+    var hermesCatalogProviders: [ProviderInfo] {
+        guard engineID == "hermes" else { return [] }
+        var result: [String: ProviderInfo] = [:]
+        for row in hermesProviders {
+            guard let id = row["id"] as? String else { continue }
+            result[id] = ProviderInfo(id: id, name: row["name"] as? String ?? "API")
+        }
+        for item in models {
+            let provider = hermesProviderIdentity(item)
+            result[provider.id] = provider
+        }
+        return result.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+    func setHermesProviderVisible(_ id: String, _ visible: Bool) {
+        let ids = Set(hermesCatalogModels.filter { $0.providerID == id }.map(\.id))
+        guard !ids.isEmpty else { return }
+        if visible { hiddenModelIDs.subtract(ids) } else { hiddenModelIDs.formUnion(ids) }
+        UserDefaults.standard.set(Array(hiddenModelIDs).sorted(), forKey: preferenceKey + ".hidden")
+        applyChoice(threadChoice)
+    }
     var levels: [String] {
         (selected["supportedReasoningEfforts"] as? [CodexJSON] ?? []).compactMap { $0["reasoningEffort"] as? String }
     }

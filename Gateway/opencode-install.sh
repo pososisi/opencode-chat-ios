@@ -36,7 +36,7 @@ if [[ "$action" == "menu" ]]; then
   if record_pid; then
     printf 'OpenCode running. [1] Keep running  [2] Stop: ' >/dev/tty
     read -r action </dev/tty
-    case "$action" in 1) exit 0;; 2) action=stop;; *) exit 1;; esac
+    case "$action" in 1) action=start;; 2) action=stop;; *) exit 1;; esac
   else
     action=start
   fi
@@ -47,7 +47,24 @@ case "$action" in
   start) ;;
   *) echo "Usage: opencode-install.sh [start|stop|status]" >&2; exit 1;;
 esac
-if record_pid; then echo "OpenCode already running."; exit 0; fi
+if record_pid; then
+  # A process started by an older installer may not enforce its password.
+  # Keeping it must not silently advertise an unverified proxy. Do not kill
+  # existing sessions; ask the owner to stop/start if verification fails.
+  if ! command -v curl >/dev/null || ! command -v python3 >/dev/null ||
+     [[ ! -f "$state/password" ]] || ! read -r running_password < "$state/password" || [[ ${#running_password} -lt 16 ]]; then
+    echo "OpenCode is running, but authentication is unverified. Stop and start it with the updated installer." >&2; exit 1
+  fi
+  running_auth=$(printf 'opencode:%s' "$running_password" | base64 -w0)
+  running_wrong=$(printf 'opencode:%s-invalid' "$running_password" | base64 -w0)
+  correct=$(printf 'header = "Authorization: Basic %s"\n' "$running_auth" | curl -q --noproxy '*' --proto '=http' -fsS --max-time 2 --config - "http://127.0.0.1:$port/api/project") || { echo "Running OpenCode authentication is unverified. Stop and start it." >&2; exit 1; }
+  none=$(curl -q --noproxy '*' --proto '=http' -sS --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/project") || exit 1
+  wrong=$(printf 'header = "Authorization: Basic %s"\n' "$running_wrong" | curl -q --noproxy '*' --proto '=http' -sS --max-time 2 --config - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/project") || exit 1
+  if [[ "$none" != 401 && "$none" != 403 ]] || [[ "$wrong" != 401 && "$wrong" != 403 ]] || ! printf '%s' "$correct" | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin),list)'; then
+    echo "Running OpenCode authentication is unverified. Do not expose it; stop and start with the updated installer." >&2; exit 1
+  fi
+  echo "OpenCode already running. Authentication verified."; exit 0
+fi
 first_project="$workspace/new-project"
 if [[ ! -e "$first_project" && ! -L "$first_project" ]]; then mkdir -- "$first_project"; fi
 [[ -d "$first_project" && ! -L "$first_project" && "$(realpath -e -- "$first_project")" == "$first_project" ]] || { echo "Invalid default project directory." >&2; exit 1; }
@@ -78,10 +95,23 @@ fi
 [[ ${#OPENCODE_PASSWORD} -ge 16 && "$OPENCODE_PASSWORD" != *$'\n'* && "$OPENCODE_PASSWORD" != *$'\r'* ]] || { echo "Use a password of at least 16 characters." >&2; exit 1; }
 export OPENCODE_PASSWORD OPENED_PROJECTS_ROOT="$workspace"
 # Avoid passing the secret as a curl process argument or writing it to logs.
+# The only HTTP connection in the manager is a direct loopback readiness
+# probe: do not let curlrc or a proxy redirect its Basic credential.
 auth=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
-api() { printf 'header = "Authorization: Basic %s"\n' "$auth" | curl -fsS --max-time 2 --config - "http://127.0.0.1:$port$1"; }
+wrong_auth=$(printf 'opencode:%s-invalid' "$OPENCODE_PASSWORD" | base64 -w0)
+api() { printf 'header = "Authorization: Basic %s"\n' "$auth" | curl -q --noproxy '*' --proto '=http' -fsS --max-time 2 --config - "http://127.0.0.1:$port$1"; }
+protected_status() {
+  local credential="${1:-}"
+  if [[ -n "$credential" ]]; then
+    printf 'header = "Authorization: Basic %s"\n' "$credential" |
+      curl -q --noproxy '*' --proto '=http' -sS --max-time 2 --config - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/project"
+  else
+    curl -q --noproxy '*' --proto '=http' -sS --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/project"
+  fi
+}
+auth_rejected() { [[ "$1" == 401 || "$1" == 403 ]]; }
 # Never adopt or stop a process started outside this manager.
-if curl -s --max-time 1 -o /dev/null "http://127.0.0.1:$port/api/info"; then
+if curl -q --noproxy '*' --proto '=http' -s --max-time 1 -o /dev/null "http://127.0.0.1:$port/api/info"; then
   echo "Port $port is already in use. Stop its existing service separately." >&2; exit 1
 fi
 (
@@ -105,6 +135,15 @@ assert isinstance(projects,list)
 PY
     then
       rm -f "$state/info.json" "$state/projects.json"
+      # A compatible-looking binary can return valid JSON while ignoring
+      # OPENCODE_PASSWORD. Never publish its address until both missing and
+      # incorrect credentials are proven to be rejected at /api/project.
+      if ! unauth_status=$(protected_status) || ! wrong_status=$(protected_status "$wrong_auth") ||
+         ! auth_rejected "$unauth_status" || ! auth_rejected "$wrong_status"; then
+        stop_server
+        echo "OpenCode authentication could not be verified. The protected project API must reject missing and wrong passwords with HTTP 401 or 403. Do not expose this server." >&2
+        exit 1
+      fi
       printf '%s\n' "$address" > "$state/address"
       printf '%s\n' "$OPENCODE_PASSWORD" > "$state/password"
       chmod 600 "$state/password" "$state/address"

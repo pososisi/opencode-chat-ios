@@ -49,6 +49,10 @@ struct LinkServerView: View {
                 }
             }
             .connectionField()
+            if !enteringPassword {
+                Text(CatalogLanguage.text("Подключение только по HTTPS с доверенным сертификатом, в том числе в локальной сети.", "Connect using HTTPS with a trusted certificate, including on a local network.", "Підключення лише через HTTPS із довіреним сертифікатом, зокрема в локальній мережі."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if kind == .openCodeFree && !enteringPassword {
                 Text(CatalogLanguage.text("OmniRoute установится и подключится автоматически на этом сервере. Нужны Node.js и свободное место; без sudo.", "OmniRoute installs and connects automatically on this server. Node.js and free disk space required; no sudo.", "OmniRoute встановиться й підключиться автоматично на цьому сервері. Потрібні Node.js і вільне місце; без sudo."))
                     .font(.footnote).foregroundStyle(.secondary)
@@ -82,10 +86,14 @@ struct LinkServerView: View {
     }
 
     private func advance() {
+        if OpenCodeTransportPolicy.explicitlyInsecure(serverURL) {
+            errorText = OpenCodeError.insecureConnection.localizedDescription
+            return
+        }
         guard let url = OpenCodeClient.normalizeBaseURL(serverURL),
               url.user == nil, url.password == nil,
               let host = url.host, !host.contains(" ") else {
-            errorText = "Проверьте адрес сервера"
+            errorText = CatalogLanguage.text("Проверьте HTTPS-адрес сервера", "Check the server's HTTPS address", "Перевірте HTTPS-адресу сервера")
             return
         }
         serverURL = url.absoluteString

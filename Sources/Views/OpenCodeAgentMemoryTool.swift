@@ -2,16 +2,24 @@ import Foundation
 
 enum OpenCodeAgentMemoryTool {
     static func source() throws -> String {
-        let modules = try ["agent-memory", "agent-instructions"].map { name -> String in
+        let modules = try ["agent-memory", "agent-skills", "agent-instructions"].map { name -> String in
             guard let url = Bundle.main.url(forResource: name, withExtension: "mjs") else {
                 throw GatewayError("Agent catalog resource is missing")
             }
-            return try String(contentsOf: url, encoding: .utf8)
+            let source = try String(contentsOf: url, encoding: .utf8)
+            return source.replacingOccurrences(of: "import { agentSkillsLookup } from './agent-skills.mjs'\n", with: "")
         }
         return modules.joined(separator: "\n") + "\n" + #"""
         import { createInterface } from 'node:readline'
         import { fileURLToPath } from 'node:url'
-        const memory=JSON.parse(process.env.OPENED_CUSTOM_VAULT||'{"keys":{},"commands":{},"mcp":{}}')
+        const currentMemory=()=>{
+          // Consult disk for each call so a previously initialized MCP process
+          // cannot keep using an older approval preference after the owner changes it.
+          const root=JSON.parse(readFileSync(process.env.OPENED_CATALOG_CONFIG,'utf8'))
+          const raw=root.mcp?.servers?.opened_agent_memory?.environment?.OPENED_CUSTOM_VAULT
+          if(typeof raw!=='string')throw Error('Owner MCP settings unavailable')
+          return JSON.parse(raw)
+        }
         const configured=()=>{
           const flags=JSON.parse(process.env.OPENED_CATALOG_FLAGS||'{}')
           try{
@@ -51,15 +59,21 @@ enum OpenCodeAgentMemoryTool {
               result=await openUIReference(args)
             }
             else if(m.params.name==='opened_custom'){
-              let allowPost=false
-              if(args.action==='run'&&memory.commands?.[args.name]?.method==='POST'){
+              const memory=currentMemory()
+              let allowPost=false, allowMCP=false
+              const post=args.action==='run'&&memory.commands?.[args.name]?.method==='POST'
+              const mcp=args.action==='mcp_call'&&memory.mcpAlwaysAsk===true
+              if(post||mcp){
                 const approved=memory.approval
-                if(!approved||Date.now()>approved.expires||JSON.stringify(canonical(approved.args))!==JSON.stringify(canonical(args)))throw Error('Confirm this exact POST request in the app first')
+                if(!approved||Date.now()>approved.expires||JSON.stringify(canonical(approved.args))!==JSON.stringify(canonical(args))){
+                  if(mcp){result=await useMemory(memory,args);return {isError:true,content:[{type:'text',text:JSON.stringify(result)}]}}
+                  throw Error('Confirm this exact POST request in the app first')
+                }
                 if(!/^[a-f0-9-]{36}$/i.test(approved.id))throw Error('Invalid approval')
                 const marker=fileURLToPath(new URL('opened-memory-used-'+approved.id,import.meta.url))
-                try{writeFileSync(marker,'used',{flag:'wx',mode:0o600});allowPost=true}catch{throw Error('This approval has already been used')}
+                try{writeFileSync(marker,'used',{flag:'wx',mode:0o600});allowPost=post;allowMCP=mcp}catch{throw Error('This approval has already been used')}
               }
-              result=await useMemory(memory,args,{allowPost})
+              result=await useMemory(memory,args,{allowPost,allowMCP})
             }else throw Error('Unknown tool')
             return {isError:result.ok===false,content:[{type:'text',text:JSON.stringify(result)}]}
           }catch(e){return {isError:true,content:[{type:'text',text:String(e.message).slice(0,200)}]}}

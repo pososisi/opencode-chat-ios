@@ -210,6 +210,8 @@ struct IntegrationMetadata {
         case "codemagic": return .init(address: "api.codemagic.io", hashtags: ["#api/token", "#ci/cd", builds, "#ipa"])
         case "telegram": return .init(address: "github.com/gotd/cli", hashtags: ["#cli", t("#аккаунт", "#account", "#акаунт"), "#local"])
         case "cli-hub": return .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"])
+        case "agent-skills": return .init(address: "github.com/addyosmani/agent-skills", hashtags: ["#skills", "#local", "#code"])
+        case "graphify": return .init(address: "github.com/Graphify-Labs/graphify", hashtags: ["#cli", "#local", "#code"])
         case "context-mode": return .init(address: "github.com/mksglu/context-mode", hashtags: ["#mcp", "#context", "#local"])
         case "xtool": return .init(address: "github.com/xtool-org/xtool", hashtags: ["#swift", builds, "#ios"])
         default: return .init()

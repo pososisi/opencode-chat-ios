@@ -53,6 +53,7 @@ for(const scenario of ['direct','proxy-denied','proxy-tls'])test('custom Respons
   }
   writeFileSync(join(home,'server.mjs'),source)
   writeFileSync(join(home,'agent-instructions.mjs'),readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
+  writeFileSync(join(home,'agent-skills.mjs'),readFileSync(new URL('agent-skills.mjs',import.meta.url)))
   writeFileSync(join(home,'steel-browser.mjs'),readFileSync(new URL('steel-browser.mjs',import.meta.url)))
   writeFileSync(join(home,'agent-memory.mjs'),readFileSync(new URL('agent-memory.mjs',import.meta.url)))
   writeFileSync(join(home,'fake-https.mjs'),`
@@ -111,6 +112,7 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
     .replace("import { lookup } from 'node:dns/promises'", "const lookup=async()=>[{address:'93.184.216.34',family:4}]")
   writeFileSync(join(home,'server.mjs'),source)
   writeFileSync(join(home,'agent-instructions.mjs'),readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
+  writeFileSync(join(home,'agent-skills.mjs'),readFileSync(new URL('agent-skills.mjs',import.meta.url)))
   writeFileSync(join(home,'steel-browser.mjs'),readFileSync(new URL('steel-browser.mjs',import.meta.url)))
   writeFileSync(join(home,'agent-memory.mjs'),readFileSync(new URL('agent-memory.mjs',import.meta.url)))
   writeFileSync(join(home,'codex'),`#!/usr/bin/env node

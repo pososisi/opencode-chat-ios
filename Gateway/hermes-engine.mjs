@@ -155,30 +155,94 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   const configureProvider=nativeProviderRunner(env,root)
   let providerWriting=false
   async function models(){
-    if(catalog.length&&Date.now()-catalogAt<30000)return catalog
+    if(catalogAt&&Date.now()-catalogAt<30000)return catalog
     const rows=[]
+    let nativeProviders=[]
+    if(configureProvider){
+      try{nativeProviders=(await configureProvider({op:'status'})).providers}catch{}
+    }
+    const nativeFor=slug=>nativeProviders.find(x=>slug===x.id||slug===`custom:${x.id}`)
+    const isGroq=(provider,slug)=>{
+      if(slug==='groq')return true
+      try{return new URL(provider?.baseURL).hostname==='api.groq.com'}catch{return false}
+    }
+    // Groq exposes speech, transcription and moderation models in /models
+    // too. These models cannot act as coding/chat agents.
+    const groqNonChat=model=>/^(?:whisper-|canopylabs\/orpheus-|playai-tts|openai\/gpt-oss-safeguard-|meta-llama\/llama-prompt-guard-)/i.test(model)
+    const groqReasoning=['low','medium','high']
+    const isGroqOSS=(groq,model)=>groq&&/^openai\/gpt-oss-(20|120)b$/.test(model)
     try{
       const payload=await request('/api/model/options',undefined,8000)
       for(const provider of (Array.isArray(payload.providers)?payload.providers:[])){
         if(typeof provider.slug!=='string'||!provider.slug||!Array.isArray(provider.models))continue
+        const native=nativeFor(provider.slug)
+        const groq=isGroq(native,provider.slug)
+        const providerName=native?.name||(provider.slug==='groq'?'Groq':provider.slug.replace(/^(?:custom:)?openedchat-[0-9a-f]{32}$/,'Custom API'))
         for(const model of provider.models){
-          if(typeof model!=='string'||!model)continue
+          if(typeof model!=='string'||!model||model==='hermes-agent'||(groq&&groqNonChat(model)))continue
           const caps=provider.capabilities?.[model]||{}
-          const levels=caps.reasoning===true&&Array.isArray(caps.reasoning_efforts)?caps.reasoning_efforts.filter(x=>typeof x==='string'&&['none','minimal','low','medium','high','xhigh','max','ultra'].includes(x)&&!(x==='none'&&caps.can_disable_reasoning===false)):[]
+          const groqOSS=isGroqOSS(groq,model)
+          const levels=groqOSS?groqReasoning:caps.reasoning===true&&Array.isArray(caps.reasoning_efforts)?caps.reasoning_efforts.filter(x=>typeof x==='string'&&['none','minimal','low','medium','high','xhigh','max','ultra'].includes(x)&&!(x==='none'&&caps.can_disable_reasoning===false)):[]
           const id=`${provider.slug}/${model}`
           if(rows.some(x=>x.model===id))continue
-          rows.push({model:id,displayName:`${model} · ${provider.slug}`,provider:provider.slug,providerModel:model,supportedReasoningEfforts:[...new Set(levels)].map(reasoningEffort=>({reasoningEffort})),...(caps.fast===true?{additionalSpeedTiers:['fast']}:{}),...(typeof caps.default_reasoning_effort==='string'&&levels.includes(caps.default_reasoning_effort)?{defaultReasoningEffort:caps.default_reasoning_effort}:{})})
+          rows.push({model:id,displayName:model,openedProviderName:providerName,openedProviderID:provider.slug,provider:provider.slug,providerModel:model,groqOSS,supportedReasoningEfforts:[...new Set(levels)].map(reasoningEffort=>({reasoningEffort})),...(!groq&&caps.fast===true?{additionalSpeedTiers:['fast']}:{}),...(groqOSS?{defaultReasoningEffort:'low'}:(typeof caps.default_reasoning_effort==='string'&&levels.includes(caps.default_reasoning_effort)?{defaultReasoningEffort:caps.default_reasoning_effort}:{}))})
         }
       }
-    }catch{} // older installations expose only the standard agent alias
-    if(!rows.length){const result=await request('/v1/models');for(const x of (Array.isArray(result.data)?result.data:[]))if(typeof x.id==='string'&&x.id)rows.push({model:x.id,displayName:x.id,supportedReasoningEfforts:[]})}
+    }catch{} // the gateway may not serve the Hermes Desktop inventory route
+    // The OpenAI-compatible endpoint can advertise only "hermes-agent", an
+    // agent alias rather than a usable model. On managed installs also read the
+    // owner's active custom endpoint using the native configuration helper.
+    // Route that entry through the configured default, not a guessed slug.
+    for(const x of nativeProviders){
+      if(!x.active||!x.hasKey||typeof x.model!=='string'||!x.model.trim()||typeof x.id!=='string')continue
+      // Do not invent a configured model if a live catalog for that endpoint exists.
+      if(rows.some(row=>row.openedProviderID===x.id||row.openedProviderID===`custom:${x.id}`))continue
+      const groq=isGroq(x,x.id)
+      if(groq&&groqNonChat(x.model))continue
+      // For a Groq native default, a missing provider prefix is not a verified model.
+      if(groq&&/^gpt-oss-(20|120)b$/.test(x.model))continue
+      const groqOSS=isGroqOSS(groq,x.model)
+      rows.push({model:`${x.id}/${x.model}`,displayName:x.model,openedProviderName:x.name,openedProviderID:x.id,groqOSS,
+        supportedReasoningEfforts:groqOSS?groqReasoning.map(reasoningEffort=>({reasoningEffort})):[],
+        ...(groqOSS?{defaultReasoningEffort:'low'}:{})})
+    }
+    if(!rows.length){
+      const result=await request('/v1/models')
+      for(const x of (Array.isArray(result.data)?result.data:[]))
+        if(typeof x.id==='string'&&x.id&&x.id!=='hermes-agent')rows.push({model:x.id,displayName:x.id,supportedReasoningEfforts:[]})
+    }
     catalog=rows;catalogAt=Date.now();return rows
   }
   function item(turn,text,type='agentMessage'){turn.items.push({id:uuid(),type,text:safe(text)})}
+  function runError(detail){
+    return safeProcessPreview(detail,x=>redactProcess(safe(x)).replace(/\bgsk_[A-Za-z0-9_-]+/g,'[REDACTED]'),1000)
+  }
+  // A native approval is not a generic launch confirmation. Never resolve it
+  // automatically, and never send a session-wide or permanent approval.
+  function rememberApproval(turn,event){
+    if(!event||typeof event!=='object')return
+    const requestID=typeof event.request_id==='string'&&event.request_id.length<=256?event.request_id:''
+    const source=[event.command,event.description].filter(x=>typeof x==='string'&&x.trim()).join('\n')
+    const message=runError(source)
+    const choices=Array.isArray(event.choices)?event.choices.map(x=>typeof x==='string'?x:x?.value??x?.choice??x?.id):[]
+    const complete=!!event.command&&typeof event.command==='string'&&!event.effect&&!event.smart_denied&&!!source&&!!message&&message===source&&source.length<=1000&&!processSensitivePath(source)&&!/\[(?:redacted|secret|omitted)\]|…/i.test(source)
+    turn.openedApproval={requestID, message:message||'Hermes requires approval for a native tool.',canApprove:!!requestID&&complete&&choices.includes('once'),canDeny:!!requestID}
+  }
   function settle(thread,turn,result){
     const status=result.status
+    if(status==='waiting_for_approval'){
+      if(result.approval)rememberApproval(turn,result.approval)
+      else if(!turn.openedApproval)turn.openedApproval={requestID:'',message:'Hermes is waiting for an approval that the server did not expose.',canApprove:false,canDeny:false}
+    }else if(typeof status==='string'){
+      delete turn.openedApproval
+    }
     if(status==='completed'){if(typeof result.output==='string'&&result.output) item(turn,result.output);if(typeof result.runtime?.model==='string')turn.model=safe(result.runtime.model);turn.status='completed'}
-    else if(status==='failed'){turn.error={message:safe(result.error?.message||result.error||'Hermes run failed')};turn.status='failed'}
+    else if(status==='failed'){
+      const candidates=[result.error?.message, result.error, result.failure_reason?.message, result.failure_reason, result.reason, turn.error?.message, result.output]
+      const detail=candidates.find(x=>typeof x==='string'&&x.trim())
+      const message=runError(detail)
+      turn.error={message:message||'Hermes run failed. Check the selected provider and its token/rate limits in the Hermes server logs.'};turn.status='failed'
+    }
     else if(['cancelled','interrupted'].includes(status))turn.status='interrupted'
     else if(status==='unknown'){turn.error={message:'Hermes cannot confirm this run after a restart. Check the Hermes server before retrying.'};turn.status='failed';thread.uncertain=true}
     else if(status==='stopping')turn.status='stopping'
@@ -202,6 +266,19 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
           const lines=frame.split(/\r?\n/);const raw=lines.filter(x=>x.startsWith('data:')).map(x=>x.slice(5).trimStart()).join('\n');if(!raw)continue
           let e;try{e=JSON.parse(raw)}catch{continue}
           const type=lines.find(x=>x.startsWith('event:'))?.slice(6).trim()||e.type||e.event
+          if(type==='approval.request'){
+            if(active.has(turn.status)){rememberApproval(turn,e);save()}
+            continue
+          }
+          if(type==='approval.responded'){
+            if(!e.request_id||e.request_id===turn.openedApproval?.requestID){delete turn.openedApproval;save()}
+            continue
+          }
+          if(type==='run.failed'||type==='error'){
+            const detail=[e.error?.message,e.error,e.message,e.failure_reason].find(x=>typeof x==='string'&&x.trim())
+            const message=runError(detail)
+            if(message){turn.error={message};save()}
+          }
           if(type==='message.interim'&&typeof e.text==='string'){
             const preview=safeProcessPreview(e.text,x=>redactProcess(safe(x)),1200)
             if(preview){
@@ -220,6 +297,8 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
           if(!target){target={id:id||uuid(),type:'dynamicToolCall',tool:safe(e.tool).slice(0,128),status:'inProgress'};turn.items.push(target)}
           const trace=target.openedTrace??{}
           if(type==='tool.started'){
+            // A replay or a late SSE frame must not revive a finished tool.
+            if(target.status==='inProgress'&&!active.has(turn.status))target.status='unknown'
             if(typeof e.preview==='string'&&processSensitivePath(e.preview))trace.sensitive=true
             const preview=trace.sensitive?undefined:safeProcessPreview(e.preview,x=>redactProcess(safe(x)),500)
             if(preview)trace.request=preview
@@ -227,6 +306,9 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
             target.status=type==='tool.failed'||e.error?'failed':'completed'
             const preview=trace.sensitive?undefined:safeProcessPreview(e.preview,x=>redactProcess(safe(x)),500)
             if(preview)trace[target.status==='failed'?'errorPreview':'resultPreview']=preview
+            if(target.status==='failed'&&!trace.errorPreview){
+              trace.errorPreview='Hermes reported that this tool failed.'
+            }
             delete trace.sensitive
           }
           target.openedTrace=trace
@@ -240,7 +322,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   async function update(thread){
     const turn=thread.turns.at(-1);if(!turn||!active.has(turn.status)||!turn.runId)return
     if(updating.has(turn.id))return updating.get(turn.id)
-    const poll=(async()=>{try{settle(thread,turn,await request(`/v1/runs/${encodeURIComponent(turn.runId)}`,undefined,5000))}catch(e){if(e.status===404){turn.error={message:'Hermes no longer retains this run. Check the server before submitting again.'};turn.status='failed';thread.uncertain=true;save()}else throw e}})()
+    const poll=(async()=>{try{settle(thread,turn,await request(`/v1/runs/${encodeURIComponent(turn.runId)}`,undefined,5000))}catch(e){if(e.status===404){turn.error={message:'Hermes no longer retains this run. Check the server before submitting again.'};turn.status='failed';thread.uncertain=true;delete turn.openedApproval;for(const item of turn.items)if(item.type==='dynamicToolCall'&&item.status==='inProgress')item.status='unknown';save()}else throw e}})()
     updating.set(turn.id,poll);try{return await poll}finally{updating.delete(turn.id)}
   }
   // Reconcile final results while the owner is away, before Hermes' run cache expires.
@@ -265,7 +347,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         try {const result=await configureProvider({op,...fields});catalog=[];catalogAt=0;return result}
         finally{providerWriting=false}
       }
-      case 'model/list':return {data:(await models()).map(({providerModel,provider,...item})=>item),nextCursor:null}
+      case 'model/list':return {data:(await models()).map(({providerModel,provider,groqOSS,...item})=>item),nextCursor:null}
       case 'thread/list':{const data=Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).filter(t=>!params.cwd||t.cwd===directory(params.cwd)).map(t=>clean(t));return {data,nextCursor:null}}
       case 'thread/start':{const t={id:uuid(),cwd:directory(params.cwd),name:'',preview:'',createdAt:now(),updatedAt:now(),turns:[]};threads[t.id]=t;save();return {thread:clean(t,true)}}
       case 'thread/name/set':{const t=get(params.threadId);if(t.archived||t.turns.some(x=>active.has(x.status)))throw Error('Chat is archived or running');t.name=safe(params.name);save();return {}}
@@ -281,8 +363,9 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         if(!Array.isArray(params.input)||!params.input.length||params.input.some(x=>x.type!=='text'||typeof x.text!=='string'))throw Error('Hermes adapter currently supports text input only')
         const input=params.input.map(x=>x.text).join('\n');if(!input.trim())throw Error('Empty Hermes input')
         const advertised=await models();const selected=advertised.find(x=>x.model===params.model)
-        if(params.model&&!selected)throw Error('Model is not advertised by the Hermes server')
-        const effort=params.effort||params.reasoningEffort
+        if(!advertised.length)throw Error('Connect a model provider in Models before starting Hermes')
+        if(!selected)throw Error('Choose an advertised model for Hermes')
+        const effort=params.effort||params.reasoningEffort||(selected.groqOSS?'low':undefined)
         if(effort&&!selected?.supportedReasoningEfforts.some(x=>x.reasoningEffort===effort))throw Error('The Hermes server has not advertised this reasoning setting')
         const tier=params.serviceTierForTurn||params.serviceTier
         if(tier&&(!['fast','default'].includes(tier)||!selected?.additionalSpeedTiers?.includes('fast')))throw Error('The Hermes server has not advertised this speed setting')
@@ -292,10 +375,22 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         const instructions=typeof toolInstructions==='function'?await toolInstructions({threadId:t.id,cwd:t.cwd,writable:!planning}):toolInstructions
         const turn={id:uuid(),status:'inProgress',startedAt:now(),items:[{id:uuid(),type:'userMessage',content:[{type:'text',text:safe(input)}]}]}
         turn.submissionKey=turn.id;t.turns.push(turn);if(!t.preview)t.preview=safe(input.slice(0,120));t.updatedAt=now();save()
-        // /v1/models exposes the agent alias, not a provider model ID. Omitting
-        // model preserves the owner's configured Hermes default rather than
-        // sending that alias to the underlying inference provider.
+        // Managed fallback entries use the owner's active native default;
+        // inventory entries route explicitly to the advertised provider/model.
         try{const r=await request('/v1/runs',{input,session_id:t.id,...routing,...(Object.keys(modelOptions).length?{model_options:modelOptions}:{}),instructions:`The selected project directory is ${t.cwd}. Work primarily in this directory; native Hermes tool permissions apply.\n${instructions}\n${params.openedClientReceiptContext||''}\n${planning?advisoryPlanInstruction:''}`},timeout,{'Idempotency-Key':turn.submissionKey});if(typeof r.run_id!=='string'||!r.run_id)throw Error('Hermes returned no run identifier');turn.runId=r.run_id;save();void observe(t,turn);return {turn:{id:turn.id,status:turn.status,items:turn.items}}}catch(e){turn.status='failed';turn.error={message:safe(`Hermes submission status is uncertain: ${e.message}. Check the server before retrying.`)};t.uncertain=true;save();throw e}
+      }
+      case 'turn/approval':{
+        const t=get(params.threadId),turn=t.turns.find(x=>x.id===params.turnId)
+        if(!turn?.runId||!active.has(turn.status)||params.confirmed!==true)throw Error('No active Hermes approval')
+        await update(t)
+        const a=turn.openedApproval
+        if(!active.has(turn.status)||!a?.requestID||params.requestID!==a.requestID||
+           !['once','deny'].includes(params.choice)||(params.choice==='once'&&!a.canApprove)||(params.choice==='deny'&&!a.canDeny))
+          throw Error('The Hermes approval is no longer available or cannot be safely approved')
+        const response=await request(`/v1/runs/${encodeURIComponent(turn.runId)}/approval`,{request_id:a.requestID,choice:params.choice},timeout)
+        if(turn.openedApproval?.requestID===a.requestID)delete turn.openedApproval
+        save()
+        return response
       }
       case 'turn/interrupt':{const t=get(params.threadId);const turn=t.turns.find(x=>x.id===params.turnId);if(!turn?.runId||!active.has(turn.status))throw Error('No active Hermes turn');await request(`/v1/runs/${encodeURIComponent(turn.runId)}/stop`,{},timeout);turn.status='stopping';save();return {}}
       case 'account/logout':return {} // Local Hermes credentials are managed by the owner, never deleted by this adapter.

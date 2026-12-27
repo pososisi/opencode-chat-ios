@@ -20,7 +20,8 @@ assert 'self.phase = .waiting' in gateway and 'phase == .waiting' in gateway
 assert 'voice.beginConversation(store: store, submit: submit)' in gateway
 assert 'submit: submitVoiceTranscript' in desk and 'voiceNeedsNativeConfirmation = true' in desk
 assert 'nativeConfirmation: $voiceNeedsNativeConfirmation' in desk and 'send(confirmedNative: true)' in desk
-assert 'guard confirmedNative else' in desk
+assert 'guard confirmedNative || !needsNativeLaunchConfirmation else' in desk
+assert 'api.nativeAccessRequired && api.engineID != "hermes"' in desk
 assert 'speakNextReply = false' in desk and 'voice.conversationFailed' in desk
 assert 'showVoiceMode ? 700_000_000 : 2_000_000_000' in desk
 assert 'Вам отвечает' in caption and 'Под управлением' in caption and 'speechModel' in caption

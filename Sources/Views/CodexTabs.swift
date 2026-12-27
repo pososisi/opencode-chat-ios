@@ -45,12 +45,15 @@ struct CodexSettings: View {
     @State private var checking = false
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
+    @State private var showClaudeAPIForm = false
+    @State private var claudeAPIKey = ""
+    @State private var confirmClaudeKeyRemoval = false
 
     var body: some View {
         List {
             Section {
                 SettingsIdentityCard(name: engines.activeProfile?.name ?? api.engineName, subtitle: api.serverAddress.isEmpty ? "Собственный сервер" : api.serverAddress,
-                                     symbol: engines.activeProfile?.kind.symbol ?? "terminal", kind: engines.activeProfile?.kind)
+                                     symbol: engines.activeProfile?.kind.symbol ?? "terminal")
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {
@@ -128,6 +131,36 @@ struct CodexSettings: View {
                     Text(api.serverAddress).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 if !api.email.isEmpty { LabeledContent(api.email, value: api.plan) }
+                if api.engineID == "claude" {
+                    if api.claudeAPIKeyConfigured {
+                        Label("Anthropic API", systemImage: "checkmark.circle.fill").foregroundStyle(AppTheme.accent)
+                    }
+                    if showClaudeAPIForm {
+                        ClaudeAPIKeyField(key: $claudeAPIKey)
+                        Button(ClaudeAPIKeyField.loginTitle) {
+                            api.error = nil
+                            api.run {
+                                try await api.loginClaudeAPIKey(claudeAPIKey)
+                                claudeAPIKey = ""; showClaudeAPIForm = false
+                            }
+                        }.disabled(api.busy || claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Отмена") { claudeAPIKey = ""; showClaudeAPIForm = false }
+                    } else {
+                        Button(api.claudeAPIKeyConfigured ? CatalogLanguage.text("Заменить API-ключ", "Replace API key", "Замінити API-ключ") : ClaudeAPIKeyField.loginTitle) { showClaudeAPIForm = true }
+                            .disabled(api.busy)
+                    }
+                    if api.claudeAPIKeyConfigured {
+                        Button(CatalogLanguage.text("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { confirmClaudeKeyRemoval = true }
+                            .disabled(api.busy)
+                            .confirmationDialog(CatalogLanguage.text("Удалить API-ключ с сервера?", "Remove the API key from the server?", "Видалити API-ключ із сервера?"), isPresented: $confirmClaudeKeyRemoval, titleVisibility: .visible) {
+                                Button(CatalogLanguage.text("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) {
+                                    api.run { try await api.removeClaudeAPIKey() }
+                                }
+                                Button("Отмена", role: .cancel) {}
+                            }
+                    }
+                    if let error = api.error { Text(verbatim: L10n.diagnostic(error)).font(.footnote).foregroundStyle(.secondary) }
+                }
                 LabeledContent("Рабочая папка", value: directory)
                 if !api.projectsEnabled {
                     Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)

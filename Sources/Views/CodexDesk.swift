@@ -134,9 +134,11 @@ struct CodexDesk: View {
     @Environment(\.scenePhase) private var phase
     @State private var showFile = false
     @State private var showAttachmentPopup = false
+    @State private var isDropTargeted = false
+    @State private var isTranscriptDropTargeted = false
+    private var dropHighlighted: Bool { (isDropTargeted || isTranscriptDropTargeted) && !loadingPhotoAttachment }
     @State private var composerTool: GatewayComposerTool?
     @State private var showTelegramSessionWarning = false
-    @State private var photo: PhotosPickerItem?
     @State private var image: Data?
     @State private var movie: ComposerPickedMovie?
     @State private var movieFrames: [Data] = []
@@ -155,6 +157,7 @@ struct CodexDesk: View {
     private var nativeLaunchAllowed: Bool {
         !api.nativeAccessRequired || (nativeMode != .blocked && (nativeMode != .plan || api.supportsAdvisoryPlan))
     }
+    private var needsNativeLaunchConfirmation: Bool { api.nativeAccessRequired && api.engineID != "hermes" }
     private var nativeConfirmationMessage: String {
         let warning = api.engineID == "ensemble"
             ? CatalogLanguage.text("Ensemble запустит несколько агентов с правами сервера. Каждый использует свой тариф.", "Ensemble launches several agents with server permissions. Each uses its own plan.", "Ensemble запустить кілька агентів із правами сервера. Кожен використовує свій тариф.")
@@ -179,6 +182,8 @@ struct CodexDesk: View {
     @State private var resumed = false
     @State private var messages: [DeskMessage] = []
     @State private var processHistory: [SessionProgress] = []
+    @State private var pendingHermesApproval: HermesPendingApproval?
+    @State private var submittingHermesApproval = false
     @State private var showProcessHistory = false
     @State private var showProcess = false
     @State private var selectedProcessID: String?
@@ -262,17 +267,19 @@ struct CodexDesk: View {
                 // Same floating chrome and scroll surface across all
                 // gateway engines, not a clipped rectangular viewport.
                 transcript
+                    .contentShape(Rectangle())
+                    .onDrop(of: ComposerDropReader.types, isTargeted: $isTranscriptDropTargeted) { providers in
+                        handleDrop(providers)
+                    }
                     .chatFloatingChrome(keyboardFocused: focus) {
                         header
                     } footer: {
                         composer
                     }
                 .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
-                .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: 1,
-                                                       allowsVideos: api.supportsVideoAttachments, allowsImages: api.supportsImages) { items in
-                    guard (api.supportsImages || api.supportsVideoAttachments), let item = items.first else { return }
-                    focus = true
-                    photo = item
+                .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: max(1, gallerySlots),
+                                                       allowsVideos: galleryVideos, allowsImages: galleryImages) { items in
+                    importMedia(items)
                 })
                 .sheet(item: $composerTool) { tool in
                     gatewayComposerTool(tool)
@@ -381,9 +388,6 @@ struct CodexDesk: View {
             }.ignoresSafeArea()
         }
         .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: api, directory: currentFolder))
-        .onChange(of: photo) { item in
-            if let item { Task { await importPhoto(item) } }
-        }
         .confirmationDialog(
             Text(verbatim: CatalogLanguage.text("Подтвердить запуск", "Confirm launch", "Підтвердити запуск")),
             isPresented: $confirmNativeTurn, titleVisibility: .visible
@@ -638,7 +642,25 @@ struct CodexDesk: View {
             }
         } else {
             ProcessSummaryView(progress: processHistory.first(where: { $0.id == selectedProcessID }),
-                               onStop: processStopAction)
+                               onStop: processStopAction,
+                               approval: selectedProcessID == pendingHermesApproval?.turnID ? pendingHermesApproval : nil,
+                               onApproval: respondToHermesApproval)
+        }
+    }
+
+    private func respondToHermesApproval(_ request: HermesPendingApproval, _ allow: Bool) {
+        guard api.engineID == "hermes", pendingHermesApproval == request,
+              request.turnID == active, !request.requestID.isEmpty, !submittingHermesApproval,
+              (allow ? request.canApprove : request.canDeny) else { return }
+        let thread = id, opening = selection, turn = active
+        submittingHermesApproval = true
+        api.run {
+            defer { submittingHermesApproval = false }
+            _ = try await api.call("turn/approval", ["threadId": thread, "turnId": turn,
+                "requestID": request.requestID, "choice": allow ? "once" : "deny", "confirmed": true], allowWakeRetry: false)
+            guard selection == opening, id == thread else { return }
+            if pendingHermesApproval == request { pendingHermesApproval = nil }
+            await reload()
         }
     }
 
@@ -652,7 +674,7 @@ struct CodexDesk: View {
     private var header: some View {
         ChatHeaderChrome(
             title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle,
-            subtitle: [api.model, codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "),
+            subtitle: [api.modelTitle(api.model), codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "),
             connected: api.reachable,
             fast: api.fast && api.supportsFast,
             onBack: { showingThread = false }
@@ -735,13 +757,17 @@ struct CodexDesk: View {
                         } else if retry {
                             Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
                         } else if messages.isEmpty && active.isEmpty {
-                            ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.model,
+                            ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.modelTitle(api.model),
                                            provider: api.providerName)
                         }
 
                         ForEach(messages) { item in
                             transcriptRow(item)
                                 .environment(\.chatWordScope, wordScope(for: item))
+                        }
+                        if let approval = pendingHermesApproval {
+                            HermesApprovalCard(approval: approval, onDecision: respondToHermesApproval)
+                                .disabled(submittingHermesApproval)
                         }
                         if !active.isEmpty {
                             Button {
@@ -941,6 +967,12 @@ struct CodexDesk: View {
                 }
                 .padding(.horizontal, 10)
             }
+            if dropHighlighted {
+                Label(CatalogLanguage.text("Отпустите файл, чтобы прикрепить", "Drop to attach", "Відпустіть файл, щоб прикріпити"), systemImage: "arrow.down.doc.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
+            }
             if loadingPhotoAttachment {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -967,7 +999,7 @@ struct CodexDesk: View {
                         ComposerMediaTile(data: movie.data, identity: attachmentImportToken,
                                           mimeType: movie.mimeType, name: filename,
                                           onRemove: clearAttachment)
-                            .disabled(api.busy)
+                            .disabled(api.busy || loadingPhotoAttachment)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 4)
                             .padding(.top, 6)
@@ -975,6 +1007,7 @@ struct CodexDesk: View {
                         ComposerMediaTile(data: image, identity: attachmentImportToken,
                                           mimeType: "image/jpeg", name: filename,
                                           onRemove: clearAttachment)
+                            .disabled(api.busy || loadingPhotoAttachment)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 4)
                             .padding(.top, 6)
@@ -982,7 +1015,7 @@ struct CodexDesk: View {
                         ComposerMediaTile(data: Data(), identity: attachmentImportToken,
                             mimeType: UTType(filenameExtension: URL(fileURLWithPath: filename).pathExtension)?.preferredMIMEType ?? "application/octet-stream",
                             name: filename, onRemove: clearAttachment)
-                            .disabled(api.busy)
+                            .disabled(api.busy || loadingPhotoAttachment)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 4)
                             .padding(.top, 6)
@@ -1035,27 +1068,45 @@ struct CodexDesk: View {
             .padding(.horizontal, 7).padding(.vertical, 6)
             .background(GlassRoundedBackground(cornerRadius: 28))
             .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(focus ? AppTheme.accent.opacity(0.45) : .clear, lineWidth: 1.1))
+                .strokeBorder(dropHighlighted ? AppTheme.accent : (focus ? AppTheme.accent.opacity(0.45) : .clear), lineWidth: dropHighlighted ? 2 : 1.1))
+            .onDrop(of: ComposerDropReader.types, isTargeted: $isDropTargeted) { providers in
+                handleDrop(providers)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 2)
     }
 
+    // Gallery availability describes transport, not native vision capability.
+    // Text-only Hermes/Ensemble still accept actual media as uploaded files.
+    private var mediaPolicy: ComposerMediaPolicy {
+        ComposerMediaPolicy(nativeImages: api.supportsImages, videoAttachments: api.supportsVideoAttachments,
+                            fileAttachments: api.supportsFileAttachments)
+    }
+    private var galleryImages: Bool { mediaPolicy.allowsPhotos }
+    private var galleryVideos: Bool { mediaPolicy.allowsVideos }
+    private var nativeMediaCount: Int { image != nil || movie != nil ? 1 : 0 }
+    private var remainingAttachmentSlots: Int { max(0, 20 - documentAttachments.count - nativeMediaCount) }
+    private var gallerySlots: Int {
+        mediaPolicy.gallerySlots(remaining: remainingAttachmentSlots, nativeSlotOccupied: nativeMediaCount > 0)
+    }
+    private var attachmentBytes: Int { documentAttachments.reduce(0) { $0 + $1.byteCount } + (image?.count ?? 0) + (movie?.data.count ?? 0) }
+
     private var attachmentMenuActions: [ComposerAttachmentAction] {
         var actions = [
-            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder") {
+            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder", enabled: remainingAttachmentSlots > 0 && !loadingPhotoAttachment) {
                 focus = false; showFile = true
             }
         ]
-        if api.supportsImages || api.supportsVideoAttachments {
-            let title = api.supportsVideoAttachments
-                ? (api.supportsImages ? CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео") : CatalogLanguage.text("Видео", "Videos", "Відео"))
-                : CatalogLanguage.text("Фотографии", "Photos", "Фотографії")
-            actions.append(ComposerAttachmentAction(id: "photos", title: title, symbol: "photo.on.rectangle") {
+        if galleryImages || galleryVideos {
+            let title = galleryVideos && galleryImages
+                ? CatalogLanguage.text("Медиа", "Media", "Медіа")
+                : galleryVideos ? CatalogLanguage.text("Видео", "Videos", "Відео") : CatalogLanguage.text("Фотографии", "Photos", "Фотографії")
+            actions.append(ComposerAttachmentAction(id: "photos", title: title, symbol: "photo.on.rectangle", enabled: gallerySlots > 0 && !loadingPhotoAttachment) {
                 focus = false; choosePhoto = true
             })
         }
-        if api.supportsImages && UIImagePickerController.isSourceTypeAvailable(.camera) {
-            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera") {
+        if galleryImages && UIImagePickerController.isSourceTypeAvailable(.camera) {
+            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera", enabled: gallerySlots > 0 && !loadingPhotoAttachment) {
                 focus = false; chooseCamera = true
             })
         }
@@ -1102,7 +1153,7 @@ struct CodexDesk: View {
     private var gatewayVoicePanel: some View {
         CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
             canInterrupt: !active.isEmpty && !api.busy,
-            model: api.model,
+            model: api.modelTitle(api.model),
             provider: store.voiceProviderConfigured ? store.voiceDialogueProviderTitle : "Apple",
             speechModel: store.voiceProviderConfigured ? store.voiceDialogueSpeechModel : "iOS Speech",
             submit: submitVoiceTranscript,
@@ -1143,15 +1194,14 @@ struct CodexDesk: View {
               fileText.isEmpty, filename.isEmpty, documentAttachments.isEmpty, api.visibleIDs.contains(api.model) else { return false }
         draft = text
         if api.nativeAccessRequired {
-            // Keep the dialogue on screen but wait for explicit approval
-            // before every native-server launch. Never silently grant it.
+            // Respect the server opt-in. Ensemble keeps its launch confirmation;
+            // Hermes sends directly under the user-selected native access mode.
             guard api.nativeToolsAvailable else {
                 showVoiceMode = false
                 api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches on this server.", "Дозвольте нативні запуски на сервері.")
                 return true
             }
-            voiceNeedsNativeConfirmation = true
-            return true
+            if needsNativeLaunchConfirmation { voiceNeedsNativeConfirmation = true; return true }
         }
         speakNextReply = true
         send()
@@ -1178,7 +1228,6 @@ struct CodexDesk: View {
         movieFrames = []
         movieReceipt = nil
         mediaUploadProgress = nil
-        photo = nil
         filename = ""
         fileText = ""
     }
@@ -1192,7 +1241,7 @@ struct CodexDesk: View {
         Task { @MainActor in
             defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
             var errors: [String] = []
-            let slots = max(0, 20 - documentAttachments.count)
+            let slots = remainingAttachmentSlots
             if urls.count > slots { errors.append("Не более 20 файлов.") }
             for url in urls.prefix(slots) {
                 do {
@@ -1200,7 +1249,7 @@ struct CodexDesk: View {
                         try ComposerDocumentReader.readAttachment(at: url)
                     }.value
                     guard token == attachmentImportToken, threadSelection == selection else { return }
-                    let total = documentAttachments.reduce(0) { $0 + $1.byteCount } + (image?.count ?? 0) + (movie?.data.count ?? 0)
+                    let total = attachmentBytes
                     guard total + item.byteCount <= 20 * 1024 * 1024 else {
                         errors.append("«\(item.name)»: лимит вложений 20 МБ.")
                         continue
@@ -1217,73 +1266,134 @@ struct CodexDesk: View {
         }
     }
 
-    private func importPhoto(_ item: PhotosPickerItem) async {
-        let token = UUID()
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty, !loadingPhotoAttachment, !api.busy, remainingAttachmentSlots > 0 else { return false }
+        let token = UUID(), threadSelection = selection, scope = api.profileScope
         attachmentImportToken = token
-        let threadSelection = selection
+        isDropTargeted = false; isTranscriptDropTargeted = false
         loadingPhotoAttachment = true
-        defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
-        do {
-            if api.supportsVideoAttachments, item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-                guard let picked = try await item.loadTransferable(type: ComposerPickedMovie.self) else {
-                    throw GatewayError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
+        // Start every NSItemProvider load synchronously inside the drop action.
+        return ComposerDropReader.load(providers, limit: remainingAttachmentSlots, byteLimit: max(0, 20 * 1024 * 1024 - attachmentBytes)) { results, excess in
+            Task { @MainActor in
+                defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
+                guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+                var errors: [String] = []
+                if excess > 0 { errors.append("Не более 20 вложений.") }
+                for result in results {
+                    do {
+                        let attachment = try result.get()
+                        guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+                        if attachment.mimeType.hasPrefix("image/") || attachment.mimeType.hasPrefix("video/") {
+                            try await addMedia(attachment, token: token, threadSelection: threadSelection, scope: scope)
+                        } else {
+                            guard remainingAttachmentSlots > 0, attachmentBytes + attachment.byteCount <= 20 * 1024 * 1024 else {
+                                throw GatewayError("Лимит вложений 20 МБ.")
+                            }
+                            documentAttachments.append(attachment)
+                        }
+                    } catch is CancellationError { return }
+                    catch is TelegramSessionWarning { showTelegramSessionWarning = true }
+                    catch { errors.append(error.localizedDescription) }
                 }
-                try await applyMovie(picked, token: token, threadSelection: threadSelection)
-                return
+                guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+                if !errors.isEmpty { api.error = errors.joined(separator: "\n") }
+                if nativeMediaCount > 0 || !documentAttachments.isEmpty { focus = true }
             }
-            guard api.supportsImages, let data = try await item.loadTransferable(type: Data.self),
-                  let original = UIImage(data: data) else {
-                throw GatewayError(CatalogLanguage.text("Не удалось прочитать фото", "Could not read the photo", "Не вдалося прочитати фото"))
-            }
-            try await applyPhoto(original, name: "Фото.jpg", token: token, threadSelection: threadSelection)
-        } catch {
-            if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription }
         }
     }
 
-    private func applyMovie(_ picked: ComposerPickedMovie, token: UUID, threadSelection: UUID) async throws {
-        guard documentAttachments.reduce(0, { $0 + $1.byteCount }) + picked.data.count <= 20 * 1024 * 1024 else { throw GatewayError("Лимит вложений 20 МБ.") }
-        let frames = try await picked.agentFrames()
-        guard token == attachmentImportToken, threadSelection == selection, api.supportsVideoAttachments else { return }
-        image = nil
-        fileText = ""
-        movie = picked
-        movieFrames = frames
-        movieReceipt = nil
-        filename = picked.name
-        focus = true
+    private func importMedia(_ items: [ComposerGalleryItem]) {
+        guard !items.isEmpty, !loadingPhotoAttachment, !api.busy, gallerySlots > 0 else { return }
+        let token = UUID(), threadSelection = selection, scope = api.profileScope
+        let slots = gallerySlots
+        attachmentImportToken = token
+        loadingPhotoAttachment = true
+        Task { @MainActor in
+            defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
+            var errors: [String] = []
+            if items.count > slots { errors.append("Не более 20 вложений.") }
+            for item in items.prefix(slots) {
+                do {
+                    let attachment = try await ComposerMediaImporter.attachment(from: item)
+                    guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+                    try await addMedia(attachment, token: token, threadSelection: threadSelection, scope: scope)
+                } catch is CancellationError { return }
+                catch { errors.append(error.localizedDescription) }
+            }
+            guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+            if !errors.isEmpty { api.error = errors.joined(separator: "\n") }
+            if nativeMediaCount > 0 || !documentAttachments.isEmpty { focus = true }
+        }
     }
 
     private func importCamera(_ original: UIImage) {
-        guard api.supportsImages else { return }
-        photo = nil
-        let token = UUID()
+        guard galleryImages, gallerySlots > 0, !loadingPhotoAttachment, !api.busy else { return }
+        let token = UUID(), threadSelection = selection, scope = api.profileScope
         attachmentImportToken = token
-        let threadSelection = selection
         loadingPhotoAttachment = true
         Task { @MainActor in
             defer { if token == attachmentImportToken { loadingPhotoAttachment = false } }
             do {
-                try await applyPhoto(original, name: "camera.jpg", token: token, threadSelection: threadSelection)
-            } catch {
-                if token == attachmentImportToken, threadSelection == selection { api.error = error.localizedDescription }
-            }
+                guard let data = original.jpegData(compressionQuality: 0.85), !data.isEmpty, data.count <= 20 * 1024 * 1024 else {
+                    throw GatewayError("Выберите изображение меньшего размера")
+                }
+                let attachment = PromptAttachment(name: "camera-" + String(UUID().uuidString.prefix(8)) + ".jpg",
+                                                  mimeType: "image/jpeg", data: data)
+                try await addMedia(attachment, token: token, threadSelection: threadSelection, scope: scope)
+                guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { return }
+                focus = true
+            } catch is CancellationError { return }
+            catch { if token == attachmentImportToken, threadSelection == selection, scope == api.profileScope { api.error = error.localizedDescription } }
         }
     }
 
-    private func applyPhoto(_ original: UIImage, name: String, token: UUID, threadSelection: UUID) async throws {
-        guard let thumbnail = await original.byPreparingThumbnail(ofSize: CGSize(width: 900, height: 900)),
-              let jpg = thumbnail.jpegData(compressionQuality: 0.62), jpg.count <= 155000 else {
-            throw GatewayError("Выберите изображение меньшего размера")
+    private func addMedia(_ attachment: PromptAttachment, token: UUID, threadSelection: UUID, scope: String) async throws {
+        func verify() throws {
+            try Task.checkCancellation()
+            guard token == attachmentImportToken, threadSelection == selection, scope == api.profileScope else { throw CancellationError() }
         }
-        guard token == attachmentImportToken, threadSelection == selection, api.supportsImages else { return }
-        guard documentAttachments.reduce(0, { $0 + $1.byteCount }) + jpg.count <= 20 * 1024 * 1024 else { throw GatewayError("Лимит вложений 20 МБ.") }
-        fileText = ""
-        movie = nil
-        movieFrames = []
-        movieReceipt = nil
-        filename = name
-        image = jpg
+        try verify()
+        guard remainingAttachmentSlots > 0 else { throw GatewayError("Не более 20 вложений.") }
+        let route = mediaPolicy.route(mime: attachment.mimeType, nativeSlotOccupied: nativeMediaCount > 0)
+        // Preserve the direct vision payload for one photo when supported.
+        // Remaining media uses the existing hash-verified project-file transport.
+        if route == .nativePhoto,
+           let original = UIImage(data: attachment.data),
+           let thumbnail = await original.byPreparingThumbnail(ofSize: CGSize(width: 900, height: 900)) {
+            try verify()
+            for quality in [0.62, 0.45, 0.30, 0.18] {
+                if api.supportsImages, let jpg = thumbnail.jpegData(compressionQuality: quality), jpg.count <= 155000,
+                   attachmentBytes + jpg.count <= 20 * 1024 * 1024 {
+                    image = jpg; filename = "photo.jpg"; fileText = ""
+                    return
+                }
+            }
+        }
+        if route == .videoWithFrames,
+           attachmentBytes + attachment.byteCount <= 20 * 1024 * 1024 {
+            let picked = ComposerPickedMovie(data: attachment.data, name: attachment.name, mimeType: attachment.mimeType)
+            do {
+                let frames = try await picked.agentFrames()
+                try verify()
+                guard api.supportsVideoAttachments else { throw GatewayError("Видео недоступно на выбранном сервере.") }
+                movie = picked; movieFrames = frames; movieReceipt = nil; filename = picked.name; fileText = ""
+                return
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                // The selected video is still a valid file. A failed preview
+                // must not prevent attachment on a file-capable backend.
+                if !api.supportsFileAttachments { throw error }
+            }
+        }
+        try verify()
+        guard api.supportsFileAttachments else {
+            if route == .nativePhoto { throw GatewayError("Выберите изображение меньшего размера") }
+            throw GatewayError(CatalogLanguage.text("Обновите сервер для отправки медиафайлов.", "Update the server to send media files.", "Оновіть сервер для надсилання медіафайлів."))
+        }
+        guard attachmentBytes + attachment.byteCount <= 20 * 1024 * 1024 else {
+            throw GatewayError(CatalogLanguage.text("Медиа превышает остаток лимита 20 МБ.", "Media exceeds the remaining 20 MB limit.", "Медіа перевищує залишок ліміту 20 МБ."))
+        }
+        documentAttachments.append(attachment)
     }
 
     private func open(_ entry: DeskEntry?, at path: String) {
@@ -1295,6 +1405,7 @@ struct CodexDesk: View {
     private func resetThread(at path: String, entry: DeskEntry? = nil) {
         voice.stop()
         showAttachmentPopup = false
+        isDropTargeted = false; isTranscriptDropTargeted = false
         composerTool = nil
         speakNextReply = false
         unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
@@ -1303,6 +1414,8 @@ struct CodexDesk: View {
         id = entry?.id ?? ""
         restoredCanChooseProvider = false
         processHistory = []
+        pendingHermesApproval = nil
+        submittingHermesApproval = false
         showProcess = false
         showProcessHistory = false
         selectedProcessID = nil
@@ -1462,7 +1575,7 @@ struct CodexDesk: View {
                 api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches for this engine on the server.", "Дозвольте нативні запуски вибраного рушія на сервері.")
                 return
             }
-            guard confirmedNative else { confirmNativeTurn = true; return }
+            guard confirmedNative || !needsNativeLaunchConfirmation else { confirmNativeTurn = true; return }
         }
         let pickedDocuments = documentAttachments
         var legacyDocuments: [String] = []
@@ -1480,6 +1593,10 @@ struct CodexDesk: View {
         let text = prepared
         let original = draft
         let wasNew = id.isEmpty
+        guard image == nil || api.supportsImages else {
+            api.error = CatalogLanguage.text("Прикрепите фото заново на выбранном движке.", "Reattach the photo on the selected engine.", "Прикріпіть фото знову на вибраному рушії.")
+            return
+        }
         let jpg = api.supportsImages ? image : nil
         let pickedMovie = movie
         let frames = movieFrames
@@ -1588,8 +1705,14 @@ struct CodexDesk: View {
                         documentReceipts[file.id] = path
                     }
                     prior += file.byteCount
-                    documentInstructions.append("User attached a file in the project: " + String(reflecting: path))
+                    documentInstructions.append("User attached a file in the project: " + String(reflecting: directory + "/" + path))
+                    if file.mimeType.hasPrefix("image/") || file.mimeType.hasPrefix("video/") {
+                        documentInstructions.append("This is a user-selected media file. Use available file/vision tools when appropriate, and say if visual interpretation is unavailable.")
+                    }
                 }
+            }
+            if let reference, !api.supportsImages {
+                documentInstructions.append("Video files and frames are in: " + String(reflecting: directory + "/OpenedChatMedia/" + reference.id))
             }
             let prompt = ([text, reference?.instruction ?? ""] + documentInstructions).filter { !$0.isEmpty }.joined(separator: "\n\n")
             var input: [CodexJSON] = []
@@ -1781,6 +1904,12 @@ struct CodexDesk: View {
         if ipaPath != nextPath { ipaPath = nextPath }
         if messages != history { messages = history }
         let wasRunning = !active.isEmpty
+        if api.engineID == "hermes", let latest = turns.last,
+           latest["status"] as? String == "inProgress", let turn = latest["id"] as? String,
+           let approval = latest["openedApproval"] as? CodexJSON, let message = approval["message"] as? String {
+            pendingHermesApproval = HermesPendingApproval(turnID: turn, requestID: approval["requestID"] as? String ?? "",
+                message: message, canApprove: approval["canApprove"] as? Bool == true, canDeny: approval["canDeny"] as? Bool == true)
+        } else { pendingHermesApproval = nil }
         active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""
         if wasRunning && active.isEmpty {
             Task { await api.loadLimits(force: true) }

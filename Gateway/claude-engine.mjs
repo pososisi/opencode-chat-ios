@@ -3,7 +3,8 @@
 // https://code.claude.com/docs/en/how-claude-code-works
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync, unlinkSync, openSync, closeSync, fstatSync, constants } from 'node:fs'
+import https from 'node:https'
 import { resolve, relative, isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline'
 import { safeProcessPreview, processToolContext } from './agent-instructions.mjs'
@@ -52,10 +53,50 @@ async function capture(binary,args,opts,timeout=8000) {
   })
 }
 
-export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstructions='',mcpConfig,mcpTools=[],onTurnCompleted,claudeBinary,turnTimeoutMs=maximumTurnMs,redactProcess=String}={}) {
+const apiOrigin='https://api.anthropic.com'
+const validApiKey=x=>typeof x==='string'&&/^sk-ant-api[A-Za-z0-9_-]{20,512}$/.test(x)
+export function claudeAPIKeyPath(stateDir){return resolve(stateDir,'claude-api-credentials.json')}
+export function readClaudeAPIKey(stateDir){
+  let fd
+  try{
+    fd=openSync(claudeAPIKeyPath(stateDir),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+    const st=fstatSync(fd)
+    if(!st.isFile()||st.nlink!==1||(st.mode&0o077)!==0||st.size>1024||st.uid!==process.getuid?.())throw Error('Invalid Claude API credential storage')
+    const key=JSON.parse(readFileSync(fd,'utf8')).key
+    if(!validApiKey(key))throw Error('Invalid Claude API credential storage')
+    return key
+  }catch(e){if(e.code==='ENOENT')return '';throw Error('Invalid Claude API credential storage')}
+  finally{if(fd!==undefined)closeSync(fd)}
+}
+// No completion, no token spend. Only the first-party HTTPS model-list API,
+// no caller-supplied host, redirects, TLS bypass, or response-body logging.
+export async function verifyClaudeAPIKey(key){
+  if(!validApiKey(key))throw Error('Enter an Anthropic API key')
+  const status=await new Promise((resolve,reject)=>{
+    const req=https.request(apiOrigin+'/v1/models?limit=1',{method:'GET',headers:{'x-api-key':key,'anthropic-version':'2023-06-01'},rejectUnauthorized:true,agent:false},res=>{
+      res.destroy();resolve(res.statusCode)
+    })
+    const timer=setTimeout(()=>req.destroy(Error('timeout')),12000)
+    req.once('close',()=>clearTimeout(timer))
+    req.once('error',()=>reject(Error('Could not validate the Anthropic API key. Check the server connection.')))
+    req.end()
+  })
+  if(status===401||status===403)throw Error('Anthropic rejected the API key')
+  if(status!==200)throw Error('Could not validate the Anthropic API key (HTTP '+status+')')
+}
+
+export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstructions='',mcpConfig,mcpTools=[],onTurnCompleted,claudeBinary,turnTimeoutMs=maximumTurnMs,redactProcess=String,verifyAPIKey=verifyClaudeAPIKey}={}) {
   const root=realpathSync(cwd), folder=resolve(stateDir)
   if (!statSync(root).isDirectory()) throw Error('Invalid Claude workspace')
   mkdirSync(folder,{recursive:true,mode:0o700})
+  const canonicalFolder=realpathSync(folder)
+  if(contained(root,canonicalFolder))throw Error('Claude state must be outside project files')
+  const keyFile=claudeAPIKeyPath(canonicalFolder)
+  let managedKey=readClaudeAPIKey(canonicalFolder), authChanging=false
+  function scrub(text){
+    const value=redactProcess(String(text))
+    return managedKey?value.split(managedKey).join('[REDACTED]'):value
+  }
   const db=resolve(folder,'claude-threads.json')
   const binary=claudeBinary || env.OPENED_CLAUDE_BIN || 'claude'
   const options={cwd:root,env:{...env,CLAUDE_CODE_SKIP_PROMPT_HISTORY:'0'}}
@@ -63,6 +104,16 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
   // login/API env remains available. The caller may pass a deliberately clean env.
   for (const key of Object.keys(options.env)) if (/^(?:OPENED_|CODEX_|OPENAI_|OPENCODE_)/.test(key)) delete options.env[key]
   delete options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY
+  // Print mode uses ANTHROPIC_API_KEY without the interactive approval wizard.
+  // Exclude higher-priority auth and proxy variables and pin the first-party endpoint.
+  function cliOptions(key=managedKey){
+    if(!key)return options
+    const clean={...options.env}
+    for(const name of Object.keys(clean))if(/^(?:ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$|.*PROXY$|NODE_EXTRA_CA_CERTS$)/i.test(name))delete clean[name]
+    clean.ANTHROPIC_API_KEY=key
+    clean.ANTHROPIC_BASE_URL=apiOrigin
+    return {...options,env:clean}
+  }
   let data={threads:{},observed:{}}
   try { const saved=JSON.parse(readFileSync(db,'utf8')); if(saved?.threads && saved?.observed) data=saved } catch(e) { if(e.code!=='ENOENT')throw e }
   const runs=new Map()
@@ -104,11 +155,38 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     return helpPromise
   }
   async function auth() {
+    if(managedKey)return {loggedIn:true,account:{type:'claude',authMethod:'api_key',planType:'API'}}
     const {code,data}=await capture(binary,['auth','status'],options)
     let a
     try { a=JSON.parse(data) } catch { throw Error('Cannot read Claude authentication status; run claude auth login in the server terminal.') }
     const loggedIn=code===0 && a.loggedIn===true
     return {loggedIn,account:loggedIn?{type:'claude',email:typeof a.email==='string'?a.email:undefined,planType:typeof a.subscriptionType==='string'?a.subscriptionType:undefined,authMethod:a.authMethod}:null}
+  }
+  async function changeAPIKey(params,remove=false){
+    if(params?.confirmed!==true)throw Error('Confirm Claude API key change on iPhone')
+    if(authChanging||runs.size)throw Error('Wait for Claude Code to finish before changing authentication')
+    if(!remove&&!validApiKey(params?.key))throw Error('Enter an Anthropic API key')
+    authChanging=true
+    try{
+      if(remove){
+        try{unlinkSync(keyFile)}catch(e){if(e.code!=='ENOENT')throw Error('Could not remove the Claude API key')}
+        managedKey=''
+      }else{
+        await checkCLI()
+        try{await verifyAPIKey(params.key)}catch(e){
+          // The built-in validator emits fixed safe diagnostics; never propagate a secret.
+          throw Error(String(e.message).split(params.key).join('[REDACTED]'))
+        }
+        if(runs.size)throw Error('Wait for Claude Code to finish before changing authentication')
+        const temp=keyFile+'.'+randomUUID()+'.tmp'
+        try{
+          writeFileSync(temp,JSON.stringify({key:params.key}),{mode:0o600,flag:'wx'})
+          renameSync(temp,keyFile)
+        }catch{try{unlinkSync(temp)}catch{};throw Error('Could not save the Claude API key')}
+        managedKey=params.key
+      }
+      return {configured:!!managedKey}
+    }finally{authChanging=false}
   }
   function inputBlocks(input) {
     if(!Array.isArray(input)||!input.length)throw Error('Empty Claude Code request')
@@ -125,6 +203,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     try { onTurnCompleted?.({threadId:t.id,turn:copy(turn)}) } catch {}
   }
   async function start(t,params) {
+    if(authChanging)throw Error('Claude authentication is being updated')
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('A Claude Code conversation cannot be moved to another project')
     const model=validateModel(params.model||t.model||'default')
@@ -135,12 +214,14 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     const writable=params.sandboxPolicy?.type==='workspaceWrite'
     if(params.sandboxPolicy?.type && !['readOnly','workspaceWrite'].includes(params.sandboxPolicy.type))throw Error('Unsupported permission mode')
     const help=await checkCLI()
+    if(authChanging)throw Error('Claude authentication is being updated')
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     // Only the explicit integration names supplied by the trusted gateway are
     // granted unattended permission, not the MCP server wildcard.
     const config=typeof mcpConfig==='function' ? await mcpConfig({threadId:t.id,writable}) : (mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG)
-    const explicitMcp=writable&&config?mcpTools.filter(x=>/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/.test(x)):[]
+    const explicitMcp=config?mcpTools.filter(x=>/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/.test(x)&&(writable||x==='mcp__agent_skills__opened_development_skill')):[]
     const instructions=typeof toolInstructions==='function' ? await toolInstructions({threadId:t.id,cwd:t.cwd,writable,browserNative:explicitMcp.includes('mcp__steel__opened_browser')}) : toolInstructions
+    if(authChanging)throw Error('Claude authentication is being updated')
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     const args=['-p','--output-format','stream-json','--input-format','stream-json','--verbose',
       '--restricted','--strict-mcp-config','--permission-mode',writable?'acceptEdits':'plan',
@@ -159,7 +240,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     const prompt=blocks.filter(b=>b.type==='text').map(b=>b.text).join(' ').trim()
     if(!t.name){t.name=prompt.slice(0,96)||'Image request';t.preview=t.name}
     t.model=model;t.updatedAt=stamp();t.turns.push(turn);persist()
-    const child=spawn(binary,args,{...options,cwd:t.cwd,stdio:['pipe','pipe','pipe'],detached:process.platform!=='win32'})
+    const child=spawn(binary,args,{...cliOptions(),cwd:t.cwd,stdio:['pipe','pipe','pipe'],detached:process.platform!=='win32'})
     const run={child,turn,interrupted:false,finished:false}
     runs.set(t.id,run)
     let resultSeen=false, failure=false, messageCount=0
@@ -193,14 +274,14 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
           if(block.type==='text'&&typeof block.text==='string') {
             const id=(msg.id||event.uuid||randomUUID())+':'+index
             const prev=turn.items.find(x=>x.id===id)
-            if(prev)prev.text=block.text.slice(0,maxText);else {add({id,type:'agentMessage',text:block.text.slice(0,maxText),model:turn.model});messageCount++}
+            if(prev)prev.text=scrub(block.text).slice(0,maxText);else {add({id,type:'agentMessage',text:scrub(block.text).slice(0,maxText),model:turn.model});messageCount++}
           } else if(block.type==='thinking'||block.type==='redacted_thinking') {
             add({id:randomUUID(),type:'reasoning',status:'completed',completedAt:stamp()})
           } else if(block.type==='tool_use'&&typeof block.id==='string'&&!byTool.has(block.id)) {
             const name=String(block.name||'tool'),integration=explicitMcp.includes(name)
             const tool=name.split('__').at(-1)
             const type=writeTools.includes(name)?'fileChange':integration?'dynamicToolCall':'toolCall'
-            const openedTrace=processToolContext(block.input,redactProcess)
+            const openedTrace=processToolContext(block.input,scrub)
             const item={id:block.id,type,tool:integration?tool:name,status:'inProgress',startedAt:stamp(),openedTrace}
             byTool.set(block.id,item);turn.items.push(item)
           }
@@ -215,7 +296,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
           // the adapter transcript. For search/error results retain only a
           // short redacted preview actually returned by Claude.
           if(!trace.sensitive&&result&& (block.is_error||['Glob','Grep'].includes(item.tool))){
-            const preview=safeProcessPreview(result,redactProcess,500)
+            const preview=safeProcessPreview(result,scrub,500)
             if(preview)trace[block.is_error?'errorPreview':'resultPreview']=preview
           }
           delete trace.sensitive
@@ -223,7 +304,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
         }
       } else if(event.type==='result') {
         resultSeen=true;failure=event.is_error===true||event.subtype!=='success'
-        if(!failure && !messageCount && typeof event.result==='string')add({id:randomUUID(),type:'agentMessage',text:event.result.slice(0,maxText),model:turn.model})
+        if(!failure && !messageCount && typeof event.result==='string')add({id:randomUUID(),type:'agentMessage',text:scrub(event.result).slice(0,maxText),model:turn.model})
       }
       t.updatedAt=stamp();persist()
     }
@@ -238,7 +319,11 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
   async function rpc(method,params={}) {
     switch(method) {
       case 'account/read': return auth()
+      case 'claude/auth/apiKey': return changeAPIKey(params)
+      case 'claude/auth/removeAPIKey': return changeAPIKey(params,true)
+      case 'claude/auth/status': return {configured:!!managedKey}
       case 'account/logout': {
+        if(managedKey)return changeAPIKey({confirmed:true},true)
         for(const [id,run] of runs){run.interrupted=true;stop(run.child,'SIGKILL')}
         const result=await capture(binary,['auth','logout'],options)
         if(result.code!==0)throw Error('Claude Code logout failed')

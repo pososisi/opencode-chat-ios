@@ -5,5 +5,5 @@ umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/Gateway/opencode-install.sh -o "$tmp/opencode-install.sh"
-printf '%s  %s\n' 'a1997b1e60a1fa4d2d2e438176c366fdfd405f26408d48f4281b290c1e947f4e' "$tmp/opencode-install.sh" | sha256sum -c -
+printf '%s  %s\n' '7de92a252e6fcf9d84c04ac413d058f9db79cdfadf327e4a412f3009738291b6' "$tmp/opencode-install.sh" | sha256sum -c -
 bash "$tmp/opencode-install.sh" "$@"

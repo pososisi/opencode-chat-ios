@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var isPreparingSession = false
     @State private var sendAttemptID = UUID()
     @State private var isDropTargeted = false
+    @State private var isTranscriptDropTargeted = false
+    private var dropHighlighted: Bool { (isDropTargeted || isTranscriptDropTargeted) && !isLoadingAttachments }
     @State private var showDocumentPicker = false
     @State private var showPhotoPicker = false
     @State private var showAttachmentPopup = false
@@ -667,6 +669,10 @@ struct ChatView: View {
         // One transparent transcript underneath the floating header and
         // composer, with safe insets so their content never covers the end.
         scrollingMessages
+            .contentShape(Rectangle())
+            .onDrop(of: ComposerDropReader.types, isTargeted: $isTranscriptDropTargeted) { providers in
+                handleDrop(providers)
+            }
             .chatFloatingChrome(keyboardFocused: composerFocused) {
                 topInset
             } footer: {
@@ -1689,7 +1695,7 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
-            if activeAgentForm == nil, isDropTargeted {
+            if activeAgentForm == nil, dropHighlighted {
                 Label("Отпустите файл, чтобы прикрепить", systemImage: "arrow.down.doc.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
@@ -1765,6 +1771,7 @@ struct ChatView: View {
                             .accessibilityHidden(true)
                     } else {
                         ComposerAttachmentButton(presented: $showAttachmentPopup)
+                            .disabled(isLoadingAttachments)
                     }
 
                     TextField(composerPlaceholder, text: composerBinding, axis: .vertical)
@@ -1829,7 +1836,7 @@ struct ChatView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .strokeBorder(
-                        isDropTargeted ? AppTheme.accent : Color.clear,
+                        dropHighlighted ? AppTheme.accent : Color.clear,
                         lineWidth: 2
                     )
             )
@@ -1848,13 +1855,10 @@ struct ChatView: View {
                         .padding(.trailing, 58)
                 }
             }
-            .onDrop(
-                of: [UTType.fileURL, .image, .pdf, .plainText, .data],
-                isTargeted: $isDropTargeted
-            ) { providers in
+            .onDrop(of: ComposerDropReader.types, isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers)
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isDropTargeted)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: dropHighlighted)
         }
         .padding(.horizontal, 12)
         .padding(.top, 2)
@@ -2025,15 +2029,15 @@ struct ChatView: View {
 
     private var attachmentMenuActions: [ComposerAttachmentAction] {
         var actions = [
-            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder") {
+            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder", enabled: !isLoadingAttachments) {
                 composerFocused = false; showDocumentPicker = true
             },
-            ComposerAttachmentAction(id: "photos", title: CatalogLanguage.text("Фото и видео", "Photos & videos", "Фото й відео"), symbol: "photo.on.rectangle", enabled: remainingMediaSlots > 0 && !isLoadingAttachments) {
+            ComposerAttachmentAction(id: "photos", title: CatalogLanguage.text("Медиа", "Media", "Медіа"), symbol: "photo.on.rectangle", enabled: remainingMediaSlots > 0 && !isLoadingAttachments) {
                 composerFocused = false; showPhotoPicker = true
             }
         ]
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera") {
+            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera", enabled: remainingMediaSlots > 0 && !isLoadingAttachments) {
                 composerFocused = false; showCamera = true
             })
         }
@@ -2364,99 +2368,25 @@ struct ChatView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard !providers.isEmpty else { return false }
-        isDropTargeted = false
+        guard !providers.isEmpty, !isLoadingAttachments, activeAgentForm == nil else { return false }
+        let session = activeID, scope = store.menuReceiptScope
+        isDropTargeted = false; isTranscriptDropTargeted = false
         isLoadingAttachments = true
-
-        Task { @MainActor in
-            var loaded: [PromptAttachment] = []
-            var errors: [String] = []
-
-            for provider in providers {
-                do {
-                    if let attachment = try await attachment(from: provider) {
-                        loaded.append(attachment)
-                    }
-                } catch is TelegramSessionWarning {
-                    showTelegramSessionWarning = true
-                } catch {
-                    errors.append(error.localizedDescription)
+        return ComposerDropReader.load(providers, limit: 20, byteLimit: max(0, maxAttachmentBytes - attachments.reduce(0) { $0 + $1.byteCount })) { results, excess in
+            defer { isLoadingAttachments = false }
+            guard activeID == session, store.menuReceiptScope == scope else { return }
+            var loaded: [PromptAttachment] = [], errors: [String] = []
+            if excess > 0 { errors.append("Не более 20 вложений за раз.") }
+            for result in results {
+                switch result {
+                case .success(let item): loaded.append(item)
+                case .failure(let error):
+                    if error is TelegramSessionWarning { showTelegramSessionWarning = true }
+                    else { errors.append(error.localizedDescription) }
                 }
             }
-
             appendAttachments(loaded, errors: errors)
-            isLoadingAttachments = false
-        }
-
-        return true
-    }
-
-    private func attachment(from provider: NSItemProvider) async throws -> PromptAttachment? {
-        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            return try await withCheckedThrowingContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                        return
-                    }
-
-                    do {
-                        let url: URL?
-                        if let value = item as? URL {
-                            url = value
-                        } else if let data = item as? Data {
-                            url = URL(dataRepresentation: data, relativeTo: nil)
-                        } else {
-                            url = nil
-                        }
-
-                        guard let url else {
-                            continuation.resume(returning: nil)
-                            return
-                        }
-                        continuation.resume(returning: try ComposerDocumentReader.readAttachment(at: url))
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        }
-
-        let typeID = provider.registeredTypeIdentifiers.first { identifier in
-            guard let type = UTType(identifier) else { return false }
-            return type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .data)
-        }
-
-        guard let typeID else { return nil }
-        let type = UTType(typeID)
-
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: typeID) { data, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let data else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                guard data.count <= self.maxAttachmentBytes else {
-                    continuation.resume(throwing: AttachmentError("Файл больше 20 МБ."))
-                    return
-                }
-
-                let mime = type?.preferredMIMEType ?? "application/octet-stream"
-                let ext = type?.preferredFilenameExtension ?? "bin"
-                var name = provider.suggestedName ?? "Вложение"
-                if URL(fileURLWithPath: name).pathExtension.isEmpty {
-                    name += ".\(ext)"
-                }
-                guard !TelegramSessionAttachment.looksLikeSession(name: name, data: data) else {
-                    continuation.resume(throwing: TelegramSessionWarning.sessionFile)
-                    return
-                }
-                continuation.resume(returning: PromptAttachment(name: name, mimeType: mime, data: data))
-            }
+            if !loaded.isEmpty { composerFocused = true }
         }
     }
 
@@ -2516,9 +2446,10 @@ struct ChatView: View {
         }
     }
 
-    private func loadPhotos(_ items: [PhotosPickerItem]) {
-        guard !isLoadingAttachments, remainingMediaSlots > 0 else { return }
-        composerFocused = true
+    private func loadPhotos(_ items: [ComposerGalleryItem]) {
+        guard !items.isEmpty, !isLoadingAttachments, remainingMediaSlots > 0 else { return }
+        let session = activeID, scope = store.menuReceiptScope
+        let slots = remainingMediaSlots
         isLoadingAttachments = true
         Task { @MainActor in
             defer { isLoadingAttachments = false }
@@ -2526,28 +2457,16 @@ struct ChatView: View {
             var errors: [String] = []
             var remaining = max(0, maxAttachmentBytes - attachments.reduce(0) { $0 + $1.byteCount })
 
-            for (index, item) in items.prefix(remainingMediaSlots).enumerated() {
+            for item in items.prefix(slots) {
+                guard activeID == session, store.menuReceiptScope == scope, !Task.isCancelled else { return }
                 guard remaining > 0 else {
                     errors.append(CatalogLanguage.text("Достигнут лимит вложений 20 МБ.", "The 20 MB attachment limit has been reached.", "Досягнуто ліміт вкладень 20 МБ."))
                     break
                 }
 
                 do {
-                    let attachment: PromptAttachment
-                    if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-                        guard let movie = try await item.loadTransferable(type: ComposerPickedMovie.self) else {
-                            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
-                        }
-                        attachment = PromptAttachment(name: movie.name, mimeType: movie.mimeType, data: movie.data)
-                    } else {
-                        guard let data = try await item.loadTransferable(type: Data.self),
-                              let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) }),
-                              UIImage(data: data) != nil else {
-                            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать фото.", "Could not read photo.", "Не вдалося прочитати фото."))
-                        }
-                        attachment = PromptAttachment(name: "photo-\(index + 1).\(type.preferredFilenameExtension ?? "jpg")",
-                                                      mimeType: type.preferredMIMEType ?? "image/jpeg", data: data)
-                    }
+                    let attachment = try await ComposerMediaImporter.attachment(from: item)
+                    guard activeID == session, store.menuReceiptScope == scope, !Task.isCancelled else { return }
                     guard attachment.byteCount <= remaining else {
                         errors.append(CatalogLanguage.text("Медиа превышает остаток лимита 20 МБ.", "Media exceeds the remaining 20 MB limit.", "Медіа перевищує залишок ліміту 20 МБ."))
                         continue
@@ -2558,11 +2477,14 @@ struct ChatView: View {
                     errors.append(CatalogLanguage.text("Не удалось добавить медиа: \(error.localizedDescription)", "Could not add media: \(error.localizedDescription)", "Не вдалося додати медіа: \(error.localizedDescription)"))
                 }
             }
+            guard activeID == session, store.menuReceiptScope == scope, !Task.isCancelled else { return }
             appendAttachments(loaded, errors: errors)
+            if !loaded.isEmpty { composerFocused = true }
         }
     }
 
     private func handleCameraImage(_ image: UIImage) {
+        guard !isLoadingAttachments, remainingMediaSlots > 0 else { return }
         guard let data = image.jpegData(compressionQuality: 0.85) else {
             attachmentError = "Не удалось обработать снимок камеры."
             return

@@ -20,7 +20,12 @@ assert os.getcwd()==os.path.join(os.environ["OPENED_PROJECTS_ROOT"],"new-project
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         token=base64.b64encode(("opencode:"+os.environ["OPENCODE_PASSWORD"]).encode()).decode()
-        if self.headers.get("Authorization") != "Basic "+token:
+        mode=os.environ.get("OPENED_TEST_AUTH_MODE","strict")
+        supplied=self.headers.get("Authorization")
+        authorized=supplied == "Basic "+token
+        if mode=="ignore": authorized=True
+        if mode=="any-password": authorized=bool(supplied)
+        if not authorized:
             self.send_error(401)
             return
         data={"/api/info":b'{"version":"2.5.0"}',"/api/project":b"[]"}.get(self.path)
@@ -30,6 +35,7 @@ http.server.HTTPServer(("127.0.0.1",int(sys.argv[-1])),Handler).serve_forever()
 PY
 chmod +x "$testdir/opencode"
 bash "$manager" start
+bash "$manager" start | grep -Fq "Authentication verified"
 bash "$manager" status
 test "$(cat "$OPENED_OPENCODE_STATE/address")" = "$OPENCODE_PUBLIC_URL"
 test "$(stat -c %a "$OPENED_OPENCODE_STATE/password")" = 600
@@ -37,4 +43,19 @@ test "$(stat -c %a "$OPENED_OPENCODE_STATE")" = 700
 test "$(cat "$OPENED_OPENCODE_STATE/password")" = "$OPENCODE_PASSWORD"
 bash "$manager" stop
 ! bash "$manager" status
+# Both bad backends serve the correct authenticated JSON. The manager must
+# reject them nevertheless, terminate the process it started and never save
+# a usable public address/password for an unprotected server.
+for mode in ignore any-password; do
+    export OPENED_OPENCODE_STATE="$testdir/$mode" OPENED_TEST_AUTH_MODE="$mode"
+    if bash "$manager" start >"$testdir/$mode.log" 2>&1; then
+        echo "Installer accepted unsafe authentication: $mode" >&2
+        exit 1
+    fi
+    grep -Fq 'OpenCode authentication could not be verified' "$testdir/$mode.log"
+    ! bash "$manager" status
+    test ! -e "$OPENED_OPENCODE_STATE/process"
+    test ! -e "$OPENED_OPENCODE_STATE/address"
+    test ! -e "$OPENED_OPENCODE_STATE/password"
+done
 echo "OpenCode manager test passed."

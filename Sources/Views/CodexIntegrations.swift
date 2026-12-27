@@ -53,7 +53,7 @@ struct CodexIntegrations: View {
 }
 
 private enum IntegrationCategory: String, CaseIterable, Identifiable {
-    case accounts, voice, search, images, design, development, mcp, cli, plugins
+    case accounts, voice, search, images, design, development, builds, mcp, cli, plugins
     var id: String { rawValue }
 
     var title: String {
@@ -63,7 +63,8 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .search: return tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер")
         case .images: return tr("Изображения", "Images", "Зображення")
         case .design: return tr("Дизайн", "Design", "Дизайн")
-        case .development: return tr("Разработка и сборка", "Development & builds", "Розробка і збірка")
+        case .development: return tr("Разработка", "Development", "Розробка")
+        case .builds: return tr("Сборка", "Builds", "Збірка")
         case .cli: return tr("CLI-инструменты", "CLI tools", "CLI-інструменти")
         case .mcp: return tr("Инструменты MCP", "MCP tools", "Інструменти MCP")
         case .plugins: return tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
@@ -77,7 +78,8 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice · Open UI"
-        case .development: return "GitHub · Codemagic · xtool · Context Mode"
+        case .development: return "Context Mode · Graphify · Agent Skills"
+        case .builds: return "GitHub · Codemagic · xtool"
         case .mcp: return tr("MCP · команды агента · API-ключи", "MCP · agent commands · API keys", "MCP · команди агента · API-ключі")
         case .cli: return "CLI-Hub · Blender · Shotcut · LibreOffice"
         case .plugins: return "GPT"
@@ -91,7 +93,8 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .images: return "photo.stack"
         case .design: return "paintbrush.pointed"
-        case .development: return "hammer"
+        case .development: return "chevron.left.forwardslash.chevron.right"
+        case .builds: return "hammer"
         case .cli: return "terminal"
         case .mcp: return "puzzlepiece.extension"
         case .plugins: return "puzzlepiece.extension"
@@ -270,16 +273,27 @@ private struct IntegrationCategoryView: View {
                         else { JuiceSettingsView() }
                     }
                 case .development:
+                    NavigationLink {
+                        ContextModeSettings(api: api, directory: directory)
+                    } label: {
+                        IntegrationCatalogRow(title: "Context Mode", detail: tr("Сокращает объём вывода инструментов в контексте агента.", "Reduces tool output in the agent context.", "Зменшує обсяг виводу інструментів у контексті агента."), symbol: "brain.head.profile", metadata: .service("context-mode"))
+                    }
+                    NavigationLink {
+                        GraphifySettings(api: api, directory: directory)
+                    } label: {
+                        IntegrationCatalogRow(title: "Graphify", detail: tr("Граф архитектуры и связей кода проекта.", "Project code architecture and dependency graph.", "Граф архітектури та зв’язків коду проєкту."), symbol: "point.3.connected.trianglepath.dotted", metadata: .service("graphify"))
+                    }
+                    NavigationLink {
+                        AgentSkillsSettings()
+                    } label: {
+                        IntegrationCatalogRow(title: "Agent Skills", detail: tr("26 навыков разработки, чтение по запросу.", "26 development skills, read on demand.", "26 навичок розробки, читання за запитом."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"))
+                    }
+                case .builds:
                     service("GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", id: "github") {
                         GitHubSettingsView()
                     }
                     service("Codemagic", detail: tr("Облачный CI для приложений и IPA.", "Cloud CI for apps and IPAs.", "Хмарний CI для застосунків та IPA."), symbol: "hammer.fill", id: "codemagic") {
                         CodemagicSettingsView()
-                    }
-                    NavigationLink {
-                        ContextModeSettings(api: api, directory: directory)
-                    } label: {
-                        IntegrationCatalogRow(title: "Context Mode", detail: tr("Сокращает объём вывода инструментов в контексте агента.", "Reduces tool output in the agent context.", "Зменшує обсяг виводу інструментів у контексті агента."), symbol: "brain.head.profile", metadata: .service("context-mode"))
                     }
                     // Installation is intentional here or through the chat card. Build actions stay in chat.
                     NavigationLink {
@@ -361,7 +375,7 @@ private struct IntegrationCategoryView: View {
     }
 
     private func reload(clearError: Bool = true) async {
-        guard category != .development else { return }
+        guard category != .development && category != .builds else { return }
         if api == nil && category == .design { return }
         guard !loading else { return }
         loading = true
@@ -397,6 +411,7 @@ private struct ResearchSettings: View {
     @State private var confirmation: IntegrationConfirmation?
     @State private var saving = false
     @State private var failure: String?
+    @State private var confirmBrowserUpdate = false
     @StateObject private var dependency = IntegrationDependencyGate()
 
     var body: some View {
@@ -421,6 +436,11 @@ private struct ResearchSettings: View {
                 }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
                     .disabled(saving || dependency.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
+                    if provider.id == "steel", api == nil {
+                        Button { confirmBrowserUpdate = true } label: {
+                            Label(tr("Обновить браузер", "Update browser", "Оновити браузер"), systemImage: "arrow.clockwise")
+                        }.disabled(saving)
+                    }
                     Button(tr("Отключить", "Disconnect", "Відключити"), role: .destructive) { update(nil) }
                         .disabled(saving)
                 }
@@ -447,6 +467,22 @@ private struct ResearchSettings: View {
             if let failure { Text(verbatim: failure).foregroundStyle(.red) }
         }.integrationSurface().navigationTitle(provider.title)
         .integrationDependencyCard(dependency)
+        .confirmationDialog(tr("Обновить браузер", "Update browser", "Оновити браузер"),
+                            isPresented: $confirmBrowserUpdate, titleVisibility: .visible) {
+            Button(tr("Обновить", "Update", "Оновити")) {
+                saving = true; failure = nil
+                Task {
+                    defer { saving = false }
+                    do { connected = try await store.updateOpenCodeSteelTool(); confirmation = .init(kind:.connected) }
+                    catch { failure = L10n.error(error) }
+                }
+            }
+            Button(tr("Отмена", "Cancel", "Скасувати"), role:.cancel) {}
+        } message: {
+            Text(verbatim: tr("Завершите текущую сессию браузера перед обновлением. Ключ и настройки сохранятся.",
+                "Finish the current browser session before updating. Your key and settings will be preserved.",
+                "Завершіть поточну сесію браузера перед оновленням. Ключ і налаштування збережуться."))
+        }
         .task {
             do {
                 if let api {
@@ -685,6 +721,8 @@ struct OpenedMenuDestination: View {
         case "github": GitHubSettingsView()
         case "codemagic": CodemagicSettingsView()
         case "open-ui": OpenUIReferenceSettings(api: api)
+        case "agent-skills": AgentSkillsSettings()
+        case "graphify": GraphifySettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "context-mode": ContextModeSettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "cli-hub": CLIHubSettings(api: api, directory: directory, requested: plugin, onObserved: onXtoolObserved)
         case "xtool": XtoolSettingsView(host: api.map { BuildHost.codex($0) } ?? .openCode, directory: directory, onObserved: onXtoolObserved)
@@ -720,7 +758,7 @@ struct OpenedMenuDestination: View {
                 else { AgentMemorySettings(api: nil) }
             }
             else { Text(tr("Недоступно для этого движка", "Unavailable for this engine", "Недоступно для цього рушія")) }
-        case "search", "images", "design", "development":
+        case "search", "images", "design", "development", "builds":
             if let category = IntegrationCategory(rawValue: service) {
                 IntegrationCategoryView(category: category, api: api, directory: directory)
             }

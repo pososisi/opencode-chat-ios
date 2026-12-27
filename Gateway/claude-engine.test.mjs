@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createClaudeEngine } from './claude-engine.mjs'
+import { createClaudeEngine, claudeAPIKeyPath } from './claude-engine.mjs'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function wait(engine,id,status) {
   for(let i=0;i<100;i++){
@@ -26,7 +26,7 @@ if(args[0]==='auth'){console.log(JSON.stringify({loggedIn:true,email:'test@examp
 const id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
 let input='';process.stdin.on('data',x=>input+=x)
 process.stdin.on('end',()=>{
- fs.appendFileSync(process.env.MOCK_LOG, JSON.stringify({args, cwd:process.cwd(), input:JSON.parse(input), secrets:!!process.env.OPENED_TOKEN})+'\\n')
+ fs.appendFileSync(process.env.MOCK_LOG, JSON.stringify({args, cwd:process.cwd(), input:JSON.parse(input), secrets:!!process.env.OPENED_TOKEN,apiKey:process.env.ANTHROPIC_API_KEY,baseURL:process.env.ANTHROPIC_BASE_URL,hasToken:!!process.env.ANTHROPIC_AUTH_TOKEN})+'\\n')
  const prompt=JSON.parse(input).message.content[0].text
  const emit=x=>console.log(JSON.stringify({...x,session_id:id}))
  emit({type:'system',subtype:'init',model:'claude-sonnet-5-6'})
@@ -84,4 +84,38 @@ test('cancellation and honest failure are persisted',async t=>{
   await send('fail')
   const done=await wait(engine,id,'failed')
   assert.match(done.turns.at(-1).error.message,/failed/)
+})
+
+test('managed API key validation, safe key storage, official CLI endpoint, restart and removal',async t=>{
+  const f=fixture(t), key='sk-ant-api03-TEST_NOT_REAL_KEY_abcdefghijk', rejected='sk-ant-api03-REJECTED_FAKE_KEY_abcdefghijk'
+  let validations=0
+  const config={...f.config,env:{...f.config.env,ANTHROPIC_BASE_URL:'https://fake-invalid.example',ANTHROPIC_AUTH_TOKEN:'dummy-token'},verifyAPIKey:async k=>{validations++;if(k!==key)throw Error('Rejected test credential')}}
+  const engine=await createClaudeEngine(config)
+  assert.deepEqual(await engine.rpc('claude/auth/status'),{configured:false})
+  await assert.rejects(engine.rpc('claude/auth/apiKey',{key}),/Confirm/)
+  await assert.rejects(engine.rpc('claude/auth/apiKey',{key:'bad',confirmed:true}),/Enter/)
+  assert.equal(validations,0)
+  assert.deepEqual(await engine.rpc('claude/auth/apiKey',{key,confirmed:true}),{configured:true})
+  assert.equal(validations,1)
+  const file=claudeAPIKeyPath(f.stateDir)
+  assert.equal(statSync(file).mode & 0o777,0o600)
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).key,key)
+  await assert.rejects(engine.rpc('claude/auth/apiKey',{key:rejected,confirmed:true}),/Rejected/)
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).key,key)
+  const engine2=await createClaudeEngine(config)
+  assert.equal((await engine2.rpc('account/read')).account.authMethod,'api_key')
+  assert.deepEqual(await engine2.rpc('claude/auth/status'),{configured:true})
+  const {thread:{id}}=await engine2.rpc('thread/start',{cwd:f.project,model:'sonnet'})
+  await engine2.rpc('turn/start',{threadId:id,input:[{type:'text',text:'hello'}]})
+  const result=await wait(engine2,id,'completed')
+  assert(!JSON.stringify(result).includes(key))
+  const calls=readFileSync(f.log,'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(calls[0].apiKey,key)
+  assert.equal(calls[0].baseURL,'https://api.anthropic.com')
+  assert.equal(calls[0].hasToken,false)
+  assert(!calls[0].args.includes(key))
+  await assert.rejects(engine2.rpc('claude/auth/removeAPIKey'),/Confirm/)
+  assert.deepEqual(await engine2.rpc('claude/auth/removeAPIKey',{confirmed:true}),{configured:false})
+  assert.equal((await engine2.rpc('account/read')).account.authMethod,'claude.ai')
+  assert.throws(()=>readFileSync(file),{code:'ENOENT'})
 })

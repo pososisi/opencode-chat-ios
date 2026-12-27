@@ -12,6 +12,6 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 curl -fsS https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/setup.sh -o "$tmp/setup.sh"
-SETUP_SHA256=504a257fa70c51e902c0dbc9acf441439a64d4fc12bc5e7c39c742eca05c4686
+SETUP_SHA256=84e1aeb6468f9a5e178c88a264606e3638e20488fa7252b5ccd79bb6dabc7f3f
 printf '%s  %s\n' "$SETUP_SHA256" "$tmp/setup.sh" | sha256sum -c -
 bash "$tmp/setup.sh"

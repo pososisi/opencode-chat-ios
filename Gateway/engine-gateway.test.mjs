@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
-import {generateKeyPairSync,sign,randomUUID} from 'node:crypto'
+import {generateKeyPairSync,sign,randomUUID,createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const secret='d'.repeat(64)
-async function fixture(t,engine,extras,port){
+async function fixture(t,engine,extras,port,managedAPI=false){
   const home=mkdtempSync(join(tmpdir(),'opened-engine-http-')), workspace=join(home,'work'), state=join(home,'state')
   mkdirSync(workspace);mkdirSync(state)
   const mock=join(home,'claude-mock')
@@ -16,10 +16,18 @@ async function fixture(t,engine,extras,port){
     writeFileSync(mock,`#!/usr/bin/env node
 const a=process.argv.slice(2)
 if(a[0]==='--help'){console.log('--restricted --strict-mcp-config --tools --session-id --resume --input-format --system-prompt-snapshot');process.exit(0)}
-if(a[0]==='auth'){console.log(JSON.stringify({loggedIn:true}));process.exit(0)}
+if(a[0]==='auth'){console.log(JSON.stringify({loggedIn:${!managedAPI}}));process.exit(${managedAPI?1:0})}
 const id=a[a.indexOf(a.includes('--resume')?'--resume':'--session-id')+1]
 const context=a[a.indexOf('--append-system-prompt')+1]
 if(!context.includes('"service":"exa","state":"enabled"')||context.includes('not trusted'))process.exit(3)
+if(!context.includes('mcp__agent_skills__opened_development_skill'))process.exit(4)
+const config=JSON.parse(a[a.indexOf('--mcp-config')+1]).mcpServers
+if(!config.agent_skills)process.exit(5)
+if(a.includes('plan')&&config.steel)process.exit(6)
+const req=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'opened_development_skill',arguments:{skill:'security-and-hardening'}}})+'\\n'
+const result=require('node:child_process').spawnSync(config.agent_skills.command,config.agent_skills.args,{input:req,encoding:'utf8'})
+if(result.status!==0||JSON.parse(JSON.parse(result.stdout).result.content[0].text).id!=='security-and-hardening')process.exit(7)
+
 process.stdin.resume();process.stdin.on('end',()=>{
 console.log(JSON.stringify({type:'system',subtype:'init',model:'claude-sonnet-5-6',session_id:id}))
 console.log(JSON.stringify({type:'assistant',uuid:'a',session_id:id,message:{id:'m',model:'claude-sonnet-5-6',content:[{type:'text',text:'hi'}]}}))
@@ -27,7 +35,20 @@ console.log(JSON.stringify({type:'result',subtype:'success',result:'hi',session_
 })
 `,{mode:0o700})
   }
-  const child=spawn(process.execPath,[new URL('./server.mjs',import.meta.url).pathname],{env:{
+  const preload=join(home,'mock-anthropic.mjs')
+  const validKey='sk-ant-api03-TEST_API_DUMMY_KEY_abcdefghijk'
+  const rejectedKey='sk-ant-api03-REJECTED_API_DUMMY_abcdefghijk'
+  if(managedAPI)writeFileSync(preload,`import https from 'node:https'
+import {EventEmitter} from 'node:events'
+https.request=(url,options,callback)=>{
+  if(url!=='https://api.anthropic.com/v1/models?limit=1'||options.method!=='GET'||options.rejectUnauthorized!==true||options.headers['anthropic-version']!=='2023-06-01')throw Error('Unexpected validation request')
+  const req=new EventEmitter()
+  req.destroy=()=>req.emit('close')
+  req.end=()=>queueMicrotask(()=>{callback({statusCode:options.headers['x-api-key']===${JSON.stringify(validKey)}?200:401,destroy(){}});req.emit('close')})
+  return req
+}
+`)
+  const child=spawn(process.execPath,[...(managedAPI?['--import',preload]:[]),new URL('./server.mjs',import.meta.url).pathname],{env:{
     PATH:process.env.PATH,HOME:home,OPENED_MODE:'personal',OPENED_ENGINE:engine,PAIR_SECRET:secret,
     WORKSPACE:workspace,DEVICE_FILE:join(state,'device.json'),GATEWAY_PORT:String(port),
     OPENED_CLAUDE_BIN:mock,...extras
@@ -49,7 +70,7 @@ console.log(JSON.stringify({type:'result',subtype:'success',result:'hi',session_
     if(!r.ok)throw Error(body.error)
     return body
   }
-  return {call,workspace}
+  return {call,workspace,state,validKey,rejectedKey,post,challenge,keyId}
 }
 async function finish(call,threadId){
  for(let i=0;i<100;i++){
@@ -63,6 +84,10 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   const {call,workspace}=await fixture(t,'claude',{},18790)
   const status=await call('status')
   assert.equal(status.engine,'claude');assert.equal(status.loggedIn,true);assert.equal(status.quotas,false)
+  assert.equal(status.claudeAPIKeyAuth,true);assert.equal(status.claudeAPIKeyConfigured,false)
+  assert.deepEqual(await call('claude/auth/status'),{configured:false})
+  await assert.rejects(call('claude/auth/apiKey',{key:'bad'}),/Confirm/)
+  await assert.rejects(call('claude/auth/apiKey',{key:'bad',confirmed:true}),/Enter/)
   assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true);assert.equal(status.voiceConversationContext,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
@@ -70,6 +95,16 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
   assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hi')
   assert.ok(Array.isArray((await call('workspace/list',{path:workspace})).entries))
+  assert.equal((await call('custom/list')).mcpAlwaysAsk,false)
+  await assert.rejects(call('custom/mcp/policy',{enabled:true}),/Confirm/)
+  assert.equal((await call('custom/mcp/policy',{enabled:true,confirmed:true})).mcpAlwaysAsk,true)
+  assert.equal((await call('custom/list')).mcpAlwaysAsk,true)
+  await call('custom/mcp/save',{name:'fixture',url:'https://example.com/mcp',description:'Fixture',confirmed:true})
+  const mcpRun={name:'fixture',tool:'read',arguments:{},requestID:randomUUID(),expectedEndpoint:'https://example.com/changed'}
+  await assert.rejects(call('custom/mcp/run',mcpRun),/Confirm/)
+  await assert.rejects(call('custom/mcp/run',{...mcpRun,confirmed:true}),/endpoint changed/)
+  assert.equal((await call('custom/mcp/policy',{enabled:false,confirmed:true})).mcpAlwaysAsk,false)
+
   await assert.rejects(call('terminal/start',{cwd:workspace,command:'pwd',direct:false}),/Confirm/)
   const params={requestID:randomUUID(),cwd:thread.cwd,threadId:thread.id,tool:'opened_web_search',arguments:{query:'test'}}
   await assert.rejects(call('integration/execute',params),/Confirm/)
@@ -85,13 +120,36 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert(logs.entries.every(e=>Object.keys(e).sort().join(',')==='durationMs,engine,operation,status,timestamp' && e.durationMs>=0))
   assert.doesNotMatch(JSON.stringify(logs),/secret-method-name|secret-parameter|test-hermes-key/)
 })
+test('paired Claude API sign-in works before CLI account login, rejects invalid keys and supports removal',async t=>{
+  const {call,workspace,state,validKey,rejectedKey,post,challenge,keyId}=await fixture(t,'claude',{},18892,true)
+  const status=await call('status')
+  assert.equal(status.loggedIn,false)
+  assert.equal(status.claudeAPIKeyAuth,true)
+  const payload=JSON.stringify({keyId,challenge:await challenge(),method:'claude/auth/apiKey',params:{key:validKey,confirmed:true}})
+  assert.notEqual((await post('rpc',payload,Buffer.from('bad-proof').toString('base64'))).status,200)
+  await assert.rejects(call('claude/auth/apiKey',{key:validKey}),/Confirm/)
+  await assert.rejects(call('claude/auth/apiKey',{key:rejectedKey,confirmed:true}),/rejected/)
+  assert.equal((await call('status')).loggedIn,false)
+  assert.deepEqual(await call('claude/auth/apiKey',{key:validKey,confirmed:true}),{configured:true})
+  assert.equal((await call('status')).loggedIn,true)
+  assert.equal((await call('status')).plan,'API')
+  assert.equal((await call('backup/credentials',{confirmed:true})).providers[0].key,validKey)
+  assert(!JSON.stringify(await call('status')).includes(validKey))
+  assert(!JSON.stringify(await call('diagnostics/logs')).includes(validKey))
+  if(process.getuid?.()!==0)await assert.rejects(call('workspace/read',{path:join(state,'claude-api-credentials.json'),fullAccess:true,confirmed:true}))
+  await assert.rejects(call('claude/auth/apiKey',{key:rejectedKey,confirmed:true}),/rejected/)
+  assert.equal((await call('status')).loggedIn,true)
+  assert.deepEqual(await call('claude/auth/removeAPIKey',{confirmed:true}),{configured:false})
+  assert.equal((await call('status')).loggedIn,false)
+  assert.deepEqual((await call('backup/credentials',{confirmed:true})).providers,[])
+})
 test('signed Hermes gateway gates native execution and returns actual model and turn',async t=>{
   let runs=0
   const mock=createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer test-hermes-key')
     let out
     if(req.url==='/v1/capabilities')out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}
-    else if(req.url==='/v1/models')out={data:[{id:'hermes-agent'}]}
+    else if(req.url==='/api/model/options')out={providers:[{slug:'test-provider',models:['test-model']}]}
     else if(req.url==='/v1/runs'){
       let body='';for await(const chunk of req)body+=chunk
       const context=JSON.parse(body).instructions
@@ -100,6 +158,8 @@ test('signed Hermes gateway gates native execution and returns actual model and 
       else assert.doesNotMatch(context,/OPENED CHAT ADVISORY PLAN/)
       assert.match(context,/"service":"exa","state":"enabled"/)
       assert.match(context,/live voice conversation/)
+      assert.match(context,/agent-skills\.mjs/)
+      assert.match(context,/--skill <exact-id>/)
       assert.doesNotMatch(context,/not trusted/)
       out={run_id:'actual-run'}
     }
@@ -146,4 +206,94 @@ test('presence confirms the gateway without waking a stopped Codex worker',async
   assert.equal((await fetch(url+'/health')).status,200)
   for(let i=0;i<100;i++){if(readFileSync(count,'utf8')==='xx')break;await sleep(25)}
   assert.equal(readFileSync(count,'utf8'),'xx')
+})
+
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD9sAAAAASUVORK5CYII=','base64')
+const attach=async(call,project)=>{
+ const {id}=await call('workspace/mediaStart',{project,size:png.length,fileName:'photo.png'})
+ await call('workspace/mediaChunk',{id,offset:0,dataBase64:png.toString('base64')})
+ const result=await call('workspace/mediaFinish',{id,sha256:createHash('sha256').update(png).digest('hex')})
+ assert.equal(result.path,'OpenedChatAttachments/'+id+'/photo.png')
+ assert.deepEqual(readFileSync(join(project,result.path)),png)
+ return result.path
+}
+const attachVideo=async(call,project)=>{
+ const bytes=Buffer.concat([Buffer.from([0,0,0,16]),Buffer.from('ftypisom0000')])
+ const frame=Buffer.from([255,216,255,217])
+ const {id}=await call('workspace/mediaStart',{project,size:bytes.length,extension:'mp4'})
+ await call('workspace/mediaChunk',{id,offset:0,dataBase64:bytes.toString('base64')})
+ const result=await call('workspace/mediaFinish',{id,sha256:createHash('sha256').update(bytes).digest('hex'),frames:[frame.toString('base64')]})
+ assert.equal(result.path,'OpenedChatMedia/'+id+'/video.mp4')
+ assert.deepEqual(readFileSync(join(project,result.path)),bytes)
+ const thumb=await call('workspace/mediaThumbnail',{project,id})
+ assert.deepEqual(Buffer.from(thumb.dataBase64,'base64'),frame)
+ return result.path
+}
+const paramsFor=(thread,model,path,video)=>({threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'User attached a file in the project: '+JSON.stringify(join(thread.cwd,path))+'; Video: '+JSON.stringify(join(thread.cwd,video))}],openedMenuReceipts:[{service:'exa',state:'enabled'}]})
+test('Hermes signed media upload and native input stays text-only',async t=>{
+ let expected, seen
+ const mock=createServer(async(req,res)=>{
+ let out
+ if(req.url==='/v1/capabilities')out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}
+ else if(req.url==='/api/model/options')out={providers:[{slug:'test-provider',models:['test-model']}]}
+ else if(req.url==='/v1/runs'){let body='';for await(const c of req)body+=c;seen=JSON.parse(body);out={run_id:'actual-run'}}
+ else if(req.url==='/v1/runs/actual-run')out={status:'completed',output:'hermes reply'}
+ else {res.statusCode=404;out={}}
+ res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
+ })
+ await new Promise(ok=>mock.listen(0,'127.0.0.1',ok));t.after(()=>mock.close())
+ const {call,workspace}=await fixture(t,'hermes',{OPENED_HERMES_API_URL:'http://127.0.0.1:'+mock.address().port,OPENED_HERMES_API_KEY:'test-hermes-key',OPENED_HERMES_ALLOW_NATIVE_TOOLS:'1'},18891)
+ const status=await call('status')
+ assert.equal(status.images,false);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true)
+ const model=(await call('model/list')).data[0].model
+ const {thread}=await call('thread/start',{cwd:workspace,model})
+ expected=await attach(call,thread.cwd)
+ const video=await attachVideo(call,thread.cwd)
+ const params=paramsFor(thread,model,expected,video)
+ await assert.rejects(call('turn/start',{...params,input:[{type:'image',url:'data:image/png;base64,'+png.toString('base64')}],sandboxPolicy:{type:'dangerFullAccess'}}),/text input only/)
+ await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
+ const result=await finish(call,thread.id)
+ assert.equal(result.turns.at(-1).status,'completed')
+ assert.equal(typeof seen.input,'string');assert(seen.input.includes(join(thread.cwd,expected)));assert(seen.input.includes(join(thread.cwd,video)))
+ assert(seen.instructions.includes(thread.cwd))
+})
+test('Claude signed media routes both file reference and native photo',async t=>{
+ const {call,workspace}=await fixture(t,'claude',{},18890)
+ const status=await call('status')
+ assert.equal(status.images,true);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true)
+ const model=(await call('model/list')).data[0].model
+ const {thread}=await call('thread/start',{cwd:workspace,model})
+ const path=await attach(call,thread.cwd)
+ const video=await attachVideo(call,thread.cwd)
+ const params=paramsFor(thread,model,path,video)
+ await call('turn/start',{...params,input:[...params.input,{type:'image',url:'data:image/png;base64,'+png.toString('base64')}],sandboxPolicy:{type:'readOnly'}})
+ const result=await finish(call,thread.id)
+ const user=result.turns.at(-1).items.find(i=>i.type==='userMessage')
+ assert(user.content.some(c=>c.type==='image'));assert(user.content.some(c=>c.text?.includes(path)));assert(user.content.some(c=>c.text?.includes(video)))
+})
+test('Ensemble signed media passes project attachment to native team, not inline image',async t=>{
+ let seen
+ const mock=createServer(async(req,res)=>{
+ let out
+ if(req.url==='/api/v1/health')out={status:'healthy'}
+ else if(req.url==='/api/ensemble/teams'){let body='';for await(const c of req)body+=c;seen=JSON.parse(body);out={team:{id:'team1'}}}
+ else if(req.url==='/api/ensemble/teams/team1')out={team:{id:'team1',status:'completed',result:{summary:'reply'}},messages:[]}
+ else {res.statusCode=404;out={}}
+ res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
+ })
+ try{await new Promise((ok,fail)=>{mock.once('error',fail);mock.listen(23000,'127.0.0.1',ok)})}catch(e){t.skip('Ensemble mock port unavailable');return}
+ t.after(()=>mock.close())
+ const {call,workspace}=await fixture(t,'ensemble',{OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:'1'},18892)
+ const status=await call('status')
+ assert.equal(status.images,false);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true)
+ const model=(await call('model/list')).data[0].model
+ const {thread}=await call('thread/start',{cwd:workspace,model})
+ const path=await attach(call,thread.cwd)
+ const video=await attachVideo(call,thread.cwd)
+ const params=paramsFor(thread,model,path,video)
+ await assert.rejects(call('turn/start',{...params,input:[{type:'image',url:'data:image/png;base64,'+png.toString('base64')}],sandboxPolicy:{type:'dangerFullAccess'}}),/file attachments/)
+ await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
+ const result=await finish(call,thread.id)
+ assert.equal(result.turns.at(-1).status,'completed')
+ assert.equal(seen.workingDirectory,thread.cwd);assert(seen.description.includes(path));assert(seen.description.includes(video));assert.match(seen.description,/agent-skills\.mjs/);assert.match(seen.description,/--skill <exact-id>/)
 })

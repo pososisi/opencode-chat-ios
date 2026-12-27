@@ -9,6 +9,8 @@ struct PortableBackupInfo: Codable {
     let omitted: Int
 }
 
+enum PortableBackupExcludedFile: Error { case hardlink }
+
 struct PortableFileInfo: Codable {
     let size: Int64
     let version: String
@@ -110,7 +112,9 @@ enum PortableServerBackup {
                     queue.append(path)
                 } else {
                     _ = size
-                    let info = try await fileInfo(store: store, api: api, root: root, path: path)
+                    let info: PortableFileInfo
+                    do { info = try await fileInfo(store: store, api: api, root: root, path: path) }
+                    catch PortableBackupExcludedFile.hardlink { omitted += 1; continue }
                     if let reference = try await uploadFile(store: store, api: api, mega: mega, root: root, path: path, info: info, progress: progress) {
                         try addReference("stream-file/" + path, reference)
                     } else { omitted += 1 }
@@ -219,7 +223,7 @@ enum PortableServerBackup {
             let bytes = try await readChunk(store: store, api: api, root: root, path: path, info: info, offset: offset)
             guard Int64(bytes.count) == min(Int64(chunkSize), info.size - offset) else { throw MemoryError.invalidFile }
             var window = boundary; window.append(bytes)
-            guard CloudBackupPrivacy.safeChunk(window) else { return nil }
+            guard CloudBackupPrivacy.safeChunk(window, path: path) else { return nil }
             boundary = Data(window.suffix(8192))
             scanHash.update(data: bytes); offset += Int64(bytes.count)
             progress("MEGA · " + path + " · " + ByteCountFormatter.string(fromByteCount: offset, countStyle: .file))
@@ -234,7 +238,7 @@ enum PortableServerBackup {
             let bytes = try await readChunk(store: store, api: api, root: root, path: path, info: info, offset: offset)
             guard Int64(bytes.count) == min(Int64(chunkSize), info.size - offset) else { throw MemoryError.invalidFile }
             var window = boundary; window.append(bytes)
-            guard CloudBackupPrivacy.safeChunk(window) else { throw GatewayError("Source changed while backing up. Backup was not published.") }
+            guard CloudBackupPrivacy.safeChunk(window, path: path) else { throw GatewayError("Source changed while backing up. Backup was not published.") }
             boundary = Data(window.suffix(8192))
             sentHash.update(data: bytes)
             try await mega.uploadPart(fileID: id, part: part, data: bytes)
@@ -296,7 +300,7 @@ enum PortableServerBackup {
         // Validate all paths and content before writing anything.
         let files = try bundle.files.filter { $0.key.hasPrefix("workspace/") }.map { key, value -> (String, Data) in
             let path = String(key.dropFirst("workspace/".count)); _ = try relative(path)
-            guard let data = Data(base64Encoded: value), CloudBackupPrivacy.safeFile(data) else { throw MemoryError.invalidFile }
+            guard let data = Data(base64Encoded: value), CloudBackupPrivacy.safeFile(data, path: path) else { throw MemoryError.invalidFile }
             return (path, data)
         }
         let streams = try bundle.files.filter { $0.key.hasPrefix("stream-file/") }.map { key, value -> (String, PortableStreamRef) in

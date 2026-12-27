@@ -1,4 +1,5 @@
-import { customToolSchema, customToolDescription, memoryPublic, ownerChange, readMemory, saveMemory, useMemory, memoryInstruction } from './agent-memory.mjs'
+import { fileURLToPath } from 'node:url'
+import { customToolSchema, customToolDescription, memoryPublic, ownerChange, readMemory, saveMemory, useMemory, validateMCPCall, memoryInstruction } from './agent-memory.mjs'
 import { SteelBrowser, steelBrowserSchema, steelBrowserDescription } from './steel-browser.mjs'
 import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
@@ -96,15 +97,16 @@ const buildTool = {
 }
 const openedEngine=process.env.OPENED_ENGINE || 'codex'
 if(!['codex','claude','hermes','ensemble'].includes(openedEngine))throw Error('Unknown Opened Chat engine')
+const {readClaudeAPIKey}=openedEngine==='claude'?await import('./claude-engine.mjs'):{}
 // Bounded, in-memory diagnostics. Only known operation labels and numeric
 // status/timing are stored. Never record request params, URLs, output, errors,
 // headers, tokens, user messages, model IDs or file paths.
 const diagnosticEntries=[]
-const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read',
-  'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt',
+const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read','claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey',
+  'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt','turn/approval',
   'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail',
   'terminal/start','terminal/status','terminal/stop','terminal/write',
-  'integration/status','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
+  'integration/status','integration/browserControl','integration/browserControlState','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
   'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','ensemble/memberStatus',
   'xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
@@ -122,12 +124,14 @@ async function getAlternateEngine(){
     const stateDir=dirname(DEVICE_FILE)
     const root=realpathSync(cwd), storage=realpathSync(stateDir)
     if(storage===root||storage.startsWith(root+'/'))throw Error('Engine data must stay outside project files')
+    const skillModule=fileURLToPath(new URL('./agent-skills.mjs',import.meta.url))
+    const skillCommand=['hermes','ensemble'].includes(openedEngine)?shellQuote(process.execPath)+' '+shellQuote(skillModule):''
     const toolInstructions=async ({threadId,writable,browserNative}={})=>{
       let browserMode=browserNative?'mcp':'',browserCommand=''
       if(['hermes','ensemble'].includes(openedEngine)&&writable){
         try{const path=await steelBridgeTicket(threadId,'cli');if(path){browserMode='cli';browserCommand=shellQuote(process.execPath)+' '+shellQuote(path)}}catch{}
       }
-      return buildAgentInstructions({enabled:publicIntegrations(),confirmedTools:true,xtool:!!setupScript,engine:openedEngine,browserMode,browserCommand})+'\n'+customContext(browserMode==='mcp'?'mcp__steel__opened_custom':browserMode==='cli'?'native terminal custom command':'')
+      return buildAgentInstructions({enabled:publicIntegrations(),confirmedTools:true,xtool:!!setupScript,engine:openedEngine,browserMode,browserCommand,skillCommand})+'\n'+customContext(browserMode==='mcp'?'mcp__steel__opened_custom':browserMode==='cli'?'native terminal custom command':'')
     }
     if(openedEngine==='ensemble'){
       const {createEnsembleEngine}=await import('./ensemble-engine.mjs')
@@ -140,9 +144,13 @@ async function getAlternateEngine(){
       const cleanEnv=Object.fromEntries(Object.entries(env).filter(([key])=>['HOME','PATH','LANG','LC_ALL','TERM','USER','LOGNAME','SHELL','XDG_CONFIG_HOME','XDG_CACHE_HOME','NODE_EXTRA_CA_CERTS','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','ANTHROPIC_BASE_URL','OPENED_CLAUDE_MODELS','OPENED_CLAUDE_BIN'].includes(key)))
       return createClaudeEngine({cwd,stateDir,env:cleanEnv,toolInstructions,redactProcess:traceRedactor,
         mcpConfig:async ({threadId,writable})=>{
-          if(!writable)return null
-          try{const path=await steelBridgeTicket(threadId,'mcp');return path?{mcpServers:{steel:{command:process.execPath,args:[path]}}}:null}catch{return null}
-        },mcpTools:['mcp__steel__opened_browser','mcp__steel__opened_custom','mcp__steel__opened_list_actions','mcp__steel__opened_open_ui']})
+          // Standalone read-only Markdown MCP does not need a browser ticket,
+          // secrets or workspace writes. Do not expose other MCP tools in plan mode.
+          const safeNode=(path,...args)=>({command:'/usr/bin/env',args:['-u','ANTHROPIC_API_KEY','-u','ANTHROPIC_AUTH_TOKEN','-u','CLAUDE_CODE_OAUTH_TOKEN',process.execPath,path,...args]})
+          const mcpServers={agent_skills:safeNode(skillModule,'--mcp')}
+          if(writable)try{const path=await steelBridgeTicket(threadId,'mcp');if(path)mcpServers.steel=safeNode(path)}catch{}
+          return {mcpServers}
+        },mcpTools:['mcp__agent_skills__opened_development_skill','mcp__steel__opened_browser','mcp__steel__opened_custom','mcp__steel__opened_list_actions','mcp__steel__opened_open_ui']})
     }
     const {createHermesEngine}=await import('./hermes-engine.mjs')
     return createHermesEngine({cwd,stateDir,env,toolInstructions,redactProcess:traceRedactor})
@@ -477,9 +485,12 @@ async function providerCommand(method,params){
 }
 function redactProviderSecrets(response){
   const keys=[...providers.values()].map(profile=>profile.key).filter(key=>typeof key==='string'&&key.length)
+  if(openedEngine==='claude')try{keys.push(readClaudeAPIKey(dirname(DEVICE_FILE)))}catch{}
+  // Never allow an empty secret to match every character.
+  const scrubKeys=keys.filter(Boolean)
   function scrub(value){
     if(typeof value==='string'){
-      for(const key of keys)if(key.length>=4||value===key)value=value.split(key).join('[REDACTED]')
+      for(const key of scrubKeys)if(key.length>=4||value===key)value=value.split(key).join('[REDACTED]')
       return value
     }
     if(Array.isArray(value))return value.map(scrub)
@@ -514,14 +525,13 @@ function containsPath(root,path){
 function checkPhonePath(path,fullAccess){
   const root=realpathSync(cwd)
   if(!fullAccess && !containsPath(root,path))throw Error('Выберите путь внутри рабочей папки')
-  if(!fullAccess)return
   const home=realpathSync(homedir()), uid=process.getuid?.()
-  const privateRoots=['/proc','/sys','/dev','/root','/run/secrets','/var/run/secrets',
-    '/var/lib/docker','/var/lib/kubelet', ...['.opened-chat','.codex','.claude','.hermes','.ensemble','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/openedchat/accounts','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
-      .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp')]
+  const privateRoots=[...['.opened-chat','.codex','.claude','.hermes','.ensemble','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/openedchat/accounts','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
+      .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp'),...(openedEngine==='claude'?[resolve(dirname(DEVICE_FILE))]:[])]
+  if(fullAccess)privateRoots.push('/proc','/sys','/dev','/root','/run/secrets','/var/run/secrets','/var/lib/docker','/var/lib/kubelet')
   if(process.env.OPENED_TLS)privateRoots.push(resolve(process.env.OPENED_TLS))
   if(env.CODEX_HOME)privateRoots.push(resolve(env.CODEX_HOME))
-  if(uid!==undefined){
+  if(fullAccess&&uid!==undefined){
     try{
       for(const line of readFileSync('/etc/passwd','utf8').split('\n')){
         const [,,owner,,,folder]=line.split(':')
@@ -533,8 +543,9 @@ function checkPhonePath(path,fullAccess){
   for(const base of privateRoots){
     let canonical=base
     try{canonical=realpathSync(base)}catch{}
-    if(containsPath(base,path)||containsPath(canonical,path))throw Error('Этот системный или конфиденциальный путь закрыт')
+    if(containsPath(base,path)||containsPath(canonical,path))throw Error('Доступ запрещён: системный или конфиденциальный путь')
   }
+  if(!fullAccess)return
   for(const base of ['/home','/Users']){
     if(path!==base&&containsPath(base,path)&&!containsPath(home,path)&&!containsPath(path,home))
       throw Error('Нет доступа к папке другого пользователя')
@@ -587,11 +598,11 @@ function mediaRPC(method,params){
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
       const st=fstatSync(fd)
-      if(realpathSync('/proc/self/fd/'+fd)!==path||!st.isFile()||st.size<4||st.size>40000)throw Error('Invalid thumbnail')
+      if(realpathSync('/proc/self/fd/'+fd)!==path||!st.isFile()||st.nlink!==1||st.size<4||st.size>40000)throw Error('Invalid thumbnail')
       const bytes=Buffer.alloc(st.size)
       let n=0
       while(n<bytes.length){const count=readSync(fd,bytes,n,bytes.length-n,n);if(!count)break;n+=count}
-      if(n!==st.size||bytes[0]!==255||bytes[1]!==216||fstatSync(fd).size!==st.size)throw Error('Invalid thumbnail')
+      if(n!==st.size||bytes[0]!==255||bytes[1]!==216||fstatSync(fd).nlink!==1||fstatSync(fd).size!==st.size)throw Error('Invalid thumbnail')
       return{dataBase64:bytes.toString('base64')}
     }finally{closeSync(fd)}
   }
@@ -734,7 +745,7 @@ function workspaceFile(method,params){
         // Check resolved children against the selected phone browsing scope.
         const child=workspacePath(resolve(path,item.name),{fullAccess})
         const st=statSync(child)
-        if(st.isDirectory()||st.isFile())entries.push({fileName:item.name,isDirectory:st.isDirectory(),isFile:st.isFile(),size:st.size,modifiedAt:st.mtimeMs})
+        if(st.isDirectory()||(st.isFile()&&st.nlink===1))entries.push({fileName:item.name,isDirectory:st.isDirectory(),isFile:st.isFile(),size:st.size,modifiedAt:st.mtimeMs})
       }catch{}
     }
     entries.sort((a,b)=>Number(b.isDirectory)-Number(a.isDirectory)||a.fileName.localeCompare(b.fileName))
@@ -751,7 +762,7 @@ function workspaceFile(method,params){
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
       const actual=realpathSync('/proc/self/fd/'+fd),st=fstatSync(fd)
-      if(actual!==path||!containsPath(project,actual)||!st.isFile()||st.size<16||st.size>16*1024*1024)throw Error('Invalid or oversized project MP4')
+      if(actual!==path||!containsPath(project,actual)||!st.isFile()||st.nlink!==1||st.size<16||st.size>16*1024*1024)throw Error('Invalid or oversized project MP4')
       const data=Buffer.alloc(st.size)
       let count=0
       while(count<data.length){
@@ -759,7 +770,7 @@ function workspaceFile(method,params){
         if(!n)break
         count+=n
       }
-      if(count!==st.size||fstatSync(fd).size!==st.size||data.subarray(4,8).toString('ascii')!=='ftyp')throw Error('Invalid or changed MP4')
+      if(count!==st.size||fstatSync(fd).nlink!==1||fstatSync(fd).size!==st.size||data.subarray(4,8).toString('ascii')!=='ftyp')throw Error('Invalid or changed MP4')
       return {dataBase64:data.toString('base64'),size:data.length,mime:'video/mp4'}
     }finally{closeSync(fd)}
   }
@@ -771,7 +782,8 @@ function workspaceFile(method,params){
     for(const node of readdirSync(path,{withFileTypes:true})){
       if(!node.isFile()&&!node.isDirectory())continue
       const child=resolve(path,node.name),st=lstatSync(child)
-      if(st.isSymbolicLink()||!(st.isDirectory()||st.isFile()))continue
+      try{checkPhonePath(child,false)}catch{continue}
+      if(st.isSymbolicLink()||!(st.isDirectory()||st.isFile())||(st.isFile()&&st.nlink!==1))continue
       entries.push({fileName:node.name,isDirectory:st.isDirectory(),size:st.size})
     }
     return{entries}
@@ -781,10 +793,10 @@ function workspaceFile(method,params){
     const path=workspacePath(params?.path)
     if(path!==params.path)throw Error('Backup cannot follow symlinks')
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
-    const stamp=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')
+    const stamp=s=>[s.dev,s.ino,s.size,s.nlink,s.mtimeNs,s.ctimeNs].join(':')
     try{
       const st=fstatSync(fd,{bigint:true})
-      if(!st.isFile()||st.size>BigInt(Number.MAX_SAFE_INTEGER)||realpathSync('/proc/self/fd/'+fd)!==path)throw Error('Invalid backup file')
+      if(!st.isFile()||st.nlink!==1n||st.size>BigInt(Number.MAX_SAFE_INTEGER)||realpathSync('/proc/self/fd/'+fd)!==path)throw Error('Invalid backup file')
       const version=stamp(st),size=Number(st.size)
       if(method==='workspace/backupReadInfo')return{size,version,mode:Number(st.mode&0o777n)}
       if(params.version!==version||!Number.isSafeInteger(params.offset)||params.offset<0||params.offset>size||!Number.isSafeInteger(params.count)||params.count<1||params.count>2*1024*1024)throw Error('Backup source changed or invalid chunk')
@@ -800,8 +812,10 @@ function workspaceFile(method,params){
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
       const st=fstatSync(fd)
-      if(!st.isFile()||st.size>16*1024*1024||realpathSync('/proc/self/fd/'+fd)!==path)throw Error('Invalid backup file')
-      return{dataBase64:readFileSync(fd).toString('base64'),size:st.size}
+      if(!st.isFile()||st.nlink!==1||st.size>16*1024*1024||realpathSync('/proc/self/fd/'+fd)!==path)throw Error('Invalid backup file')
+      const bytes=readFileSync(fd),after=fstatSync(fd)
+      if(after.nlink!==1||after.size!==st.size||after.ctimeMs!==st.ctimeMs||bytes.length!==st.size)throw Error('Backup source changed while reading')
+      return{dataBase64:bytes.toString('base64'),size:st.size}
     }finally{closeSync(fd)}
   }
   if(method==='workspace/read'||method==='fs/readFile'){
@@ -810,9 +824,11 @@ function workspaceFile(method,params){
       const actual=realpathSync('/proc/self/fd/'+fd)
       checkPhonePath(actual,fullAccess)
       const st=fstatSync(fd)
-      if(!st.isFile())throw Error('Нужен обычный файл')
+      if(!st.isFile()||st.nlink!==1)throw Error('Доступ запрещён: файл имеет жёсткие ссылки')
       if(st.size>128*1024*1024)throw Error('Файл превышает 128 МБ')
-      return{dataBase64:readFileSync(fd).toString('base64'),size:st.size,modifiedAt:st.mtimeMs}
+      const bytes=readFileSync(fd),after=fstatSync(fd)
+      if(after.nlink!==1||after.size!==st.size||after.ctimeMs!==st.ctimeMs||bytes.length!==st.size)throw Error('Файл изменился при чтении')
+      return{dataBase64:bytes.toString('base64'),size:st.size,modifiedAt:st.mtimeMs}
     }finally{closeSync(fd)}
   }
   if(method==='workspace/trash'){
@@ -869,7 +885,7 @@ function workspaceFile(method,params){
       try{writeFileSync(fd,buffer)}finally{closeSync(fd)}
     }else{
       const st=lstatSync(path)
-      if(!st.isFile()||st.isSymbolicLink())throw Error('Нужен обычный файл')
+      if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1)throw Error('Доступ запрещён: нужен обычный файл без жёстких ссылок')
       if(typeof params.modifiedAt!=='number'||Math.abs(st.mtimeMs-params.modifiedAt)>0.5)throw Error('Файл изменён на сервере. Откройте его заново.')
       const tmp=resolve(dirname(path),'.opened-'+randomBytes(12).toString('hex')+'.tmp')
       const fd=openSync(tmp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,st.mode&0o777)
@@ -890,7 +906,9 @@ function traceRedactor(text){
 }
 function terminalSafe(text){
   let value=text
-  for(const secret of [PAIR_SECRET,...[...providers.values()].map(p=>p.key),...Object.values(integrations).map(x=>x?.key)])if(secret&&secret.length>=4)value=value.split(secret).join('[REDACTED]')
+  let claudeKey=''
+  if(openedEngine==='claude')try{claudeKey=readClaudeAPIKey(dirname(DEVICE_FILE))}catch{}
+  for(const secret of [PAIR_SECRET,claudeKey,...[...providers.values()].map(p=>p.key),...Object.values(integrations).map(x=>x?.key)])if(secret&&secret.length>=4)value=value.split(secret).join('[REDACTED]')
   return value
 }
 function addOutput(job,text){
@@ -2021,6 +2039,15 @@ async function dispatch(method, params) {
     const {openedMenuReceipts,openedClientReceiptContext,openedVoiceConversation,...remaining}=params
     params=remaining
   }
+  // Authentication must work before the agent has signed in. Dispatch is called
+  // only after paired-device proof verification; no agent tool routes here.
+  if(['claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey'].includes(method)){
+    if(openedEngine!=='claude')throw Error('This operation requires Claude Code')
+    const engine=await getAlternateEngine()
+    const result=await engine.rpc(method,params)
+    if(method!=='claude/auth/status'){workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
+    return result
+  }
   // The signed idle poll needs no Codex round trip and never issues a ticket.
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
@@ -2029,7 +2056,7 @@ async function dispatch(method, params) {
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
-      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,
+      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
       workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
@@ -2072,6 +2099,17 @@ async function dispatch(method, params) {
     if(method==='custom/list')return memoryPublic(customMemory())
     if(params?.confirmed!==true)throw Error('Confirm this action in Opened Chat')
     integrationStorage()
+    if(method==='custom/mcp/run'){
+      if(Object.keys(params).sort().join(',')!=='arguments,confirmed,expectedEndpoint,name,requestID,tool')throw Error('Invalid owner MCP call')
+      const state=customMemory(),args={action:'mcp_call',name:params.name,tool:params.tool,arguments:params.arguments}
+      const entry=validateMCPCall(state,args)
+      if(params.expectedEndpoint!==entry.url)throw Error('The approved MCP endpoint changed')
+      if(typeof params.requestID!=='string'||! /^[a-f0-9-]{36}$/i.test(params.requestID))throw Error('Missing owner request ID')
+      if(customRunIDs.has(params.requestID))throw Error('This request was already submitted; check its outcome before another command')
+      customRunIDs.set(params.requestID,Date.now())
+      if(customRunIDs.size>256)customRunIDs.delete(customRunIDs.keys().next().value)
+      return useMemory(state,args,{allowMCP:true})
+    }
     if(method==='custom/run'){
       const state=customMemory(),command=state.commands[params.name],credential=state.keys[command?.service]
       if(!command||command.method!=='POST'||!credential||params.expectedEndpoint!=='https://'+credential.host+command.path)throw Error('The approved API endpoint changed')
@@ -2085,15 +2123,18 @@ async function dispatch(method, params) {
     saveMemory(agentMemoryFile,next)
     return memoryPublic(next)
   }
-  if(loggedIn && ['integration/browserView','integration/browserStop'].includes(method)){
+  if(loggedIn && ['integration/browserView','integration/browserStop','integration/browserControl','integration/browserControlState'].includes(method)){
     reloadIntegrationKeys()
     if(!integrationEnabled('steel')||typeof params?.threadId!=='string'||typeof params?.sessionId!=='string')throw Error('Steel browser unavailable')
     if(method==='integration/browserView')return steelBrowser.view(params.threadId,params.sessionId,integrations.steel.key)
+    if(method==='integration/browserControlState')return steelBrowser.ownerState(params.threadId,params.sessionId)
+    if(method==='integration/browserControl'){if(params.confirmed!==true)throw Error('Confirm browser control in Opened Chat');return steelBrowser.ownerControl(params.threadId,params.sessionId,integrations.steel.key,params.action,params.lease)}
     if(params.confirmed!==true)throw Error('Confirm stopping the browser in Opened Chat')
-    return steelBrowser.run(params.threadId,integrations.steel.key,{action:'stop',sessionId:params.sessionId})
+    return steelBrowser.stopByOwner(params.threadId,params.sessionId,integrations.steel.key)
   }
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
   if (openedEngine==='ensemble' && loggedIn && method==='ensemble/memberStatus')return (await getAlternateEngine()).rpc(method,params)
+  if (openedEngine==='hermes' && loggedIn && method==='turn/approval')return (await getAlternateEngine()).rpc(method,params)
   if (openedEngine==='hermes' && loggedIn && ['hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete'].includes(method))return (await getAlternateEngine()).rpc(method,params)
   if (codexMode && loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
   if (codexMode && loggedIn && method === 'account/rateLimits/read')
@@ -2293,9 +2334,10 @@ server.on('request', async (req,res) => {
     if(method==='backup/credentials'){
       if(params?.confirmed!==true)return reply(400,{error:'Confirm Keychain backup on iPhone'})
       reloadIntegrationKeys()
+      const claudeKey=openedEngine==='claude'?readClaudeAPIKey(dirname(DEVICE_FILE)):''
       return reply(200,{
         integrations:Object.fromEntries(Object.entries(integrations).filter(([name,p])=>integrationNames.has(name)&&typeof p?.key==='string').map(([name,p])=>[name,{key:p.key,account:p.account??''}])),
-        providers:openedEngine==='codex'?[...providers.entries()].map(([id,p])=>({id,name:p.name,model:p.model,baseURL:p.baseURL,key:p.key})):[],
+        providers:openedEngine==='codex'?[...providers.entries()].map(([id,p])=>({id,name:p.name,model:p.model,baseURL:p.baseURL,key:p.key})):claudeKey?[{id:'claude-api',name:'Anthropic',model:'default',baseURL:'https://api.anthropic.com',key:claudeKey}]:[],
         customKeys:customMemory().keys
       })
     }
@@ -2313,7 +2355,7 @@ server.on('request', async (req,res) => {
         })
         result={...result,data:[...archived,...native]}
       }
-      recordDiagnostic(method,200,started);reply(200,result)
+      recordDiagnostic(method,200,started);reply(200,openedEngine==='claude'?redactProviderSecrets(result):result)
     } catch(e) {
       recordDiagnostic(method,400,started);reply(400,redactProviderSecrets({error:e.message}))
     }

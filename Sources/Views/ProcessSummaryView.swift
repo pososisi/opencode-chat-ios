@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // Expandable action timeline based on the layout principles of AI Elements
 // Tool/Task and LangSmith trajectory views. Rendering is local SwiftUI.
@@ -123,12 +124,62 @@ private enum ProcessSummaryPresentation {
 
 }
 
+// Native Hermes tool approvals are distinct from permission to launch the agent.
+struct HermesPendingApproval: Equatable {
+    let turnID: String
+    let requestID: String
+    let message: String
+    let canApprove: Bool
+    let canDeny: Bool
+}
+
+struct HermesApprovalCard: View {
+    let approval: HermesPendingApproval
+    var onDecision: (HermesPendingApproval, Bool) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(CatalogLanguage.text("Ожидается подтверждение действия", "Tool approval required", "Потрібне підтвердження дії"),
+                  systemImage: "exclamationmark.shield")
+                .font(.headline).foregroundStyle(AppTheme.warning)
+            Text(verbatim: approval.message)
+                .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+            if approval.canApprove || approval.canDeny {
+                HStack {
+                    if approval.canDeny {
+                        Button(CatalogLanguage.text("Отклонить", "Deny", "Відхилити"), role: .destructive) {
+                            onDecision(approval, false)
+                        }.buttonStyle(.bordered)
+                    }
+                    if approval.canApprove {
+                        Button(CatalogLanguage.text("Разрешить один раз", "Allow once", "Дозволити один раз")) {
+                            onDecision(approval, true)
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }
+            } else {
+                Text(verbatim: CatalogLanguage.text("Сервер не передал запрос целиком. Остановите процесс.", "The server did not expose a complete request. Stop the run.", "Сервер не передав повний запит. Зупиніть процес."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(14).processCard()
+    }
+}
+
+// A presented navigation destination can keep its initial value even after the
+// parent refreshes. Share a live reference so the open detail reflects polling.
+private final class ProcessDetailSource: ObservableObject {
+    @Published var progress: SessionProgress?
+    @Published var approval: HermesPendingApproval?
+}
+
 struct ProcessSummaryView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.dismiss) private var dismiss
     let progress: SessionProgress?
     var onStop: (() -> Void)? = nil
     var loadingDetails = false
+    var approval: HermesPendingApproval? = nil
+    var onApproval: ((HermesPendingApproval, Bool) -> Void)? = nil
+    @StateObject private var detailSource = ProcessDetailSource()
 
     var body: some View {
         let _ = paletteRevision
@@ -138,6 +189,9 @@ struct ProcessSummaryView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             overview(progress)
+                            if let approval, let onApproval {
+                                HermesApprovalCard(approval: approval, onDecision: onApproval)
+                            }
                             if loadingDetails {
                                 HStack(spacing: 8) {
                                     ProgressView().controlSize(.small)
@@ -170,6 +224,12 @@ struct ProcessSummaryView: View {
                 }
             }
         }
+        .onAppear {
+            detailSource.progress = progress
+            detailSource.approval = approval
+        }
+        .onChange(of: progress) { _, next in detailSource.progress = next }
+        .onChange(of: approval) { _, next in detailSource.approval = next }
     }
 
     private func overview(_ progress: SessionProgress) -> some View {
@@ -240,7 +300,7 @@ struct ProcessSummaryView: View {
             } else {
                 ForEach(Array(actions.enumerated()), id: \.element.id) { index, step in
                     NavigationLink {
-                        ProcessStepDetailView(step: step)
+                        ProcessStepDetailView(initialStep: step, source: detailSource, onApproval: onApproval, onStop: onStop)
                     } label: {
                         actionRow(step, last: index == actions.count - 1)
                     }.buttonStyle(.plain)
@@ -280,9 +340,18 @@ struct ProcessSummaryView: View {
     }
 }
 
-struct ProcessStepDetailView: View {
+private struct ProcessStepDetailView: View {
     @Environment(\.paletteRevision) private var paletteRevision
-    let step: SessionProgress.Step
+    let initialStep: SessionProgress.Step
+    @ObservedObject var source: ProcessDetailSource
+    var onApproval: ((HermesPendingApproval, Bool) -> Void)?
+    var onStop: (() -> Void)?
+    private var step: SessionProgress.Step {
+        if let current = source.progress?.steps.first(where: { $0.id == initialStep.id }) { return current }
+        var fallback = initialStep
+        if source.progress?.isRunning == false && fallback.reportedOutcome == .running { fallback.outcome = .unknown }
+        return fallback
+    }
 
     private var fields: [ProcessTrace.Field] { ProcessSummaryPresentation.fields(step) }
 
@@ -306,6 +375,15 @@ struct ProcessStepDetailView: View {
                     }
                     Spacer(minLength: 0)
                 }.padding(14).processCard()
+
+                if let approval = source.approval, let onApproval {
+                    HermesApprovalCard(approval: approval, onDecision: onApproval)
+                }
+                if step.reportedOutcome == .running, let onStop {
+                    Button(role: .destructive, action: onStop) {
+                        Label("Остановить", systemImage: "stop.circle")
+                    }.buttonStyle(.bordered)
+                }
 
                 if fields.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {

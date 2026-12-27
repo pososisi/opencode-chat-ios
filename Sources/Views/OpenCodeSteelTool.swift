@@ -12,16 +12,27 @@ enum OpenCodeSteelTool {
         import { writeFileSync, unlinkSync, readFileSync, renameSync } from 'node:fs'
         const scope='opencode'
         const recordPath=id=>fileURLToPath(new URL('opened-steel-'+id+'.json',import.meta.url))
+        const controlPath=id=>fileURLToPath(new URL('opened-steel-owner-'+id+'.json',import.meta.url))
+        const readOwner=id=>{
+          try{return JSON.parse(readFileSync(controlPath(id),'utf8'))}
+          catch(e){if(e.code==='ENOENT')return null;return {controller:'owner',version:'invalid'}}
+        }
+        const writeOwner=(id,state)=>{
+          const path=controlPath(id),temp=path+'.'+randomUUID()+'.tmp'
+          try{writeFileSync(temp,JSON.stringify(state),{flag:'wx',mode:0o600});renameSync(temp,path)}
+          finally{try{unlinkSync(temp)}catch{}}
+        }
         const browser=new SteelBrowser({
+          readControl:readOwner,writeControl:writeOwner,
           restore:id=>{try{return JSON.parse(readFileSync(recordPath(id),'utf8'))}catch{return null}},
           onRecord:(record,debugUrl,progress)=>{
             const path=recordPath(record.sessionId)
             if(debugUrl){
               const temp=path+'.'+randomUUID()+'.tmp'
-              try{writeFileSync(temp,JSON.stringify({...record,debugUrl,...progress}),{flag:'wx',mode:0o600});renameSync(temp,path)}
+              try{writeFileSync(temp,JSON.stringify({...record,debugUrl,...progress,controlProtocol:1}),{flag:'wx',mode:0o600});renameSync(temp,path)}
               finally{try{unlinkSync(temp)}catch{}}
-              const timer=setTimeout(()=>{try{unlinkSync(path)}catch{}},Math.max(0,record.expiresAt-Date.now()+100));timer.unref?.()
-            }else try{unlinkSync(path)}catch{}
+              const timer=setTimeout(()=>{try{unlinkSync(path)}catch{};try{unlinkSync(controlPath(record.sessionId))}catch{}},Math.max(0,record.expiresAt-Date.now()+100));timer.unref?.()
+            }else {try{unlinkSync(path)}catch{};try{unlinkSync(controlPath(record.sessionId))}catch{}}
           }
         })
         const key=process.env.OPENED_SEARCH_KEY

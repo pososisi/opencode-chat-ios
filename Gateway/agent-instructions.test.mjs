@@ -4,7 +4,7 @@ import { buildAgentInstructions, openedMenuCatalog, openedMenuCatalogScoped, ope
 
 test('integration context is compact and scoped catalog has actual status',()=>{
   const text=buildAgentInstructions({dynamicTools:true,enabled:{exa:true,openai:true,tavily:true}})
-  assert(text.length<1800)
+  assert(text.length<2200)
   assert.match(text,/opened_list_actions/)
   assert.doesNotMatch(text,/Semantic web search|provider one of/)
   const category=openedMenuCatalogScoped('codex',{category:'search'},{exa:true})
@@ -226,9 +226,10 @@ test('OpenCode bundled MCP tool reports a verified account without exposing iden
     const swift=await readFile(new URL('../Sources/Views/OpenCodeAgentMemoryTool.swift',import.meta.url),'utf8')
     const quotes=String.fromCharCode(34).repeat(3)
     const shell=swift.split('#'+quotes)[1].split(quotes+'#')[0]
-    const [memory,instructions]=await Promise.all(['agent-memory.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
+    const [memory,skills,rawInstructions]=await Promise.all(['agent-memory.mjs','agent-skills.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
+    const instructions=rawInstructions.replace("import { agentSkillsLookup } from './agent-skills.mjs'\n",'')
     const module=join(home,'catalog.mjs')
-    await writeFile(module,memory+'\n'+instructions.replace(/(x64:|arm64:)'[a-f0-9]{64}'/g,(_,arch)=>arch+"'"+hash+"'")+'\n'+shell)
+    await writeFile(module,memory+'\n'+skills+'\n'+instructions.replace(/(x64:|arm64:)'[a-f0-9]{64}'/g,(_,arch)=>arch+"'"+hash+"'")+'\n'+shell)
     child=spawn(process.execPath,[module],{env:{HOME:home,PATH:process.env.PATH,OPENED_ACCOUNT_ENGINE:'opencode'},stdio:['pipe','pipe','pipe']})
     const result=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('MCP fixture timed out')),10000)
@@ -246,4 +247,126 @@ test('OpenCode bundled MCP tool reports a verified account without exposing iden
     assert.equal(status.configured,true)
     assert.equal(status.connect,undefined)
   }finally{child?.kill();await rm(home,{recursive:true,force:true})}
+})
+
+test('Graphify and separate development/build menus work for all six engines',()=>{
+  for (const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']) {
+    const categories=openedMenuCatalogScoped(engine).categories.map(c=>c.id)
+    assert(categories.includes('development')&&categories.includes('builds'))
+    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'development'}).services.map(s=>s.id),['context-mode','graphify','agent-skills'])
+    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'builds'}).services.map(s=>s.id),['github','codemagic','xtool'])
+    const graphify=openedMenuCatalogScoped(engine,{service:'graphify'})
+    assert.equal(graphify.configured,null)
+    assert.equal(graphify.status,"unverified")
+    assert.match(graphify.commands,/extract \. --code-only/)
+    assert.match(graphify.commands,/current\/bin\/graphify/)
+    assert.equal(graphify.connect,openedMenuProposal({action:'connect',service:'graphify'}))
+    assert.equal(openedMenuProposal({action:'settings',service:'builds'}),'[[opened-menu: {"action":"settings","service":"builds"}]]')
+  }
+})
+
+test('OpenCode managed MCP reads live owner policy and consumes exact approval once',async()=>{
+  const {mkdtemp,writeFile,readFile,rm,readdir}=await import('node:fs/promises')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {spawn}=await import('node:child_process')
+  const {createInterface}=await import('node:readline')
+  const home=await mkdtemp(join(tmpdir(),'opened-mcp-policy-'))
+  let child
+  try{
+    const swift=await readFile(new URL('../Sources/Views/OpenCodeAgentMemoryTool.swift',import.meta.url),'utf8')
+    const quotes=String.fromCharCode(34).repeat(3)
+    const shell=swift.split('#'+quotes)[1].split(quotes+'#')[0]
+    const [memory,skills,rawInstructions]=await Promise.all(['agent-memory.mjs','agent-skills.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
+    const instructions=rawInstructions.replace("import { agentSkillsLookup } from './agent-skills.mjs'\n",'')
+    const module=join(home,'catalog.mjs'), config=join(home,'config.json')
+    await writeFile(module,memory+'\n'+skills+'\n'+instructions+'\n'+shell)
+    const call={action:'mcp_call',name:'fixture',tool:'delete_dummy',arguments:{id:'dummy'}}
+    // Deliberately invalid isolated URL ensures no real request can be issued,
+    // even when the test reaches the actual approved call path.
+    const state={keys:{},commands:{},mcp:{fixture:{name:'fixture',url:'https://127.0.0.1/mcp',description:'Fixture'}}}
+    const save=()=>writeFile(config,JSON.stringify({mcp:{servers:{opened_agent_memory:{environment:{OPENED_CUSTOM_VAULT:JSON.stringify(state)}}}}}))
+    await save()
+    child=spawn(process.execPath,[module],{env:{HOME:home,PATH:process.env.PATH,OPENED_CATALOG_CONFIG:config},stdio:['pipe','pipe','pipe']})
+    const stream=createInterface({input:child.stdout})
+    const lines=stream[Symbol.asyncIterator]()
+    let id=0
+    async function invoke(args,name='opened_custom'){
+      child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method:'tools/call',params:{name,arguments:args}})+'\n')
+      const answer=await Promise.race([lines.next(),new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('MCP policy fixture timed out')),5000);timer.unref()})])
+      assert(!answer.done)
+      return JSON.parse(answer.value).result
+    }
+    const index=JSON.parse((await invoke({service:'agent-skills'},'opened_list_actions')).content[0].text)
+    assert.equal(index.skills.length,26);assert(!('content' in index))
+    const one=JSON.parse((await invoke({service:'agent-skills',skill:'debugging-and-error-recovery'},'opened_list_actions')).content[0].text)
+    assert.equal(one.id,'debugging-and-error-recovery');assert.match(one.content,/^---\nname: debugging-and-error-recovery/);assert(!('skills' in one))
+    const off=await invoke(call)
+    assert.match(off.content[0].text,/public HTTPS MCP endpoint/)
+    state.mcpAlwaysAsk=true;await save()
+    const blocked=JSON.parse((await invoke(call)).content[0].text)
+    assert.equal(blocked.confirmationRequired,true)
+    state.approval={id:'11111111-1111-1111-1111-111111111111',expires:Date.now()+10000,args:call};await save()
+    const different=JSON.parse((await invoke({...call,arguments:{id:'different'}})).content[0].text)
+    assert.equal(different.confirmationRequired,true)
+    assert.match((await invoke(call)).content[0].text,/public HTTPS MCP endpoint/)
+    assert((await readdir(home)).includes('opened-memory-used-'+state.approval.id))
+    assert.match((await invoke(call)).content[0].text,/already been used/)
+  }finally{child?.kill();await rm(home,{recursive:true,force:true})}
+})
+test('Agent Skills returns a compact index or exactly one intact upstream Markdown skill on every engine',async()=>{
+  const {agentSkillsIndex,agentSkillsLookup,agentSkillsRevision}=await import('./agent-skills.mjs')
+  const {createHash}=await import('node:crypto')
+  assert.equal(agentSkillsIndex.length,26)
+  assert.equal(new Set(agentSkillsIndex.map(x=>x.id)).size,26)
+  const ids=agentSkillsIndex.map(x=>x.id)
+  const text=JSON.stringify(agentSkillsLookup())
+  assert(text.length<7000)
+  assert(!text.includes('"content"'))
+  assert(!text.includes('---\\nname:'))
+  for(const id of ids){
+    const item=agentSkillsLookup({skill:id})
+    const body=Buffer.from(item.content,'utf8')
+    assert.equal(item.blobSHA,createHash('sha1').update('blob '+body.length+'\0').update(body).digest('hex'))
+    assert(item.content.startsWith('---\nname: '+id+'\n'))
+    assert.match(item.source,new RegExp(agentSkillsRevision))
+    assert.match(item.policy,/owner confirmations/)
+    assert(!('skills' in item))
+  }
+  for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
+    const catalog=openedMenuCatalogScoped(engine,{service:'agent-skills'})
+    assert.equal(catalog.skills.length,26)
+    assert(!('content' in catalog))
+    const chosen=openedMenuCatalogScoped(engine,{service:'agent-skills',skill:'test-driven-development'})
+    assert.equal(chosen.content,agentSkillsLookup({skill:'test-driven-development'}).content)
+    assert(!('skills' in chosen))
+    assert.doesNotMatch(buildAgentInstructions({engine}),/---\nname:|Red-Green-Refactor/)
+    assert.match(buildAgentInstructions({engine}),/Agent Skills/)
+  }
+  for(const bad of [{skill:'../AGENTS.md'},{skill:'all'},{skill:['test-driven-development']},{skill:null},{skill:'__proto__'},{skill:'security-and-hardening',all:true}])assert.throws(()=>agentSkillsLookup(bad))
+  assert.throws(()=>openedMenuCatalogScoped('codex',{service:'github',skill:'test-driven-development'}))
+})
+test('standalone skill CLI and read-only MCP serve one chosen file without network, installs or tools',async()=>{
+  const {spawnSync}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
+  const file=fileURLToPath(new URL('./agent-skills.mjs',import.meta.url))
+  const proc=(...args)=>spawnSync(process.execPath,[file,...args],{encoding:'utf8'})
+  const list=JSON.parse(proc('--list').stdout)
+  assert.equal(list.skills.length,26);assert(!('content' in list))
+  const selected=JSON.parse(proc('--skill','security-and-hardening').stdout)
+  assert.equal(selected.id,'security-and-hardening')
+  assert.match(selected.content,/^---\nname: security-and-hardening/)
+  assert.notEqual(proc('--skill','all').status,0)
+  const requests=[
+    {jsonrpc:'2.0',id:1,method:'tools/list'},
+    {jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'opened_development_skill',arguments:{skill:'security-and-hardening'}}},
+    {jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'opened_development_skill',arguments:{skill:['security-and-hardening','test-driven-development']}}},
+    {jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'opened_browser',arguments:{}}}
+  ]
+  const mcp=spawnSync(process.execPath,[file,'--mcp'],{input:requests.map(x=>JSON.stringify(x)).join('\n')+'\n',encoding:'utf8'})
+  assert.equal(mcp.status,0)
+  const [tools,one,bad,other]=mcp.stdout.trim().split('\n').map(JSON.parse)
+  assert.deepEqual(tools.result.tools.map(t=>t.name),['opened_development_skill'])
+  assert.equal(JSON.parse(one.result.content[0].text).content,selected.content)
+  assert(bad.error);assert(other.error)
 })

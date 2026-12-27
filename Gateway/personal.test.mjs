@@ -54,7 +54,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
-    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+script.slice(script.indexOf('cd "$dir"'))
+    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/agent-skills.mjs" <<\'OPENED_SKILLS\'\n'+readFileSync(new URL('agent-skills.mjs',import.meta.url),'utf8')+'\nOPENED_SKILLS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+script.slice(script.indexOf('cd "$dir"'))
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
@@ -242,6 +242,9 @@ echo @missing
   for(const [tool,args,success,expected] of [
     ['opened_list_actions',{},true,'development'],
     ['opened_list_actions',{service:'github'},true,'github-bind'],
+    ['opened_list_actions',{service:'agent-skills'},true,'security-and-hardening'],
+    ['opened_list_actions',{service:'agent-skills',skill:'security-and-hardening'},true,'name: security-and-hardening'],
+    ['opened_list_actions',{service:'agent-skills',skill:'all'},false,'Unknown Agent Skills entry'],
     ['opened_propose_menu',{action:'connect',service:'codemagic'},true,'[[opened-menu: {"action":"connect","service":"codemagic"}]]'],
     ['opened_propose_menu',{action:'connect',service:'codemagic',token:'private-token'},false,'Invalid menu arguments']
   ]) {
@@ -256,6 +259,11 @@ echo @missing
     assert.equal(answer.success,success)
     assert(answer.contentItems[0].text.includes(expected))
     assert(!JSON.stringify(answer).includes('private-token'))
+    if(args.service==='agent-skills'&&success){
+      const data=JSON.parse(answer.contentItems[0].text)
+      if(args.skill){assert.equal(data.id,args.skill);assert(!('skills' in data))}
+      else {assert.equal(data.skills.length,26);assert(!('content' in data))}
+    }
     assert.equal((await call('xtool/status',{})).id,built.id)
   }
   // Only a separately signed owner action starts compilation.

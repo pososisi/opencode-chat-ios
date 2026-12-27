@@ -118,25 +118,6 @@ struct SetupCommand: View {
     }
 }
 
-/// A small release-testing warning, consistent in the chooser and Settings.
-/// Keeps the engine name and description unchanged.
-struct EngineTestingBadge: View {
-    let kind: EngineKind?
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if kind?.isUntested == true {
-            Text(verbatim: CatalogLanguage.text("Не протестирован", "Untested", "Не протестовано"))
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(colorScheme == .dark ? Color.orange : Color(red: 0.58, green: 0.28, blue: 0.03))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.orange.opacity(0.14), in: Capsule())
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 struct ServicePicker: View {
     @Environment(\.paletteRevision) private var paletteRevision
     private typealias Destination = EngineKind
@@ -148,6 +129,8 @@ struct ServicePicker: View {
     @StateObject private var gateway = CodexGateway()
     @State private var address = ""
     @State private var token = ""
+    @State private var claudeAPIKey = ""
+    @State private var useClaudeAPI = false
     @State private var legacy = false
     @State private var path: [Destination] = []
     @State private var registrationError: String?
@@ -211,7 +194,11 @@ struct ServicePicker: View {
 
     private func register(_ kind: EngineKind, credentials: EngineCredentials) {
         do {
-            try engines.add(kind: kind, name: name, credentials: credentials)
+            let profile = try engines.add(kind: kind, name: name, credentials: credentials)
+            if kind == .claude, useClaudeAPI, !claudeAPIKey.isEmpty {
+                _ = ProviderKeyVault.save(scope: profile.storageScope, record: .init(id: "claude-api", name: "Anthropic", baseURL: "https://api.anthropic.com", models: ["default"], key: claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines), runtime: "anthropic_messages"))
+            }
+            claudeAPIKey = ""
             if isAdding { dismiss() }
         } catch {
             registrationError = error.localizedDescription
@@ -220,6 +207,7 @@ struct ServicePicker: View {
 
     private func reset() {
         address = ""; token = ""; gateway.code = ""; legacy = false
+        claudeAPIKey = ""; useClaudeAPI = false
     }
 
     private func prepare(_ destination: Destination) {
@@ -255,7 +243,6 @@ struct ServicePicker: View {
                     .background(AppTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: destination.title).font(.title3.bold())
-                    EngineTestingBadge(kind: destination)
                     Text(verbatim: engineDescription(destination))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -281,9 +268,23 @@ struct ServicePicker: View {
                 if let host = URL(string: address)?.host {
                     Label(host, systemImage: "server.rack").font(.caption).foregroundStyle(.secondary)
                 }
-                WelcomeAction(title: gateway.busy ? "Подключаемся…" : "Подключиться") {
-                    gateway.run { try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue, rememberLegacy: false) }
-                }.disabled(address.isEmpty || (legacy && token.isEmpty))
+                if destination == .claude && useClaudeAPI {
+                    ClaudeAPIKeyField(key: $claudeAPIKey)
+                }
+                WelcomeAction(title: gateway.busy ? L10n.text("Подключаемся…") : (destination == .claude && useClaudeAPI ? ClaudeAPIKeyField.loginTitle : L10n.text("Подключиться"))) {
+                    gateway.run {
+                        try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue, rememberLegacy: false,
+                                                  claudeAPIKey: destination == .claude && useClaudeAPI ? claudeAPIKey : nil)
+                    }
+                }.disabled(address.isEmpty || (legacy && token.isEmpty) || (destination == .claude && useClaudeAPI && claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                if destination == .claude {
+                    Button {
+                        useClaudeAPI.toggle(); claudeAPIKey = ""
+                    } label: {
+                        Label(useClaudeAPI ? CatalogLanguage.text("Войти через аккаунт", "Sign in with account", "Увійти через акаунт") : ClaudeAPIKeyField.loginTitle,
+                              systemImage: useClaudeAPI ? "person.crop.circle" : "key.fill")
+                    }
+                }
                 if !legacy {
                     DisclosureGroup("Как получить ссылку?") {
                         setupInstructions(destination)
@@ -313,7 +314,7 @@ struct ServicePicker: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: L10n.text("Разрешите порт для iPhone:") + " " + String(destination.port))
             if destination == .claude {
-                Text("Установите Claude Code на сервере и войдите в аккаунт.")
+                Text(verbatim: CatalogLanguage.text("Установите Claude Code на сервере. Войдите по API в приложении или через аккаунт в терминале.", "Install Claude Code on the server. Sign in with an API key here or an account in the terminal.", "Встановіть Claude Code на сервері. Увійдіть за API в застосунку або через акаунт у терміналі."))
                 SetupCommand(display: "claude auth login", command: "claude auth login")
             } else if destination == .hermes {
                 Text(verbatim: CatalogLanguage.text("Установите Hermes Agent на сервере. После подключения добавьте API-провайдера в меню «Модели».", "Install Hermes Agent on the server. After connecting, add an API provider in Models.", "Встановіть Hermes Agent на сервері. Після підключення додайте API-провайдера в меню «Моделі»."))
@@ -333,6 +334,20 @@ struct ServicePicker: View {
                 .font(.footnote).foregroundStyle(.secondary)
             if destination == .codex { Button("Сервер с App Attest") { reset(); legacy = true } }
         }.font(.subheadline).padding(.top, 12)
+    }
+}
+
+struct ClaudeAPIKeyField: View {
+    @Binding var key: String
+    static var loginTitle: String { CatalogLanguage.text("Войти по API", "Sign in with API key", "Увійти за API") }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureField("sk-ant-api…", text: $key)
+                .accessibilityLabel("Anthropic API Key")
+                .connectionField()
+            Text(verbatim: CatalogLanguage.text("Ключ Anthropic Console. Запросы оплачиваются по API-тарифу.", "Anthropic Console key. Model requests are billed at API rates.", "Ключ Anthropic Console. Запити оплачуються за API-тарифом."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 }
 

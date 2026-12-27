@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.75"
-    CURRENT_PROJECT_VERSION: "86"
+    MARKETING_VERSION: "0.9.76"
+    CURRENT_PROJECT_VERSION: "87"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -25,6 +25,8 @@ targets:
       - path: Gateway/server.mjs
         buildPhase: resources
       - path: Gateway/agent-instructions.mjs
+        buildPhase: resources
+      - path: Gateway/agent-skills.mjs
         buildPhase: resources
       - path: Gateway/steel-browser.mjs
         buildPhase: resources
@@ -82,7 +84,8 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: "Приложение подключается к вашему серверу OpenCode в локальной сети."
-        NSPhotoLibraryUsageDescription: "Фото прикрепляются к сообщению в чате."
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        NSPhotoLibraryUsageDescription: "Доступ нужен для галереи из трёх колонок. В чат добавляются только выбранные фото и видео."
         NSCameraUsageDescription: "Снимок с камеры прикрепляется к сообщению в чате."
         NSSpeechRecognitionUsageDescription: "Диктовка преобразует речь в текст запроса Codex на устройстве."
         NSMicrophoneUsageDescription: "Микрофон нужен для голосового диалога с агентом."

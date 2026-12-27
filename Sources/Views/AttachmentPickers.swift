@@ -1,5 +1,7 @@
 import AVFoundation
 import CoreTransferable
+import ImageIO
+import Photos
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -131,6 +133,246 @@ enum ComposerDocumentReader {
 
 }
 
+/// Read only user-selected items, with the actual decoded image type rather
+/// than guessing the extension from the provider's advertised representations.
+enum ComposerMediaImporter {
+    static func attachment(from item: ComposerGalleryItem) async throws -> PromptAttachment {
+        switch item {
+        case .asset(let asset): return try await ComposerLibraryResource.attachment(asset)
+        case .system(let item): return try await attachment(from: item)
+        }
+    }
+
+    static func attachment(from item: PhotosPickerItem) async throws -> PromptAttachment {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+            guard let movie = try await item.loadTransferable(type: ComposerPickedMovie.self) else {
+                throw AttachmentError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
+            }
+            return PromptAttachment(name: movie.name, mimeType: movie.mimeType, data: movie.data)
+        }
+        guard let data = try await item.loadTransferable(type: Data.self) else {
+            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать фото.", "Could not read photo.", "Не вдалося прочитати фото."))
+        }
+        return try imageAttachment(data)
+    }
+
+    static func imageAttachment(_ data: Data, suggestedName: String? = nil) throws -> PromptAttachment {
+        guard !data.isEmpty, data.count <= 20 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String), type.conforms(to: .image),
+              UIImage(data: data) != nil else {
+            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать фото до 20 МБ.", "Could not read a photo up to 20 MB.", "Не вдалося прочитати фото до 20 МБ."))
+        }
+        let raw = suggestedName ?? ""
+        if !raw.isEmpty, TelegramSessionAttachment.sensitiveName(raw) { throw TelegramSessionWarning.sessionFile }
+        let stem = (raw as NSString).deletingPathExtension
+        let safeStem = !stem.isEmpty && stem.utf8.count < 200 && !stem.contains("/") && !stem.contains("\\") &&
+            stem.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+            ? stem : "photo-" + String(UUID().uuidString.prefix(8))
+        return PromptAttachment(name: safeStem + "." + (type.preferredFilenameExtension ?? "jpg"),
+                                mimeType: type.preferredMIMEType ?? "application/octet-stream", data: data)
+    }
+}
+
+/// A drop provider's security-scoped access must be initiated *inside* the
+/// SwiftUI onDrop closure. Loading after an unstructured Task starts can lose
+/// access, especially for Screenshot/Photos system payloads.
+enum ComposerDropReader {
+    static let types: [UTType] = [.image, .movie, .fileURL, .pdf, .plainText, .data]
+    private static let sizeLimit = 20 * 1024 * 1024
+
+    // Providers may complete concurrently. Keep a bounded batch with an
+    // explicit lock instead of capturing mutable arrays in callback closures.
+    private final class Batch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var results: [Result<PromptAttachment, Error>?]
+        private var remaining: Int
+        private var finished = false
+        init(count: Int, byteLimit: Int) {
+            results = Array(repeating: nil, count: count)
+            remaining = max(0, min(20 * 1024 * 1024, byteLimit))
+        }
+        func store(_ result: Result<PromptAttachment, Error>, at index: Int) {
+            lock.lock(); defer { lock.unlock() }
+            guard !finished else { return }
+            if case .some = results[index] { return }
+            if case .success(let file) = result {
+                guard file.byteCount <= remaining else {
+                    results[index] = .failure(AttachmentError("Лимит вложений 20 МБ.")); return
+                }
+                remaining -= file.byteCount
+            }
+            results[index] = result
+        }
+        func finish() -> [Result<PromptAttachment, Error>]? {
+            lock.lock(); defer { lock.unlock() }
+            guard !finished else { return nil }
+            finished = true
+            let values = results.map { $0 ?? .failure(AttachmentError("Не удалось прочитать вложение. Повторите перетаскивание.")) }
+            results = []
+            return values
+        }
+    }
+
+    // Request alternate representations inside the same drop grant and retain
+    // exactly one successful attachment, even when multiple callbacks arrive.
+    private final class ImageRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: Int
+        private var finished = false
+        private let completion: (Result<PromptAttachment, Error>) -> Void
+        init(count: Int, completion: @escaping (Result<PromptAttachment, Error>) -> Void) {
+            pending = count; self.completion = completion
+        }
+        var canContinue: Bool { lock.lock(); defer { lock.unlock() }; return !finished }
+        func receive(_ result: Result<PromptAttachment, Error>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            pending -= 1
+            let deliver: Bool
+            if case .success = result { deliver = true } else { deliver = pending == 0 }
+            if deliver { finished = true }
+            lock.unlock()
+            if deliver { completion(result) }
+        }
+    }
+
+    @MainActor @discardableResult
+    static func load(_ providers: [NSItemProvider], limit: Int, byteLimit: Int = 20 * 1024 * 1024,
+                     completion: @escaping @MainActor ([Result<PromptAttachment, Error>], Int) -> Void) -> Bool {
+        guard limit > 0, !providers.isEmpty else { return false }
+        let selected = Array(providers.prefix(limit))
+        let group = DispatchGroup()
+        let batch = Batch(count: selected.count, byteLimit: byteLimit)
+        let excess = providers.count - selected.count
+        // Every load is started synchronously here, before onDrop returns.
+        for (index, provider) in selected.enumerated() {
+            group.enter()
+            start(provider) { result in
+                batch.store(result, at: index)
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            guard let values = batch.finish() else { return }
+            Task { @MainActor in completion(values, excess) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            guard let values = batch.finish() else { return }
+            Task { @MainActor in completion(values, excess) }
+        }
+        return true
+    }
+
+    private static func document(from item: NSSecureCoding?) throws -> PromptAttachment {
+        let url: URL?
+        if let value = item as? URL { url = value }
+        else if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
+        else { url = nil }
+        guard let url, url.isFileURL else { throw AttachmentError("Выберите локальный файл.") }
+        return try ComposerDocumentReader.readAttachment(at: url)
+    }
+
+    private static func start(_ provider: NSItemProvider, completion: @escaping (Result<PromptAttachment, Error>) -> Void) {
+        let name = provider.suggestedName
+        if let name, TelegramSessionAttachment.sensitiveName(name) {
+            completion(.failure(TelegramSessionWarning.sessionFile)); return
+        }
+        let registered = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        let imageType = registered.first(where: { $0 == .png }) ?? registered.first(where: { $0 == .jpeg }) ??
+            registered.first(where: { $0.conforms(to: .image) && $0 != .image })
+        let movieType = registered.first(where: { $0.conforms(to: .movie) && $0 != .movie })
+        if let type = movieType ?? (provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) ? .movie : nil) {
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                do {
+                    if let error { throw error }
+                    guard let url else { throw AttachmentError("Не удалось прочитать видео.") }
+                    // NSItemProvider deletes this copy as soon as the callback returns.
+                    let movie = try ComposerPickedMovie.readFile(url)
+                    completion(.success(PromptAttachment(name: movie.name, mimeType: movie.mimeType, data: movie.data)))
+                } catch { completion(.failure(error)) }
+            }
+            return
+        }
+        // A screenshot may advertise a PNG, a UIKit image and a temporary
+        // file URL. Start the viable representations together; a failure in
+        // one must not leave the screenshot unselected or import it twice.
+        let rawImageType = imageType ?? (provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ? .image : nil)
+        let objectImage = provider.canLoadObject(ofClass: UIImage.self)
+        if rawImageType != nil || objectImage {
+            let fileImage = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+            let race = ImageRace(count: (rawImageType != nil ? 1 : 0) + (objectImage ? 1 : 0) + (fileImage ? 1 : 0), completion: completion)
+            if let type = rawImageType {
+                provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+                    guard race.canContinue else { return }
+                    do {
+                        if let error { throw error }
+                        guard let data else { throw AttachmentError("Не удалось прочитать изображение.") }
+                        race.receive(.success(try ComposerMediaImporter.imageAttachment(data, suggestedName: name)))
+                    } catch { race.receive(.failure(error)) }
+                }
+            }
+            if objectImage {
+                provider.loadObject(ofClass: UIImage.self) { item, error in
+                    guard race.canContinue else { return }
+                    do {
+                        if let error { throw error }
+                        guard let image = item as? UIImage, let data = image.pngData() ?? image.jpegData(compressionQuality: 0.9) else {
+                            throw AttachmentError("Не удалось прочитать скриншот.")
+                        }
+                        race.receive(.success(try ComposerMediaImporter.imageAttachment(data, suggestedName: name)))
+                    } catch { race.receive(.failure(error)) }
+                }
+            }
+            if fileImage {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+                    guard race.canContinue else { return }
+                    do {
+                        if let error { throw error }
+                        let file = try document(from: item)
+                        race.receive(.success(try ComposerMediaImporter.imageAttachment(file.data, suggestedName: name ?? file.name)))
+                    } catch { race.receive(.failure(error)) }
+                }
+            }
+            return
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+                do {
+                    if let error { throw error }
+                    let file = try document(from: item)
+                    if let source = CGImageSourceCreateWithData(file.data as CFData, nil),
+                       let identifier = CGImageSourceGetType(source),
+                       let type = UTType(identifier as String), type.conforms(to: .image) {
+                        completion(.success(try ComposerMediaImporter.imageAttachment(file.data, suggestedName: name ?? file.name)))
+                    } else {
+                        completion(.success(file))
+                    }
+                } catch { completion(.failure(error)) }
+            }
+            return
+        }
+        guard let type = registered.first(where: { $0.conforms(to: .pdf) || $0.conforms(to: .data) || $0.conforms(to: .plainText) }) else {
+            completion(.failure(AttachmentError("Неподдерживаемый тип вложения."))); return
+        }
+        provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+            do {
+                if let error { throw error }
+                guard let data, data.count <= sizeLimit else { throw AttachmentError("Файл больше 20 МБ.") }
+                var filename = name ?? "attachment-" + String(UUID().uuidString.prefix(8))
+                if filename.isEmpty || filename.contains("/") || filename.contains("\\") || filename.utf8.count > 200 ||
+                    filename.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                    filename = "attachment-" + String(UUID().uuidString.prefix(8))
+                }
+                if (filename as NSString).pathExtension.isEmpty { filename += "." + (type.preferredFilenameExtension ?? "bin") }
+                guard !TelegramSessionAttachment.looksLikeSession(name: filename, data: data) else { throw TelegramSessionWarning.sessionFile }
+                completion(.success(PromptAttachment(name: filename, mimeType: type.preferredMIMEType ?? "application/octet-stream", data: data)))
+            } catch { completion(.failure(error)) }
+        }
+    }
+}
+
 struct CameraPicker: UIViewControllerRepresentable {
     var onCancel: (() -> Void)? = nil
     var onImage: (UIImage) -> Void
@@ -175,132 +417,144 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Apple's native inline photo picker, bounded to a bottom panel over the actual
-/// chat destination. A system sheet can expand to full screen on iOS and obscure
-/// the transcript; this panel deliberately never replaces the chat.
+/// A bounded panel over the chat. Keep the mounted grid and hit shield in
+/// place for the entire close animation; never change the grid's identity or
+/// its columns when the card expands. The system picker is an explicit
+/// alternative for users who prefer not to grant PhotoKit access.
 struct ComposerPhotoPickerModifier: ViewModifier {
     @Binding var isPresented: Bool
     let maxSelectionCount: Int
     var allowsVideos = false
     var allowsImages = true
-    var onPick: ([PhotosPickerItem]) -> Void
+    var onPick: ([ComposerGalleryItem]) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var legacyItems: [PhotosPickerItem] = []
-    @State private var pendingItems: [PhotosPickerItem] = []
+    @State private var nativePresented = false
+    @State private var pendingItems: [ComposerGalleryItem] = []
+    @State private var pendingSystem = false
     @State private var showingGallery = false
+    @State private var panelVisible = false
     @State private var overlayEngaged = false
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
-            content
-                .accessibilityHidden(overlayEngaged)
-                .overlay {
-                    GeometryReader { geometry in
-                        ZStack(alignment: .bottom) {
-                            if overlayEngaged {
-                                // Hit shield only: absolutely transparent,
-                                // no material, dimming or backdrop vignette.
-                                Color.clear
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { close([]) }
-                                    .accessibilityHidden(true)
-                            }
-                            if showingGallery {
-                                ComposerMiniGallery(
-                                    maxSelectionCount: maxSelectionCount,
-                                    allowsVideos: allowsVideos,
-                                    allowsImages: allowsImages,
-                                    availableHeight: max(1, geometry.size.height - 12),
-                                    onCancel: { close([]) },
-                                    onPick: { close($0) }
-                                )
-                                .frame(maxWidth: min(560, max(1, geometry.size.width - 16)))
-                                .padding(.bottom, 8)
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                                .zIndex(1)
-                            }
+        content
+            .accessibilityHidden(overlayEngaged)
+            .overlay {
+                GeometryReader { geometry in
+                    ZStack(alignment: .bottom) {
+                        if overlayEngaged {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture { close([]) }
+                                .accessibilityHidden(true)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                        if showingGallery {
+                            ComposerMiniGallery(
+                                maxSelectionCount: maxSelectionCount,
+                                allowsVideos: allowsVideos,
+                                allowsImages: allowsImages,
+                                availableHeight: max(1, geometry.size.height - 12),
+                                onCancel: { close([]) },
+                                onSystem: { close([], system: true) },
+                                onPick: { close($0.map(ComposerGalleryItem.asset)) }
+                            )
+                            .frame(maxWidth: min(560, max(1, geometry.size.width - 16)))
+                            .padding(.bottom, 8)
+                            .offset(y: panelVisible || reduceMotion ? 0 : geometry.size.height + 20)
+                            .opacity(panelVisible ? 1 : 0)
+                            .allowsHitTesting(panelVisible)
+                            .accessibilityHidden(!panelVisible)
+                            .zIndex(1)
+                        }
                     }
-                    .allowsHitTesting(overlayEngaged)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 }
-                .task(id: isPresented) {
-                    if isPresented {
-                        pendingItems = []
-                        overlayEngaged = true
-                        // Let the attachment menu's native dismissal and
-                        // keyboard animation finish before the gallery rises.
-                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 180_000_000) }
-                        catch { return }
-                        guard isPresented, !Task.isCancelled else { return }
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.27)) {
-                            showingGallery = true
-                        }
-                    } else if overlayEngaged {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-                            showingGallery = false
-                        }
-                        do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 230_000_000) }
-                        catch { return }
-                        guard !isPresented, !Task.isCancelled else { return }
-                        overlayEngaged = false
-                        let confirmed = pendingItems
-                        pendingItems = []
-                        if !confirmed.isEmpty { onPick(confirmed) }
-                    }
-                }
-                .onDisappear {
+                .allowsHitTesting(overlayEngaged)
+            }
+            .task(id: isPresented) {
+                if isPresented {
+                    pendingItems = []; pendingSystem = false; overlayEngaged = true
+                    // Wait until the native attachment menu and keyboard settle.
+                    do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 180_000_000) }
+                    catch { return }
+                    guard isPresented, !Task.isCancelled else { return }
+                    showingGallery = true
+                    // Mount at the offscreen position before animating one
+                    // stable panel; a removal transition can drop the picker.
+                    do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 20_000_000) }
+                    catch { return }
+                    guard isPresented, !Task.isCancelled else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) { panelVisible = true }
+                } else if overlayEngaged {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { panelVisible = false }
+                    do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 280_000_000) }
+                    catch { return }
+                    guard !isPresented, !Task.isCancelled else { return }
                     showingGallery = false
                     overlayEngaged = false
-                    pendingItems = []
-                    isPresented = false
+                    let confirmed = pendingItems
+                    let system = pendingSystem
+                    pendingItems = []; pendingSystem = false
+                    if system { nativePresented = true }
+                    else if !confirmed.isEmpty { onPick(confirmed) }
                 }
-        } else {
-            // iOS 16 does not offer inline PhotosPicker.
-            content
-                .photosPicker(isPresented: $isPresented, selection: $legacyItems,
-                              maxSelectionCount: maxSelectionCount, matching: allowsVideos ? (allowsImages ? .any(of: [.images, .videos]) : .videos) : .images)
-                .onChange(of: legacyItems) { items in
-                    guard !items.isEmpty else { return }
-                    legacyItems = []
-                    onPick(items)
-                }
-        }
+            }
+            .photosPicker(isPresented: $nativePresented, selection: $legacyItems,
+                          maxSelectionCount: max(1, maxSelectionCount), selectionBehavior: .ordered,
+                          matching: allowsVideos ? (allowsImages ? .any(of: [.images, .videos]) : .videos) : .images,
+                          preferredItemEncoding: .automatic)
+            .onChange(of: legacyItems) { items in
+                guard !items.isEmpty else { return }
+                legacyItems = []
+                onPick(items.prefix(maxSelectionCount).map(ComposerGalleryItem.system))
+            }
+            .onDisappear {
+                showingGallery = false; panelVisible = false; overlayEngaged = false
+                pendingItems = []; pendingSystem = false; legacyItems = []
+                isPresented = false; nativePresented = false
+            }
     }
 
-    private func close(_ items: [PhotosPickerItem]) {
+    private func close(_ items: [ComposerGalleryItem], system: Bool = false) {
         guard isPresented else { return }
         pendingItems = Array(items.prefix(maxSelectionCount))
+        pendingSystem = system
         isPresented = false
     }
 }
 
-@available(iOS 17.0, *)
+@MainActor
 private struct ComposerMiniGallery: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let maxSelectionCount: Int
     let allowsVideos: Bool
     let allowsImages: Bool
     let availableHeight: CGFloat
     let onCancel: () -> Void
-    let onPick: ([PhotosPickerItem]) -> Void
-    @State private var items: [PhotosPickerItem] = []
+    let onSystem: () -> Void
+    let onPick: ([PHAsset]) -> Void
+    @StateObject private var library = ComposerGalleryLibrary()
+    @State private var items: [PHAsset] = []
     @State private var expanded = false
     @State private var delivered = false
-    @GestureState private var dragOffset: CGFloat = 0
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
     private var maximumHeight: CGFloat { max(1, availableHeight) }
     private var compactHeight: CGFloat { min(maximumHeight, max(260, availableHeight * 0.55)) }
-    private var height: CGFloat {
-        min(maximumHeight, max(min(220, compactHeight), (expanded ? maximumHeight : compactHeight) - dragOffset))
-    }
+    private var height: CGFloat { expanded ? maximumHeight : compactHeight }
 
     private func setExpanded(_ value: Bool) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
-            expanded = value
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { expanded = value }
+    }
+
+    private func toggle(_ asset: PHAsset) {
+        guard !delivered else { return }
+        if let index = items.firstIndex(where: { $0.localIdentifier == asset.localIdentifier }) {
+            items.remove(at: index)
+        } else if items.count < maxSelectionCount {
+            items.append(asset)
         }
     }
 
@@ -312,8 +566,8 @@ private struct ComposerMiniGallery: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 24)
                 .contentShape(Rectangle())
+                // Gesture is on the handle ONLY, never on the scrolling grid.
                 .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .updating($dragOffset) { value, state, _ in state = value.translation.height }
                     .onEnded { value in
                         if value.predictedEndTranslation.height < -50 { setExpanded(true) }
                         else if value.predictedEndTranslation.height > 65 {
@@ -324,76 +578,80 @@ private struct ComposerMiniGallery: View {
                 .onTapGesture { setExpanded(!expanded) }
                 .accessibilityLabel(Text(verbatim: t("Размер галереи", "Gallery size", "Розмір галереї")))
                 .accessibilityAddTraits(.isButton)
-                .accessibilityHint(Text(verbatim: t("Потяните вверх для расширения, вниз для закрытия", "Drag up to expand, down to dismiss", "Потягніть вгору для розгортання, вниз для закриття")))
                 .accessibilityAction(named: Text(verbatim: t("Закрыть", "Close", "Закрити"))) { onCancel() }
 
-            PhotosPicker(selection: $items, maxSelectionCount: maxSelectionCount,
-                         selectionBehavior: .continuous,
-                         matching: allowsVideos ? (allowsImages ? .any(of: [.images, .videos]) : .videos) : .images,
-                         preferredItemEncoding: .automatic) {
-                Text(verbatim: t("Выбрать медиа", "Select media", "Вибрати медіа"))
-            }
-            .photosPickerStyle(.inline)
-            .photosPickerDisabledCapabilities(.selectionActions)
-            .photosPickerAccessoryVisibility(expanded ? .automatic : .hidden)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-
-            Group {
-                if items.isEmpty {
-                    Text(verbatim: allowsVideos && !allowsImages
-                         ? t("Выберите видео", "Select a video", "Виберіть відео")
-                         : allowsVideos
-                         ? t("Выберите не более \(maxSelectionCount) фото или видео", "Select up to \(maxSelectionCount) photos or videos", "Виберіть не більше \(maxSelectionCount) фото або відео")
-                         : t("Выберите не более \(maxSelectionCount) фото", "Select up to \(maxSelectionCount) photos", "Виберіть не більше \(maxSelectionCount) фото"))
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 17).padding(.vertical, 13)
-                        .background(GlassPillBackground())
-                        .transition(.opacity)
-                } else {
-                    HStack(spacing: 12) {
-                        Text(verbatim: t("\(items.count) выбрано", "\(items.count) selected", "\(items.count) вибрано"))
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .padding(.leading, 10)
-                        Button {
-                            guard !delivered else { return }
-                            delivered = true
-                            onPick(Array(items.prefix(maxSelectionCount)))
-                        } label: {
-                            Text(verbatim: t("Добавить", "Add", "Додати"))
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(Color(uiColor: .systemBackground))
-                                .padding(.horizontal, 22).padding(.vertical, 12)
-                                .background(Capsule().fill(Color.primary))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(delivered)
+            if let assets = library.assets, library.canBrowse {
+                ComposerLibraryGrid(assets: assets, selection: items, limit: maxSelectionCount, onToggle: toggle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 14) {
+                    Image(systemName: "photo.on.rectangle").font(.title2).foregroundStyle(AppTheme.accent)
+                    Text(verbatim: t("Для своей галереи нужен доступ к фото. Можно разрешить только выбранные фото и видео.", "The custom gallery needs Photos access. You can grant access to selected photos and videos only.", "Для власної галереї потрібен доступ до фото. Можна дозволити лише вибрані фото й відео."))
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if library.authorization == .notDetermined {
+                        Button { library.requestAccess() } label: {
+                            Text(verbatim: t("Разрешить доступ", "Allow access", "Дозволити доступ"))
+                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
                     }
-                    .padding(6)
-                    .background(GlassPillBackground())
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    Button(action: onSystem) {
+                        Text(verbatim: t("Выбрать без доступа к медиатеке", "Choose without library access", "Вибрати без доступу до медіатеки"))
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(AppTheme.accent)
                 }
+                .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: items.count)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+
+            if library.canBrowse {
+                HStack(spacing: 8) {
+                    Button(action: onSystem) {
+                        Image(systemName: "photo.stack").font(.title3)
+                            .frame(width: 42, height: 42).background(GlassPillBackground())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: t("Системная галерея", "System photo picker", "Системна галерея")))
+                    Button {
+                        guard !delivered, !items.isEmpty else { return }
+                        delivered = true
+                        onPick(Array(items.prefix(maxSelectionCount)))
+                    } label: {
+                        Text(verbatim: items.isEmpty
+                             ? t("Выберите до \(maxSelectionCount) медиа", "Select up to \(maxSelectionCount) items", "Виберіть до \(maxSelectionCount) медіа")
+                             : t("Добавить (\(items.count))", "Add (\(items.count))", "Додати (\(items.count))"))
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(items.isEmpty ? Color.secondary : Color.black)
+                            .frame(maxWidth: .infinity).frame(height: 42)
+                            .background {
+                                if items.isEmpty { GlassPillBackground() }
+                                else { Capsule().fill(AppTheme.accent) }
+                            }
+                    }
+                    .buttonStyle(.plain).disabled(items.isEmpty || delivered)
+                }
+                .frame(height: 48)
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
         }
         .padding(.top, 4)
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .background {
-            // Solid surface, no sampling of or blur across the chat.
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(AppTheme.chatBackground)
                 .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(AppTheme.cardBackground))
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 1).allowsHitTesting(false))
         .contentShape(Rectangle())
         .accessibilityAction(.escape) { onCancel() }
+        .onAppear { library.start(images: allowsImages, videos: allowsVideos) }
+        .onDisappear { library.stop() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { library.refresh() }
+        }
+        .onChange(of: library.authorization) { _ in
+            if !library.canBrowse { items = [] }
+        }
     }
 }
 
@@ -405,7 +663,7 @@ struct AttachmentPickerModifier: ViewModifier {
 
     var onPickURLs: ([URL]) -> Void
     var onCameraImage: (UIImage) -> Void
-    var onPhotos: ([PhotosPickerItem]) -> Void
+    var onPhotos: ([ComposerGalleryItem]) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -446,16 +704,43 @@ struct ComposerPickedMovie: Transferable {
     static func readFile(_ url: URL) throws -> Self {
         let limit = 20 * 1024 * 1024
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard values.isRegularFile == true, let size = values.fileSize,
-              size > 0, size <= limit else { throw CocoaError(.fileReadTooLarge) }
-        let ext = url.pathExtension.lowercased()
-        guard ["mp4", "mov", "m4v"].contains(ext) else {
-            throw GatewayError(CatalogLanguage.text("Выберите видео MP4, MOV или M4V.", "Select an MP4, MOV or M4V video.", "Виберіть відео MP4, MOV або M4V."))
+        guard values.isRegularFile == true, let size = values.fileSize, size >= 16 else {
+            throw AttachmentError(CatalogLanguage.text("Не удалось прочитать видео.", "Could not read video.", "Не вдалося прочитати відео."))
+        }
+        guard size <= limit else {
+            throw AttachmentError(CatalogLanguage.text("Видео больше 20 МБ.", "Video exceeds 20 MB.", "Відео більше 20 МБ."))
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        guard let bytes = try handle.read(upToCount: limit + 1),
-              bytes.count == size, bytes.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+        var bytes = Data()
+        bytes.reserveCapacity(size)
+        while bytes.count < size {
+            guard let part = try handle.read(upToCount: min(256 * 1024, size - bytes.count)), !part.isEmpty else {
+                throw AttachmentError(CatalogLanguage.text("Не удалось полностью прочитать видео.", "Could not read the complete video.", "Не вдалося повністю прочитати відео."))
+            }
+            bytes.append(part)
+        }
+        guard (try handle.read(upToCount: 1) ?? Data()).isEmpty else {
+            throw AttachmentError(CatalogLanguage.text("Видео изменилось при чтении.", "Video changed while reading.", "Відео змінилося під час читання."))
+        }
+        return try fromData(bytes, fileExtension: url.pathExtension)
+    }
+
+    static func fromData(_ bytes: Data, fileExtension: String) throws -> Self {
+        guard bytes.count >= 16, bytes.count <= 20 * 1024 * 1024 else {
+            throw AttachmentError(CatalogLanguage.text("Видео недоступно или больше 20 МБ.", "Video unavailable or exceeds 20 MB.", "Відео недоступне або більше 20 МБ."))
+        }
+        // PhotosUI may provide a temporary file with no useful extension.
+        // Accept only the same MP4/MOV atom family validated by the gateway.
+        let atom = String(decoding: bytes[4..<8], as: UTF8.self)
+        guard ["ftyp", "moov", "mdat", "wide", "free", "skip"].contains(atom) else {
+            throw GatewayError(CatalogLanguage.text("Выберите видео MP4, MOV или M4V.", "Select an MP4, MOV or M4V video.", "Виберіть відео MP4, MOV або M4V."))
+        }
+        var ext = fileExtension.lowercased()
+        if !["mp4", "mov", "m4v"].contains(ext) {
+            let brand = String(decoding: bytes[8..<12], as: UTF8.self)
+            ext = atom == "ftyp" && brand != "qt  " ? "mp4" : "mov"
+        }
         let mime = ext == "mov" ? "video/quicktime" : "video/mp4"
         return Self(data: bytes, name: "video-\(UUID().uuidString.prefix(8)).\(ext)", mimeType: mime)
     }

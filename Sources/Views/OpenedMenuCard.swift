@@ -40,7 +40,7 @@ struct OpenedMenuCard: View {
         case "github-bind": return tr("Привязать GitHub", "Link GitHub", "Прив'язати GitHub")
         case "codemagic-bind": return tr("Подключить проект к Codemagic", "Connect project to Codemagic", "Підключити проєкт до Codemagic")
         default: return [
-            "telegram": "Telegram", "accounts": tr("Аккаунты", "Accounts", "Акаунти"), "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "cli-hub": "CLI-Hub", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
+            "telegram": "Telegram", "accounts": tr("Аккаунты", "Accounts", "Акаунти"), "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "graphify": "Graphify", "agent-skills": "Agent Skills", "cli-hub": "CLI-Hub", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
             "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
@@ -48,7 +48,7 @@ struct OpenedMenuCard: View {
             "integrations": tr("Интеграции", "Integrations", "Інтеграції"), "mcp": tr("Инструменты MCP", "MCP tools", "Інструменти MCP"),
             "plugins": api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), "voice": tr("Голос", "Voice", "Голос"),
             "search": tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер"), "images": tr("Изображения", "Images", "Зображення"),
-            "design": tr("Дизайн", "Design", "Дизайн"), "development": tr("Разработка", "Development", "Розробка")
+            "design": tr("Дизайн", "Design", "Дизайн"), "development": tr("Разработка", "Development", "Розробка"), "builds": tr("Сборка", "Builds", "Збірка")
         ][service] ?? service
         }
     }

@@ -6,6 +6,8 @@ struct SteelBrowserSession: Equatable, Identifiable {
     let status: String
     let expiresAt: Double
     let createdAt: Double
+    let controller: String
+    let handoffReason: String
 
     init?(_ data: CodexJSON) {
         guard let id = data["sessionId"] as? String, UUID(uuidString: id) != nil,
@@ -15,6 +17,8 @@ struct SteelBrowserSession: Equatable, Identifiable {
         self.status = status
         self.expiresAt = expiresAt
         self.createdAt = data["createdAt"] as? Double ?? expiresAt - 300000
+        self.controller = data["controller"] as? String ?? "agent"
+        self.handoffReason = data["handoffReason"] as? String ?? ""
     }
 
     static func parse(_ value: JSONValue?, depth: Int = 0) -> Self? {
@@ -27,7 +31,9 @@ struct SteelBrowserSession: Equatable, Identifiable {
             if let id = fields["sessionId"]?.stringValue, let status = fields["status"]?.stringValue,
                let time = fields["expiresAt"]?.stringValue.flatMap(Double.init),
                let session = Self(["sessionId": id, "status": status, "expiresAt": time,
-                                   "createdAt": fields["createdAt"]?.stringValue.flatMap(Double.init) ?? time - 300000]) {
+                                   "createdAt": fields["createdAt"]?.stringValue.flatMap(Double.init) ?? time - 300000,
+                                   "controller": fields["controller"]?.stringValue ?? "agent",
+                                   "handoffReason": fields["handoffReason"]?.stringValue ?? ""]) {
                 return session
             }
             for key in ["content", "contentItems", "text", "output", "result", "structuredContent"] {
@@ -87,6 +93,7 @@ struct SteelBrowserActivity: Equatable, Identifiable {
     }
 }
 
+@MainActor
 struct SteelBrowserCard: View {
     let activity: SteelBrowserActivity
     let api: CodexGateway?
@@ -100,6 +107,17 @@ struct SteelBrowserCard: View {
     @State private var unavailable = false
     @State private var expanded = false
     @State private var requestGeneration = UUID()
+    @State private var controller = "agent"
+    @State private var handoffReason = ""
+    @State private var controlAvailable = false
+    @State private var ownerLease = UUID().uuidString.lowercased()
+    @State private var attemptedTakeover = false
+    @State private var controlError = false
+    @State private var controlBusy = false
+    @State private var keyboardVisible = false
+    @State private var addressPrompt = false
+    @State private var addressDraft = ""
+    @StateObject private var manual = SteelManualBrowser()
 
     private var session: SteelBrowserSession? { activity.session }
     private var live: Bool { session?.live == true && !stopped && !expired }
@@ -114,6 +132,21 @@ struct SteelBrowserCard: View {
         VStack(alignment: .leading, spacing: 10) {
             ChatIntegrationHeader(title: title, symbol: "safari", status: status)
             if live {
+                if controller == "requested" {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label(CatalogLanguage.text("Агент просит вмешаться", "Agent requests your help", "Агент просить втрутитися"), systemImage: "hand.raised.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                        if !handoffReason.isEmpty { Text(verbatim: handoffReason).font(.footnote).foregroundStyle(.secondary) }
+                        Button {
+                            Task { expanded = true; await show(fullScreen: true); await takeControl() }
+                        } label: {
+                            Text(verbatim: CatalogLanguage.text("Взять управление на себя", "Take control", "Взяти керування на себе"))
+                        }.buttonStyle(.borderedProminent).disabled(loading || controlBusy)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                } else if controller == "owner" {
+                    Text(verbatim: CatalogLanguage.text("Управление у пользователя", "User has control", "Керує користувач"))
+                        .font(.footnote.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                }
                 if let viewer, let session, !expanded {
                     Button {
                         expanded = true
@@ -165,13 +198,30 @@ struct SteelBrowserCard: View {
         }
         .padding(14)
         .chatIntegrationSurface()
-        .fullScreenCover(isPresented: $expanded) { fullScreenViewer }
+        .fullScreenCover(isPresented: $expanded, onDismiss: {
+            keyboardVisible = false
+            manual.disconnect()
+        }) { fullScreenViewer }
+        .task(id: expiryKey + ":control") {
+            guard let session, session.live else { return }
+            controller = session.controller; handoffReason = session.handoffReason
+            if let lease = SteelOwnerLeaseRegistry.lease(for:session.id) {
+                ownerLease = lease; attemptedTakeover = true
+            }
+            while !Task.isCancelled && live {
+                await refreshControl()
+                do { try await Task.sleep(nanoseconds: 1_700_000_000) } catch { return }
+            }
+        }
         .task(id: expiryKey) {
             guard let session else { return }
             let remaining = max(0, min(300, (session.expiresAt - Date().timeIntervalSince1970 * 1000) / 1000))
             do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
             catch { return }
             expired = true
+            SteelOwnerLeaseRegistry.clear(session.id)
+            keyboardVisible = false
+            manual.disconnect()
             viewer = nil
         }
         .onChange(of: session?.id) { _ in
@@ -182,68 +232,249 @@ struct SteelBrowserCard: View {
             unavailable = false
             viewer = nil
             expanded = false
+            manual.disconnect()
+            controller = session?.controller ?? "agent"
+            handoffReason = session?.handoffReason ?? ""
+            ownerLease = UUID().uuidString.lowercased()
+            attemptedTakeover = false; controlError = false; controlBusy = false; controlAvailable = false
+        }
+        .onChange(of: session?.controller) { value in
+            if let value, !controlBusy, !attemptedTakeover { controller = value; handoffReason = session?.handoffReason ?? "" }
         }
         .onChange(of: session?.status) { value in
-            if value != "live" { viewer = nil; requestGeneration = UUID(); loading = false }
+            if value != "live" {
+                if let id = session?.id { SteelOwnerLeaseRegistry.clear(id) }
+                viewer = nil; requestGeneration = UUID(); loading = false; keyboardVisible = false; manual.disconnect()
+            }
         }
         .onDisappear {
             if !expanded { viewer = nil; requestGeneration = UUID(); loading = false }
         }
     }
 
+    private var ownerMode: Bool { controller == "owner" }
     private var fullScreenViewer: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button { expanded = false } label: {
-                    Image(systemName: "xmark").font(.headline).padding(12)
-                }.accessibilityLabel(CatalogLanguage.text("Закрыть", "Close", "Закрити"))
-                Spacer()
-                VStack(spacing: 3) {
-                    Text(verbatim: title).font(.headline)
-                    Text(verbatim: live ? CatalogLanguage.text("Прямой эфир · только просмотр", "Live · view only", "Прямий ефір · лише перегляд") :
-                         CatalogLanguage.text("Сессия завершена", "Session ended", "Сесію завершено"))
-                        .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                circleButton("xmark", label: CatalogLanguage.text("Закрыть", "Close", "Закрити")) { expanded = false }
+                Spacer(minLength: 0)
+                VStack(spacing: 4) {
+                    Text(verbatim: CatalogLanguage.text("Окно браузера", "Browser window", "Вікно браузера")).font(.headline)
+                    Text(verbatim: live ? (ownerMode
+                        ? (attemptedTakeover ? CatalogLanguage.text("Вы управляете браузером", "You control the browser", "Ви керуєте браузером") : CatalogLanguage.text("Управление у пользователя", "User has control", "Керує користувач"))
+                        : controller == "requested"
+                            ? CatalogLanguage.text("Агент ожидает вас", "Agent is waiting for you", "Агент чекає на вас")
+                            : CatalogLanguage.text("Агент управляет браузером", "Agent controls the browser", "Агент керує браузером"))
+                        : CatalogLanguage.text("Сессия завершена", "Session ended", "Сесію завершено"))
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
-                Button { Task { await show(fullScreen: true) } } label: {
-                    Image(systemName: "arrow.clockwise").font(.headline).padding(12)
-                }.disabled(!live || loading)
-                .accessibilityLabel(CatalogLanguage.text("Обновить просмотр", "Refresh view", "Оновити перегляд"))
+                Spacer(minLength: 0)
+                circleButton("chevron.down", label: CatalogLanguage.text("Свернуть", "Collapse", "Згорнути")) { expanded = false }
+            }.padding(.horizontal, 14).padding(.vertical, 10)
+            if ownerMode && manual.connected {
+                manualChrome
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
             ZStack {
                 Color.black
-                if live, let viewer, let session {
+                if live, ownerMode, let image = manual.image, manual.connected {
+                    SteelManualSurface(image: image, viewport: manual.viewport, browser: manual)
+                        .allowsHitTesting(!controlBusy)
+                } else if live, let viewer, let session {
                     SteelLiveView(url: viewer, id: session.id, onFailure: { unavailable = true })
-                        .id(viewerRevision)
-                        .allowsHitTesting(false)
+                        .id(viewerRevision).allowsHitTesting(false)
                 }
-                if loading {
+                if live && ownerMode && (!manual.connected || manual.image == nil) && !controlError && !manual.failed {
+                    VStack(spacing: 9) {
+                        ProgressView().tint(.white)
+                        Text(verbatim: CatalogLanguage.text("Подключаем управление…", "Connecting controls…", "Підключаємо керування…")).font(.footnote)
+                    }.foregroundStyle(.white).padding(15).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15))
+                } else if loading || controlBusy {
                     ProgressView().tint(.white).padding(18)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                } else if unavailable || !live {
-                    VStack(spacing: 12) {
+                } else if unavailable || !live || controlError || manual.failed {
+                    VStack(spacing: 10) {
                         Image(systemName: live ? "wifi.exclamationmark" : "checkmark.circle").font(.largeTitle)
-                        Text(verbatim: live ? CatalogLanguage.text("Просмотр недоступен", "View unavailable", "Перегляд недоступний") :
+                        Text(verbatim: live ? (controlError && !controlAvailable
+                            ? CatalogLanguage.text("Обновите сервер или переподключите Steel", "Update the server or reconnect Steel", "Оновіть сервер або перепідключіть Steel")
+                            : CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне")) :
                              CatalogLanguage.text("Браузер завершил работу", "Browser finished", "Браузер завершив роботу"))
                         if live {
                             Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
-                                Task { await show(fullScreen: true) }
+                                Task { if ownerMode { await takeControl() } else { await show(fullScreen: true) } }
                             }.buttonStyle(.borderedProminent)
                         }
-                    }.foregroundStyle(.white).padding(24)
+                    }.foregroundStyle(.white).padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                }
+                if ownerMode, let dialog = manual.dialog {
+                    VStack(spacing: 10) {
+                        Text(verbatim: dialog).font(.subheadline).lineLimit(8)
+                        HStack {
+                            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати")) { manual.answerDialog(accept:false) }
+                            Button("OK") { manual.answerDialog(accept:true) }
+                        }.buttonStyle(.borderedProminent)
+                    }.padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius:16))
+                }
+                if live && controller == "requested" && !handoffReason.isEmpty {
+                    VStack {
+                        Text(verbatim: handoffReason).font(.subheadline.weight(.medium))
+                            .padding(12).frame(maxWidth: .infinity)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        Spacer()
+                    }.padding(12)
                 }
             }
-            if api != nil && live {
-                Button(role: .destructive) { Task { await stop() } } label: {
-                    Label(CatalogLanguage.text("Остановить браузер", "Stop browser", "Зупинити браузер"), systemImage: "stop.circle")
-                }
-                .buttonStyle(.bordered).disabled(loading).padding(10)
+            if live {
+                HStack(spacing: 8) {
+                    if ownerMode && attemptedTakeover {
+                        Button {
+                            Task { await returnControl() }
+                        } label: {
+                            Text(verbatim: CatalogLanguage.text("Вернуть управление", "Return control", "Повернути керування"))
+                                .font(.headline).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 50)
+                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule()).disabled(controlBusy)
+                        HStack(spacing: 14) {
+                            Button { keyboardVisible.toggle() } label: { Image(systemName: "keyboard").font(.title3.weight(.semibold)) }
+                                .accessibilityLabel(CatalogLanguage.text("Клавиатура", "Keyboard", "Клавіатура"))
+                            Button { manual.copySelection() } label: { Image(systemName: "document.on.document").font(.title3.weight(.semibold)) }
+                                .accessibilityLabel(CatalogLanguage.text("Скопировать", "Copy", "Скопіювати"))
+                            Button { manual.paste() } label: { Image(systemName: "clipboard").font(.title3.weight(.semibold)) }
+                                .accessibilityLabel(CatalogLanguage.text("Вставить", "Paste", "Вставити"))
+                        }.buttonStyle(.plain).padding(.horizontal, 14).frame(minHeight:50)
+                            .background(.regularMaterial, in: Capsule()).disabled(!manual.connected || manual.image == nil || controlBusy)
+                    } else {
+                        Button {
+                            Task { await takeControl() }
+                        } label: {
+                            Text(verbatim: CatalogLanguage.text("Взять управление на себя", "Take control", "Взяти керування на себе"))
+                                .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule())
+                            .disabled(controlBusy || loading)
+                    }
+                }.padding(.horizontal, 12).padding(.vertical, 8)
+                SteelRemoteKeyboard(visible: $keyboardVisible, browser: manual).frame(width: 1, height: 1)
             }
         }
-        .background { AppBackdrop().ignoresSafeArea() }
+        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .tint(AppTheme.accent)
+        .alert(CatalogLanguage.text("Адрес", "Address", "Адреса"), isPresented: $addressPrompt) {
+            TextField("https://", text: $addressDraft).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button(CatalogLanguage.text("Перейти", "Go", "Перейти")) { manual.navigate(addressDraft) }
+            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+        }
+        .onAppear { if ownerMode && attemptedTakeover { Task { await takeControl() } } }
+    }
+
+    private func circleButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.headline).frame(width: 44, height: 44)
+            .background(.regularMaterial, in: Circle()) }
+            .buttonStyle(.plain).accessibilityLabel(label)
+    }
+
+    private var manualChrome: some View {
+        HStack(spacing: 12) {
+            Button { manual.back() } label: { Image(systemName: "arrow.left") }
+            Button { manual.reload() } label: { Image(systemName: "arrow.clockwise") }
+            Button {
+                keyboardVisible = false; addressDraft = manual.activeURL; addressPrompt = true
+            } label: {
+                Text(verbatim: manual.activeURL.isEmpty ? "about:blank" : manual.activeURL)
+                    .lineLimit(1).truncationMode(.middle).font(.caption)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(8)
+                    .background(.thinMaterial,in:Capsule())
+            }
+            Menu {
+                ForEach(manual.tabs) { tab in
+                    Button { Task { await manual.switchTab(tab.id) } } label: {
+                        if manual.activeTab == tab.id { Label(tab.title.isEmpty ? tab.url : tab.title, systemImage: "checkmark") }
+                        else { Text(verbatim: tab.title.isEmpty ? tab.url : tab.title) }
+                    }
+                }
+                Button { Task { await manual.newTab() } } label: {
+                    Label(CatalogLanguage.text("Новая вкладка", "New tab", "Нова вкладка"), systemImage: "plus")
+                }
+            } label: { Image(systemName: "square.on.square") }
+        }.buttonStyle(.plain).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.thinMaterial)
+    }
+
+    @MainActor private func applyControl(_ result: CodexJSON) {
+        if let mode = result["controller"] as? String { controller = mode }
+        if let reason = result["handoffReason"] as? String { handoffReason = reason }
+        if let available = result["canControl"] as? Bool { controlAvailable = available }
+        if controller != "owner" && manual.connected { keyboardVisible = false; manual.disconnect() }
+    }
+
+    @MainActor private func refreshControl() async {
+        guard live, let session, !controlBusy else { return }
+        let id = session.id, generation = requestGeneration
+        do {
+            let result: CodexJSON
+            if let api {
+                result = try await api.call("integration/browserControlState", ["threadId":threadID,"sessionId":id], allowWakeRetry:false)
+            } else {
+                result = try await store.steelBrowserControlState(sessionID:id)
+            }
+            guard self.session?.id == id, requestGeneration == generation, live, !controlBusy else { return }
+            applyControl(result)
+            if let status = result["status"] as? String, status != "live" {
+                stopped = true; manual.disconnect(); viewer = nil
+            }
+        } catch {
+            // Old gateways continue to provide the read-only player. Do not
+            // create a second browser or silently bypass control.
+        }
+    }
+
+    @MainActor private func takeControl() async {
+        guard live, let session, !controlBusy else { return }
+        let id = session.id, lease = SteelOwnerLeaseRegistry.lease(for:session.id) ?? ownerLease
+        ownerLease = lease
+        SteelOwnerLeaseRegistry.save(lease, session:id, expiresAt:session.expiresAt)
+        attemptedTakeover = true; controlBusy = true; controlError = false
+        defer { controlBusy = false }
+        do {
+            for _ in 0..<20 {
+                guard self.session?.id == id, ownerLease == lease, live, expanded else { throw CancellationError() }
+                let result: CodexJSON
+                if let api {
+                    result = try await api.call("integration/browserControl", ["threadId":threadID,"sessionId":id,
+                        "action":"take","lease":lease,"confirmed":true], allowWakeRetry:false)
+                } else {
+                    result = try await store.steelBrowserControl(sessionID:id, action:"take", ownerLease:lease)
+                }
+                guard self.session?.id == id, ownerLease == lease, expanded else { throw CancellationError() }
+                applyControl(result)
+                if result["busy"] as? Bool == true { try await Task.sleep(nanoseconds:500_000_000); continue }
+                guard controller == "owner", let link = result["controlURL"] as? String,
+                      let url = SteelManualBrowser.controlURL(link, sessionID:id) else { throw GatewayError("Browser control unavailable") }
+                await manual.connect(to:url, preferredURL:result["pageURL"] as? String ?? "")
+                guard expanded, self.session?.id == id, ownerLease == lease else { manual.disconnect(); return }
+                if manual.connected { controlError = false; return }
+                throw GatewayError("Browser control unavailable")
+            }
+            throw GatewayError("Browser is still busy")
+        } catch { if self.session?.id == id { controlError = true } }
+    }
+
+    @MainActor private func returnControl() async {
+        guard live, let session, attemptedTakeover, !controlBusy else { return }
+        let id = session.id, lease = ownerLease
+        controlBusy = true; keyboardVisible = false
+        defer { controlBusy = false }
+        await manual.finish()
+        do {
+            let result: CodexJSON
+            if let api {
+                result = try await api.call("integration/browserControl", ["threadId":threadID,"sessionId":id,
+                    "action":"return","lease":lease,"confirmed":true], allowWakeRetry:false)
+            } else {
+                result = try await store.steelBrowserControl(sessionID:id, action:"return", ownerLease:lease)
+            }
+            guard self.session?.id == id, ownerLease == lease, result["controller"] as? String == "agent" else { return }
+            controller = "agent"; handoffReason = ""; attemptedTakeover = false; controlError = false
+            SteelOwnerLeaseRegistry.clear(id)
+            await show(fullScreen:true)
+        } catch { controlError = true }
     }
 
     @MainActor private func show(fullScreen: Bool) async {
@@ -259,6 +490,7 @@ struct SteelBrowserCard: View {
             if let api {
                 let data = try await api.call("integration/browserView", ["threadId": threadID, "sessionId": session.id])
                 guard requestGeneration == generation else { return }
+                applyControl(data)
                 if let returned = SteelBrowserSession(data), returned.status != "live" {
                     stopped = true; viewer = nil; return
                 }
@@ -266,7 +498,12 @@ struct SteelBrowserCard: View {
                       let checked = SteelBrowserSession.viewerURL(value, id: session.id) else { unavailable = true; return }
                 url = checked
             } else {
-                url = try await store.steelBrowserView(sessionID: session.id)
+                let data = try await store.steelBrowserControlState(sessionID: session.id)
+                applyControl(data)
+                guard let value = data["debugUrl"] as? String, let checked = SteelBrowserSession.viewerURL(value, id:session.id) else {
+                    unavailable = true; return
+                }
+                url = checked
             }
             guard requestGeneration == generation, self.session?.id == session.id, live else { return }
             viewer = url
@@ -286,6 +523,8 @@ struct SteelBrowserCard: View {
             guard requestGeneration == generation, self.session?.id == session.id else { return }
             guard result["status"] as? String == "ended" else { unavailable = true; return }
             stopped = true
+            SteelOwnerLeaseRegistry.clear(session.id)
+            manual.disconnect(); keyboardVisible = false
             viewer = nil
         } catch { if requestGeneration == generation { unavailable = true } }
     }

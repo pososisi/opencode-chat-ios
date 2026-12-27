@@ -139,7 +139,7 @@ printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
-for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-runtime.sh agent-instructions.mjs steel-browser.mjs agent-memory.mjs; do
+for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-runtime.sh agent-instructions.mjs agent-skills.mjs steel-browser.mjs agent-memory.mjs; do
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done
@@ -158,7 +158,7 @@ if [[ "$engine" == codex ]]; then
 fi
 export PATH="$dir/node_modules/.bin:$HOME/.local/bin:$HOME/bin:$PATH"
 if [[ "$engine" == claude ]] && ! command -v claude >/dev/null; then
-  die "Установите Claude Code и войдите в свой аккаунт: https://code.claude.com/docs/en/setup"
+  die "Установите Claude Code. Вход по API доступен в Opened Chat: https://code.claude.com/docs/en/setup"
 fi
 if [[ "$engine" == ensemble ]]; then
   OPENED_ENSEMBLE_PROGRAMS="${OPENED_ENSEMBLE_PROGRAMS:-$(cat "$dir/ensemble-programs" 2>/dev/null || echo codex,claude)}"

@@ -6,6 +6,8 @@ enum OpenCodeError: LocalizedError {
     case expiredLink
     case unauthorized
     case unreachable
+    case insecureConnection
+    case untrustedCertificate
     case server(String)
     case decoding
     case conflict
@@ -20,6 +22,10 @@ enum OpenCodeError: LocalizedError {
             return "Сервер отклонил пароль или токен. Проверьте пароль OpenCode (OPENCODE_PASSWORD) или получите новую ссылку через opencode pair."
         case .unreachable:
             return "Сервер OpenCode недоступен. Проверьте адрес и сеть."
+        case .insecureConnection:
+            return CatalogLanguage.text("Для OpenCode нужен HTTPS, даже в локальной сети. Настройте HTTPS-прокси с доверенным сертификатом.", "OpenCode requires HTTPS, even on a local network. Configure an HTTPS proxy with a trusted certificate.", "Для OpenCode потрібен HTTPS, навіть у локальній мережі. Налаштуйте HTTPS-проксі з довіреним сертифікатом.")
+        case .untrustedCertificate:
+            return CatalogLanguage.text("Не удалось проверить HTTPS-сертификат OpenCode. Используйте действующий сертификат, которому доверяет iPhone.", "Could not verify the OpenCode HTTPS certificate. Use a valid certificate trusted by your iPhone.", "Не вдалося перевірити HTTPS-сертифікат OpenCode. Використовуйте чинний сертифікат, якому довіряє iPhone.")
         case .server(let message):
             return message
         case .decoding:
@@ -85,55 +91,17 @@ struct OpenCodeClient {
         return "Basic \(encoded)"
     }
 
-    /// Accepts `https://host[:port][/path]`, `host:port` and bare hosts.
-    /// Scheme-less local addresses default to `http`, everything else to `https`.
+    /// Scheme-less public and local addresses both default to HTTPS.
     static func normalizeBaseURL(_ value: String) -> URL? {
-        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if !trimmed.contains("://") {
-            let authority = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
-            let host = authority.split(separator: ":").first.map(String.init) ?? authority
-            trimmed = (isLocalHost(host) ? "http://" : "https://") + trimmed
-        }
-
-        guard var components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty
-        else { return nil }
-
-        components.scheme = scheme
-        components.query = nil
-        components.fragment = nil
-        if components.path == "/" {
-            components.path = ""
-        } else if components.path.hasSuffix("/") {
-            components.path = String(components.path.dropLast())
-        }
-        return components.url
-    }
-
-    private static func isLocalHost(_ value: String) -> Bool {
-        let host = value.lowercased()
-        if host == "localhost" || host.hasSuffix(".local") { return true }
-        if host.hasPrefix("127.") || host.hasPrefix("10.") || host.hasPrefix("192.168.") { return true }
-        if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        return false
+        OpenCodeTransportPolicy.normalizeBaseURL(value)
     }
 
     static func parsePairingLink(_ value: String) -> PairingLink? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
+              OpenCodeTransportPolicy.isSecureURL(url),
+              url.query == nil, url.fragment == nil,
               let host = url.host,
               !host.isEmpty
         else { return nil }
@@ -146,7 +114,7 @@ struct OpenCodeClient {
         else { return nil }
 
         var base = URLComponents()
-        base.scheme = scheme
+        base.scheme = "https"
         base.host = host
         base.port = url.port
 
@@ -159,12 +127,15 @@ struct OpenCodeClient {
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
+        guard OpenCodeTransportPolicy.isSecureURL(link.baseURL) else {
+            throw OpenCodeError.insecureConnection
+        }
         guard var components = URLComponents(url: link.baseURL, resolvingAgainstBaseURL: false) else {
             throw OpenCodeError.invalidLink
         }
         components.path = "/auth/connect/\(link.code)"
 
-        guard let url = components.url else {
+        guard let url = components.url, OpenCodeTransportPolicy.sameSecureOrigin(url, link.baseURL) else {
             throw OpenCodeError.invalidLink
         }
 
@@ -176,12 +147,13 @@ struct OpenCodeClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.data(for: request)
+            (data, response) = try await transport.data(for: request, delegate: ProjectVideoNoRedirect())
         } catch {
-            throw OpenCodeError.unreachable
+            throw transportError(error)
         }
 
-        guard let http = response as? HTTPURLResponse else {
+        guard let http = response as? HTTPURLResponse,
+              let finalURL = http.url, OpenCodeTransportPolicy.sameSecureOrigin(finalURL, url) else {
             throw OpenCodeError.unreachable
         }
 
@@ -200,6 +172,15 @@ struct OpenCodeClient {
         default:
             throw OpenCodeError.server("Сервер ответил кодом \(http.statusCode).")
         }
+    }
+
+    private static func transportError(_ error: Error) -> OpenCodeError {
+        if let error = error as? URLError, [
+            .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+            .secureConnectionFailed
+        ].contains(error.code) { return .untrustedCertificate }
+        return .unreachable
     }
 
     func fetchInfo(timeout: TimeInterval = 30) async throws -> ServerInfo {
@@ -799,6 +780,7 @@ struct OpenCodeClient {
     }
 
     private func makeURL(path: String, query: [URLQueryItem]) -> URL? {
+        guard OpenCodeTransportPolicy.isSecureURL(baseURL), path.hasPrefix("/") else { return nil }
         let root = baseURL.absoluteString.hasSuffix("/")
             ? String(baseURL.absoluteString.dropLast())
             : baseURL.absoluteString
@@ -807,7 +789,8 @@ struct OpenCodeClient {
         if !query.isEmpty {
             components.queryItems = query
         }
-        return components.url
+        guard let url = components.url, OpenCodeTransportPolicy.sameSecureOrigin(url, baseURL) else { return nil }
+        return url
     }
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 30) async throws -> T {
@@ -872,6 +855,9 @@ struct OpenCodeClient {
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
+        guard OpenCodeTransportPolicy.isSecureURL(baseURL) else {
+            throw OpenCodeError.insecureConnection
+        }
         guard let url = makeURL(path: path, query: query) else {
             throw OpenCodeError.unreachable
         }
@@ -891,17 +877,18 @@ struct OpenCodeClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.data(for: request)
+            (data, response) = try await transport.data(for: request, delegate: ProjectVideoNoRedirect())
         } catch let error as URLError where error.code == .cancelled {
             outcome = .cancelled
             throw error
         } catch {
             if lease?.isActive != false { reportTransport?(false, nil) }
-            throw OpenCodeError.unreachable
+            throw Self.transportError(error)
         }
 
         guard lease?.isActive != false, !Task.isCancelled else { throw CancellationError() }
-        guard let http = response as? HTTPURLResponse else {
+        guard let http = response as? HTTPURLResponse,
+              let finalURL = http.url, OpenCodeTransportPolicy.sameSecureOrigin(finalURL, url) else {
             throw OpenCodeError.unreachable
         }
 
@@ -974,7 +961,7 @@ struct OpenCodeClient {
                 #" -maxdepth 1 -mindepth 1 \( -type f -o -type d \) -print0 | while IFS= read -r -d '' child; do owner_browse "$child" || continue; if test -d "$child"; then kind=d; else kind=f; fi; printf '%s\0%s\0' "$kind" "${child##*/}"; done | base64"#
         } else {
             listing = check + "; " + "LC_ALL=C find -P " + workspaceQuote(folder) +
-                " -maxdepth 1 -mindepth 1 \\( -type f -o -type d \\) -printf '%y\\0%f\\0' | base64"
+                " -maxdepth 1 -mindepth 1 \\( \\( -type f -links 1 \\) -o -type d \\) -printf '%y\\0%f\\0' | base64"
         }
         let command = "bash -o pipefail -c " + workspaceQuote(listing)
         let output = try await workspaceShell(directory: directory, command: command)
@@ -1004,7 +991,7 @@ struct OpenCodeClient {
             home=$(realpath -e -- "$HOME") || return 1
             uid=$(id -u) || return 1
             test "$uid" != 0 || return 1
-            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ensemble "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
+            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ensemble "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/openedchat/accounts "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
                 case "$p/" in "$private/"*) return 1;; esac
                 canonical=$(realpath -e -- "$private" 2>/dev/null) || continue
                 case "$p/" in "$canonical/"*) return 1;; esac
@@ -1014,6 +1001,9 @@ struct OpenCodeClient {
                     case "$home/" in "$p/"*) ;; *) return 1;; esac ;;
                 esac ;;
             esac
+            if test -f "$p"; then
+                test "$(stat -c %h -- "$p")" = 1 || return 1
+            fi
             owner=$(stat -c %u -- "$p") || return 1
             test "$owner" = 0 || test "$owner" = "$uid"
         }
@@ -1066,7 +1056,7 @@ struct OpenCodeClient {
         request.setValue("OpenedChat/0.9.48", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await transport.bytes(for: request, delegate: ProjectVideoNoRedirect())
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              response.url?.host == url.host, response.url?.scheme == url.scheme,
+              let finalURL = response.url, OpenCodeTransportPolicy.sameSecureOrigin(finalURL, url),
               response.expectedContentLength <= Int64(ProjectVideoRequest.maximumBytes),
               ["video/mp4", "application/octet-stream"].contains(response.mimeType?.lowercased() ?? "") else {
             throw WorkspaceError.unavailable
@@ -1112,9 +1102,12 @@ struct OpenCodeClient {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         let check = workspaceParentCheck(root: directory, absolute: absolute)
         let name = workspaceQuote(absolute)
-        let result = try await workspaceShell(directory: directory, command: check + "; test -f " + name + " && stat -c '%s|%a|%d:%i:%s:%y:%z' -- " + name)
+        let result = try await workspaceShell(directory: directory, command: check + "; test -f " + name + " && stat -c '%s|%a|%d:%i:%s:%y:%z:%h' -- " + name)
         let fields = result.split(separator: "|", maxSplits: 2).map(String.init)
         guard fields.count == 3, let size = Int64(fields[0]), size >= 0, let mode = Int(fields[1], radix: 8) else { throw MemoryError.invalidFile }
+        // A hardlink may reference credentials outside this workspace.
+        // Omit this entry rather than aborting an otherwise valid backup.
+        guard fields[2].hasSuffix(":1") else { throw PortableBackupExcludedFile.hardlink }
         return .init(size: size, version: fields[2], mode: mode & 0o777)
     }
 
@@ -1126,10 +1119,10 @@ struct OpenCodeClient {
         let stage = try workspaceAbsolutePath(root: directory, relative: stageName)
         let qStage = workspaceQuote(stage), chunk = workspaceQuote(stage + "/chunk")
         let expected = workspaceQuote(info.version)
-        let stat = "stat -c '%d:%i:%s:%y:%z' -- " + name
+        let stat = "stat -c '%d:%i:%s:%y:%z:%h' -- " + name
         let check = workspaceParentCheck(root: directory, absolute: absolute)
         let length = min(Int64(count), info.size - offset)
-        let command = "set -eu; " + check + "; test -f " + name + "; test \"$(" + stat + ")\" = " + expected +
+        let command = "set -eu; " + check + "; test -f " + name + "; test \"$(stat -c %h -- " + name + ")\" = 1; test \"$(" + stat + ")\" = " + expected +
             "; (umask 077; mkdir -- " + qStage + "); dd if=" + name + " of=" + chunk +
             " iflag=skip_bytes,count_bytes,nofollow skip=" + String(offset) + " count=" + String(length) + " status=none; test \"$(" + stat + ")\" = " + expected
         do {
@@ -1300,7 +1293,8 @@ struct OpenCodeClient {
         return "root=$(realpath -e -- " + workspaceQuote(root) + ") || exit 1; " +
             "parent=$(realpath -e -- " + workspaceQuote(parent) + ") || exit 1; " +
             "case \"$parent/\" in \"${root%/}/\"*) ;; *) exit 1;; esac; " +
-            "test ! -L " + workspaceQuote(absolute) + " || exit 1"
+            "test ! -L " + workspaceQuote(absolute) + " || exit 1; " +
+            "if test -f " + workspaceQuote(absolute) + "; then test \"$(stat -c %h -- " + workspaceQuote(absolute) + ")\" = 1 || exit 1; fi"
     }
 
     private func workspaceQuote(_ path: String) -> String {

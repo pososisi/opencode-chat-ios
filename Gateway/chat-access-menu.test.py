@@ -15,8 +15,19 @@ assert 'mode == .plan && !api.supportsAdvisoryPlan' in menu
 assert 'nativeMode != .blocked' in desk
 for method in ['openVoiceConversation()', 'submitVoiceTranscript(_ text:', 'send(confirmedNative:']:
     assert 'guard nativeLaunchAllowed' in desk.split('func '+method,1)[1].split('\n    }',1)[0]
-assert 'guard confirmedNative else' in desk
+assert 'guard confirmedNative || !needsNativeLaunchConfirmation else' in desk
+assert 'api.nativeAccessRequired && api.engineID != "hermes"' in desk
 assert 'Запись технически не заблокирована' in desk
 assert 'nativeMode.policy' in desk
+gateway=read('Sources/Network/CodexGateway.swift')
+assert 'if engineID == "hermes" && name == "hermes-agent" { return false }' in gateway
+assert 'if engineID == "hermes" { return } // Provider configuration must remain reachable.' in gateway
+assert 'OpenCodeInlineModelMenu(models: visible, providers: api.hermesCatalogProviders' in menu
+assert 'Dictionary(grouping: api.hermesCatalogModels, by:' in menu
+assert 'hermesProviderSection' not in menu
+assert 'setHermesProviderVisible(groupID, !provider.active)' in menu
+assert 'deletingID = info["id"] as? String ?? provider.id' in menu
+assert 'hermesProviderIdentity(item)' in gateway and 'if hermesProvidersSupported { try? await loadHermesProviders() }' in gateway
+assert 'if needsNativeLaunchConfirmation { voiceNeedsNativeConfirmation = true; return true }' in desk
 assert 'Plan для новых чатов' in read('Sources/Views/ChatView.swift')
 print('All chat access menus: native modes, advisory limits, launch block, voice and launch confirmations')

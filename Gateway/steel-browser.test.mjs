@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SteelBrowser, steelViewerURL } from './steel-browser.mjs'
+import { SteelBrowser, steelViewerURL, steelControlURL } from './steel-browser.mjs'
 const id='12345678-1234-1234-1234-123456789abc'
 const debug='https://api.steel.dev/v1/sessions/'+id+'/player/private-token'
 test('Steel starts bounded isolated browser, acts on fresh refs and releases',async()=>{
@@ -64,4 +64,101 @@ test('one browser survives tab switches and viewer refresh; invalid or expired v
   assert.equal((await browser.view('chat',id,'key')).status,'ended')
   assert.equal((await browser.view('chat',id,'key')).debugUrl,'')
   assert.equal(starts,1)
+})
+
+const control='wss://connect.steel.dev/?sessionId='+id+'&token=session-only-token'
+const lease='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+const another='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+test('owner takeover is exclusive, handoff resumes same session, and scoped CDP token is never an agent result',async()=>{
+  const requests=[]
+  const fetcher=async(url,options)=>{
+    const body=options.body?JSON.parse(options.body):null
+    requests.push({url,body})
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/release'))return Response.json({success:true})
+    return Response.json({state:'completed',next:'op_1',results:[{ok:true}],page:{url:'https://example.com'}})
+  }
+  const b=new SteelBrowser({fetcher,handoffWaitMs:1500})
+  const start=await b.run('chat','key',{action:'start'})
+  assert.equal(start.controller,'agent');assert(!JSON.stringify(start).includes('session-only-token'))
+  assert.equal(requests[0].body.debugConfig.interactive,false)
+  assert.equal(requests[0].body.debugConfig.systemCursor,false)
+  assert.equal(requests[0].body.dimensions.height,1600)
+  await b.run('chat','key',{action:'navigate',sessionId:id,url:'https://example.com'})
+  const waiting=b.run('chat','key',{action:'handoff',sessionId:id,reason:'Please log in yourself'})
+  assert.equal(b.ownerState('chat',id).controller,'requested')
+  assert.match(b.ownerState('chat',id).handoffReason,/log in/)
+  await assert.rejects(b.run('chat','key',{action:'click',sessionId:id,target:'e1'}),/Owner controls/)
+  await assert.rejects(b.ownerControl('other',id,'key','take',lease),/Unknown browser/)
+  const owner=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(owner.controller,'owner');assert.equal(owner.controlURL,control)
+  assert.equal(owner.pageURL,'https://example.com')
+  assert(!JSON.stringify(b.records('chat')).includes('session-only-token'))
+  assert(!JSON.stringify(await b.view('chat',id,'key')).includes('session-only-token'))
+  await assert.rejects(b.ownerControl('chat',id,'key','take',another),/Another controller/)
+  await assert.rejects(b.ownerControl('chat',id,'key','return',another),/not controlled/)
+  await assert.rejects(b.run('chat','key',{action:'stop',sessionId:id}),/Owner controls/)
+  assert.equal((await b.ownerControl('chat',id,'key','return',lease)).controller,'agent')
+  const resumed=await waiting
+  assert.equal(resumed.state,'owner_returned');assert.equal(resumed.sessionId,id)
+  await assert.rejects(b.run('chat','key',{action:'click',sessionId:id,target:'e1'}),/fresh snapshot/)
+  await b.run('chat','key',{action:'snapshot',sessionId:id})
+  assert.equal(requests.at(-1).body.after,undefined)
+  await b.run('chat','key',{action:'click',sessionId:id,target:'e8'})
+  assert.equal(requests.filter(x=>x.url.endsWith('/sessions')).length,1)
+  assert.equal((await b.stopByOwner('chat',id,'key')).status,'ended')
+  for(const u of [control.replace('connect.steel.dev','example.com'),control+'&apiKey=account-key',control+'&sessionId='+another,control.replace(id,another),'https://connect.steel.dev/?sessionId='+id+'&token=x'])assert.equal(steelControlURL(u,id),'')
+})
+test('in-flight agent command remains exclusive until completion and unresolved execution blocks takeover',async()=>{
+  let release, commandEntered
+  const started=new Promise(r=>commandEntered=r)
+  const gate=new Promise(r=>release=r)
+  let pending=false, terminal=false
+  const fetcher=async(url,options)=>{
+    if(url.endsWith('/sessions')||url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/release'))return Response.json({success:true})
+    if(url.endsWith('/commands')&&!pending){commandEntered();await gate;return Response.json({state:'completed',results:[{ok:true}]})}
+    return Response.json(terminal?{state:'completed',results:[{ok:true}]}:{id:'x-wait',state:'running'})
+  }
+  const b=new SteelBrowser({fetcher})
+  await b.run('chat','key',{action:'start'})
+  const step=b.run('chat','key',{action:'snapshot',sessionId:id})
+  await started
+  const waiting=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(waiting.busy,true);assert.equal(waiting.controlURL,undefined)
+  release();await step
+  assert.equal((await b.ownerControl('chat',id,'key','take',lease)).controlURL,control)
+  await b.ownerControl('chat',id,'key','return',lease)
+  pending=true
+  await b.run('chat','key',{action:'snapshot',sessionId:id})
+  const incomplete=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(incomplete.busy,true);assert.equal(incomplete.controlURL,undefined)
+  terminal=true
+  await new Promise(r=>setTimeout(r,400))
+  assert.equal((await b.ownerControl('chat',id,'key','take',lease)).controlURL,control)
+  await b.stopByOwner('chat',id,'key')
+})
+test('OpenCode shared owner record fences commands and restoration requires fresh refs',async()=>{
+  let state=null, saved=null, calls=0
+  const fetcher=async(url,options)=>{
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    calls++
+    return Response.json({state:'completed',next:'op_1',results:[{ok:true}]})
+  }
+  const config={fetcher,readControl:()=>state,writeControl:(_,value)=>{state=value},restore:()=>saved,
+    onRecord:(record,debugUrl,meta)=>{saved={...record,debugUrl,...meta}}}
+  const b=new SteelBrowser(config)
+  await b.run('opencode','key',{action:'start'})
+  await b.run('opencode','key',{action:'snapshot',sessionId:id})
+  state={controller:'owner',lease,version:'owner1',reason:''}
+  await assert.rejects(b.run('opencode','key',{action:'click',sessionId:id,target:'e3'}),/Owner controls/)
+  assert.equal(calls,1)
+  state={controller:'agent',version:'returned1',reason:''}
+  await assert.rejects(b.run('opencode','key',{action:'click',sessionId:id,target:'e3'}),/fresh snapshot/)
+  const restored=new SteelBrowser(config)
+  await assert.rejects(restored.run('opencode','key',{action:'click',sessionId:id,target:'e3'}),/fresh snapshot/)
+  await restored.run('opencode','key',{action:'snapshot',sessionId:id})
+  await restored.run('opencode','key',{action:'click',sessionId:id,target:'e4'})
+  assert.equal(calls,3)
 })

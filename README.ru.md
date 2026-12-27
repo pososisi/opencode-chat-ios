@@ -5,7 +5,7 @@
 <h1 align="center">Opened Chat</h1>
 <p align="center"><strong>Открытый вайбкодинг на iPhone</strong></p>
 <p align="center"><a href="./README.md">English</a> · <strong>Русский</strong> · <a href="./README.uk.md">Українська</a></p>
-<p align="center"><code>0.9.75 · build 86 · Бета</code> · Нативный iOS · Свой сервер · SwiftUI · 3 языка</p>
+<p align="center"><code>0.9.76 · build 87 · Бета</code> · Нативный iOS · Свой сервер · SwiftUI · 3 языка</p>
 
 **iPhone — ваша рабочая среда. Linux-сервер — вычислительная мощь.**
 

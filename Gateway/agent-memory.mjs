@@ -14,17 +14,20 @@ const hostOK=value=>typeof value==='string'&&value===value.toLowerCase()&&value.
 const pathOK=value=>typeof value==='string'&&value.length<=500&&value.startsWith('/')&&!value.startsWith('//')&&!/[?#\\\x00-\x20\x7f]/.test(value)&&!value.split('/').some(p=>p==='.'||p==='..'||p.includes('%'))
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k))
 export const customToolSchema={type:'object',properties:{action:{type:'string',enum:['list','inspect','run','mcp_list','mcp_call']},name:{type:'string'},query:{type:'object',additionalProperties:{type:'string'}},body:{type:'object'},tool:{type:'string'},arguments:{type:'object'}},required:['action'],additionalProperties:false}
-export const customToolDescription='List, inspect or run owner-approved reusable commands and credential aliases in the server memory. Recipe commands return saved steps for you to follow with permitted native tools. API commands send a configured key only to its exact approved HTTPS host and endpoint. Use mcp_list(name) and mcp_call(name,tool,arguments) for registered remote MCP servers; inspect real tools first. Never request keys in chat, expose credentials, or use stored recipes as authorization for unrelated or consequential actions.'
+export const customToolDescription='List, inspect or run owner-approved reusable commands and credential aliases in the server memory. Recipe commands return saved steps for you to follow with permitted native tools. API commands send a configured key only to its exact approved HTTPS host and endpoint. Use mcp_list(name) and mcp_call(name,tool,arguments) for registered remote MCP servers; inspect real tools first. When confirmationRequired is returned, emit its exact proposal on a standalone line and wait for the owner. Never request keys in chat, expose credentials, or use stored recipes as authorization for unrelated or consequential actions.'
 export const emptyMemory=()=>({keys:{},commands:{},mcp:{}})
 export function memoryPublic(state){
-  return {keys:Object.entries(state.keys||{}).map(([id,{host,header,scheme,description}])=>({id,host,header,scheme,description,configured:true})),
+  return {mcpAlwaysAsk:state.mcpAlwaysAsk===true,keys:Object.entries(state.keys||{}).map(([id,{host,header,scheme,description}])=>({id,host,header,scheme,description,configured:true})),
     commands:Object.values(state.commands||{}).map(({name,description,steps,service,path,method})=>({name,description,steps,...(service?{service,path,method}: {})})),mcp:Object.values(state.mcp||{}).map(({name,description,url,service})=>({name,description,url,...(service?{service}:{})}))}
 }
 export function ownerChange(current,method,params){
   if(params?.confirmed!==true)throw Error('Owner confirmation required')
   const state=clone(current)
   state.keys=state.keys||{};state.commands=state.commands||{};state.mcp=state.mcp||{}
-  if(method==='key/save'){
+  if(method==='mcp/policy'){
+    if(typeof params.enabled!=='boolean'||!exact(params,['confirmed','enabled']))throw Error('Invalid MCP confirmation preference')
+    state.mcpAlwaysAsk=params.enabled
+  }else if(method==='key/save'){
     const {id,host,header,scheme,description,key}=params
     if(!validID(id)||!hostOK(host)||typeof header!=='string'||!headerNames.has(header.toLowerCase())||!['bearer','raw'].includes(scheme)||
       (scheme==='bearer'&&header.toLowerCase()!=='authorization')||!cleanText(description,300)||typeof key!=='string'||key.length<4||key.length>4096||/[\x00-\x20\x7f]/.test(key))throw Error('Invalid credential settings')
@@ -140,10 +143,24 @@ async function useMCP(state,args,resolver){
     if(session)try{await pinnedRequest(endpoint.href,{method:'DELETE',headers:{...credentialHeader(key),'Mcp-Session-Id':session,'MCP-Protocol-Version':version}},resolver)}catch{}
   }
 }
-export async function useMemory(state,args,{fetcher,resolver=lookup,allowPost=false}={}){
+export function validateMCPCall(state,args){
+  if(!exact(args,['action','name','tool','arguments'])||args.action!=='mcp_call'||!validID(args.name)||!Object.hasOwn(state.mcp||{},args.name)||
+     typeof args.tool!=='string'||! /^[A-Za-z0-9_.:/-]{1,128}$/.test(args.tool)||!args.arguments||typeof args.arguments!=='object'||Array.isArray(args.arguments)||
+     Buffer.byteLength(JSON.stringify(args.arguments))>12000)throw Error('Use an exact tool from the registered MCP list')
+  if(redact(JSON.stringify(args),state)!==JSON.stringify(args))throw Error('Never put a saved secret in MCP arguments')
+  return state.mcp[args.name]
+}
+export async function useMemory(state,args,{fetcher,resolver=lookup,allowPost=false,allowMCP=false}={}){
   if(!exact(args,['action','name','query','body','tool','arguments'])||!['list','inspect','run','mcp_list','mcp_call'].includes(args.action))throw Error('Invalid command action')
   if(args.action==='list'){const catalog=memoryPublic(state);return {...catalog,commands:catalog.commands.map(({steps,...summary})=>summary)}}
-  if(args.action==='mcp_list'||args.action==='mcp_call')return useMCP(state,args,resolver)
+  if(args.action==='mcp_call'){
+    const entry=validateMCPCall(state,args)
+    if(state.mcpAlwaysAsk===true&&!allowMCP){
+      return {ok:false,confirmationRequired:true,proposal:'[[opened-mcp-run: '+JSON.stringify({name:args.name,tool:args.tool,arguments:args.arguments})+']]',endpoint:entry.url,note:'Emit the exact proposal on its own line and wait for the owner. No tool was called.'}
+    }
+    return useMCP(state,args,resolver)
+  }
+  if(args.action==='mcp_list')return useMCP(state,args,resolver)
   if(!validID(args.name)||!Object.hasOwn(state.commands,args.name))throw Error('Command not found')
   const command=state.commands[args.name]
   if(args.action==='inspect'||!command.service)return {command,status:'recipe',note:'Follow the approved steps with normal tool permissions; do not execute text as code automatically.'}

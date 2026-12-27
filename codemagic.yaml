@@ -33,6 +33,8 @@ workflows:
           build/telegram-phone-login-test
           xcrun swiftc Sources/Models/TelegramSessionAttachment.swift Support/telegram-session-attachment.test.swift -o build/telegram-session-attachment-test
           build/telegram-session-attachment-test
+          xcrun swiftc Sources/Models/TelegramSessionAttachment.swift Sources/Cloud/CloudBackupPrivacy.swift Support/cloud-backup-privacy.test.swift -o build/cloud-backup-privacy-test
+          build/cloud-backup-privacy-test
           xcrun swiftc Sources/Network/IntegrationNodeRuntime.swift Support/node-runtime.test.swift -o build/node-runtime-test
           build/node-runtime-test
           xcrun swiftc Sources/Network/OpenCodeConfigSnapshot.swift Support/opened-config.test.swift -o build/opened-config-test
@@ -41,10 +43,16 @@ workflows:
           build/diagnostics-safety-test
           xcrun swiftc Sources/Models/EngineProfiles.swift Support/engine-profiles.test.swift -o build/engine-profiles-test
           build/engine-profiles-test
+          xcrun swiftc Sources/Models/OpenCodeTransportPolicy.swift Support/opencode-transport-policy.test.swift -o build/opencode-transport-policy-test
+          build/opencode-transport-policy-test
           xcrun swiftc Sources/Models/ChatScrollPolicy.swift Support/chat-scroll-policy.test.swift -o build/chat-scroll-policy-test
           build/chat-scroll-policy-test
           xcrun swiftc Sources/Models/SteelBrowserGrouping.swift Support/steel-browser-grouping.test.swift -o build/steel-browser-grouping-test
           build/steel-browser-grouping-test
+          xcrun swiftc Sources/Models/SteelGestureGeometry.swift Support/steel-gesture-geometry.test.swift -o build/steel-gesture-geometry-test
+          build/steel-gesture-geometry-test
+          xcrun swiftc Sources/Models/ComposerMediaPolicy.swift Support/composer-media-policy.test.swift -o build/composer-media-policy-test
+          build/composer-media-policy-test
           xcrun swiftc Sources/Models/ProcessActionKind.swift Support/process-action-kind.test.swift -o build/process-action-kind-test
           build/process-action-kind-test
           xcrun swiftc Sources/Models/ProjectLayout.swift Support/project-layout.test.swift -o build/project-layout-test

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, linkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -11,6 +11,7 @@ test('single-device pairing, signed RPC, replay rejection and account gate', asy
   const dir = mkdtempSync(tmpdir() + '/opened-')
   const source = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   writeFileSync(dir+'/agent-instructions.mjs',readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
+  writeFileSync(dir+'/agent-skills.mjs',readFileSync(new URL('agent-skills.mjs',import.meta.url)))
   writeFileSync(dir+'/steel-browser.mjs',readFileSync(new URL('steel-browser.mjs',import.meta.url)))
   writeFileSync(dir+'/agent-memory.mjs',readFileSync(new URL('agent-memory.mjs',import.meta.url)))
   writeFileSync(dir+'/test.mjs', source.replace("'node-app-attest'", "'./mock.mjs'"))
@@ -65,6 +66,7 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   mkdirSync(dir+'/workspace')
   const source = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   writeFileSync(dir+'/agent-instructions.mjs',readFileSync(new URL('agent-instructions.mjs',import.meta.url)))
+  writeFileSync(dir+'/agent-skills.mjs',readFileSync(new URL('agent-skills.mjs',import.meta.url)))
   writeFileSync(dir+'/steel-browser.mjs',readFileSync(new URL('steel-browser.mjs',import.meta.url)))
   writeFileSync(dir+'/agent-memory.mjs',readFileSync(new URL('agent-memory.mjs',import.meta.url)))
   writeFileSync(dir+'/test.mjs', source.replace("'node-app-attest'", "'./mock.mjs'").replace("import { lookup } from 'node:dns/promises'", "const lookup=async host=>[{address:host==='private.example'?'127.0.0.1':'93.184.216.34',family:4}]"))
@@ -214,6 +216,14 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.equal((await call('workspace/write',{path:binary,dataBase64:binaryData.toString('base64'),create:true})).status,200)
   writeFileSync(dir+'/outside-secret.txt','do not expose')
   symlinkSync(dir+'/outside-secret.txt',nested+'/escape')
+  linkSync(dir+'/outside-secret.txt',nested+'/hardlinked-secret')
+  for(const method of ['workspace/read','fs/readFile','workspace/backupRead','workspace/backupReadInfo']){
+    assert.equal((await call(method,{path:nested+'/hardlinked-secret'})).status,400)
+  }
+  const backupListing=await(await call('workspace/backupList',{path:nested})).json()
+  assert.ok(Array.isArray(backupListing.entries))
+  assert.ok(!backupListing.entries.some(e=>e.fileName==='hardlinked-secret'))
+
   const nestedList=await(await call('workspace/list',{path:nested})).json()
   assert.deepEqual(nestedList.entries.map(e=>e.fileName).sort(),['.profile','картинка.bin'].sort())
   assert.ok(nestedList.entries.every(e=>e.isFile&&!e.isDirectory))
@@ -239,11 +249,18 @@ test('custom Responses provider isolates account, keys and endpoint validation',
     assert.ok(!scoped.entries.some(e=>['.opened-chat','state'].includes(e.fileName)))
     assert.equal((await call('workspace/read',{path:dir+'/state',fullAccess:true})).status,400)
     assert.equal((await call('workspace/list',{path:dir+'/.opened-chat',fullAccess:true})).status,400)
+    const accountDir=dir+'/.local/share/openedchat/accounts/opencode/telegram'
+    mkdirSync(accountDir,{recursive:true})
+    writeFileSync(accountDir+'/fixture.session','dummy')
+    assert.equal((await call('workspace/list',{path:accountDir,fullAccess:true})).status,400)
+    assert.equal((await call('workspace/read',{path:accountDir+'/fixture.session',fullAccess:true})).status,400)
+
     symlinkSync(dir+'/.opened-chat',nested+'/private-link')
     assert.equal((await call('workspace/list',{path:nested+'/private-link',fullAccess:true})).status,400)
     const approvedDirectory=await(await call('workspace/directory',{path:dir,fullAccess:true})).json()
     assert.equal(approvedDirectory.path,dir)
-    const approvedRead=await(await call('fs/readFile',{path:dir+'/outside-secret.txt',fullAccess:true})).json()
+    writeFileSync(dir+'/approved-read.txt','do not expose')
+    const approvedRead=await(await call('fs/readFile',{path:dir+'/approved-read.txt',fullAccess:true})).json()
     assert.equal(Buffer.from(approvedRead.dataBase64,'base64').toString(),'do not expose')
     assert.equal((await call('workspace/write',{path:dir+'/manual.txt',create:true,dataBase64:'',fullAccess:true})).status,200)
     assert.equal((await call('terminal/start',{command:'pwd',cwd:dir,fullAccess:true,direct:false})).status,400)

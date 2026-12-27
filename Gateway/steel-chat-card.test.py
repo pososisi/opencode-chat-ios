@@ -13,11 +13,32 @@ assert 'grouping.group(for: turnID, session: reference)' in chat
 assert 'sortedBrowserRevision != browserRevision' in chat
 assert 'SteelBrowserCard(activity:' in chat and 'SteelBrowserCard(activity:' in desk
 assert 'isSteelBrowserTool' in model and 'isSteelBrowserStart' not in model
-assert '.fullScreenCover(isPresented: $expanded)' in card
+assert '.fullScreenCover(isPresented: $expanded, onDismiss:' in card
 assert 'SteelLiveView(url: viewer' in card and '.allowsHitTesting(false)' in card
 assert 'if let viewer, let session, !expanded' in card
 assert 'Link(destination:' not in card and 'app.steel.dev' not in card and 'Открыть в Steel' not in card
 assert 'interactive", value: "false"' in card and '.nonPersistent()' in card
 assert 'requestGeneration == generation' in card
 assert 'integration/browserView' in card and 'integration/browserStop' in card
-print('Steel live card: grouped chat steps, stable session identity, read-only native fullscreen, no dashboard link')
+manual=read('Sources/Views/SteelManualBrowser.swift')
+geometry=read('Sources/Models/SteelGestureGeometry.swift')
+gateway=read('Gateway/steel-browser.mjs')
+server=read('Gateway/server.mjs')
+mcp=read('Sources/Views/OpenCodeSteelTool.swift')
+store=read('Sources/Stores/AppStore.swift')
+assert 'Взять управление на себя' in card and 'Вернуть управление' in card
+assert 'Агент просит вмешаться' in card and 'SteelRemoteKeyboard' in card
+assert 'manual.copySelection()' in card and 'manual.paste()' in card
+assert 'SteelManualSurface(image:' in card
+assert 'right.numberOfTouchesRequired = 2' in manual
+assert 'wheel.minimumNumberOfTouches = 2' in manual and 'UIPinchGestureRecognizer' in manual
+assert 'SteelGestureGeometry.point' in manual and 'SteelGestureGeometry.wheel' in manual
+assert 'Page.startScreencast' in manual and 'Page.screencastFrameAck' in manual
+assert 'Input.dispatchMouseEvent' in manual and 'Input.insertText' in manual
+assert 'c.host == "connect.steel.dev"' in manual and 'items.count == 2' in manual
+assert 'systemCursor:false' in gateway and 'interactive:false' in gateway
+assert 'integration/browserControlState' in server and 'integration/browserControl' in server
+assert 'opened-steel-owner-' in mcp and 'opened-steel-owner-' in store
+assert 'this.control(s).controller' in gateway and 'fresh snapshot' in gateway
+assert 'SteelGestureGeometry.swift Support/steel-gesture-geometry.test.swift' in read('codemagic.yaml')
+print('Steel live card: shared session ownership, native direct gestures, keyboard and no agent control link')
