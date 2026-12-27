@@ -28,8 +28,8 @@ enum EngineKind: String, Codable, CaseIterable, Hashable {
     /// Release testing status of the Opened Chat integration, not of the upstream engine.
     var isUntested: Bool {
         switch self {
-        case .openCode, .codex: return false
-        case .openCodeFree, .claude, .hermes, .ensemble: return true
+        case .openCode, .openCodeFree, .codex: return false
+        case .claude, .hermes, .ensemble: return true
         }
     }
 
@@ -142,6 +142,21 @@ enum OmniRoutePriority: String, Codable, CaseIterable, Identifiable {
     case fillFirst = "opened-free-fill"
 
     static let providerID = "opened-omniroute"
+    // The dynamically routed free models can accept less than OpenCode's
+    // default 32k output budget. Start with the observed safe 4k ceiling;
+    // preserve a smaller explicit limit rather than raising it.
+    static let maximumOutputTokens = 4096
+    static func hasSafeOutputLimit(_ model: [String: Any]) -> Bool {
+        guard let limit = model["limit"] as? [String: Any], let output = limit["output"] as? Int else { return false }
+        return (1...maximumOutputTokens).contains(output)
+    }
+    static func cappedModel(_ model: [String: Any]) -> [String: Any] {
+        var result = model
+        var limit = model["limit"] as? [String: Any] ?? [:]
+        if !hasSafeOutputLimit(model) { limit["output"] = maximumOutputTokens }
+        result["limit"] = limit
+        return result
+    }
     static let defaultMode: Self = .freeCoding
     var id: String { rawValue }
     var label: String { self == .fillFirst ? "fill-first" : rawValue }

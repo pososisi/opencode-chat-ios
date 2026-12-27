@@ -16,6 +16,8 @@ struct MarkdownText: View {
                     ProseText(text: value)
                 case .code(let language, let code):
                     CodeBlockView(language: language, code: code)
+                case .table(let table):
+                    MarkdownTableView(table: table)
                 }
             }
         }
@@ -24,6 +26,7 @@ struct MarkdownText: View {
     private enum Segment {
         case prose(String)
         case code(language: String, code: String)
+        case table(MarkdownTable)
     }
 
     private enum Block {
@@ -58,6 +61,9 @@ struct MarkdownText: View {
                 appendProse(value, to: result)
             case .code(let language, let code):
                 appendCode(language: language, code: code, to: result)
+            case .table(let table):
+                // Accessible plain-text fallback for a composed text run.
+                appendProse(([table.headers] + table.rows).map { $0.joined(separator: "  •  ") }.joined(separator: "\n"), to: result)
             }
         }
 
@@ -364,6 +370,30 @@ struct MarkdownText: View {
         return string
     }
 
+    private static func appendProseSegments(_ text: String, to result: inout [Segment]) {
+        let lines = text.components(separatedBy: "\n")
+        var pending: [String] = []
+        func flushProse() {
+            let value = pending.joined(separator: "\n")
+            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.append(.prose(value))
+            }
+            pending.removeAll()
+        }
+        var index = 0
+        while index < lines.count {
+            if let parsed = MarkdownTable.parse(lines, at: index) {
+                flushProse()
+                result.append(.table(parsed.table))
+                index = parsed.next
+            } else {
+                pending.append(lines[index])
+                index += 1
+            }
+        }
+        flushProse()
+    }
+
     private static func parse(_ text: String) -> [Segment] {
         var result: [Segment] = []
         var buffer = ""
@@ -371,7 +401,7 @@ struct MarkdownText: View {
         func flush() {
             let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                result.append(.prose(buffer))
+                appendProseSegments(buffer, to: &result)
             }
             buffer = ""
         }
@@ -424,6 +454,78 @@ private struct ProseText: View {
             font: MarkdownText.bodyFont,
             color: .label
         )
+    }
+}
+
+/// Native, scrollable table card. All rows share the same column widths;
+/// content wraps inside cells, while wide tables scroll horizontally.
+private struct MarkdownTableView: View {
+    let table: MarkdownTable
+    @ScaledMetric(relativeTo: .subheadline) private var narrowColumn: CGFloat = 112
+    @ScaledMetric(relativeTo: .subheadline) private var wideColumn: CGFloat = 212
+    @ScaledMetric(relativeTo: .subheadline) private var standardColumn: CGFloat = 154
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 0) {
+                row(table.headers, header: true, shaded: true)
+                ForEach(table.rows.indices, id: \.self) { index in
+                    Divider()
+                        .overlay(Color.primary.opacity(0.07))
+                    row(table.rows[index], header: false, shaded: index % 2 == 1)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .background(JuiceCardBackground(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ values: [String], header: Bool, shaded: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(values.indices, id: \.self) { index in
+                Text(MarkdownText.inline(values[index]))
+                    .font(header ? .subheadline.weight(.semibold) : .subheadline)
+                    .foregroundStyle(header ? AppTheme.accent : Color.primary)
+                    .multilineTextAlignment(textAlignment(index))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .frame(width: width(index), alignment: alignment(index))
+                    .accessibilityAddTraits(header ? .isHeader : [])
+            }
+        }
+        .background(header ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(shaded ? 0.035 : 0))
+    }
+
+    private func width(_ index: Int) -> CGFloat {
+        if table.headers.count == 2 {
+            return index == 0 ? narrowColumn : wideColumn
+        }
+        return standardColumn
+    }
+
+    private func alignment(_ index: Int) -> SwiftUI.Alignment {
+        switch table.alignments[index] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    private func textAlignment(_ index: Int) -> TextAlignment {
+        switch table.alignments[index] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
     }
 }
 

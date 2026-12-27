@@ -22,7 +22,7 @@ struct SettingsView: View {
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { serverSettings } label: {
-                    SettingsConnectionStatus(name: engines.activeProfile?.name ?? "OpenCode", quality: store.connectionQuality, latency: store.latencyMilliseconds)
+                    LiveSettingsConnectionStatus(name: engines.activeProfile?.name ?? "OpenCode", profileID: engines.activeProfile?.id)
                 }.listRowBackground(AppTheme.cardBackground)
             }
             Section { EngineConnectionRows() }
@@ -96,9 +96,9 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                SettingsConnectionStatus(
+                LiveSettingsConnectionStatus(
                     name: CatalogLanguage.text("Статус", "Status", "Статус"),
-                    quality: store.connectionQuality, latency: store.latencyMilliseconds
+                    profileID: engines.activeProfile?.id
                 )
                 Button(role: .destructive) {
                     confirmDisconnect = true
@@ -208,6 +208,19 @@ extension View {
     }
 }
 
+
+// Subscribe at the leaf so changing latency cannot invalidate the settings
+// navigation stack or any presented native menus.
+struct LiveSettingsConnectionStatus: View {
+    @ObservedObject private var measurements = EngineRegistry.shared.connectionMeasurements
+    let name: String
+    let profileID: UUID?
+
+    var body: some View {
+        let sample = profileID.flatMap { measurements.values[$0] }
+        SettingsConnectionStatus(name: name, quality: sample?.quality ?? .unknown, latency: sample?.latency)
+    }
+}
 
 // Same inline connection indicator on the front page in both modes.
 struct SettingsConnectionStatus: View {

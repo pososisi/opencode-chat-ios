@@ -1,8 +1,9 @@
 // Official Hermes Agent API: https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/user-guide/features/api-server.md
 // The native API runs with Hermes' configured tool permissions, NOT a Codex sandbox.
-import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, statSync, accessSync, constants } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { safeProcessPreview, processSensitivePath, advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 
 const uuid = () => randomUUID()
@@ -11,6 +12,117 @@ const active = new Set(['inProgress','stopping'])
 const clean = (thread, includeTurns = false) => {
   const { id, cwd, name, preview, createdAt, updatedAt, turns } = thread
   return {id,cwd,name,preview,createdAt,updatedAt,...(includeTurns?{turns:turns.map(({runId,submissionKey,...turn})=>({...turn,status:turn.status==='stopping'?'inProgress':turn.status}))}:{})}
+}
+// Use the installed Hermes Desktop configuration functions, not shell commands
+// or an exposed dashboard. Secrets travel only through stdin. The helper returns
+// a strict projection and intentionally never prints upstream exception details.
+const providerConfigScript = String.raw`
+import contextlib, json, re, sys
+sys.path.insert(0, sys.argv[1])
+if sys.argv[2] == "managed":
+    sys._hermes_pin_default_home = True
+    import hermes_bootstrap
+from urllib.parse import urlsplit
+try:
+    with contextlib.redirect_stdout(sys.stderr):
+        from hermes_cli.web_routers.config_env import list_custom_endpoints, upsert_custom_endpoint, delete_custom_endpoint, activate_custom_endpoint
+        from hermes_cli.web_models import CustomEndpointUpdate
+        data = json.load(sys.stdin)
+        op = data["op"]
+        current = list_custom_endpoints()
+        def rows(payload):
+            result = []
+            for x in payload.get("endpoints", []):
+                if not isinstance(x, dict): continue
+                ident = str(x.get("id", ""))
+                base = str(x.get("base_url", ""))
+                # Do not surface embedded URL credentials or arbitrary config.
+                parsed = urlsplit(base)
+                if not ident or parsed.scheme != "https" or parsed.username or parsed.password or parsed.query or parsed.fragment: continue
+                result.append({"id": ident, "name": str(x.get("name", ident)), "baseURL": base,
+                    "model": str(x.get("model", "")), "hasKey": x.get("has_api_key") is True,
+                    "active": x.get("is_current") is True,
+                    "editable": bool(re.fullmatch(r"openedchat-[0-9a-f]{32}", ident)),
+                    "apiMode": str(x.get("api_mode") or "chat_completions")})
+            return result
+        providers = rows(current)
+        if op != "status":
+            ident = data["id"]
+            row = next((x for x in providers if x["id"] == ident), None)
+            if op == "save":
+                is_new = ident == "new"
+                if not is_new and (not row or not row["editable"]): raise ValueError("not managed")
+                if is_new:
+                    import uuid
+                    ident = "openedchat-" + uuid.uuid4().hex
+                secret = data.get("key", "")
+                if not secret and (is_new or not row["hasKey"] or row["baseURL"] != data["baseURL"]):
+                    raise ValueError("key required")
+                fields = dict(id=ident, name=data["name"], base_url=data["baseURL"], model=data["model"],
+                              api_mode=data["apiMode"], make_default=data.get("activate", True))
+                if secret: fields["api_key"] = secret
+                upsert_custom_endpoint(CustomEndpointUpdate(**fields))
+            elif op in ("select", "delete"):
+                if not row or not row["editable"]: raise ValueError("not managed")
+                if op == "select": activate_custom_endpoint(ident)
+                else: delete_custom_endpoint(ident)
+            else: raise ValueError("unknown operation")
+            providers = rows(list_custom_endpoints())
+            if op != "delete" and not any(x["id"] == ident and (x["active"] or (op == "save" and not data.get("activate", True))) for x in providers):
+                raise ValueError("native readback failed")
+            if op == "delete" and any(x["id"] == ident for x in providers):
+                raise ValueError("native readback failed")
+    print(json.dumps({"providers": providers, **({"savedID": ident} if op == "save" else {})}))
+except Exception:
+    sys.exit(1)
+`
+function nativeProviderRunner(env,root) {
+  // Only a Hermes process managed by this installer shares its configuration
+  // with the bridge. Never edit a separately supervised or remote instance.
+  if(env.OPENED_HERMES_MANAGE_GATEWAY!=='1')return null
+  const home=resolve(env.HOME||'/nonexistent','.hermes')
+  const source=resolve(env.OPENED_HERMES_SOURCE||resolve(home,'hermes-agent'))
+  let path=env.OPENED_HERMES_PYTHON||resolve(source,'.venv','bin','python')
+  let mode='venv'
+  // v1.x managed installer publishes an isolated runtime launcher rather
+  // than .venv. Read only its fixed exec path; never evaluate shell content.
+  if(!env.OPENED_HERMES_PYTHON) {
+    try { accessSync(path,constants.X_OK) }
+    catch {
+      try {
+        const launcher=readFileSync(resolve(source,'.hermes','bin','hermes'),'utf8')
+        const target=/^exec (\/[^\s]+\/bin\/python3) -I -c /m.exec(launcher)?.[1]
+        if(!target||!realpathSync(target).startsWith(realpathSync(resolve(home,'tools'))+sep))return null
+        path=target;mode='managed'
+      } catch { return null }
+    }
+  }
+  try { accessSync(path,constants.X_OK) } catch { return null }
+  const childEnv=Object.fromEntries(Object.entries(env).filter(([k])=>['HOME','PATH','LANG','LC_ALL','USER','LOGNAME','HERMES_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME'].includes(k)))
+  return data=>new Promise((ok,fail)=>{
+    const child=spawn(path,['-I','-c',providerConfigScript,source,mode],{cwd:root,env:childEnv,stdio:['pipe','pipe','ignore']})
+    let out='',finished=false
+    const done=(err,value)=>{if(finished)return;finished=true;clearTimeout(timer);err?fail(err):ok(value)}
+    const error=()=>Error('Hermes provider configuration failed. Check the endpoint, credentials, and installed Hermes version.')
+    const timer=setTimeout(()=>{child.kill('SIGKILL');done(error())},20000)
+    child.stdout.on('data',chunk=>{out+=chunk;if(out.length>256000){child.kill('SIGKILL');done(error())}})
+    child.on('error',()=>done(error()))
+    child.stdin.on('error',()=>{})
+    child.on('close',code=>{try{if(code!==0)throw 0;const r=JSON.parse(out);if(!Array.isArray(r.providers))throw 0;done(null,r)}catch{done(error())}})
+    child.stdin.end(JSON.stringify(data))
+  })
+}
+function providerInput(params) {
+  const {name,model,key,id,apiMode}=params
+  if(typeof name!=='string'||!name.trim()||name.length>100||/[\x00-\x1f]/.test(name)||
+     typeof model!=='string'||!model.trim()||model.length>160||/[\x00-\x1f]/.test(model)||
+     typeof key!=='string'||key.length>4096||/[\x00-\x1f]/.test(key)||
+     !['chat_completions','codex_responses','anthropic_messages'].includes(apiMode)||
+     (id!=='new'&&!/^openedchat-[0-9a-f]{32}$/.test(id)))throw Error('Invalid Hermes provider fields')
+  let url;try{url=new URL(params.baseURL)}catch{throw Error('Invalid HTTPS provider URL')}
+  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||!url.hostname||url.href.length>2048)
+    throw Error('Enter a trusted HTTPS provider URL without embedded credentials')
+  return {id,name:name.trim(),model:model.trim(),key,apiMode,activate:params.activate!==false,baseURL:url.href.replace(/\/+$/,'')}
 }
 export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstructions='',redactProcess=String}) {
   const root=realpathSync(cwd)
@@ -40,6 +152,8 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   // metadata. Export only sanitized names/flags, never provider credentials or URLs.
   // https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/inventory.py
   let catalog=[],catalogAt=0
+  const configureProvider=nativeProviderRunner(env,root)
+  let providerWriting=false
   async function models(){
     if(catalog.length&&Date.now()-catalogAt<30000)return catalog
     const rows=[]
@@ -134,9 +248,23 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   const reconcile=setInterval(()=>{for(const t of Object.values(threads))update(t).catch(()=>{})},2000);reconcile.unref()
   for(const t of Object.values(threads)){if(t.turns.some(x=>active.has(x.status)&&!x.runId)){t.uncertain=true;save()}const turn=t.turns.at(-1);if(turn&&active.has(turn.status)&&turn.runId)void observe(t,turn)}
 
-  return {status,close(){clearInterval(reconcile);for(const controller of eventReaders.values())controller.abort()},async rpc(method,params={},timeout=12000){
+  return {status,providerManagement:!!configureProvider,close(){clearInterval(reconcile);for(const controller of eventReaders.values())controller.abort()},async rpc(method,params={},timeout=12000){
     switch(method){
       case 'status':case 'account/read':return status()
+      case 'hermes/provider/status': {
+        if(!configureProvider)throw Error('Provider management requires a locally managed Hermes installation')
+        return configureProvider({op:'status'})
+      }
+      case 'hermes/provider/save':case 'hermes/provider/select':case 'hermes/provider/delete': {
+        if(!configureProvider)throw Error('Provider management requires a locally managed Hermes installation')
+        if(providerWriting||Object.values(threads).some(t=>t.turns.some(x=>active.has(x.status))))throw Error('Wait until Hermes is idle before changing a provider')
+        const op=method.split('/').at(-1)
+        const fields=op==='save'?providerInput(params):{id:params.id}
+        if(op!=='save'&&!/^openedchat-[0-9a-f]{32}$/.test(fields.id??''))throw Error('Invalid provider')
+        providerWriting=true
+        try {const result=await configureProvider({op,...fields});catalog=[];catalogAt=0;return result}
+        finally{providerWriting=false}
+      }
       case 'model/list':return {data:(await models()).map(({providerModel,provider,...item})=>item),nextCursor:null}
       case 'thread/list':{const data=Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).filter(t=>!params.cwd||t.cwd===directory(params.cwd)).map(t=>clean(t));return {data,nextCursor:null}}
       case 'thread/start':{const t={id:uuid(),cwd:directory(params.cwd),name:'',preview:'',createdAt:now(),updatedAt:now(),turns:[]};threads[t.id]=t;save();return {thread:clean(t,true)}}
@@ -144,6 +272,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
       case 'thread/archive':{const t=get(params.threadId);if(t.uncertain||t.turns.some(x=>active.has(x.status)))throw Error('Check the current run before archiving');t.archived=true;save();return {}}
       case 'thread/resume':case 'thread/read':{const t=get(params.threadId);if(params.cwd&&directory(params.cwd)!==t.cwd)throw Error('Hermes project does not match chat');await update(t);return {thread:clean(t,true)}}
       case 'turn/start':{
+        if(providerWriting)throw Error('Wait for the provider change to finish')
         const t=get(params.threadId)
         if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('Hermes project does not match chat')

@@ -5,7 +5,7 @@
 <h1 align="center">Opened Chat</h1>
 <p align="center"><strong>Open vibe coding on iPhone</strong></p>
 <p align="center"><strong>English</strong> · <a href="./README.ru.md">Русский</a> · <a href="./README.uk.md">Українська</a></p>
-<p align="center"><code>0.9.74 · build 85 · Beta</code> · Native iOS · Self-hosted · SwiftUI · 3 languages</p>
+<p align="center"><code>0.9.75 · build 86 · Beta</code> · Native iOS · Self-hosted · SwiftUI · 3 languages</p>
 
 **Your iPhone is the workspace. Your Linux server runs the agents.**
 

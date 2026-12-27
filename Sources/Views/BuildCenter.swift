@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 enum BuildHost {
     case openCode
@@ -78,26 +79,86 @@ enum ProjectIntegrationDestination: Identifiable {
     }
 }
 
+/// Native menus should update on configuration changes, not CI progress
+/// polling. The projected state contains only values shown in the menu.
+@MainActor
+final class ProjectIntegrationMenuState: ObservableObject {
+    struct BuildLink: Equatable {
+        let repo: String
+        let appName: String
+        let complete: Bool
+    }
+
+    struct Snapshot: Equatable {
+        let githubConfigured: Bool
+        let repositories: [String]
+        let projectRepos: [String: String]
+        let codemagicAvailable: Bool
+        let connections: [String: BuildLink]
+
+        func repo(for project: Project?) -> String? {
+            guard let project else { return nil }
+            return projectRepos[project.scopedCanonical] ?? projectRepos[project.scopedID]
+        }
+
+        func connection(for project: Project?) -> BuildLink? {
+            guard let project else { return nil }
+            return connections[project.scopedCanonical]
+        }
+    }
+
+    static let shared = ProjectIntegrationMenuState()
+    @Published private(set) var snapshot: Snapshot
+    private var observation: AnyCancellable?
+
+    private init() {
+        snapshot = Self.current()
+        // objectWillChange fires before assignment, so read the settled state
+        // on the main queue and emit only different menu contents.
+        observation = GitHubStore.shared.objectWillChange
+            .merge(with: CodemagicStore.shared.objectWillChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let next = Self.current()
+                if next != self.snapshot { self.snapshot = next }
+            }
+    }
+
+    private static func current() -> Snapshot {
+        let github = GitHubStore.shared
+        let codemagic = CodemagicStore.shared
+        return Snapshot(githubConfigured: github.isConfigured,
+                        repositories: github.repos.map(\.fullName),
+                        projectRepos: github.projectRepos,
+                        codemagicAvailable: codemagic.isAvailable,
+                        connections: codemagic.connections.mapValues { link in
+                            BuildLink(repo: link.repo,
+                                      appName: link.appName.isEmpty ? link.appID : link.appName,
+                                      complete: link.isComplete)
+                        })
+    }
+}
+
 struct ProjectIntegrationMenu: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let project: Project?
     let bindRepo: (String?) -> Void
     let present: (ProjectIntegrationDestination) -> Void
-    @ObservedObject private var github = GitHubStore.shared
-    @ObservedObject private var codemagic = CodemagicStore.shared
+    @ObservedObject private var menuState = ProjectIntegrationMenuState.shared
 
-    private var repo: String? { github.repo(for: project) }
-    private var connection: CodemagicProjectConnection? { codemagic.connection(for: project) }
+    private var repo: String? { menuState.snapshot.repo(for: project) }
+    private var connection: ProjectIntegrationMenuState.BuildLink? { menuState.snapshot.connection(for: project) }
     private var hasMatchingBuildConnection: Bool {
         guard let repo, let connection else { return false }
-        return connection.repo.caseInsensitiveCompare(repo) == .orderedSame && connection.isComplete && codemagic.isAvailable
+        return connection.repo.caseInsensitiveCompare(repo) == .orderedSame && connection.complete && menuState.snapshot.codemagicAvailable
     }
     private var githubTitle: String {
         repo ?? CatalogLanguage.text("GitHub не подключён", "GitHub not connected", "GitHub не підключено")
     }
     private var codemagicTitle: String {
         if let connection, hasMatchingBuildConnection {
-            return "Codemagic · " + (connection.appName.isEmpty ? connection.appID : connection.appName)
+            return "Codemagic · " + connection.appName
         }
         return CatalogLanguage.text("Codemagic не подключён", "Codemagic not connected", "Codemagic не підключено")
     }
@@ -108,18 +169,18 @@ struct ProjectIntegrationMenu: View {
             Button { bindRepo(nil) } label: {
                 Label(CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), systemImage: "minus.circle")
             }
-            if github.isConfigured {
-                if github.repos.isEmpty {
+            if menuState.snapshot.githubConfigured {
+                if menuState.snapshot.repositories.isEmpty {
                     Button {
-                        Task { await github.refreshRepos() }
+                        Task { await GitHubStore.shared.refreshRepos() }
                     } label: {
                         Label(CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), systemImage: "arrow.clockwise")
                     }
                 } else {
-                    ForEach(github.repos) { item in
-                        Button { bindRepo(item.fullName) } label: {
-                            if repo == item.fullName { Label(item.fullName, systemImage: "checkmark") }
-                            else { Text(verbatim: item.fullName) }
+                    ForEach(menuState.snapshot.repositories, id: \.self) { name in
+                        Button { bindRepo(name) } label: {
+                            if repo == name { Label(name, systemImage: "checkmark") }
+                            else { Text(verbatim: name) }
                         }
                     }
                 }
@@ -128,7 +189,7 @@ struct ProjectIntegrationMenu: View {
             Label(githubTitle, systemImage: "arrow.triangle.branch")
                 .foregroundStyle(repo == nil ? Color.secondary : AppTheme.accent)
         }
-        .disabled(!github.isConfigured || project == nil)
+        .disabled(!menuState.snapshot.githubConfigured || project == nil)
 
         Button { present(.githubSettings) } label: {
             Label(CatalogLanguage.text("Настроить GitHub…", "Configure GitHub…", "Налаштувати GitHub…"), systemImage: "chevron.left.forwardslash.chevron.right")

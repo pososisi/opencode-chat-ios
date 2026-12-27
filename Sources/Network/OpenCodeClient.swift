@@ -1387,13 +1387,68 @@ struct OpenCodeClient {
         mkdir -p "$prefix"
         [ ! -L "$HOME/.opened-chat" ] && [ -O "$HOME/.opened-chat" ] && [ ! -L "$prefix" ] && [ -O "$prefix" ]
         chmod 700 "$HOME/.opened-chat" "$prefix"
-        if [ -x "$prefix/node_modules/.bin/omniroute" ] && "$prefix/node_modules/.bin/omniroute" --version | grep -Fq '3.8.56'; then
+        # Serialize installs and bootstrap on this server. A cancelled or
+        # competing npm install can leave package.json present but JS missing.
+        exec 9>"$HOME/.opened-chat/omniroute-bootstrap.lock"
+        flock -w 20 9
+        paths() {
+          package="$1/node_modules/omniroute"
+          cli="$1/node_modules/.bin/omniroute"
+          target="$package/bin/omniroute.mjs"
+          modules="$1/node_modules"
+        }
+        paths "$prefix"
+        # npm with a private umask/disabled lifecycle scripts may leave the
+        # installed entry point at mode 0600. Only repair the pinned, owned
+        # package's real CLI; do not chmod arbitrary symlink destinations.
+        repair_cli() {
+          [ -d "$package" ] && [ -O "$package" ] && [ "$(realpath -e -- "$package")" = "$package" ] || return 1
+          [ -f "$target" ] && [ ! -L "$target" ] && [ -O "$target" ] && [ "$(realpath -e -- "$target")" = "$target" ] || return 1
+          [ -L "$cli" ] && [ "$(realpath -e -- "$cli")" = "$target" ] || return 1
+          "$node" -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(p.version!=="3.8.56"||p.bin?.omniroute!=="bin/omniroute.mjs")process.exit(1)' "$package/package.json" || return 1
+          chmod u+x -- "$target" || return 1
+          [ -x "$cli" ]
+        }
+        repair_runtime() {
+          # The upstream postinstall expects non-hoisted @swc/helpers; npm
+          # --prefix hoists it to the surrounding node_modules on Linux.
+          dist="$package/dist"
+          [ -f "$dist/server.js" ] && [ "$(realpath -e -- "$dist")" = "$dist" ] || return 1
+          swc="$modules/@swc/helpers"
+          scope="$dist/node_modules/@swc"
+          dest="$scope/helpers"
+          if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+            [ -d "$swc" ] && [ -O "$swc" ] && [ "$(realpath -e -- "$swc")" = "$swc" ] || return 1
+            [ ! -L "$dist/node_modules" ] && [ ! -L "$scope" ] || return 1
+            mkdir -p "$scope" || return 1
+            cp -a -- "$swc" "$dest" || return 1
+          fi
+          # Version alone is not a health check. The Pino logger imports
+          # sonic-boom during Next.js instrumentation; missing files give 500s.
+          "$node" -e 'const r=require("module").createRequire(process.argv[1]);r("sonic-boom");r("pino");r.resolve("@swc/helpers/_/_interop_require_default")' "$dist/server.js" >/dev/null 2>&1
+        }
+        if repair_cli && repair_runtime && "$cli" --version | grep -Fxq '3.8.56'; then
           printf 'OPENED_OMNIROUTE_READY'
           exit 0
         fi
-        npm install --prefix "$prefix" --ignore-scripts --include=optional --no-audit --no-fund omniroute@3.8.56 >&2
-        (cd "$prefix/node_modules/omniroute"; "$node" scripts/build/postinstall.mjs) >&2
-        "$prefix/node_modules/.bin/omniroute" --version | grep -Fq '3.8.56'
+        # Do not replace modules under a listening router. The server's
+        # stop command can stop only its own managed instance.
+        "$node" -e 'const c=require("net").connect(20128,"127.0.0.1");c.setTimeout(1000);c.on("connect",()=>{c.destroy();process.exit(1)});c.on("error",()=>process.exit(0));c.on("timeout",()=>{c.destroy();process.exit(1)})' || { echo "Stop the managed OmniRoute instance before repairing its packages." >&2; exit 1; }
+        stage=$(mktemp -d "$HOME/.opened-chat/omniroute-stage.XXXXXXXX")
+        trap 'rm -rf -- "$stage"' EXIT
+        paths "$stage"
+        npm install --prefix "$stage" --save-exact --ignore-scripts --include=optional --no-audit --no-fund omniroute@3.8.56 >&2
+        (cd "$package"; "$node" scripts/build/postinstall.mjs) >&2
+        repair_cli
+        repair_runtime
+        "$cli" --version | grep -Fxq '3.8.56'
+        backup=$(mktemp -d "$HOME/.opened-chat/omniroute-repair.XXXXXXXX")
+        rmdir "$backup"
+        mv -- "$prefix" "$backup"
+        if ! mv -- "$stage" "$prefix"; then
+          mv -- "$backup" "$prefix"
+          exit 1
+        fi
         printf 'OPENED_OMNIROUTE_READY'
         """
         let result = try await workspaceShell(directory: "/", command: "bash -c " + workspaceQuote(script), timeout: 900, executionTimeoutMS: 900_000)

@@ -172,8 +172,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var disabledModelKeys: Set<String> = []
     @Published private(set) var apiTimeouts: [String: Date] = [:]
     @Published private(set) var closedProjectIDs: Set<String> = []
-    @Published private(set) var connectionQuality: ConnectionQuality = .unknown
-    @Published private(set) var latencyMilliseconds: Int?
+    let connectionTelemetry = OpenCodeConnectionTelemetry()
+    var connectionQuality: ConnectionQuality { connectionTelemetry.sample.quality }
+    var latencyMilliseconds: Int? { connectionTelemetry.sample.latency }
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var catalogError: String?
@@ -876,8 +877,7 @@ final class AppStore: ObservableObject {
         apiTimeouts = [:]
         apiErrorHistory = [:]
         latencySamples = []
-        latencyMilliseconds = nil
-        connectionQuality = .unknown
+        applyConnection(quality: .unknown, latency: nil)
         errorMessage = nil
         catalogError = nil
     }
@@ -909,7 +909,7 @@ final class AppStore: ObservableObject {
             recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
             reportError(error)
-            connectionQuality = .offline
+            applyConnection(quality: .offline, latency: nil)
         }
 
         guard isNetworkActive, !Task.isCancelled else { return }
@@ -1754,6 +1754,11 @@ final class AppStore: ObservableObject {
 
     func syncProjectInstructions(sessionID: String, session: SessionInfo?) async {
         guard let client else { return }
+        let clientIdentity = isOpenCodeFree
+            ? "You are an OpenCode agent in Opened Chat, the native iOS client, using OpenCode FREE via OmniRoute. Do not claim a specific underlying model unless verified."
+            : "You are an OpenCode agent in Opened Chat, the native iOS client."
+        await syncInstruction(client: client, sessionID: sessionID, key: "opened-client-identity",
+            value: clientIdentity + " Telegram is an optional integration, not this conversation channel. Do not claim to be a Telegram bot; report only verified integrations and tools.")
         await syncInstruction(client: client, sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
         let currentTitle = (self.session(id: sessionID) ?? session)?.displayTitle ?? ""
         await syncInstruction(client: client, sessionID: sessionID, key: "opened-title",
@@ -2890,7 +2895,12 @@ final class AppStore: ObservableObject {
                let settings = provider["settings"] as? CodexJSON,
                settings["baseURL"] as? String == record.baseURL,
                settings["apiKey"] as? String == key,
-               provider["package"] as? String == CustomProviderRuntime.chatCompletions.package {
+               provider["package"] as? String == CustomProviderRuntime.chatCompletions.package,
+               let configuredModels = provider["models"] as? CodexJSON,
+               record.models.allSatisfy({ id in
+                   guard let model = configuredModels[id] as? CodexJSON else { return false }
+                   return OmniRoutePriority.hasSafeOutputLimit(model)
+               }) {
                 return
             }
             let fill = omniRouteRecord?.key == key && omniRouteRecord?.models.contains(OmniRoutePriority.fillFirst.rawValue) == true
@@ -2965,9 +2975,34 @@ final class AppStore: ObservableObject {
               provider["package"] as? String == CustomProviderRuntime.chatCompletions.package else {
             throw GatewayError("OmniRoute configuration changed. Reconnect it in settings.")
         }
+        // Repair previously connected profiles, including externally hosted
+        // OmniRoute, before submitting a prompt. Only touch our scoped aliases.
+        if var configured = provider["models"] as? CodexJSON,
+           configured[mode.rawValue] is CodexJSON {
+            var changed = false
+            for id in saved.models where OmniRoutePriority(rawValue: id) != nil {
+                guard let model = configured[id] as? CodexJSON,
+                      !OmniRoutePriority.hasSafeOutputLimit(model) else { continue }
+                configured[id] = OmniRoutePriority.cappedModel(model)
+                changed = true
+            }
+            if changed {
+                var root = snapshot.root
+                var providers = root["providers"] as? CodexJSON ?? [:]
+                var updated = provider
+                updated["models"] = configured
+                providers[OmniRoutePriority.providerID] = updated
+                root["providers"] = providers
+                try await writeProviderConfig(root, snapshot: snapshot, client: client)
+            }
+        }
         let catalog = try await client.fetchModels(directory: directory)
-        guard catalog.contains(where: { $0.providerID == OmniRoutePriority.providerID &&
-            $0.id == mode.rawValue && ($0.enabled ?? true) }) else {
+        guard catalog.contains(where: { model in
+            guard model.providerID == OmniRoutePriority.providerID,
+                  model.id == mode.rawValue, model.enabled ?? true,
+                  let output = model.limit?.output else { return false }
+            return (1...OmniRoutePriority.maximumOutputTokens).contains(output)
+        }) else {
             throw GatewayError("OmniRoute route is unavailable.")
         }
         return omniRouteRef(mode)
@@ -2993,7 +3028,12 @@ final class AppStore: ObservableObject {
         entry["name"] = "OmniRoute"
         entry["package"] = CustomProviderRuntime.chatCompletions.package
         entry["settings"] = ["baseURL": url, "apiKey": key]
-        entry["models"] = Dictionary(uniqueKeysWithValues: modes.map { ($0.rawValue, ["name": $0.label]) })
+        let existingModels = entry["models"] as? CodexJSON ?? [:]
+        entry["models"] = Dictionary(uniqueKeysWithValues: modes.map { mode in
+            var model = existingModels[mode.rawValue] as? CodexJSON ?? [:]
+            model["name"] = mode.label
+            return (mode.rawValue, OmniRoutePriority.cappedModel(model))
+        })
         providers[OmniRoutePriority.providerID] = entry
         root["providers"] = providers
         try await writeProviderConfig(root, snapshot: snapshot, client: client)
@@ -4144,20 +4184,9 @@ final class AppStore: ObservableObject {
     /// Publishes only real changes. The monitor runs every few seconds, and
     /// re-publishing identical values re-rendered the whole chat for nothing.
     private func applyConnection(quality: ConnectionQuality, latency: Int?) {
-        let qualityChanged = connectionQuality != quality
-        if qualityChanged { connectionQuality = quality }
-
-        guard let latency else {
-            if latencyMilliseconds != nil {
-                latencyMilliseconds = nil
-            }
-            return
-        }
-
-        if !qualityChanged, let current = latencyMilliseconds, abs(current - latency) < 50 {
-            return
-        }
-        latencyMilliseconds = latency
+        if connectionQuality == quality, let latency, let current = latencyMilliseconds,
+           abs(current - latency) < 50 { return }
+        connectionTelemetry.update(quality: quality, latency: latency)
     }
 
     private func recordLatency(milliseconds: Int) {

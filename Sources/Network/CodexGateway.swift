@@ -66,6 +66,8 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var supportsThreadManagement = false
     @Published private(set) var supportsWorkspaceTrash = false
     @Published private(set) var confirmedIntegrations = false
+    @Published private(set) var hermesProvidersSupported = false
+    @Published private(set) var hermesProviders: [CodexJSON] = []
     var engineName: String {
         switch engineID {
         case "claude": return "Claude Code"
@@ -720,7 +722,7 @@ final class CodexGateway: ObservableObject {
             reachable = false
             let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
                 "thread/list", "thread/read", "workspace/list", "workspace/read", "workspace/video", "workspace/mediaThumbnail", "workspace/directory", "workspace/backupRead", "workspace/backupList", "workspace/backupReadInfo", "workspace/backupReadChunk", "fs/readDirectory", "fs/readFile",
-                "terminal/status", "plugin/catalog", "plugin/actionStatus", "plugin/details", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status",
+                "terminal/status", "plugin/catalog", "plugin/actionStatus", "plugin/details", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status", "hermes/provider/status",
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
             guard allowWakeRetry, retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
@@ -924,6 +926,7 @@ final class CodexGateway: ObservableObject {
         loadedModelScope = ""
         currentThreadID = ""
         customProviders = []; catalogByProvider = [:]; multiProviderSupported = false
+        hermesProviders = []; hermesProvidersSupported = false
         providerID = engine == "codex" ? "chatgpt" : engine
         models = []; hiddenModelIDs = []
         model = ""; effort = ""; fast = false
@@ -1016,6 +1019,7 @@ final class CodexGateway: ObservableObject {
         supportsThreadManagement = status["threadManagement"] as? Bool == true
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
+        hermesProvidersSupported = actual == "hermes" && status["hermesProviders"] as? Bool == true
         guard status["loggedIn"] as? Bool == true else { return false }
         LiveWork.clear(prefix: "gateway.")
         connectionID = UUID()
@@ -1046,6 +1050,47 @@ final class CodexGateway: ObservableObject {
         code = ""
         ready = true
         return true
+    }
+
+    func loadHermesProviders() async throws {
+        guard hermesProvidersSupported else { return }
+        let result = try await call("hermes/provider/status")
+        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+    }
+
+    func saveHermesProvider(id: String?, name: String, model: String, baseURL: String, key: String, apiMode: String, activate: Bool = true, refreshModels: Bool = true) async throws {
+        guard hermesProvidersSupported else { throw GatewayError("Update the Hermes server.") }
+        let result = try await call("hermes/provider/save", ["id": id ?? "new", "name": name, "model": model,
+            "baseURL": baseURL, "key": key, "apiMode": apiMode, "activate": activate])
+        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        if !key.isEmpty, let savedID = result["savedID"] as? String,
+           let row = hermesProviders.first(where: { ($0["id"] as? String) == savedID }),
+           let endpoint = row["baseURL"] as? String {
+            ProviderKeyVault.save(scope: profileScope, record: .init(id: savedID, name: name, baseURL: endpoint, models: [model], key: key, runtime: apiMode))
+        }
+        if refreshModels { try await loadModels(); if activate { selectActiveHermesModel() } }
+    }
+
+    func selectHermesProvider(_ id: String) async throws {
+        let result = try await call("hermes/provider/select", ["id": id])
+        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        try await loadModels()
+        selectActiveHermesModel()
+    }
+
+    func deleteHermesProvider(_ id: String) async throws {
+        let result = try await call("hermes/provider/delete", ["id": id])
+        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        ProviderKeyVault.remove(scope: profileScope, id: id)
+        try await loadModels()
+    }
+
+    private func selectActiveHermesModel() {
+        guard let row = hermesProviders.first(where: { ($0["active"] as? Bool) == true }),
+              let id = row["id"] as? String, let name = row["model"] as? String else { return }
+        let candidates = [id + "/" + name, "custom:" + id + "/" + name]
+        if let target = candidates.first(where: { visibleIDs.contains($0) }) { select(target) }
+        else if visibleIDs.contains("hermes-agent") { select("hermes-agent") }
     }
 
     private func applyProvider(_ data: CodexJSON) {

@@ -29,6 +29,9 @@ struct CodexModelsView: View {
     @State private var keyOnly = false
     @State private var editingID: String?
     @State private var deletingID: String?
+    @State private var hermesAPIMode = "chat_completions"
+    @State private var hermesError: String?
+    @State private var ensembleStates: [String: String] = [:]
 
     private struct ProviderCard: Identifiable {
         let id: String
@@ -132,9 +135,7 @@ struct CodexModelsView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(member.title).font(.headline)
-                            Text(verbatim: presets.isEmpty
-                                 ? CatalogLanguage.text("Не настроен", "Not configured", "Не налаштовано")
-                                 : CatalogLanguage.text("В составе команды", "Team configuration", "У складі команди"))
+                            Text(verbatim: ensembleMemberStatus(program, hasPresets: !presets.isEmpty))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     } icon: { Image(systemName: member.symbol).foregroundStyle(AppTheme.accent) }
@@ -152,6 +153,8 @@ struct CodexModelsView: View {
         let groups = filteredGroups
         ModelCatalogSurface(search: $search, refresh: refreshModels) {
             if api.engineID == "ensemble" { ensembleRoster }
+            if api.engineID == "hermes" { hermesProviderSection }
+
             if api.busy && modelIDs.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -186,7 +189,7 @@ struct CodexModelsView: View {
             }
         }
         .toolbar {
-            if api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty) {
+            if (api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty)) || api.hermesProvidersSupported {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { openEditor(nil) } label: {
                         Image(systemName: "plus.circle")
@@ -195,11 +198,23 @@ struct CodexModelsView: View {
                 }
             }
         }
+        .task {
+            if api.engineID == "ensemble" { await refreshEnsembleStatus() }
+            if api.hermesProvidersSupported {
+                do { try await api.loadHermesProviders() }
+                catch { hermesError = L10n.error(error) }
+            }
+        }
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
         .alert("Удалить провайдера?", isPresented: $confirmDelete) {
-            Button("Удалить", role: .destructive) { api.run { try await api.deleteProvider(id: deletingID) } }
+            Button("Удалить", role: .destructive) {
+                api.run {
+                    if api.engineID == "hermes", let id = deletingID { try await api.deleteHermesProvider(id) }
+                    else { try await api.deleteProvider(id: deletingID) }
+                }
+            }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -209,8 +224,81 @@ struct CodexModelsView: View {
         guard !api.busy else { return }
         api.busy = true
         defer { api.busy = false }
-        do { try await api.loadModels() }
+        do { try await api.loadModels(); if api.hermesProvidersSupported { try await api.loadHermesProviders() }; if api.engineID == "ensemble" { await refreshEnsembleStatus() } }
         catch { api.error = error.localizedDescription }
+    }
+
+    @MainActor
+    private func refreshEnsembleStatus() async {
+        guard let result = try? await api.call("ensemble/memberStatus"),
+              let rows = result["members"] as? [CodexJSON] else { return }
+        ensembleStates = Dictionary(rows.compactMap { row -> (String, String)? in
+            guard let program = row["program"] as? String, let state = row["state"] as? String else { return nil }
+            return (program, state)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func ensembleMemberStatus(_ program: String, hasPresets: Bool) -> String {
+        switch ensembleStates[program] {
+        case "authenticated": return CatalogLanguage.text("Вход подтверждён", "Signed in", "Вхід підтверджено")
+        case "missingCLI": return CatalogLanguage.text("CLI не установлен", "CLI not installed", "CLI не встановлено")
+        case "loginRequired": return CatalogLanguage.text("Требуется вход", "Sign-in required", "Потрібен вхід")
+        default: return hasPresets
+            ? CatalogLanguage.text("Вход не проверен", "Sign-in not verified", "Вхід не перевірено")
+            : CatalogLanguage.text("Не настроен", "Not configured", "Не налаштовано")
+        }
+    }
+
+    private var hermesProviderSection: some View {
+        Section {
+            if api.hermesProvidersSupported {
+                ForEach(api.hermesProviders.compactMap { row -> HermesProviderRow? in
+                    guard let id = row["id"] as? String,
+                          CatalogQuery(search).matches([row["name"] as? String ?? "", row["model"] as? String ?? ""]) else { return nil }
+                    return HermesProviderRow(id: id, data: row)
+                }) { item in
+                    let row = item.data
+                    let active = row["active"] as? Bool == true
+                    let editable = row["editable"] as? Bool == true
+                    HStack {
+                        Button {
+                            if editable && !active { api.run { try await api.selectHermesProvider(item.id) } }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: row["name"] as? String ?? item.id).font(.headline)
+                                Text(verbatim: row["model"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain).disabled(api.busy || !editable)
+                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+                        if editable {
+                            Menu {
+                                Button("Редактировать провайдера") { openEditor(row) }
+                                Button("API-ключи") { openEditor(row, keyOnly: true) }
+                                Button("Удалить провайдера", role: .destructive) { deletingID = item.id; confirmDelete = true }
+                            } label: { ModelProviderMenuIcon() }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                Button { openEditor(nil) } label: {
+                    Label("Добавить провайдера", systemImage: "plus.circle")
+                }
+                .disabled(api.busy)
+                if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(.secondary) }
+                Text(verbatim: CatalogLanguage.text("Ключи и модели сохраняются в Hermes на выбранном сервере. Можно подключить собственный совместимый API.", "Keys and models are saved in Hermes on the selected server. Connect your own compatible API.", "Ключі та моделі зберігаються в Hermes на вибраному сервері. Підключіть власний сумісний API."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Text(verbatim: CatalogLanguage.text("Для управления провайдерами обновите управляемый сервер Hermes.", "Update the managed Hermes server to configure providers.", "Для керування провайдерами оновіть керований сервер Hermes."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } header: { Text("Провайдеры") }
+        .listRowBackground(AppTheme.cardBackground)
+    }
+
+    private struct HermesProviderRow: Identifiable {
+        let id: String
+        let data: CodexJSON
     }
 
     private func providerSection(_ group: ProviderGroup) -> some View {
@@ -306,8 +394,15 @@ struct CodexModelsView: View {
                     TextField("https://api.example.com/v1", text: $baseURL)
                         .textContentType(.URL).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    LabeledContent(L10n.text("Протокол API"), value: "Responses API")
-                        .foregroundStyle(.secondary)
+                    if api.engineID == "hermes" {
+                        Picker("Протокол API", selection: $hermesAPIMode) {
+                            Text("Chat Completions").tag("chat_completions")
+                            Text("Responses API").tag("codex_responses")
+                            Text("Anthropic Messages").tag("anthropic_messages")
+                        }
+                    } else {
+                        LabeledContent(L10n.text("Протокол API"), value: "Responses API").foregroundStyle(.secondary)
+                    }
                 }
                 SecureField(L10n.text(originalURL == nil || keyOnly ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
                     .textInputAutocapitalization(.never)
@@ -350,6 +445,7 @@ struct CodexModelsView: View {
         model = provider?["model"] as? String ?? ""
         originalURL = provider?["baseURL"] as? String
         baseURL = originalURL ?? "https://api.openai.com/v1"
+        hermesAPIMode = provider?["apiMode"] as? String ?? "chat_completions"
         key = ""
         saveError = nil
         edit = true
@@ -363,6 +459,13 @@ struct CodexModelsView: View {
         Task { @MainActor in
             defer { saving = false }
             do {
+                if api.engineID == "hermes" {
+                    try await api.saveHermesProvider(id: editingID,
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                        baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                        key: secret, apiMode: hermesAPIMode)
+                } else {
                 try await api.saveProvider(
                     id: editingID,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -370,6 +473,7 @@ struct CodexModelsView: View {
                     baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                     key: secret
                 )
+                }
                 key = ""
                 edit = false
             } catch {

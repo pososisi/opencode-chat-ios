@@ -104,6 +104,22 @@ enum KeychainRecovery {
                     count += 1
                 }
             }
+            if api.engineID == "hermes" && api.hermesProvidersSupported {
+                try await api.loadHermesProviders()
+                for record in ProviderKeyVault.records(scope: source.storageScope) {
+                    guard connected(store: store, api: api, profile: source), !Task.isCancelled else { throw CancellationError() }
+                    guard record.id.hasPrefix("openedchat-"), let model = record.models.first,
+                          let mode = record.runtime, ["chat_completions", "codex_responses", "anthropic_messages"].contains(mode) else { continue }
+                    if api.hermesProviders.contains(where: {
+                        $0["baseURL"] as? String == record.baseURL && $0["model"] as? String == model
+                    }) { continue }
+                    try await api.saveHermesProvider(id: nil, name: record.name, model: model, baseURL: record.baseURL,
+                        key: record.key, apiMode: mode, activate: false, refreshModels: false)
+                    ProviderKeyVault.remove(scope: source.storageScope, id: record.id)
+                    count += 1
+                }
+                if count > 0 { try await api.loadModels() }
+            }
             let configuration = try await api.call("integration/configuration", allowWakeRetry: false)
             for name in ["exa","juice","cloudflare","openai","brave","tavily","perplexity","firecrawl","steel","stability","recraft","gemini","openrouter-images"] {
                 guard connected(store: store, api: api, profile: source), !Task.isCancelled else { throw CancellationError() }

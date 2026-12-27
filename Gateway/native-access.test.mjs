@@ -39,3 +39,15 @@ test('Ensemble advisory planning uses a native team with explicit non-isolation 
   assert.match(seen.description,/not operating-system isolation/)
   assert.equal(seen.agents.length,2)
 })
+
+test('managed Ensemble reports missing agent CLIs and refuses a team before launch',async t=>{
+  const home=mkdtempSync(join(tmpdir(),'opened-ensemble-preflight-'))
+  const cwd=join(home,'work'),stateDir=join(home,'state');mkdirSync(cwd);mkdirSync(stateDir)
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const engine=createEnsembleEngine({cwd,stateDir,env:{OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:'1',OPENED_ENSEMBLE_MANAGED:'1',PATH:join(home,'missing'),HOME:home}})
+  const roster=await engine.rpc('ensemble/memberStatus')
+  assert.equal(roster.members.find(x=>x.program==='codex').state,'missingCLI')
+  assert.equal(roster.members.find(x=>x.program==='claude').state,'missingCLI')
+  const {thread}=await engine.rpc('thread/start',{cwd,model:'codex+claude'})
+  await assert.rejects(engine.rpc('turn/start',{threadId:thread.id,cwd,model:'codex+claude',input:[{type:'text',text:'test'}],sandboxPolicy:{type:'dangerFullAccess'}}),/install the CLI/)
+})

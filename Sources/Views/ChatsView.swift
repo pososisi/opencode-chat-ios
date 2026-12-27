@@ -91,8 +91,9 @@ struct ChatsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var chatPrint = WorkspaceChatPrintState()
     @EnvironmentObject private var store: AppStore
-    @ObservedObject private var github = GitHubStore.shared
-    @ObservedObject private var codemagic = CodemagicStore.shared
+    private let github = GitHubStore.shared
+    private let codemagic = CodemagicStore.shared
+    @ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var engines = EngineRegistry.shared
 
@@ -150,7 +151,7 @@ struct ChatsView: View {
     }
 
     private var gitRepo: String? {
-        github.repo(for: selectedProject)
+        integrationMenuState.snapshot.repo(for: selectedProject)
     }
 
     var body: some View {

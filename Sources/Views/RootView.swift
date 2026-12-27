@@ -131,22 +131,19 @@ private struct EngineWorkspace: View {
         .onChange(of: autoBackupEnabled) { enabled in
             if enabled { backupScheduled = false; scheduleBackupOnce() }
         }
-        .onChange(of: store.connectionQuality) { quality in
-            guard profile.kind.usesOpenCode else { return }
-            guard canConnect else { return }
-            engines.measure(quality, latency: store.latencyMilliseconds, for: profile.id)
-            if opened, quality == .offline {
+        .onReceive(store.connectionTelemetry.$sample) { sample in
+            guard profile.kind.usesOpenCode, canConnect else { return }
+            engines.measure(sample.quality, latency: sample.latency, for: profile.id)
+            if opened, sample.quality == .offline, engines.wakeStatus != .offline {
                 backupScheduled = false
                 autoBackup.disconnect(profileID: profile.id)
                 engines.report(.offline, for: profile.id)
-            } else if opened, engines.wakeStatus == .offline {
+            } else if opened, sample.quality != .offline, engines.wakeStatus == .offline {
                 engines.report(.idle, for: profile.id)
-                if !connecting { scheduleBackupOnce() }
+                if !connecting {
+                    Task { @MainActor in scheduleBackupOnce() }
+                }
             }
-        }
-        .onChange(of: store.latencyMilliseconds) { latency in
-            guard profile.kind.usesOpenCode, canConnect else { return }
-            engines.measure(store.connectionQuality, latency: latency, for: profile.id)
         }
         .onChange(of: gateway.ready) { ready in
             guard canConnect, !profile.kind.usesOpenCode, ready, gateway.reachable, !connecting else { return }
@@ -191,10 +188,6 @@ private struct EngineWorkspace: View {
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                    if store.omniRouteSettingUp {
-                        ProgressView(CatalogLanguage.text("Подключаем OmniRoute…", "Setting up OmniRoute…", "Підключаємо OmniRoute…"))
-                            .listRowBackground(AppTheme.cardBackground)
-                    }
                     if let connectionError {
                         Text(verbatim: connectionError).font(.footnote).foregroundStyle(.secondary)
                             .listRowBackground(AppTheme.cardBackground)
@@ -277,8 +270,11 @@ private struct EngineWorkspace: View {
                 let reachable = await store.wakeForUse()
                 guard canConnect, !Task.isCancelled else { return }
                 guard reachable else { throw OpenCodeError.unreachable }
+                // A retry may clear the registry while the store still has an
+                // identical sample. Restore the actual measurement on wake.
+                engines.measure(store.connectionQuality, latency: store.latencyMilliseconds, for: profile.id)
                 if profile.kind == .openCodeFree {
-                    engines.report(.loading, for: profile.id)
+                    engines.report(.settingUpOmniRoute, for: profile.id)
                     await store.ensureManagedOmniRoute()
                     guard canConnect, !Task.isCancelled else { return }
                 }

@@ -106,7 +106,7 @@ const diagnosticMethods=new Set(['status','login','account/read','account/logout
   'terminal/start','terminal/status','terminal/stop','terminal/write',
   'integration/status','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
-  'provider/status','provider/select','provider/save','provider/delete',
+  'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','ensemble/memberStatus',
   'xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
 function recordDiagnostic(method,status,start){
   const operation=diagnosticMethods.has(method)||method==='gateway/start'?method:'unknown'
@@ -2029,7 +2029,7 @@ async function dispatch(method, params) {
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
-      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,
+      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,
       workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
@@ -2093,6 +2093,8 @@ async function dispatch(method, params) {
     return steelBrowser.run(params.threadId,integrations.steel.key,{action:'stop',sessionId:params.sessionId})
   }
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
+  if (openedEngine==='ensemble' && loggedIn && method==='ensemble/memberStatus')return (await getAlternateEngine()).rpc(method,params)
+  if (openedEngine==='hermes' && loggedIn && ['hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete'].includes(method))return (await getAlternateEngine()).rpc(method,params)
   if (codexMode && loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
   if (codexMode && loggedIn && method === 'account/rateLimits/read')
     return quotaWindows(await rpc('account/rateLimits/read'))

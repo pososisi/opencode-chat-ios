@@ -41,7 +41,7 @@ enum DiagnosticsOperation {
         "account/read", "account/logout", "account/rateLimits/read", "model/list",
         "thread/list", "thread/read", "thread/start", "thread/resume",
         "turn/start", "turn/interrupt", "project/create", "provider/status",
-        "provider/save", "provider/delete", "provider/select", "command/exec",
+        "provider/save", "provider/delete", "provider/select", "hermes/provider/status", "hermes/provider/save", "hermes/provider/select", "hermes/provider/delete", "command/exec",
         "workspace/list", "workspace/read", "workspace/write", "workspace/createDirectory",
         "workspace/directory", "workspace/video", "workspace/mediaStart", "workspace/mediaChunk", "workspace/mediaFinish", "workspace/mediaCancel", "workspace/mediaThumbnail", "fs/readDirectory", "fs/readFile",
         "terminal/start", "terminal/status", "terminal/write", "terminal/stop",

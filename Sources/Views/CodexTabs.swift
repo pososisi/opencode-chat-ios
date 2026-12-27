@@ -42,8 +42,6 @@ struct CodexSettings: View {
 
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var engines = EngineRegistry.shared
-    private var quality: ConnectionQuality { engines.activeProfile.flatMap { engines.measurements[$0.id]?.quality } ?? .unknown }
-    private var latency: Int? { engines.activeProfile.flatMap { engines.measurements[$0.id]?.latency } }
     @State private var checking = false
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
@@ -56,7 +54,7 @@ struct CodexSettings: View {
                     .listRowBackground(AppTheme.cardBackground)
                     .listRowSeparatorTint(AppTheme.glassStroke)
                 NavigationLink { connectionSettings } label: {
-                    SettingsConnectionStatus(name: engines.activeProfile?.name ?? api.engineName, quality: quality, latency: latency)
+                    LiveSettingsConnectionStatus(name: engines.activeProfile?.name ?? api.engineName, profileID: engines.activeProfile?.id)
                 }.listRowBackground(AppTheme.cardBackground)
             }
             Section { EngineConnectionRows() }
@@ -134,9 +132,9 @@ struct CodexSettings: View {
                 if !api.projectsEnabled {
                     Text("Для выбора папок обновите сервер.").foregroundStyle(.secondary)
                 }
-                SettingsConnectionStatus(
+                LiveSettingsConnectionStatus(
                     name: CatalogLanguage.text("Статус", "Status", "Статус"),
-                    quality: quality, latency: latency
+                    profileID: engines.activeProfile?.id
                 )
             }.listRowBackground(AppTheme.cardBackground)
             Section {

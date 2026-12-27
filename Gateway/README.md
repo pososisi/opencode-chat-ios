@@ -192,3 +192,5 @@ account separation with a local fixture. No Telegram credentials are needed.
 The encrypted login protocol has an offline test with real RSA-OAEP and a fake
 Telegram client: `python3 Gateway/telegram-login.test.py`. No real account is
 used. The fixture does not prove Telegram accepts a login from a specific VPS.
+
+В управляемом локальном Hermes с актуальным нативным интерфейсом конфигурации можно добавлять, переключать и удалять собственные API-провайдеры из меню «Модели». Поддерживаются Chat Completions, Responses API и Anthropic Messages; соответствие конкретного endpoint выбранному протоколу проверяется реальным запросом. Вводите ключ только в приложении. Настройки сохраняются в профиле Hermes, без экспорта ключей из этого меню; внешний независимо запущенный Hermes не изменяется. Перед изменением дождитесь окончания активных запросов.

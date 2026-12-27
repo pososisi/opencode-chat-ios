@@ -3,13 +3,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum EngineWakeStatus: Equatable {
-    case idle, pinging, connecting, loading, offline
+    case idle, pinging, connecting, settingUpOmniRoute, loading, offline
 
     var title: String {
         switch self {
         case .idle: return ""
         case .pinging: return CatalogLanguage.text("Пингуем сервер…", "Pinging server…", "Пінгуємо сервер…")
         case .connecting: return CatalogLanguage.text("Подключаемся…", "Connecting…", "Підключаємося…")
+        case .settingUpOmniRoute: return CatalogLanguage.text("Подключаем OmniRoute…", "Setting up OmniRoute…", "Підключаємо OmniRoute…")
         case .loading: return CatalogLanguage.text("Загружаем проекты…", "Loading projects…", "Завантажуємо проєкти…")
         case .offline: return CatalogLanguage.text("Оффлайн", "Offline", "Офлайн")
         }
@@ -22,12 +23,47 @@ struct EngineMeasurement: Codable, Equatable {
     var checkedAt = Date()
 }
 
+/// Keep heartbeat samples out of the navigation publisher. Only the live
+/// connection indicators subscribe; native menus must not be rebuilt by pings.
+@MainActor
+final class EngineConnectionMeasurements: ObservableObject {
+    @Published private(set) var values: [UUID: EngineMeasurement] = [:]
+
+    func save(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
+        if let previous = values[id], previous.quality == quality, previous.latency == latency { return }
+        values[id] = EngineMeasurement(quality: quality, latency: latency)
+    }
+
+    func remove(_ id: UUID) {
+        guard values[id] != nil else { return }
+        values.removeValue(forKey: id)
+    }
+
+    func removeAll() {
+        guard !values.isEmpty else { return }
+        values.removeAll()
+    }
+}
+
+/// OpenCode transport can report connection changes from any request, without
+/// invalidating every view which observes AppStore.
+@MainActor
+final class OpenCodeConnectionTelemetry: ObservableObject {
+    @Published private(set) var sample = EngineMeasurement(quality: .unknown, latency: nil)
+
+    func update(quality: ConnectionQuality, latency: Int?) {
+        guard sample.quality != quality || sample.latency != latency else { return }
+        sample = EngineMeasurement(quality: quality, latency: latency)
+    }
+}
+
 @MainActor
 final class EngineRegistry: ObservableObject {
     static let shared = EngineRegistry()
 
     @Published private(set) var entries = EngineProfileList()
-    @Published private(set) var measurements: [UUID: EngineMeasurement] = [:]
+    let connectionMeasurements = EngineConnectionMeasurements()
+    var measurements: [UUID: EngineMeasurement] { connectionMeasurements.values }
     @Published private(set) var wakeStatus: EngineWakeStatus = .idle
     @Published var adding = false
     @Published private(set) var retryGeneration = UUID()
@@ -170,14 +206,14 @@ final class EngineRegistry: ObservableObject {
         let wasActive = entries.activeID == id
         entries.remove(id)
         KeychainStore.delete(secretKey(id))
-        measurements.removeValue(forKey: id)
+        connectionMeasurements.remove(id)
         if wasActive { resetNavigation() }
         if entries.profiles.isEmpty { KeychainStore.delete(backupKey) }
         persist()
     }
 
     private func resetNavigation() {
-        measurements.removeAll()
+        connectionMeasurements.removeAll()
         wakeStatus = .pinging
         LiveWork.clear(prefix: "opencode.")
         LiveWork.clear(prefix: "gateway.")
@@ -188,7 +224,7 @@ final class EngineRegistry: ObservableObject {
 
     func report(_ status: EngineWakeStatus, for id: UUID) {
         guard entries.activeID == id else { return }
-        if status == .pinging { measurements.removeValue(forKey: id) }
+        if status == .pinging { connectionMeasurements.remove(id) }
         if status == .offline { saveMeasurement(.offline, latency: nil, for: id) }
         guard wakeStatus != status else { return }
         wakeStatus = status
@@ -201,13 +237,11 @@ final class EngineRegistry: ObservableObject {
 
     func clearMeasurement(for id: UUID) {
         guard entries.activeID == id else { return }
-        measurements.removeValue(forKey: id)
+        connectionMeasurements.remove(id)
     }
 
     private func saveMeasurement(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
-        if let previous = measurements[id], previous.quality == quality, previous.latency == latency,
-           Date().timeIntervalSince(previous.checkedAt) < 1 { return }
-        measurements[id] = EngineMeasurement(quality: quality, latency: latency)
+        connectionMeasurements.save(quality, latency: latency, for: id)
     }
 
 }

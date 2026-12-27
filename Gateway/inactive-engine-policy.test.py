@@ -23,7 +23,7 @@ assert "source != activeID, target != activeID" in models
 assert "positions = profiles.indices.filter" in models
 assert 'com.openedchat.engine-order' in (root / 'project.yml').read_text()
 assert "removeObject(forKey: \"opened.engine.measurements.v1\")" in registry
-assert "measurements.removeAll()" in registry.split("private func resetNavigation()", 1)[1]
+assert "connectionMeasurements.removeAll()" in registry.split("private func resetNavigation()", 1)[1]
 assert "engines.clearMeasurement(for: profile.id)" in workspace
 assert "profile.storageScope == store.storageScope, store.isNetworkActive" in settings
 assert "selected.storageScope == api.profileScope, api.isNetworkActive" in codex
@@ -44,4 +44,25 @@ probe = api.split('func probeLatency()', 1)[1].split('private(set) var email', 1
 assert '["presence", "health"]' in probe and 'result["ok"] as? Bool == true' in probe
 assert 'wakeGeneration == current' in probe and 'session === expectedSession' in probe and '!Task.isCancelled' in probe
 assert 'warming == nil' in probe and 'wakeServer()' not in probe
+# The periodic ping must not publish navigation/workspace changes; status
+# rows subscribe to samples independently, including the active color/latency.
+engine_registry = registry.split("final class EngineRegistry: ObservableObject", 1)[1].split("struct EngineWakeBanner", 1)[0]
+assert "@Published private(set) var measurements" not in engine_registry
+assert "let connectionMeasurements = EngineConnectionMeasurements()" in engine_registry
+assert "previous.quality == quality, previous.latency == latency { return }" in registry
+assert "@Published private(set) var latencyMilliseconds" not in store
+assert "@Published private(set) var connectionQuality" not in store
+assert "connectionTelemetry.update(quality: quality, latency: latency)" in store
+assert ".onReceive(store.connectionTelemetry.$sample)" in workspace
+assert "LiveSettingsConnectionStatus" in settings and "LiveSettingsConnectionStatus" in codex
+assert "@ObservedObject private var measurements = EngineRegistry.shared.connectionMeasurements" in settings
+menu = (root / "Sources/Views/BuildCenter.swift").read_text().split("final class ProjectIntegrationMenuState", 1)[1].split("struct ProjectIntegrationSheet", 1)[0]
+assert "if next != self.snapshot { self.snapshot = next }" in menu
+assert "codemagic.connections.mapValues" in menu and "github.repos.map" in menu
+assert "runCache" not in menu and "buildInfos" not in menu
+assert "@ObservedObject private var menuState = ProjectIntegrationMenuState.shared" in menu
+chats = (root / "Sources/Views/ChatsView.swift").read_text()
+assert "@ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared" in chats
+assert "@ObservedObject private var codemagic" not in chats and "@ObservedObject private var github" not in chats
+
 print("Inactive engines: no background probes, no cached latency, persistent drag reorder, foreground-only live heartbeat")

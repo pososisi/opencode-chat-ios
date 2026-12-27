@@ -1,7 +1,8 @@
 import { advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 import { randomUUID } from 'node:crypto'
-import { realpathSync, statSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { realpathSync, statSync, readFileSync, writeFileSync, renameSync, accessSync, constants } from 'node:fs'
 import { resolve } from 'node:path'
+import { execFile } from 'node:child_process'
 
 const titles={codex:'Codex',claude:'Claude Code',opencode:'OpenCode'}
 const finished=new Set(['completed','disbanded','failed'])
@@ -29,6 +30,34 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     supportedReasoningEfforts:[],openedEnsembleMembers:[lead,worker]
   })
   const validModel=id=>teams.find(t=>t.model===id)
+  // Do not confuse installed team definitions with authenticated CLI accounts.
+  // These probes read local auth state only, never trigger a model request.
+  const managed=env.OPENED_ENSEMBLE_MANAGED==='1'
+  function executable(program){
+    for(const dir of String(env.PATH||'').split(':').filter(x=>x.startsWith('/'))){
+      const path=resolve(dir,program)
+      try{accessSync(path,constants.X_OK);if(statSync(path).isFile())return path}catch{}
+    }
+    return null
+  }
+  async function memberStatus(program) {
+    if(!programs.includes(program))return {program,state:'notConfigured'}
+    if(!managed)return {program,state:'unverified'}
+    const bin=executable(program)
+    if(!bin)return {program,state:'missingCLI'}
+    if(program==='opencode')return {program,state:'unverified'}
+    const args=program==='codex'?['login','status']:['auth','status']
+    const clean=Object.fromEntries(Object.entries(env).filter(([k])=>['HOME','PATH','USER','LOGNAME','LANG','LC_ALL','CODEX_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','CLAUDE_CONFIG_DIR','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN'].includes(k)))
+    return new Promise(ok=>execFile(bin,args,{env:clean,cwd:root,timeout:7000,maxBuffer:128000},(error,output)=>{
+      if(program==='claude'){
+        try{const data=JSON.parse(output);if(typeof data.loggedIn==='boolean')return ok({program,state:data.loggedIn&&!error?'authenticated':'loginRequired'})}catch{}
+      }else if(!error)return ok({program,state:'authenticated'})
+      else if(error.code===1&&!error.killed)return ok({program,state:'loginRequired'})
+      ok({program,state:'unverified'})
+    }))
+  }
+  async function roster(){return Promise.all(Object.keys(titles).map(memberStatus))}
+
   async function request(path,method='GET',body){
     const response=await fetch(url+path,{method,redirect:'error',signal:AbortSignal.timeout(method==='POST'?60000:10000),
       headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined})
@@ -65,6 +94,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     switch(method){
       case 'account/read':return{account:await check()?{type:'ensemble'}:null}
       case 'model/list':return{data:teams,nextCursor:null}
+      case 'ensemble/memberStatus':return {managed,members:await roster()}
       case 'thread/list':return{data:Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).map(t=>publicThread(t)),nextCursor:null}
       case 'thread/start':{
         const model=validModel(params.model);if(!model)throw Error('Select a configured Ensemble team')
@@ -92,6 +122,10 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const prior=t.turns.at(-1)
         if(prior?.status==='inProgress'||prior?.uncertain)throw Error('Check the previous Ensemble run before starting another')
         const model=validModel(params.model||t.model);if(!model)throw Error('Select a configured Ensemble team')
+        if(managed){
+          const blocked=(await Promise.all(model.openedEnsembleMembers.map(memberStatus))).find(x=>['missingCLI','loginRequired'].includes(x.state))
+          if(blocked)throw Error(titles[blocked.program]+(blocked.state==='missingCLI'?': install the CLI on the Ensemble server.':': sign in on the Ensemble server before launching this team.'))
+        }
         if(!Array.isArray(params.input)||params.input.some(b=>b?.type!=='text'||typeof b.text!=='string'))throw Error('Use project file attachments, not inline images')
         const prompt=params.input.map(b=>b.text).join('\n').trim()
         if(!prompt||prompt.length>120000)throw Error('Invalid Ensemble prompt')

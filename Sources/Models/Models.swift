@@ -80,6 +80,10 @@ struct ModelInfo: Decodable, Identifiable, Hashable {
     let status: String?
     let variants: [ModelVariant]?
     let experimental: Experimental?
+    let limit: Limit?
+    struct Limit: Decodable, Hashable {
+        let output: Int?
+    }
 
     struct Experimental: Decodable, Hashable {
         let speed: Speed?

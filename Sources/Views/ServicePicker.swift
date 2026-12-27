@@ -316,7 +316,7 @@ struct ServicePicker: View {
                 Text("Установите Claude Code на сервере и войдите в аккаунт.")
                 SetupCommand(display: "claude auth login", command: "claude auth login")
             } else if destination == .hermes {
-                Text("Установите Hermes Agent на сервере и настройте провайдера модели.")
+                Text(verbatim: CatalogLanguage.text("Установите Hermes Agent на сервере. После подключения добавьте API-провайдера в меню «Модели».", "Install Hermes Agent on the server. After connecting, add an API provider in Models.", "Встановіть Hermes Agent на сервері. Після підключення додайте API-провайдера в меню «Моделі»."))
                 Link("Установка Hermes Agent", destination: URL(string: "https://hermes-agent.nousresearch.com/")!)
                 SetupCommand(display: "hermes setup", command: "hermes setup")
                 Text(verbatim: "API_SERVER_ENABLED=true · API_SERVER_HOST=127.0.0.1 · API_SERVER_PORT=8642")
