@@ -1,4 +1,4 @@
-// swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o /tmp/receipt-test && /tmp/receipt-test
+// swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/BrowserDevelopmentCLI.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o /tmp/receipt-test && /tmp/receipt-test
 import Foundation
 
 @main struct OpenedMenuReceiptTests {
@@ -11,7 +11,24 @@ import Foundation
         precondition(!OpenedMenuReceipt(service: "exa", state: .verified, plugin: "test").valid)
         precondition(!OpenedMenuReceipt(service: "plugins", state: .verified, plugin: "opaque/key").valid)
         precondition(OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "shotcut").valid)
+        precondition(OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "reverse-api-engineer").valid)
+        let rae = CLIHubCatalog.tool("reverse-api-engineer")!
+        precondition(rae.canInstall && rae.isReverseAPIEngineer && rae.version == "0.20.0" && rae.sourcePath.isEmpty)
+        precondition(CLIHubCatalog.plan(rae, packages: ["git"]) == nil)
+        precondition(CLIHubCatalog.install(rae, packages: ["python3"]) == nil)
+        precondition(CLIHubCatalog.install(rae)?.contains("reverse_api_engineer-0.20.0-py3-none-any.whl#sha256=") == true)
         precondition(!OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "unlisted").valid)
+        for tool in BrowserDevelopmentCLI.allCases {
+            precondition(OpenedMenuReceipt(service: tool.rawValue, state: .installed).valid)
+            precondition(tool.installScript.contains("--ignore-scripts"))
+            precondition(tool.installScript.contains(tool.integrity))
+            precondition(tool.installScript.contains(tool.tarball))
+            precondition(!tool.installScript.contains("playwright install"))
+            precondition(tool.executablePath.contains("/node_modules/.bin/"))
+        }
+        precondition(OpenedMenuReceipt(service: "context7", state: .configured).valid)
+        precondition(OpenedMenuReceipt(service: "egm-review", state: .unverified).valid)
+        precondition(BrowserDevelopmentCLI.chrome.entry == "./out/Default/gen/src/bin/chrome-devtools.js")
         precondition(OpenedMenuReceipt(service: "telegram", state: .verified).valid)
         precondition(!OpenedMenuReceipt(service: "telegram", state: .verified, plugin: "other").valid)
         let scope = UUID().uuidString

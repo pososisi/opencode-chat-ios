@@ -59,6 +59,9 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var nativeAccessRequired = false
     @Published private(set) var nativeToolsAvailable = false
     @Published private(set) var supportsAdvisoryPlan = false
+    @Published private(set) var egmNativeSupported = false
+    @Published private(set) var egmBundled = false
+    @Published private(set) var egmPluginRevision = 0
     @Published private(set) var supportsImages = true
     @Published private(set) var supportsVideoAttachments = false
     @Published private(set) var supportsFileAttachments = false
@@ -67,6 +70,7 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var supportsWorkspaceTrash = false
     @Published private(set) var confirmedIntegrations = false
     @Published private(set) var hermesProvidersSupported = false
+    @Published private(set) var hermesMultipleModelsSupported = false
     @Published private(set) var hermesProviders: [CodexJSON] = []
     var engineName: String {
         switch engineID {
@@ -91,7 +95,7 @@ final class CodexGateway: ObservableObject {
         self.diagnosticsProfileID = diagnosticsProfileID
     }
     private var expectedEngine = "codex"
-    private(set) var isNetworkActive = true
+    @Published private(set) var isNetworkActive = true
     private var certificatePin: String?
     private var warming: Task<Void, Error>?
     private var wakeGeneration = UUID()
@@ -113,7 +117,8 @@ final class CodexGateway: ObservableObject {
         warming?.cancel()
         warming = nil
         wakeGeneration = UUID()
-        ready = false; reachable = false; code = ""; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
+        claudeAccountLoginPresented = false; suppressClaudeKeyRestore = false
+        ready = false; reachable = false; code = ""; egmNativeSupported = false; egmBundled = false; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
     }
     func setNetworkActive(_ active: Bool) {
         guard isNetworkActive != active else { return }
@@ -153,6 +158,21 @@ final class CodexGateway: ObservableObject {
     }
 
     @Published private(set) var claudeAPIKeySupported = false
+    @Published private(set) var claudeAccountLoginSupported = false
+    @Published var claudeAccountLoginPresented = false
+    private var suppressClaudeKeyRestore = false
+
+    var nativeAuthScope: String {
+        let value = [engineID, serverAddress, secret, profileScope].joined(separator: "|")
+        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func presentClaudeAccountLogin() {
+        guard engineID == "claude", claudeAccountLoginSupported else { return }
+        suppressClaudeKeyRestore = true
+        claudeAccountLoginPresented = true
+    }
+
     @Published private(set) var claudeAPIKeyConfigured = false
     @Published var ready = false
     @Published var error: String?
@@ -177,6 +197,93 @@ final class CodexGateway: ObservableObject {
 
     private var modelScope: String { modelScope(for: providerID) }
     var menuReceiptScope: String { modelScope }
+    func egmReviewerPreferenceKey(_ chat: String) -> String {
+        "opened.egm.reviewer." + nativeAuthScope + "." + modelScope(for: engineID == "codex" ? "chatgpt" : engineID) + "." + chat
+    }
+    @Published private(set) var ensembleRoleVisibilityRevision = 0
+    private func ensembleRoleVisibilityKey(role: String, program: String) -> String {
+        "opened.ensemble.hidden." + nativeAuthScope + "." + role + "." + program
+    }
+    func ensembleRoleModelVisible(_ model: String, role: String, program: String) -> Bool {
+        let hidden = UserDefaults.standard.stringArray(forKey: ensembleRoleVisibilityKey(role: role, program: program)) ?? []
+        return !hidden.contains(model)
+    }
+    func setEnsembleRoleModelVisible(_ model: String, role: String, program: String, visible: Bool) {
+        setEnsembleRoleModelsVisible([model], role: role, program: program, visible: visible)
+    }
+    func setEnsembleRoleModelsVisible(_ models: [String], role: String, program: String, visible: Bool) {
+        guard engineID == "ensemble", ["main", "reviewer"].contains(role), ["codex", "claude", "opencode"].contains(program) else { return }
+        let key = ensembleRoleVisibilityKey(role: role, program: program)
+        var hidden = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        let previous = hidden
+        if visible { hidden.subtract(models) } else { hidden.formUnion(models) }
+        guard hidden != previous else { return }
+        UserDefaults.standard.set(hidden.sorted(), forKey: key)
+        ensembleRoleVisibilityRevision += 1
+    }
+    // A server can downgrade/restart at the same address. Old gateways
+    // ignore unknown turn fields, so never rely on a saved UI selection alone.
+    // Probe the signed status immediately before an explicit role launch;
+    // role-capable older gateways lacking the status bit can prove the exact
+    // selected catalogue instead, without reauthentication or model inference.
+    func confirmEnsembleRoleLaunch(team: String, selections: [String: String], expectedScope: String) async throws {
+        guard !selections.isEmpty else { return }
+        let issue = CatalogLanguage.text(
+            "Сервер не подтвердил выбор моделей участников. Обновите сервер или сбросьте выбор моделей в «…».",
+            "Server could not confirm the role-model selection. Update it or clear model choices in the chat menu.",
+            "Сервер не підтвердив вибір моделей учасників. Оновіть сервер або скиньте вибір моделей у меню чату.")
+        guard engineID == "ensemble", ready, isNetworkActive, nativeAuthScope == expectedScope else { throw CancellationError() }
+        let status = try await call("status", allowWakeRetry: false)
+        guard !Task.isCancelled, engineID == "ensemble", isNetworkActive, nativeAuthScope == expectedScope else { throw CancellationError() }
+        guard status["engine"] as? String == "ensemble", status["loggedIn"] as? Bool == true else { throw GatewayError(issue) }
+        if let supported = status["ensembleRoleModels"] as? Bool {
+            guard supported else { throw GatewayError(issue) }
+            return
+        }
+        // Build 88's earlier role-capable gateway had this catalogue but no
+        // status flag. Unavailable/unknown RPCs must fail closed.
+        let result: CodexJSON
+        do { result = try await call("ensemble/roleModels", ["team": team], allowWakeRetry: false) }
+        catch { throw GatewayError(issue) }
+        guard !Task.isCancelled, nativeAuthScope == expectedScope, engineID == "ensemble", isNetworkActive else { throw CancellationError() }
+        guard result["team"] as? String == team, result["available"] as? Bool == true,
+              let roles = result["roles"] as? [CodexJSON],
+              selections.allSatisfy({ role, model in
+                  roles.contains { row in
+                      row["role"] as? String == role &&
+                      ((row["models"] as? [CodexJSON])?.contains { $0["id"] as? String == model } ?? false)
+                  }
+              }) else { throw GatewayError(issue) }
+    }
+    private func ensembleRolePreferenceKey(chat: String, team: String) -> String {
+        "opened.ensemble.roles." + nativeAuthScope + "." + chat + "." + team
+    }
+    func ensembleRoleSelections(chat: String, team: String) -> [String: String] {
+        guard engineID == "ensemble", !chat.isEmpty, !team.isEmpty else { return [:] }
+        return (UserDefaults.standard.dictionary(forKey: ensembleRolePreferenceKey(chat: chat, team: team)) as? [String: String] ?? [:])
+            .filter { ["main", "reviewer"].contains($0.key) && !$0.value.isEmpty }
+    }
+    func setEnsembleRoleSelection(chat: String, team: String, role: String, model: String?) {
+        guard engineID == "ensemble", !chat.isEmpty, !team.isEmpty, ["main", "reviewer"].contains(role) else { return }
+        var values = ensembleRoleSelections(chat: chat, team: team)
+        values[role] = model
+        UserDefaults.standard.set(values, forKey: ensembleRolePreferenceKey(chat: chat, team: team))
+    }
+    func migrateEnsembleRoleSelections(from draft: String, to thread: String, team: String) {
+        guard engineID == "ensemble", !draft.isEmpty, !thread.isEmpty else { return }
+        let values = ensembleRoleSelections(chat: draft, team: team), target = ensembleRolePreferenceKey(chat: thread, team: team)
+        if !values.isEmpty, UserDefaults.standard.dictionary(forKey: target) == nil {
+            UserDefaults.standard.set(values, forKey: target)
+        }
+        UserDefaults.standard.removeObject(forKey: ensembleRolePreferenceKey(chat: draft, team: team))
+    }
+    func migrateEGMReviewer(from draft: String, to thread: String) {
+        guard !draft.isEmpty, !thread.isEmpty, ["codex", "claude"].contains(engineID) else { return }
+        let oldKey = egmReviewerPreferenceKey(draft), newKey = egmReviewerPreferenceKey(thread)
+        if let selected = UserDefaults.standard.string(forKey: oldKey),
+           UserDefaults.standard.string(forKey: newKey) == nil { UserDefaults.standard.set(selected, forKey: newKey) }
+        UserDefaults.standard.removeObject(forKey: oldKey)
+    }
 
     private func preferenceKey(for id: String) -> String { (profileScope.isEmpty ? "" : "engine." + profileScope + ".") + "opened.codex.models." + modelScope(for: id) }
     private var preferenceKey: String { preferenceKey(for: providerID) }
@@ -400,6 +507,8 @@ final class CodexGateway: ObservableObject {
     private(set) var supportsXtool = false
     private(set) var supportsToolSetup = false
     private(set) var supportsXtoolImport = false
+    private(set) var supportsXtoolBackgroundImport = false
+    var supportsSystemXtoolBackgroundImport: Bool { supportsXtoolBackgroundImport && certificatePin == nil && base?.scheme == "https" }
     private(set) var automaticXtool = false
     @Published var xtoolEnabled = false
     @Published var buildWatch = UUID()
@@ -700,8 +809,21 @@ final class CodexGateway: ObservableObject {
         if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "thread/name/set", "thread/delete", "thread/archive", "turn/start", "turn/interrupt", "model/list"].contains(method) {
             params["openedProvider"] = params["openedProvider"] ?? (method == "thread/list" ? "all" : providerID)
         }
+        let context7Profile = profileScope
+        let context7Scope = nativeAuthScope
         do {
             let result = try await callOnce(method, params)
+            if method == "custom/context7/save", params["confirmed"] as? Bool == true, let key = params["key"] as? String {
+                guard context7Scope == nativeAuthScope, context7Profile == profileScope, !Task.isCancelled,
+                      !context7Profile.isEmpty,
+                      (result["mcp"] as? [CodexJSON])?.contains(where: { $0["name"] as? String == "context7" && $0["url"] as? String == "https://mcp.context7.com/mcp" && $0["service"] as? String == "context7" }) == true,
+                      (result["keys"] as? [CodexJSON])?.contains(where: { $0["id"] as? String == "context7" && $0["host"] as? String == "mcp.context7.com" }) == true else { throw CancellationError() }
+                let slot = "opened.agent.keys." + context7Profile
+                var keys: CodexJSON = [:]
+                if let raw = KeychainStore.read(slot), let old = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? CodexJSON { keys = old }
+                keys["context7"] = ["host":"mcp.context7.com","header":"Authorization","scheme":"bearer","description":"Context7 API key","key":key]
+                if let bytes = try? JSONSerialization.data(withJSONObject: keys) { KeychainStore.save(String(decoding: bytes, as: UTF8.self), for: slot) }
+            }
             if method == "integration/save", let name = params["name"] as? String,
                result[name] as? Bool == true, let key = params["key"] as? String {
                 SharedIntegrationCredentials.save(key, name: name, account: params["account"] as? String)
@@ -773,7 +895,8 @@ final class CodexGateway: ObservableObject {
         let submittedScope = loadedModelScope
         let submittedConnection = connectionID
         let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history")
-        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60), diagnosticMethod: method)
+        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: method == "egm/pluginInstall" ? 240 : (backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60)), diagnosticMethod: method)
+        if submittedConnection == connectionID && method == "egm/pluginInstall" { egmPluginRevision += 1 }
         if submittedConnection == connectionID {
             observeLiveWork(method: method, parameters: params, result: result)
             if ["terminal/status", "terminal/start", "terminal/stop"].contains(method),
@@ -905,12 +1028,13 @@ final class CodexGateway: ObservableObject {
         return ["method not found", "unknown method", "unknown operation", "неизвестная операция"].contains { message.contains($0) }
     }
 
-    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true, credentialCaptureOnly: Bool = false, claudeAPIKey: String? = nil) async throws {
+    func connect(_ input: String, _ token: String, engine: String = "codex", rememberLegacy: Bool = true, credentialCaptureOnly: Bool = false, claudeAPIKey: String? = nil, preferClaudeAccount: Bool = false) async throws {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         guard ["codex", "claude", "hermes", "ensemble"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
         engineID = engine
-        claudeAPIKeySupported = false; claudeAPIKeyConfigured = false
+        if engine == "claude" && preferClaudeAccount { suppressClaudeKeyRestore = true }
+        claudeAPIKeySupported = false; claudeAPIKeyConfigured = false; claudeAccountLoginSupported = false
         warming?.cancel(); warming = nil; wakeGeneration = UUID(); reachable = false
         let parts = input.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "#", omittingEmptySubsequences: false)
@@ -933,7 +1057,7 @@ final class CodexGateway: ObservableObject {
         loadedModelScope = ""
         currentThreadID = ""
         customProviders = []; catalogByProvider = [:]; multiProviderSupported = false
-        hermesProviders = []; hermesProvidersSupported = false
+        hermesProviders = []; hermesProvidersSupported = false; hermesMultipleModelsSupported = false
         providerID = engine == "codex" ? "chatgpt" : engine
         models = []; hiddenModelIDs = []
         model = ""; effort = ""; fast = false
@@ -1000,16 +1124,19 @@ final class CodexGateway: ObservableObject {
         if engine == "claude", let claudeAPIKey {
             try await loginClaudeAPIKey(claudeAPIKey, refresh: false)
         }
-        var authenticated = try await check()
+        var authenticated = try await check(requireClaudeAccount: engine == "claude" && preferClaudeAccount)
+        if engine == "claude", preferClaudeAccount, !claudeAccountLoginSupported {
+            throw GatewayError(L10n.text("Обновите сервер Claude Code для входа в аккаунт через приложение."))
+        }
         // Restoring a saved key is restricted to the exact existing profile,
         // absent server credentials, and an upgraded Claude gateway.
-        if !authenticated, engine == "claude", claudeAPIKey == nil, claudeAPIKeySupported, !claudeAPIKeyConfigured,
+        if !authenticated, engine == "claude", claudeAPIKey == nil, !suppressClaudeKeyRestore, !claudeAccountLoginPresented, claudeAPIKeySupported, !claudeAPIKeyConfigured,
            !profileScope.isEmpty,
            let record = ProviderKeyVault.records(scope: profileScope).first(where: { $0.id == "claude-api" && $0.baseURL == "https://api.anthropic.com" }) {
             try await loginClaudeAPIKey(record.key, refresh: false)
             authenticated = try await check()
         }
-        if !authenticated {
+        if !authenticated, !(engine == "claude" && claudeAccountLoginSupported) {
             guard engine == "codex" else {
                 if engine == "ensemble" { throw GatewayError("Ensemble: start the configured local service on 127.0.0.1:23000.") }
                 throw GatewayError(L10n.text("Войдите в аккаунт выбранного агента на сервере и повторите подключение."))
@@ -1021,7 +1148,7 @@ final class CodexGateway: ObservableObject {
         if rememberLegacy { remember(input, token, engine: engine) }
     }
 
-    func check() async throws -> Bool {
+    func check(requireClaudeAccount: Bool = false) async throws -> Bool {
         let status = try await call("status")
         let actual = status["engine"] as? String ?? "codex"
         guard actual == expectedEngine else {
@@ -1031,6 +1158,8 @@ final class CodexGateway: ObservableObject {
         nativeAccessRequired = status["nativeAccessRequired"] as? Bool == true
         nativeToolsAvailable = status["nativeTools"] as? Bool == true
         supportsAdvisoryPlan = status["advisoryPlan"] as? Bool == true
+        egmNativeSupported = status["egmNativePlugin"] as? Bool == true && ["codex", "claude"].contains(actual)
+        egmBundled = actual == "ensemble" && status["egmBundled"] as? Bool == true
         supportsImages = status["images"] as? Bool ?? (actual == "codex")
         supportsVideoAttachments = status["mediaAttachments"] as? Bool == true
         supportsFileAttachments = status["fileAttachments"] as? Bool == true
@@ -1041,6 +1170,12 @@ final class CodexGateway: ObservableObject {
         hermesProvidersSupported = actual == "hermes" && status["hermesProviders"] as? Bool == true
         claudeAPIKeySupported = actual == "claude" && status["claudeAPIKeyAuth"] as? Bool == true
         claudeAPIKeyConfigured = actual == "claude" && status["claudeAPIKeyConfigured"] as? Bool == true
+        if actual == "claude" {
+            let capability = try? await call("claude/auth/loginCapabilities", allowWakeRetry: false)
+            try Task.checkCancellation()
+            claudeAccountLoginSupported = capability?["accountLogin"] as? Bool == true
+        } else { claudeAccountLoginSupported = false }
+        if requireClaudeAccount && actual == "claude" { return false }
         guard status["loggedIn"] as? Bool == true else { return false }
         LiveWork.clear(prefix: "gateway.")
         connectionID = UUID()
@@ -1057,6 +1192,7 @@ final class CodexGateway: ObservableObject {
         xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
         supportsXtoolImport = status["xtoolImport"] as? Bool == true
+        supportsXtoolBackgroundImport = status["xtoolBackgroundImport"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         projectLayoutVersion = status["projectLayout"] as? Int ?? 0
         workspaceToolsSupported = status["workspaceTools"] as? Bool == true
@@ -1067,7 +1203,6 @@ final class CodexGateway: ObservableObject {
         providersSupported = status["modelProviders"] as? Bool == true
         if providersSupported { applyProvider(try await call("provider/status")) }
         else { providerID = engineID == "codex" ? "chatgpt" : engineID; customProviders = []; multiProviderSupported = false; catalogByProvider = [:] }
-        if hermesProvidersSupported { try? await loadHermesProviders() }
         try await loadModels()
         code = ""
         ready = true
@@ -1076,6 +1211,8 @@ final class CodexGateway: ObservableObject {
 
     func loginClaudeAPIKey(_ raw: String, refresh: Bool = true) async throws {
         guard expectedEngine == "claude", engineID == "claude" else { throw GatewayError("This operation requires Claude Code") }
+        let receiptScope = nativeAuthScope
+        let receiptProfile = profileScope
         let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard key.hasPrefix("sk-ant-api"), key.count <= 522 else {
             throw GatewayError(CatalogLanguage.text("Введите API-ключ Anthropic", "Enter an Anthropic API key", "Введіть API-ключ Anthropic"))
@@ -1088,57 +1225,79 @@ final class CodexGateway: ObservableObject {
             throw GatewayError(CatalogLanguage.text("Обновите сервер Claude Code для входа по API.", "Update the Claude Code server to sign in with an API key.", "Оновіть сервер Claude Code для входу за API."))
         }
         guard capability["configured"] is Bool else { throw GatewayError("Update the Claude Code server.") }
+        guard nativeAuthScope == receiptScope, !Task.isCancelled else { throw CancellationError() }
         let result = try await call("claude/auth/apiKey", ["key": key, "confirmed": true], allowWakeRetry: false)
         guard result["configured"] as? Bool == true else { throw GatewayError("Claude API authentication was not confirmed") }
-        claudeAPIKeySupported = true; claudeAPIKeyConfigured = true
-        if !profileScope.isEmpty {
-            _ = ProviderKeyVault.save(scope: profileScope, record: .init(id: "claude-api", name: "Anthropic", baseURL: "https://api.anthropic.com", models: ["default"], key: key, runtime: "anthropic_messages"))
+        guard nativeAuthScope == receiptScope, !Task.isCancelled else { throw CancellationError() }
+        claudeAPIKeySupported = true; claudeAPIKeyConfigured = true; suppressClaudeKeyRestore = false
+        if !receiptProfile.isEmpty {
+            _ = ProviderKeyVault.save(scope: receiptProfile, record: .init(id: "claude-api", name: "Anthropic", baseURL: "https://api.anthropic.com", models: ["default"], key: key, runtime: "anthropic_messages"))
         }
         if refresh {
             guard try await check() else { throw GatewayError("Claude API authentication was not confirmed") }
         }
     }
 
-    func removeClaudeAPIKey() async throws {
+    func removeClaudeAPIKey(refresh: Bool = true) async throws {
         guard engineID == "claude", claudeAPIKeySupported else { throw GatewayError("Update the Claude Code server.") }
+        let receiptScope = nativeAuthScope
+        let receiptProfile = profileScope
         let result = try await call("claude/auth/removeAPIKey", ["confirmed": true], allowWakeRetry: false)
         guard result["configured"] as? Bool == false else { throw GatewayError("Claude API key removal was not confirmed") }
+        guard nativeAuthScope == receiptScope, !Task.isCancelled else { throw CancellationError() }
         claudeAPIKeyConfigured = false
-        ProviderKeyVault.remove(scope: profileScope, id: "claude-api")
+        if !receiptProfile.isEmpty || diagnosticsProfileID != nil {
+            ProviderKeyVault.remove(scope: receiptProfile, id: "claude-api")
+        }
         ready = false
-        // Existing terminal/CLI login remains available.
-        _ = try await check()
+        if refresh { _ = try await check() }
+    }
+
+    private func applyHermesProviderStatus(_ result: CodexJSON) {
+        let rows = result["providers"] as? [CodexJSON] ?? []
+        if !NSArray(array: hermesProviders).isEqual(NSArray(array: rows)) { hermesProviders = rows }
+        let multiple = result["multipleModels"] as? Bool == true
+        if hermesMultipleModelsSupported != multiple { hermesMultipleModelsSupported = multiple }
     }
 
     func loadHermesProviders() async throws {
         guard hermesProvidersSupported else { return }
         let result = try await call("hermes/provider/status")
-        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        applyHermesProviderStatus(result)
     }
 
-    func saveHermesProvider(id: String?, name: String, model: String, baseURL: String, key: String, apiMode: String, activate: Bool = true, refreshModels: Bool = true) async throws {
+    func saveHermesProvider(id: String?, name: String, model: String, models: [String]? = nil, baseURL: String, key: String, apiMode: String, activate: Bool = true, refreshModels: Bool = true) async throws {
         guard hermesProvidersSupported else { throw GatewayError("Update the Hermes server.") }
-        let result = try await call("hermes/provider/save", ["id": id ?? "new", "name": name, "model": model,
-            "baseURL": baseURL, "key": key, "apiMode": apiMode, "activate": activate])
-        hermesProviders = result["providers"] as? [CodexJSON] ?? []
-        if !key.isEmpty, let savedID = result["savedID"] as? String,
+        let requested = models ?? [model]
+        guard requested.count <= 1 || hermesMultipleModelsSupported else { throw GatewayError("Update the Hermes server for multiple models.") }
+        var parameters: CodexJSON = ["id": id ?? "new", "name": name, "model": model,
+            "baseURL": baseURL, "key": key, "apiMode": apiMode, "activate": activate]
+        if hermesMultipleModelsSupported { parameters["models"] = requested }
+        let result = try await call("hermes/provider/save", parameters)
+        applyHermesProviderStatus(result)
+        if let savedID = result["savedID"] as? String,
            let row = hermesProviders.first(where: { ($0["id"] as? String) == savedID }),
            let endpoint = row["baseURL"] as? String {
-            ProviderKeyVault.save(scope: profileScope, record: .init(id: savedID, name: name, baseURL: endpoint, models: [model], key: key, runtime: apiMode))
+            let saved = ProviderKeyVault.records(scope: profileScope).first { $0.id == savedID && $0.baseURL == endpoint }
+            let retainedKey = key.isEmpty ? (saved?.key ?? "") : key
+            let confirmedModels = row["models"] as? [String] ?? [row["model"] as? String ?? model]
+            if !retainedKey.isEmpty {
+                ProviderKeyVault.save(scope: profileScope, record: .init(id: savedID, name: name, baseURL: endpoint, models: confirmedModels, key: retainedKey, runtime: apiMode))
+            }
         }
         if refreshModels { try await loadModels(); if activate { selectActiveHermesModel() } }
     }
 
     func selectHermesProvider(_ id: String) async throws {
         let result = try await call("hermes/provider/select", ["id": id])
-        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        applyHermesProviderStatus(result)
         try await loadModels()
         selectActiveHermesModel()
     }
 
     func deleteHermesProvider(_ id: String) async throws {
         let result = try await call("hermes/provider/delete", ["id": id])
-        hermesProviders = result["providers"] as? [CodexJSON] ?? []
+        applyHermesProviderStatus(result)
         ProviderKeyVault.remove(scope: profileScope, id: id)
         try await loadModels()
     }
@@ -1225,7 +1384,31 @@ final class CodexGateway: ObservableObject {
             // provider's model without being locked out of the app.
             return
         }
-        models = try await fetchModels(provider: nil)
+        if hermesProvidersSupported { try await loadHermesProviders() }
+        let fetched = try await fetchModels(provider: nil)
+        // Compatibility with a previously installed gateway: its full model
+        // inventory is not permission to select unconfigured endpoint models.
+        if engineID == "hermes" && hermesProvidersSupported {
+            let scopedModels = fetched.filter { item in
+                guard let id = item["model"] as? String else { return false }
+                for row in hermesProviders {
+                    guard let providerID = row["id"] as? String else { continue }
+                    let prefixes = [providerID + "/", "custom:" + providerID + "/"]
+                    guard let prefix = prefixes.first(where: { id.hasPrefix($0) }) else { continue }
+                    let modelID = String(id.dropFirst(prefix.count))
+                    let explicit = row["models"] as? [String] ?? [row["model"] as? String ?? ""]
+                    return explicit.contains(modelID) || (
+                        URL(string: row["baseURL"] as? String ?? "")?.host == "api.groq.com" &&
+                        ["openai/gpt-oss-20b", "openai/gpt-oss-120b"].contains(modelID) &&
+                        explicit.contains(String(modelID.dropFirst("openai/".count)))
+                    )
+                }
+                return id.range(of: #"^(custom:)?openedchat-[0-9a-f]{32}/"#, options: .regularExpression) == nil
+            }
+            if !NSArray(array: models).isEqual(NSArray(array: scopedModels)) { models = scopedModels }
+        } else {
+            models = fetched
+        }
         let scope = modelScope
         if loadedModelScope != scope {
             currentThreadID = ""

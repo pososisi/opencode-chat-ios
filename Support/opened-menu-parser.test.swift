@@ -29,7 +29,9 @@ import Foundation
         precondition(OpenedMenuRequest.catalog(engine: "codex").contains("/accounts/codex/telegram"))
         let cli = #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]]"#
         precondition(OpenedMenuRequest.parse(line: cli)?.plugin == "shotcut")
-        precondition(CLIHubCatalog.tools.count == 79)
+        precondition(CLIHubCatalog.tools.count == 80)
+        let reverseAPI = CLIHubCatalog.tool("reverse-api-engineer")!
+        precondition(reverseAPI.isReverseAPIEngineer && reverseAPI.canInstall && reverseAPI.executable == "reverse-api-engineer")
         let shotcut = CLIHubCatalog.tool("shotcut")!
         precondition(shotcut.canInstall && shotcut.relativeExecutable.hasSuffix("/shotcut/bin/cli-anything-shotcut"))
         precondition(CLIHubCatalog.install(shotcut)?.contains(CLIHubCatalog.revision) == true)

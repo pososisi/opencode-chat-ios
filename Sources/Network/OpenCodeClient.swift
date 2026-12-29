@@ -991,7 +991,14 @@ struct OpenCodeClient {
             home=$(realpath -e -- "$HOME") || return 1
             uid=$(id -u) || return 1
             test "$uid" != 0 || return 1
-            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ensemble "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/openedchat/accounts "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
+            case "$p/" in */.reverse-api/*) return 1;; esac
+            if test -n "${RAE_HOME:-}"; then
+                private=$(realpath -e -- "$RAE_HOME" 2>/dev/null) || private=""
+                case "$private" in /*) if test "$private" != / && test "$private" != "$home"; then
+                    case "$home/" in "$private/"*) ;; *) case "$p/" in "$private/"*) return 1;; esac ;; esac
+                fi;; esac
+            fi
+            for private in /proc /sys /dev /root /run/secrets /var/run/secrets /var/lib/docker /var/lib/kubelet "$home"/.opened-chat "$home"/.codex "$home"/.claude "$home"/.hermes "$home"/.ensemble "$home"/.reverse-api "$home"/.ssh "$home"/.gnupg "$home"/.aws "$home"/.azure "$home"/.config "$home"/.local/share/keyrings "$home"/.local/share/openedchat/accounts "$home"/.local/share/opencode "$home"/.local/share/claude "$home"/.local/share/hermes "$home"/.local/share/codex "$home"/.netrc "$home"/.npmrc "$home"/.git-credentials; do
                 case "$p/" in "$private/"*) return 1;; esac
                 canonical=$(realpath -e -- "$private" 2>/dev/null) || continue
                 case "$p/" in "$canonical/"*) return 1;; esac
@@ -1099,6 +1106,7 @@ struct OpenCodeClient {
     }
 
     func backupFileInfo(directory: String, path: String) async throws -> PortableFileInfo {
+        guard !path.lowercased().split(separator: "/").contains(where: { $0 == ".reverse-api" || $0.hasSuffix(".har") || $0.hasSuffix(".har.gz") || $0.hasSuffix(".har.zip") }) else { throw MemoryError.invalidFile }
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         let check = workspaceParentCheck(root: directory, absolute: absolute)
         let name = workspaceQuote(absolute)
@@ -1112,6 +1120,7 @@ struct OpenCodeClient {
     }
 
     func backupFileChunk(directory: String, path: String, info: PortableFileInfo, offset: Int64, count: Int) async throws -> Data {
+        guard !path.lowercased().split(separator: "/").contains(where: { $0 == ".reverse-api" || $0.hasSuffix(".har") || $0.hasSuffix(".har.gz") || $0.hasSuffix(".har.zip") }) else { throw MemoryError.invalidFile }
         guard offset >= 0, offset <= info.size, count > 0, count <= 1024 * 1024 else { throw MemoryError.invalidFile }
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         let name = workspaceQuote(absolute)
@@ -1577,6 +1586,37 @@ struct OpenCodeClient {
         return text
     }
 
+    func readSteelSessionFile(folder: String, sessionID: String, owner: Bool = false) async throws -> String {
+        guard OpenCodeConfigSnapshot.validPath(folder), UUID(uuidString: sessionID) != nil else {
+            throw GatewayError("Invalid browser record")
+        }
+        let name = (owner ? "opened-steel-owner-" : "opened-steel-") + sessionID + ".json"
+        let path = (folder as NSString).appendingPathComponent(name)
+        let encoded = path.split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))) ?? String($0) }
+            .joined(separator: "/")
+        let routes: [(String, String?)] = [(name, folder), (encoded, "/"), ("/" + encoded, nil)]
+        for (route, directory) in routes {
+            do {
+                let data = try await performRaw(path: "/api/fs/read/" + route, method: "GET",
+                    query: locationQuery(directory), body: nil, contentType: nil, timeout: 8, missingConfigPath: path)
+                guard data.count <= (owner ? 4_096 : 32_768), let text = String(data: data, encoding: .utf8) else {
+                    throw GatewayError("Invalid browser record")
+                }
+                return text
+            } catch OpenCodeConfigSnapshot.Failure.missing {
+                continue
+            } catch OpenCodeError.server(let message) {
+                guard message == "Not Found" || message == "File not found: " + path ||
+                    message == "File not found: " + name || message == "File not found: " + String(path.dropFirst()) ||
+                    message == "Ошибка сервера: HTTP 404" else {
+                    throw GatewayError("Browser record request failed")
+                }
+            }
+        }
+        throw GatewayError("Browser session record unavailable")
+    }
+
     private func configExists(path: String) async throws -> Bool {
         guard let command = OpenCodeConfigSnapshot.existenceCommand(path: path) else { throw OpenCodeError.decoding }
         let state = try await workspaceShell(directory: "/", command: "sh -c " + workspaceQuote(command))
@@ -1731,11 +1771,8 @@ struct OpenCodeClient {
         )
     }
 
-    func importXcodeArchive(
-        reader: XtoolArchiveReader, size: Int64,
-        ensureActive: @escaping @MainActor () throws -> Void,
-        progress: @escaping @MainActor (Int64, Int64) -> Void
-    ) async throws {
+    func beginXcodeArchive(size: Int64) async throws -> String {
+        guard size >= 4, size <= XtoolArchiveReader.maxBytes else { throw GatewayError("Invalid Xcode archive size (maximum 32 GB)") }
         let begin = #"""
         set -eu
         umask 077
@@ -1760,9 +1797,9 @@ struct OpenCodeClient {
         if test -n "${OPENED_XCODE:-}"; then echo "An explicit OPENED_XCODE path is configured; use it on the server."; exit 1; fi
         df -Pk -- "$downloads" | awk -v required=SIZE_KB 'NR==2 {if($4<required) exit 1}' || { echo "Not enough disk space for Xcode import"; exit 1; }
         stage=$(mktemp -d "$downloads/.opened-xip.XXXXXXXX")
+        (set -C; : > "$stage/archive.part")
         printf '%s\n' "$stage"
         """#.replacingOccurrences(of: "SIZE_KB", with: String((size + 4 * 1024 * 1024 + 1023) / 1024))
-        try await ensureActive()
         let stage = try await workspaceShell(directory: "/", command: begin)
         let parts = stage.split(separator: "/")
         guard stage.hasPrefix("/"), !stage.contains("\n"), !stage.contains("\0"),
@@ -1772,44 +1809,84 @@ struct OpenCodeClient {
               name.dropFirst(12).utf8.count == 8,
               name.dropFirst(12).utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
         else { throw OpenCodeError.unreachable }
-        let folder = workspaceQuote(stage)
-        let chunk = stage + "/chunk"
-        let part = stage + "/archive.part"
-        let target = (stage as NSString).deletingLastPathComponent + "/Xcode.xip"
-        let qChunk = workspaceQuote(chunk), qPart = workspaceQuote(part), qTarget = workspaceQuote(target)
-        do {
-            _ = try await workspaceShell(directory: "/", command: "test -d " + folder + " && (umask 077; set -C; : > " + qPart + ")")
-            var offset: Int64 = 0
-            while offset < size {
-                try await ensureActive()
-                let bytes = try await reader.next(maxCount: 4 * 1024 * 1024)
-                try await ensureActive()
-                try await writeFileData(path: chunk, data: bytes)
-                let append = "set -eu; test ! -L " + qChunk + "; test ! -L " + qPart +
-                    "; test $(wc -c < " + qChunk + ") -eq " + String(bytes.count) +
-                    "; test $(wc -c < " + qPart + ") -eq " + String(offset) +
-                    "; cat -- " + qChunk + " >> " + qPart + "; rm -- " + qChunk
-                try await ensureActive()
-                _ = try await workspaceShell(directory: "/", command: append)
-                offset += Int64(bytes.count)
-                await progress(offset, size)
-            }
-            let digest = try await reader.digest()
+        return stage
+    }
+
+    private func xipStage(_ stage: String) throws -> (folder: String, chunk: String, part: String, target: String) {
+        let parts = stage.split(separator: "/")
+        guard stage.hasPrefix("/"), !stage.contains("\n"), !stage.contains("\0"),
+              !parts.contains(where: { $0 == "." || $0 == ".." }),
+              parts.dropLast().last == "Downloads", let name = parts.last,
+              name.hasPrefix(".opened-xip."), name.dropFirst(12).utf8.count == 8,
+              name.dropFirst(12).utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
+        else { throw GatewayError("Invalid Xcode import location.") }
+        return (workspaceQuote(stage), stage + "/chunk", stage + "/archive.part",
+                (stage as NSString).deletingLastPathComponent + "/Xcode.xip")
+    }
+
+    private func xipStageGuard(_ stage: String) -> String {
+        "set -eu; home=$(realpath -e -- \"$HOME\"); test \"$(dirname -- " + stage + ")\" = \"$home/Downloads\"; test ! -L \"$home/Downloads\"; test ! -L " + stage + "; if test -d " + stage + "; then test \"$(realpath -e -- " + stage + ")\" = " + stage + "; test $(stat -c %u -- " + stage + ") -eq $(id -u); fi; "
+    }
+
+    func resumeXcodeArchive(stage: String, source: URL, size: Int64, sha256: String,
+                            ensureActive: @escaping @MainActor () throws -> Void,
+                            progress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
+        guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }) else { throw GatewayError("Invalid archive digest.") }
+        let paths = try xipStage(stage)
+        let qChunk = workspaceQuote(paths.chunk), qPart = workspaceQuote(paths.part), qTarget = workspaceQuote(paths.target)
+        let prefix = xipStageGuard(paths.folder)
+        let partGuard = "test -d " + paths.folder + "; test -f " + qPart + "; test ! -L " + qPart +
+            "; test $(stat -c %u -- " + qPart + ") -eq $(id -u); test $(stat -c %h -- " + qPart + ") -eq 1; "
+        let verify = "test -f " + qTarget + "; test ! -L " + qTarget + "; test $(wc -c < " + qTarget + ") -eq " + String(size) +
+            "; printf '%s  %s\n' " + workspaceQuote(sha256) + " " + qTarget + " | sha256sum -c --status"
+        try await ensureActive()
+        let position = try await workspaceShell(directory: "/", command: prefix +
+            "if test -e " + qTarget + " || test -L " + qTarget + "; then " + verify + "; echo DONE; " +
+            "else " + partGuard + " wc -c < " + qPart + "; fi", timeout: 600, executionTimeoutMS: 600000)
+        if position == "DONE" { await progress(size, size); return }
+        guard let initial = Int64(position), initial >= 0, initial <= size else { throw GatewayError("Unexpected import offset.") }
+        let handle = try FileHandle(forReadingFrom: source)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(initial))
+        var offset = initial
+        await progress(offset, size)
+        while offset < size {
             try await ensureActive()
-            let finish = "set -eu; test ! -L " + qPart +
-                "; test $(wc -c < " + qPart + ") -eq " + String(size) +
-                "; printf '%s  %s\\n' " + workspaceQuote(digest) + " " + qPart +
-                " | sha256sum -c --status; ln -T -- " + qPart + " " + qTarget +
-                "; rm -- " + qPart + "; rmdir -- " + folder
-            _ = try await workspaceShell(directory: "/", command: finish, timeout: 600)
-        } catch {
-            let cleanup = "rm -f -- " + qChunk + " " + qPart + "; rmdir -- " + folder
-            _ = try? await Task.detached {
-                try await ensureActive()
-                return try await workspaceShell(directory: "/", command: cleanup)
-            }.value
-            throw error
+            let count = Int(min(size - offset, 4 * 1024 * 1024))
+            var bytes = Data()
+            bytes.reserveCapacity(count)
+            while bytes.count < count {
+                guard let part = try handle.read(upToCount: count - bytes.count), !part.isEmpty else { throw GatewayError("Archive changed while importing.") }
+                bytes.append(part)
+            }
+            try await ensureActive()
+            _ = try await workspaceShell(directory: "/", command: prefix + partGuard + "if test -e " + qChunk + " || test -L " + qChunk + "; then test -f " + qChunk + "; test ! -L " + qChunk + "; test $(stat -c %u -- " + qChunk + ") -eq $(id -u); test $(stat -c %h -- " + qChunk + ") -eq 1; rm -- " + qChunk + "; fi")
+            try await ensureActive()
+            try await writeFileData(path: paths.chunk, data: bytes)
+            let append = prefix + partGuard + "test -f " + qChunk + "; test ! -L " + qChunk +
+                "; test $(stat -c %h -- " + qChunk + ") -eq 1; test $(stat -c %u -- " + qChunk + ") -eq $(id -u)" +
+                "; test $(wc -c < " + qChunk + ") -eq " + String(bytes.count) +
+                "; test $(wc -c < " + qPart + ") -eq " + String(offset) +
+                "; cat -- " + qChunk + " >> " + qPart + "; rm -- " + qChunk
+            try await ensureActive()
+            _ = try await workspaceShell(directory: "/", command: append)
+            offset += Int64(bytes.count)
+            await progress(offset, size)
         }
+        try await ensureActive()
+        let finish = prefix + partGuard + "test $(wc -c < " + qPart + ") -eq " + String(size) +
+            "; printf '%s  %s\n' " + workspaceQuote(sha256) + " " + qPart +
+            " | sha256sum -c --status; ln -T -- " + qPart + " " + qTarget +
+            "; rm -- " + qPart + "; rmdir -- " + paths.folder
+        _ = try await workspaceShell(directory: "/", command: finish, timeout: 600, executionTimeoutMS: 600000)
+    }
+
+    func cancelXcodeArchive(stage: String) async throws {
+        let paths = try xipStage(stage)
+        let cleanup = xipStageGuard(paths.folder) + "if test -d " + paths.folder +
+            "; then test $(stat -c %u -- " + paths.folder + ") -eq $(id -u); rm -f -- " +
+            workspaceQuote(paths.chunk) + " " + workspaceQuote(paths.part) + "; rmdir -- " + paths.folder + "; fi"
+        _ = try await workspaceShell(directory: "/", command: cleanup)
     }
 
     func reloadLocations() async throws {

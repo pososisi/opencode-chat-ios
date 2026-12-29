@@ -203,6 +203,7 @@ final class EngineRegistry: ObservableObject {
     }
 
     func remove(_ id: UUID) {
+        XtoolImportCoordinator.shared.profileRemoved(id)
         let wasActive = entries.activeID == id
         entries.remove(id)
         KeychainStore.delete(secretKey(id))

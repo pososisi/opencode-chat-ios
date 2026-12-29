@@ -119,3 +119,29 @@ test('managed API key validation, safe key storage, official CLI endpoint, resta
   assert.equal((await engine2.rpc('account/read')).account.authMethod,'claude.ai')
   assert.throws(()=>readFileSync(file),{code:'ENOENT'})
 })
+
+async function waitLogin(call,prefix,id,states){for(let i=0;i<100;i++){const r=await call(prefix+'loginStatus',{loginId:id});if(states.includes(r.state))return r;await sleep(30)}throw Error('Timed out waiting for native account sign-in')}
+test('standalone native Claude browser login, explicit code, cancellation, account verification and API conflict',async t=>{
+ const f=fixture(t),home=join(f.tmp,'oauth-home'),configDir=join(home,'config'),cli=join(f.tmp,'claude-auth-mock');mkdirSync(home,{mode:0o700});mkdirSync(configDir,{mode:0o700})
+ writeFileSync(cli,`#!/usr/bin/env node
+const fs=require('node:fs'),readline=require('node:readline'),a=process.argv.slice(2),home=process.env.CLAUDE_CONFIG_DIR,marker=home+'/account';if(process.env.ANTHROPIC_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN||process.env.OPENED_TOKEN)process.exit(8)
+if(a[0]==='--version'){console.log('2.1.358 (Claude Code)');process.exit(0)}
+if(a[0]==='auth'&&a[1]==='status'){const ok=fs.existsSync(marker);console.log(JSON.stringify({loggedIn:ok,authMethod:ok?'claude.ai':'none',configDirectory:home}));process.exit(ok?0:1)}
+if(a[0]==='auth'&&a[1]==='login'){process.stdout.write('https://'+(fs.existsSync(home+'/bad')?'evil.example':'claude.ai'));setTimeout(()=>process.stdout.write('/oauth/authorize?opaque-test-123\\nPaste code here if prompted > '),20);readline.createInterface({input:process.stdin}).on('line',line=>{if(line==='test-authorization-code'){fs.writeFileSync(marker,'yes',{mode:0o600});process.exit(0)}else process.exit(0)});return}
+process.exit(2)
+`,{mode:0o700})
+ const engine=await createClaudeEngine({...f.config,claudeBinary:cli,env:{HOME:home,CLAUDE_CONFIG_DIR:configDir,PATH:process.env.PATH,OPENED_TOKEN:'private-token'}});t.after(()=>engine.close())
+ const call=engine.rpc,prefix='claude/auth/'
+ assert.equal((await call(prefix+'loginCapabilities')).accountLogin,true)
+ await assert.rejects(call(prefix+'loginStart',{}),/Confirm/)
+ const first=await call(prefix+'loginStart',{confirmed:true});const ready=await waitLogin(call,prefix,first.loginId,['awaitingCode']);assert.equal(ready.verificationUrl,'https://claude.ai/oauth/authorize?opaque-test-123')
+ await assert.rejects(call(prefix+'loginSubmit',{loginId:first.loginId,code:'bad\ncode',confirmed:true}),/authorization code/)
+ await assert.rejects(call(prefix+'apiKey',{confirmed:true,key:'sk-ant-api03-dummyabcdefghijklmnopq'}),/Wait/)
+ assert.equal((await call(prefix+'loginCancel',{loginId:first.loginId,confirmed:true})).state,'cancelled')
+ writeFileSync(join(configDir,'bad'),'yes');const bad=await call(prefix+'loginStart',{confirmed:true});assert.equal((await waitLogin(call,prefix,bad.loginId,['failed'])).verificationUrl,undefined);rmSync(join(configDir,'bad'))
+ await assert.rejects(call(prefix+'loginStatus',{loginId:first.loginId}),/Unknown/)
+ const invalid=await call(prefix+'loginStart',{confirmed:true});await waitLogin(call,prefix,invalid.loginId,['awaitingCode']);await call(prefix+'loginSubmit',{loginId:invalid.loginId,code:'wrong-code',confirmed:true});assert.equal((await waitLogin(call,prefix,invalid.loginId,['failed'])).state,'failed')
+ const real=await call(prefix+'loginStart',{confirmed:true});await waitLogin(call,prefix,real.loginId,['awaitingCode']);await call(prefix+'loginSubmit',{loginId:real.loginId,code:'test-authorization-code',confirmed:true});assert.equal((await waitLogin(call,prefix,real.loginId,['authenticated'])).verificationUrl,undefined)
+ assert.equal((await call('account/read')).account.authMethod,'claude.ai')
+ const external=await createClaudeEngine({...f.config,claudeBinary:cli,stateDir:join(f.tmp,'external-state'),env:{HOME:home,CLAUDE_CONFIG_DIR:configDir,PATH:process.env.PATH,ANTHROPIC_API_KEY:'conflicting'}});t.after(()=>external.close());assert.equal((await external.rpc(prefix+'loginCapabilities')).accountLogin,false);await assert.rejects(external.rpc(prefix+'loginStart',{confirmed:true}),/unavailable/)
+})

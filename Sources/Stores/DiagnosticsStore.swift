@@ -16,7 +16,71 @@ enum DiagnosticsEngine: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 enum DiagnosticsOutcome: String, Codable, Sendable {
-    case success, failure, cancelled
+    case success, failure, cancelled, unknown
+}
+
+enum DiagnosticsRunState: String, Codable, Sendable {
+    case completed, failed, interrupted, unknown
+
+    var outcome: DiagnosticsOutcome {
+        switch self {
+        case .completed: return .success
+        case .failed: return .failure
+        case .interrupted: return .cancelled
+        case .unknown: return .unknown
+        }
+    }
+}
+
+enum DiagnosticsRunStage: String, Codable, Sendable { case submission, runtime, status }
+enum DiagnosticsFailureSource: String, Codable, Sendable { case api_poll, api_sse, native_receipt, local }
+
+/// The gateway sends only known classes and routing metadata. Validate again at
+/// the device boundary; never accept arbitrary provider error text for export.
+struct DiagnosticsRunDetail: Codable, Sendable {
+    let state: DiagnosticsRunState
+    let stage: DiagnosticsRunStage
+    let selectedModel: String?
+    let selectedProvider: String?
+    let runtimeModel: String?
+    let runtimeProvider: String?
+    let reason: String?
+    let source: DiagnosticsFailureSource?
+    let providerStatus: Int?
+    let hermesStatus: Int?
+    let tokenLimit: Int?
+    let requestedTokens: Int?
+
+    private static let reasons: Set<String> = [
+        "model_temporarily_unavailable", "model_not_found", "model_entitlement", "auth", "auth_permanent", "billing", "billing_unverified", "free_plan_limit", "usage_window",
+        "rate_limit", "upstream_rate_limit", "upstream_blocked", "region_blocked", "overloaded", "server_error", "timeout", "ssl_cert_verification",
+        "context_overflow", "payload_too_large", "image_too_large", "image_corrupt", "content_policy_blocked", "provider_policy_blocked", "data_policy_denied",
+        "guardrail_blocked", "format_error", "role_alternation", "invalid_encrypted_content", "multimodal_tool_content_unsupported", "reasoning_mandatory",
+        "reasoning_configuration", "thinking_signature", "long_context_tier", "oauth_long_context_beta_forbidden", "llama_cpp_grammar_pattern", "incomplete_response",
+        "empty_response", "invalid_response", "malformed_tool_call", "truncated", "loop_error", "interpreter_shutdown", "session_busy", "gateway_connection", "host_error",
+        "workspace_unavailable", "launch_credentials_unavailable", "local_runtime_unavailable", "disk_full", "iteration_budget_exhausted",
+        "hermes_timeout", "hermes_unavailable", "hermes_http_error", "missing_run_id", "run_not_retained", "run_unknown", "no_details"
+    ]
+    private static func label(_ raw: String?) -> String? {
+        guard let raw, raw.utf8.count <= 120,
+              raw == "Custom API" || raw.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$"#, options: .regularExpression) != nil,
+              !raw.contains(".."), !raw.hasSuffix("/"),
+              raw.range(of: #"/{2}|(?:^|/)(?:sk[-_]|rk[-_]|gsk_|gh[pousr]_|github_pat_|xox[baprs]-|xapp-|hf_|glpat-|npm_|pypi-|AIza|AKIA|ASIA|ya29[._-]|Bearer|apikey|token|password|secret)|[A-Za-z0-9_]{25,}|(?:^|[-_/])[0-9a-f]{16,}(?:$|[-_/])|[0-9]{16,}"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+        return raw
+    }
+
+    var sanitized: Self {
+        let limit = tokenLimit.flatMap { (1...100_000_000).contains($0) ? $0 : nil }
+        let safeReason: String? = (state == .completed || state == .interrupted) ? nil : (reason.flatMap { Self.reasons.contains($0) ? $0 : nil } ?? "no_details")
+        return Self(state: state, stage: stage,
+            selectedModel: Self.label(selectedModel), selectedProvider: Self.label(selectedProvider),
+            runtimeModel: Self.label(runtimeModel), runtimeProvider: Self.label(runtimeProvider),
+            reason: safeReason, source: safeReason == nil ? nil : source,
+            providerStatus: safeReason == nil ? nil : providerStatus.flatMap { (400...599).contains($0) ? $0 : nil },
+            hermesStatus: safeReason == nil ? nil : hermesStatus.flatMap { (400...599).contains($0) ? $0 : nil },
+            tokenLimit: safeReason == nil ? nil : limit,
+            requestedTokens: safeReason == nil || limit == nil ? nil : requestedTokens.flatMap { (1...100_000_000).contains($0) ? $0 : nil })
+    }
 }
 
 enum DiagnosticsProcessState: String, Codable, Sendable {
@@ -33,15 +97,19 @@ enum DiagnosticsProcessState: String, Codable, Sendable {
     }
 }
 
-/// A deliberately closed schema: all operation names are constants picked by the
-/// client. Never preserve a request URL, parameters, error description or ID.
+/// A deliberately closed schema: all operation names are constants. Never
+/// preserve request URLs, prompts, response bodies, free-text errors or IDs.
 enum DiagnosticsOperation {
     static let rpc: Set<String> = [
         "health", "presence", "challenge", "pair", "rpc", "status", "login", "diagnostics/logs", "backup/credentials", "gateway/start", "unknown",
         "account/read", "account/logout", "account/rateLimits/read", "model/list",
         "thread/list", "thread/read", "thread/start", "thread/resume",
-        "turn/start", "turn/interrupt", "project/create", "provider/status",
-        "provider/save", "provider/delete", "provider/select", "hermes/provider/status", "hermes/provider/save", "hermes/provider/select", "hermes/provider/delete", "command/exec",
+        "turn/start", "turn/interrupt", "turn/result", "project/create", "provider/status",
+        "provider/save", "provider/delete", "provider/select", "hermes/provider/status", "hermes/provider/save", "hermes/provider/select", "hermes/provider/delete", "egm/options", "egm/start", "egm/status", "egm/cancel", "command/exec",
+        "ensemble/memberStatus", "ensemble/memberCapabilities", "ensemble/codex/loginStart", "ensemble/codex/loginStatus", "ensemble/codex/loginCancel", "ensemble/codex/providerStatus", "ensemble/codex/providerSave", "ensemble/codex/providerUseChatGPT",
+        "ensemble/claude/apiStatus", "ensemble/claude/apiSave", "ensemble/claude/apiRemove", "ensemble/claude/loginStart", "ensemble/claude/loginStatus", "ensemble/claude/loginSubmit", "ensemble/claude/loginCancel",
+        "claude/auth/status", "claude/auth/apiKey", "claude/auth/removeAPIKey", "claude/auth/loginCapabilities", "claude/auth/loginStart", "claude/auth/loginStatus", "claude/auth/loginSubmit", "claude/auth/loginCancel",
+        "ensemble/opencode/catalog", "ensemble/opencode/modelSelect", "ensemble/opencode/providerSave",
         "workspace/list", "workspace/read", "workspace/write", "workspace/createDirectory",
         "workspace/directory", "workspace/video", "workspace/mediaStart", "workspace/mediaChunk", "workspace/mediaFinish", "workspace/mediaCancel", "workspace/mediaThumbnail", "fs/readDirectory", "fs/readFile",
         "terminal/start", "terminal/status", "terminal/write", "terminal/stop",
@@ -112,24 +180,27 @@ struct DiagnosticsEntry: Codable, Identifiable, Sendable {
     let durationMs: Int
     let processState: DiagnosticsProcessState?
     let exitCode: Int?
+    let run: DiagnosticsRunDetail?
 
-    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int, profileID: UUID? = nil, processState: DiagnosticsProcessState? = nil, exitCode: Int? = nil) {
+    init(timestamp: Date, engine: DiagnosticsEngine, operation: String, outcome: DiagnosticsOutcome, httpStatus: Int?, durationMs: Int, profileID: UUID? = nil, processState: DiagnosticsProcessState? = nil, exitCode: Int? = nil, run: DiagnosticsRunDetail? = nil) {
         self.timestamp = timestamp
         self.engine = engine
         self.profileID = profileID
         let validatedOperation = DiagnosticsOperation.validated(operation, engine: engine)
         self.operation = validatedOperation
-        self.outcome = outcome
-        self.httpStatus = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
+        let safeRun = engine == .hermes && validatedOperation == "turn/result" ? run?.sanitized : nil
+        self.run = safeRun
+        self.outcome = safeRun?.state.outcome ?? outcome
+        self.httpStatus = safeRun == nil ? httpStatus.flatMap { (100...599).contains($0) ? $0 : nil } : nil
         self.durationMs = min(86_400_000, max(0, durationMs))
         self.processState = validatedOperation == "shell/result" ? processState : nil
         self.exitCode = validatedOperation == "shell/result" ? exitCode.flatMap { (-255...255).contains($0) ? $0 : nil } : nil
     }
 
-    // Re-validate even persisted values; no untrusted string reaches the UI.
+    // Re-validate persisted values, including typed run metadata.
     var sanitized: Self {
         var value = Self(timestamp: timestamp, engine: engine, operation: operation, outcome: outcome,
-                         httpStatus: httpStatus, durationMs: durationMs, profileID: profileID, processState: processState, exitCode: exitCode)
+                         httpStatus: httpStatus, durationMs: durationMs, profileID: profileID, processState: processState, exitCode: exitCode, run: run)
         value.id = id
         return value
     }

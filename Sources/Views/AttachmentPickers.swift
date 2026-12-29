@@ -604,32 +604,59 @@ private struct ComposerMiniGallery: View {
 
             if library.canBrowse {
                 HStack(spacing: 8) {
-                    Button(action: onSystem) {
-                        Image(systemName: "photo.stack").font(.title3)
-                            .frame(width: 42, height: 42).background(GlassPillBackground())
+                    if library.authorization == .limited {
+                        Button(action: onSystem) {
+                            Image(systemName: "photo.stack").font(.title3)
+                                .frame(width: 44, height: 44)
+                                .background(GlassPillBackground())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: t("Системная галерея", "System photo picker", "Системна галерея")))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: t("Системная галерея", "System photo picker", "Системна галерея")))
-                    Button {
-                        guard !delivered, !items.isEmpty else { return }
-                        delivered = true
-                        onPick(Array(items.prefix(maxSelectionCount)))
-                    } label: {
-                        Text(verbatim: items.isEmpty
-                             ? t("Выберите до \(maxSelectionCount) медиа", "Select up to \(maxSelectionCount) items", "Виберіть до \(maxSelectionCount) медіа")
-                             : t("Добавить (\(items.count))", "Add (\(items.count))", "Додати (\(items.count))"))
-                            .font(.subheadline.weight(.semibold)).monospacedDigit()
-                            .foregroundStyle(items.isEmpty ? Color.secondary : Color.black)
-                            .frame(maxWidth: .infinity).frame(height: 42)
-                            .background {
-                                if items.isEmpty { GlassPillBackground() }
-                                else { Capsule().fill(AppTheme.accent) }
+                    Group {
+                        if items.isEmpty {
+                            Text(verbatim: allowsVideos && !allowsImages
+                                 ? t("Выберите видео", "Select a video", "Виберіть відео")
+                                 : allowsVideos
+                                 ? t("Выберите не более \(maxSelectionCount) фото или видео", "Select up to \(maxSelectionCount) photos or videos", "Виберіть не більше \(maxSelectionCount) фото або відео")
+                                 : t("Выберите не более \(maxSelectionCount) фото", "Select up to \(maxSelectionCount) photos", "Виберіть не більше \(maxSelectionCount) фото"))
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 17).padding(.vertical, 13)
+                                .background(GlassPillBackground())
+                                .transition(.opacity)
+                        } else {
+                            HStack(spacing: 12) {
+                                Text(verbatim: t("\(items.count) выбрано", "\(items.count) selected", "Вибрано: \(items.count)"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .padding(.leading, 10)
+                                Button {
+                                    guard !delivered, !items.isEmpty else { return }
+                                    delivered = true
+                                    onPick(Array(items.prefix(maxSelectionCount)))
+                                } label: {
+                                    Text(verbatim: t("Добавить", "Add", "Додати"))
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(Color(uiColor: .systemBackground))
+                                        .padding(.horizontal, 22).padding(.vertical, 12)
+                                        .background(Capsule().fill(Color.primary))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(delivered)
                             }
+                            .padding(6)
+                            .background(GlassPillBackground())
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        }
                     }
-                    .buttonStyle(.plain).disabled(items.isEmpty || delivered)
+                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: items.count)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .frame(height: 48)
-                .padding(.horizontal, 12).padding(.bottom, 8)
+                .frame(minHeight: 54)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
         }
         .padding(.top, 4)

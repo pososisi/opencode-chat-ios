@@ -105,6 +105,13 @@ final class ProjectIntegrationMenuState: ObservableObject {
             guard let project else { return nil }
             return connections[project.scopedCanonical]
         }
+
+        func menuContent(for project: Project?) -> MenuContentSnapshot {
+            let build = connection(for: project)
+            return MenuContentSnapshot(project?.scopedID, project?.scopedCanonical,
+                                       githubConfigured, repositories, repo(for: project),
+                                       codemagicAvailable, build?.repo, build?.appName, build?.complete)
+        }
     }
 
     static let shared = ProjectIntegrationMenuState()
@@ -129,7 +136,7 @@ final class ProjectIntegrationMenuState: ObservableObject {
         let github = GitHubStore.shared
         let codemagic = CodemagicStore.shared
         return Snapshot(githubConfigured: github.isConfigured,
-                        repositories: github.repos.map(\.fullName),
+                        repositories: Array(Set(github.repos.map(\.fullName))).sorted { menuNameOrder($0, $0, $1, $1) },
                         projectRepos: github.projectRepos,
                         codemagicAvailable: codemagic.isAvailable,
                         connections: codemagic.connections.mapValues { link in
@@ -145,13 +152,13 @@ struct ProjectIntegrationMenu: View {
     let project: Project?
     let bindRepo: (String?) -> Void
     let present: (ProjectIntegrationDestination) -> Void
-    @ObservedObject private var menuState = ProjectIntegrationMenuState.shared
+    let snapshot: ProjectIntegrationMenuState.Snapshot
 
-    private var repo: String? { menuState.snapshot.repo(for: project) }
-    private var connection: ProjectIntegrationMenuState.BuildLink? { menuState.snapshot.connection(for: project) }
+    private var repo: String? { snapshot.repo(for: project) }
+    private var connection: ProjectIntegrationMenuState.BuildLink? { snapshot.connection(for: project) }
     private var hasMatchingBuildConnection: Bool {
         guard let repo, let connection else { return false }
-        return connection.repo.caseInsensitiveCompare(repo) == .orderedSame && connection.complete && menuState.snapshot.codemagicAvailable
+        return connection.repo.caseInsensitiveCompare(repo) == .orderedSame && connection.complete && snapshot.codemagicAvailable
     }
     private var githubTitle: String {
         repo ?? CatalogLanguage.text("GitHub не подключён", "GitHub not connected", "GitHub не підключено")
@@ -169,15 +176,15 @@ struct ProjectIntegrationMenu: View {
             Button { bindRepo(nil) } label: {
                 Label(CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), systemImage: "minus.circle")
             }
-            if menuState.snapshot.githubConfigured {
-                if menuState.snapshot.repositories.isEmpty {
+            if snapshot.githubConfigured {
+                if snapshot.repositories.isEmpty {
                     Button {
                         Task { await GitHubStore.shared.refreshRepos() }
                     } label: {
                         Label(CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), systemImage: "arrow.clockwise")
                     }
                 } else {
-                    ForEach(menuState.snapshot.repositories, id: \.self) { name in
+                    ForEach(snapshot.repositories, id: \.self) { name in
                         Button { bindRepo(name) } label: {
                             if repo == name { Label(name, systemImage: "checkmark") }
                             else { Text(verbatim: name) }
@@ -189,7 +196,7 @@ struct ProjectIntegrationMenu: View {
             Label(githubTitle, systemImage: "arrow.triangle.branch")
                 .foregroundStyle(repo == nil ? Color.secondary : AppTheme.accent)
         }
-        .disabled(!menuState.snapshot.githubConfigured || project == nil)
+        .disabled(!snapshot.githubConfigured || project == nil)
 
         Button { present(.githubSettings) } label: {
             Label(CatalogLanguage.text("Настроить GitHub…", "Configure GitHub…", "Налаштувати GitHub…"), systemImage: "chevron.left.forwardslash.chevron.right")
@@ -300,7 +307,7 @@ private struct ActionsLauncher: View {
             if loading || github.isBusy || busy { ProgressView() }
             Button("Обновить список") { reload = UUID() }.disabled(busy || loading || github.isBusy)
             Button("Запустить workflow") { launch() }
-                .disabled(busy || loading || workflow == nil || branch.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(busy || loading || !github.isConfigured || workflow == nil || branch.trimmingCharacters(in: .whitespaces).isEmpty)
             if let issue = error ?? github.errorMessage { Text(issue).foregroundStyle(.red) }
             if let result { Link("Запрос принят · Открыть Actions", destination: result) }
         } header: { Text("GitHub Actions") } footer: {
@@ -327,17 +334,18 @@ private struct ActionsLauncher: View {
     }
 
     private func launch() {
-        guard !busy, let workflow, let token = github.token,
+        guard !busy, let workflow, github.isConfigured,
               github.repos.contains(where: { $0.fullName == repo }) else { return }
+        let selectedRepo = repo
+        let selectedBranch = branch.trimmingCharacters(in: .whitespaces)
         busy = true
         error = nil
         result = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                try await GitHubClient(token: token).dispatchWorkflow(fullName: repo, workflowID: workflow,
-                                                                     ref: branch.trimmingCharacters(in: .whitespaces))
-                result = URL(string: "https://github.com/\(repo)/actions")
+                try await github.dispatchWorkflow(repo: selectedRepo, workflowID: workflow, ref: selectedBranch)
+                result = URL(string: "https://github.com/\(selectedRepo)/actions")
             } catch { self.error = error.localizedDescription }
         }
     }

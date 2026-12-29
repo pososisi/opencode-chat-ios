@@ -27,7 +27,7 @@ enum OpenCodeSteelTool {
           restore:id=>{try{return JSON.parse(readFileSync(recordPath(id),'utf8'))}catch{return null}},
           onRecord:(record,debugUrl,progress)=>{
             const path=recordPath(record.sessionId)
-            if(debugUrl){
+            if(record.status==='live'){
               const temp=path+'.'+randomUUID()+'.tmp'
               try{writeFileSync(temp,JSON.stringify({...record,debugUrl,...progress,controlProtocol:1}),{flag:'wx',mode:0o600});renameSync(temp,path)}
               finally{try{unlinkSync(temp)}catch{}}

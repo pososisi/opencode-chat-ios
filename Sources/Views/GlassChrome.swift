@@ -175,11 +175,19 @@ struct JuiceCardBackground: View {
 /// The neutral gray circle used by toolbar and composer controls.
 struct ChromeCircleBackground: View {
     var diameter: CGFloat = 38
+    var floatsOverContent = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        Circle()
-            .fill(AppTheme.controlFill)
+        ZStack {
+            if reduceTransparency {
+                Circle().fill(Color(uiColor: .secondarySystemBackground))
+            } else if floatsOverContent {
+                Circle().fill(.regularMaterial)
+            }
+            Circle().fill(AppTheme.controlFill)
+        }
             .overlay(
                 Circle()
                     .fill(

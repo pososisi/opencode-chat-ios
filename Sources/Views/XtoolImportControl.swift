@@ -52,23 +52,22 @@ struct XtoolImportControl: View {
     let host: BuildHost
     let disabled: Bool
     let onImported: () -> Void
-    var onBusyChanged: (Bool) -> Void = { _ in }
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var theme = ThemeStore.shared
+    @ObservedObject private var coordinator = XtoolImportCoordinator.shared
     @State private var choosing = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var localArchives: [URL] = []
     @State private var localFolderError: String?
     @State private var candidate: URL?
     @State private var candidateAccess = false
-    @State private var task: Task<Void, Never>?
-    @State private var completedBytes: Int64 = 0
-    @State private var totalBytes: Int64 = 0
+    @State private var candidateScope: String?
+    @State private var pickerScope: String?
+    @State private var deliveredCompletion: String?
     @State private var errorText: String?
 
     private func tr(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
-    private func importError(_ error: Error) -> String {
-        let message = error.localizedDescription
+    private func importError(_ message: String) -> String {
         switch message {
         case "Select a regular Xcode .xip archive (maximum 32 GB).", "Invalid Xcode archive size (maximum 32 GB)":
             return tr("Выберите архив Xcode.xip до 32 ГБ.", "Select a regular Xcode.xip archive up to 32 GB.", "Оберіть архів Xcode.xip до 32 ГБ.")
@@ -86,9 +85,11 @@ struct XtoolImportControl: View {
             return tr("Сначала завершите установку, сборку или текущий импорт.", "Finish the active setup, build or import first.", "Спочатку завершіть встановлення, збірку або поточний імпорт.")
         case "An explicit OPENED_XCODE path is configured; use that path on the server", "An explicit OPENED_XCODE path is configured; use it on the server.":
             return tr("На сервере указан OPENED_XCODE. Импортируйте архив в эту папку вручную.", "OPENED_XCODE is set. Import the archive there manually.", "На сервері вказано OPENED_XCODE. Імпортуйте архів до цієї теки вручну.")
+        case "Not enough free space on the iPhone to stage the XIP.":
+            return tr("На iPhone недостаточно свободного места для временной копии XIP.", "The iPhone has insufficient free space for a temporary XIP copy.", "На iPhone недостатньо вільного місця для тимчасової копії XIP.")
         case "Not enough disk space for Xcode import":
             return tr("На сервере недостаточно места для Xcode.", "Not enough server disk space for Xcode.", "На сервері недостатньо місця для Xcode.")
-        default: return L10n.error(error)
+        default: return L10n.diagnostic(message)
         }
     }
     private var xipContentType: UTType {
@@ -100,19 +101,45 @@ struct XtoolImportControl: View {
         return false
     }
 
+    private var importScope: String { coordinator.scope(host: host, store: store) }
+    private var snapshot: XtoolImportCoordinator.Snapshot? { coordinator.snapshot(for: importScope) }
+    private var completionKey: String? {
+        guard let snapshot, snapshot.phase == .finished else { return nil }
+        return importScope + "|" + snapshot.revision.uuidString
+    }
+    private var activeTransfer: Bool {
+        guard let snapshot else { return false }
+        return snapshot.isBusy || snapshot.phase == .paused || (snapshot.phase == .failed && snapshot.canResume)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if task != nil {
-                if totalBytes > 0 {
-                    ProgressView(value: Double(completedBytes), total: Double(totalBytes))
-                    Text(verbatim: ByteCountFormatter.string(fromByteCount: completedBytes, countStyle: .file) +
-                         " / " + ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
+            if let snapshot, activeTransfer {
+                Text(verbatim: snapshot.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                if snapshot.totalBytes > 0 {
+                    ProgressView(value: Double(min(snapshot.completedBytes, snapshot.totalBytes)), total: Double(snapshot.totalBytes))
+                    Text(verbatim: ByteCountFormatter.string(fromByteCount: snapshot.completedBytes, countStyle: .file) +
+                         " / " + ByteCountFormatter.string(fromByteCount: snapshot.totalBytes, countStyle: .file))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                } else {
-                    ProgressView(tr("Подготавливаем архив (при необходимости из iCloud)…", "Preparing archive (downloading from iCloud if needed)…", "Готуємо архів (за потреби з iCloud)…"))
-                        .font(.caption)
+                } else if snapshot.phase == .preparing || snapshot.phase == .uploading {
+                    ProgressView().controlSize(.small)
                 }
-                Button(role: .cancel) { task?.cancel() } label: {
+                Text(verbatim: phaseTitle(snapshot.phase)).font(.caption.weight(.medium))
+                if let detail = snapshot.detail, !detail.isEmpty {
+                    Text(verbatim: L10n.diagnostic(detail)).font(.caption2).foregroundStyle(.secondary)
+                }
+                if snapshot.phase == .paused || snapshot.phase == .failed {
+                    if snapshot.canResume {
+                        Button { coordinator.resume(scope: importScope, host: host, store: store) } label: {
+                            Label(tr("Продолжить импорт", "Resume import", "Продовжити імпорт"), systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(disabled || unsupported)
+                    } else {
+                        Text(verbatim: tr("Исходный архив недоступен. Отмените импорт и выберите файл снова.", "The source archive is unavailable. Cancel and choose the file again.", "Початковий архів недоступний. Скасуйте імпорт і виберіть файл знову."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Button(role: .cancel) { coordinator.cancel(scope: importScope) } label: {
                     Label(tr("Отменить импорт", "Cancel import", "Скасувати імпорт"), systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered)
@@ -123,9 +150,9 @@ struct XtoolImportControl: View {
                 Text(verbatim: candidate.lastPathComponent)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
-                Text(verbatim: tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Оставьте карточку открытой до окончания импорта. Установка SDK подтверждается отдельно.",
-                                   "The archive will be uploaded to Downloads on the selected server. Existing archives are not replaced. Keep this card open until the import finishes. SDK installation is confirmed separately.",
-                                   "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Залиште картку відкритою до завершення імпорту. Встановлення SDK підтверджується окремо."))
+                Text(verbatim: tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Карточку можно закрыть. Если iOS приостановит передачу, её можно продолжить. Установка SDK подтверждается отдельно.",
+                                   "The archive will be uploaded to Downloads on the selected server. Existing archives are not replaced. You can close the card. If iOS pauses the transfer, you can resume it. SDK installation is confirmed separately.",
+                                   "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Картку можна закрити. Якщо iOS призупинить передачу, її можна продовжити. Встановлення SDK підтверджується окремо."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button { start() } label: {
                     Label(tr("Подтвердить импорт", "Confirm import", "Підтвердити імпорт"), systemImage: "arrow.up.circle")
@@ -136,12 +163,19 @@ struct XtoolImportControl: View {
                         .frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered)
             } else {
+                if let snapshot {
+                    Text(verbatim: phaseTitle(snapshot.phase)).font(.caption).foregroundStyle(.secondary)
+                }
+                if coordinator.hasOtherTransfer(scope: importScope) {
+                    Text(verbatim: tr("Импорт XIP уже идёт на другом сервере.", "An XIP import is already active on another server.", "Імпорт XIP уже триває на іншому сервері."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button {
                     openPicker()
                 } label: {
                     Label(tr("Импортировать файл", "Import file", "Імпортувати файл"), systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(disabled || unsupported || choosing)
+                }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
                 DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають")) {
                     Text(verbatim: tr("Если «Файлы» не открывают архив, переместите только XIP в «На iPhone → Opened chat → Xcode» и выберите его здесь.",
                                       "If Files cannot open the archive, move just the XIP to On My iPhone → Opened chat → Xcode and select it here.",
@@ -150,7 +184,7 @@ struct XtoolImportControl: View {
                     ForEach(localArchives, id: \.self) { url in
                         Button { accept(XtoolPickerReceipt(url: url)) } label: {
                             Label(url.lastPathComponent, systemImage: "doc.zipper")
-                        }.disabled(disabled || unsupported || choosing)
+                        }.disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
                     }
                     Button { refreshLocalArchives() } label: {
                         Label(tr("Обновить список", "Refresh list", "Оновити список"), systemImage: "arrow.clockwise")
@@ -163,14 +197,15 @@ struct XtoolImportControl: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            if let errorText {
-                Text(verbatim: errorText).font(.caption).foregroundStyle(AppTheme.danger).textSelection(.enabled)
+            if let message = errorText ?? snapshot?.error {
+                Text(verbatim: importError(message)).font(.caption).foregroundStyle(AppTheme.danger).textSelection(.enabled)
             }
         }
         .sheet(isPresented: $choosing) {
             // Use the exact Files picker and import-as-copy mode that works in
             // the OpenCode composer. Keep the filter XIP-only and accept one.
             DocumentPicker(allowsMultipleSelection: true, contentTypes: [xipContentType], asCopy: true) { urls in
+                guard pickerScope == importScope, !activeTransfer else { choosing = false; return }
                 if urls.count == 1, let url = urls.first {
                     accept(XtoolPickerReceipt(url: url))
                 } else if !urls.isEmpty {
@@ -180,16 +215,17 @@ struct XtoolImportControl: View {
             }
             .ignoresSafeArea()
         }
-        .onAppear { refreshLocalArchives() }
+        .onAppear { refreshLocalArchives(); deliverCompletion() }
+        .onChange(of: completionKey) { _ in deliverCompletion() }
+        .onChange(of: activeTransfer) { active in if active { clearCandidate(); choosing = false } }
+        .onChange(of: importScope) { _ in
+            clearCandidate(); errorText = nil; pickerScope = nil; choosing = false
+            deliverCompletion()
+        }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { refreshLocalArchives() }
+            if phase == .active { refreshLocalArchives(); deliverCompletion() }
         }
-        .onDisappear {
-            if !choosing {
-                task?.cancel()
-                clearCandidate()
-            }
-        }
+        .onDisappear { if !choosing { clearCandidate() } }
     }
 
     private func refreshLocalArchives() {
@@ -198,16 +234,19 @@ struct XtoolImportControl: View {
     }
 
     private func openPicker() {
-        guard !choosing, task == nil else { return }
+        guard !choosing, !activeTransfer, !disabled, !unsupported, !coordinator.hasOtherTransfer(scope: importScope) else { return }
         errorText = nil
+        pickerScope = importScope
         choosing = true
     }
 
     private func accept(_ receipt: XtoolPickerReceipt) {
+        guard !activeTransfer, !disabled, !unsupported else { return }
         clearCandidate()
         if receipt.url.pathExtension.lowercased() == "xip" {
             candidateAccess = receipt.takeAccess()
             candidate = receipt.url
+            candidateScope = importScope
             errorText = nil
         } else {
             errorText = receipt.url.lastPathComponent + " · " + tr("Поддерживаются только исходные архивы Xcode.xip.", "Only original Xcode.xip archives are supported.", "Підтримуються лише оригінальні архіви Xcode.xip.")
@@ -218,35 +257,33 @@ struct XtoolImportControl: View {
         if candidateAccess { candidate?.stopAccessingSecurityScopedResource() }
         candidateAccess = false
         candidate = nil
+        candidateScope = nil
     }
 
     private func start() {
-        guard let candidate, task == nil, !disabled else { return }
-        let reader = XtoolArchiveReader(url: candidate, alreadyAccessing: candidateAccess)
-        self.candidate = nil
-        candidateAccess = false
-        errorText = nil
-        completedBytes = 0
-        totalBytes = 0
-        onBusyChanged(true)
-        task = Task { @MainActor in
-            do {
-                totalBytes = try await reader.prepare()
-                let progress: @MainActor (Int64, Int64) -> Void = { offset, size in
-                    completedBytes = offset
-                    totalBytes = size
-                }
-                switch host {
-                case .openCode: try await store.importXcodeArchive(reader: reader, size: totalBytes, progress: progress)
-                case .codex(let api): try await api.importXcodeArchive(reader: reader, size: totalBytes, progress: progress)
-                }
-                onImported()
-            } catch {
-                errorText = Task.isCancelled ? tr("Импорт отменён.", "Import canceled.", "Імпорт скасовано.") : importError(error)
-            }
-            await reader.close()
-            task = nil
-            onBusyChanged(false)
+        guard let candidate, candidateScope == importScope, !activeTransfer, !disabled, !unsupported else { return }
+        let access = candidateAccess
+        self.candidate = nil; candidateAccess = false; candidateScope = nil; errorText = nil
+        if !coordinator.start(host: host, store: store, url: candidate, alreadyAccessing: access) {
+            if access { candidate.stopAccessingSecurityScopedResource() }
+            errorText = tr("Импорт недоступен. Проверьте активный сервер и повторите.", "Import unavailable. Check the active server and retry.", "Імпорт недоступний. Перевірте активний сервер і повторіть.")
+        }
+    }
+
+    private func deliverCompletion() {
+        guard let receipt = completionKey, deliveredCompletion != receipt else { return }
+        deliveredCompletion = receipt
+        onImported()
+    }
+
+    private func phaseTitle(_ phase: XtoolImportCoordinator.Phase) -> String {
+        switch phase {
+        case .preparing: return tr("Подготавливаем архив (при необходимости из iCloud)…", "Preparing archive (downloading from iCloud if needed)…", "Готуємо архів (за потреби з iCloud)…")
+        case .uploading: return tr("Загрузка XIP на сервер…", "Uploading XIP to the server…", "Завантаження XIP на сервер…")
+        case .paused: return tr("Импорт приостановлен. Продолжите после восстановления подключения.", "Import paused. Resume when the connection returns.", "Імпорт призупинено. Продовжте після відновлення з’єднання.")
+        case .finished: return tr("Архив импортирован", "Archive imported", "Архів імпортовано")
+        case .failed: return tr("Не удалось завершить импорт", "Could not finish import", "Не вдалося завершити імпорт")
+        case .cancelled: return tr("Импорт отменён", "Import cancelled", "Імпорт скасовано")
         }
     }
 }

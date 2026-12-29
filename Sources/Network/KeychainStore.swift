@@ -23,7 +23,7 @@ enum KeychainStore {
     }
 
     private static func portable(_ key: String) -> Bool {
-        !key.hasPrefix("codex.attest.")
+        !key.hasPrefix("codex.attest.") && key != "github.oauth.credentials.session" && !key.hasPrefix("xtool.background.ticket.")
     }
 
     @discardableResult
@@ -71,16 +71,16 @@ enum KeychainStore {
         func fields(_ object: Any) {
             if let map = object as? [String: Any] {
                 for (name, value) in map {
-                    if ["key", "secret", "token", "password", "address"].contains(name.lowercased()), let value = value as? String { add(value) }
+                    if ["key", "secret", "token", "password", "address", "refreshtoken", "refresh_token", "accesstoken", "access_token"].contains(name.lowercased()), let value = value as? String { add(value) }
                     else { fields(value) }
                 }
             } else if let array = object as? [Any] { array.forEach(fields) }
         }
         for item in items {
-            guard let name = item[kSecAttrAccount as String] as? String, portable(name), let value = read(name) else { continue }
+            guard let name = item[kSecAttrAccount as String] as? String, (portable(name) || name == "github.oauth.credentials.session" || name.hasPrefix("xtool.background.ticket.")), let value = read(name) else { continue }
             if name.contains(".credentials.") || name.contains("provider.vault.") || name.contains("local.api.profiles") || name.contains("agent.keys.") || name.hasPrefix("opened.backup.integration.") {
                 if let object = try? JSONSerialization.jsonObject(with: Data(value.utf8)) { fields(object) }
-            } else if name.hasSuffix(".key") || name.hasSuffix(".token") || name.hasSuffix(".password") ||
+            } else if name.hasSuffix(".key") || name.hasSuffix(".token") || name.hasSuffix(".password") || name.hasPrefix("xtool.background.ticket.") ||
                         name.hasPrefix("opened.shared.integration.") && !name.hasSuffix(".account") {
                 add(value)
             }

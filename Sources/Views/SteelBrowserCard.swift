@@ -105,6 +105,7 @@ struct SteelBrowserCard: View {
     @State private var stopped = false
     @State private var expired = false
     @State private var unavailable = false
+    @State private var viewFailure: String?
     @State private var expanded = false
     @State private var requestGeneration = UUID()
     @State private var controller = "agent"
@@ -151,7 +152,10 @@ struct SteelBrowserCard: View {
                     Button {
                         expanded = true
                     } label: {
-                        SteelLiveView(url: viewer, id: session.id, onFailure: { unavailable = true })
+                        SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
+                            guard self.viewerRevision == viewerRevision else { return }
+                            viewFailure = reason; unavailable = true
+                        })
                             .id(viewerRevision)
                             .frame(height: 220)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -189,7 +193,7 @@ struct SteelBrowserCard: View {
                 if loading { ProgressView().controlSize(.small) }
             }
             if unavailable && live {
-                Text(verbatim: CatalogLanguage.text("Прямой просмотр недоступен. Попробуйте ещё раз.", "Live view unavailable. Try again.", "Прямий перегляд недоступний. Спробуйте ще раз."))
+                Text(verbatim: viewFailure ?? CatalogLanguage.text("Прямой просмотр недоступен. Попробуйте ещё раз.", "Live view unavailable. Try again.", "Прямий перегляд недоступний. Спробуйте ще раз."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
                     Task { await show(fullScreen: true) }
@@ -222,7 +226,7 @@ struct SteelBrowserCard: View {
             SteelOwnerLeaseRegistry.clear(session.id)
             keyboardVisible = false
             manual.disconnect()
-            viewer = nil
+            viewer = nil; viewerRevision = UUID()
         }
         .onChange(of: session?.id) { _ in
             requestGeneration = UUID()
@@ -230,7 +234,8 @@ struct SteelBrowserCard: View {
             stopped = false
             expired = false
             unavailable = false
-            viewer = nil
+            viewFailure = nil
+            viewer = nil; viewerRevision = UUID()
             expanded = false
             manual.disconnect()
             controller = session?.controller ?? "agent"
@@ -244,11 +249,11 @@ struct SteelBrowserCard: View {
         .onChange(of: session?.status) { value in
             if value != "live" {
                 if let id = session?.id { SteelOwnerLeaseRegistry.clear(id) }
-                viewer = nil; requestGeneration = UUID(); loading = false; keyboardVisible = false; manual.disconnect()
+                viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); loading = false; keyboardVisible = false; manual.disconnect()
             }
         }
         .onDisappear {
-            if !expanded { viewer = nil; requestGeneration = UUID(); loading = false }
+            if !expanded { viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); loading = false }
         }
     }
 
@@ -272,7 +277,7 @@ struct SteelBrowserCard: View {
                 circleButton("chevron.down", label: CatalogLanguage.text("Свернуть", "Collapse", "Згорнути")) { expanded = false }
             }.padding(.horizontal, 14).padding(.vertical, 10)
             if ownerMode && manual.connected {
-                manualChrome
+                manualChrome.disabled(controlBusy || manual.changingTab || manual.dialog != nil)
             }
             ZStack {
                 Color.black
@@ -280,10 +285,13 @@ struct SteelBrowserCard: View {
                     SteelManualSurface(image: image, viewport: manual.viewport, browser: manual)
                         .allowsHitTesting(!controlBusy)
                 } else if live, let viewer, let session {
-                    SteelLiveView(url: viewer, id: session.id, onFailure: { unavailable = true })
+                    SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
+                            guard self.viewerRevision == viewerRevision else { return }
+                            viewFailure = reason; unavailable = true
+                        })
                         .id(viewerRevision).allowsHitTesting(false)
                 }
-                if live && ownerMode && (!manual.connected || manual.image == nil) && !controlError && !manual.failed {
+                if live && ownerMode && attemptedTakeover && (!manual.connected || manual.image == nil) && !controlError && !manual.failed {
                     VStack(spacing: 9) {
                         ProgressView().tint(.white)
                         Text(verbatim: CatalogLanguage.text("Подключаем управление…", "Connecting controls…", "Підключаємо керування…")).font(.footnote)
@@ -296,11 +304,11 @@ struct SteelBrowserCard: View {
                         Image(systemName: live ? "wifi.exclamationmark" : "checkmark.circle").font(.largeTitle)
                         Text(verbatim: live ? (controlError && !controlAvailable
                             ? CatalogLanguage.text("Обновите сервер или переподключите Steel", "Update the server or reconnect Steel", "Оновіть сервер або перепідключіть Steel")
-                            : CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне")) :
+                            : (viewFailure ?? CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне"))) :
                              CatalogLanguage.text("Браузер завершил работу", "Browser finished", "Браузер завершив роботу"))
                         if live {
                             Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
-                                Task { if ownerMode { await takeControl() } else { await show(fullScreen: true) } }
+                                Task { if ownerMode && attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
                             }.buttonStyle(.borderedProminent)
                         }
                     }.foregroundStyle(.white).padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -311,7 +319,7 @@ struct SteelBrowserCard: View {
                         HStack {
                             Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати")) { manual.answerDialog(accept:false) }
                             Button("OK") { manual.answerDialog(accept:true) }
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.borderedProminent).disabled(controlBusy)
                     }.padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius:16))
                 }
                 if live && controller == "requested" && !handoffReason.isEmpty {
@@ -331,7 +339,7 @@ struct SteelBrowserCard: View {
                         } label: {
                             Text(verbatim: CatalogLanguage.text("Вернуть управление", "Return control", "Повернути керування"))
                                 .font(.headline).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 50)
-                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule()).disabled(controlBusy)
+                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule()).disabled(controlBusy || manual.changingTab || manual.dialog != nil)
                         HStack(spacing: 14) {
                             Button { keyboardVisible.toggle() } label: { Image(systemName: "keyboard").font(.title3.weight(.semibold)) }
                                 .accessibilityLabel(CatalogLanguage.text("Клавиатура", "Keyboard", "Клавіатура"))
@@ -418,6 +426,11 @@ struct SteelBrowserCard: View {
             applyControl(result)
             if let status = result["status"] as? String, status != "live" {
                 stopped = true; manual.disconnect(); viewer = nil
+            } else if api == nil, unavailable, !loading, !manual.connected, expanded, viewer == nil,
+                      let link = result["debugUrl"] as? String, let recovered = SteelBrowserSession.viewerURL(link, id: id) {
+                // The existing browser can publish its viewer after the first preview failed.
+                // Read-only recovery never requests ownership or creates another session.
+                viewer = recovered; viewerRevision = UUID(); unavailable = false; viewFailure = nil
             }
         } catch {
             // Old gateways continue to provide the read-only player. Do not
@@ -449,7 +462,11 @@ struct SteelBrowserCard: View {
                       let url = SteelManualBrowser.controlURL(link, sessionID:id) else { throw GatewayError("Browser control unavailable") }
                 await manual.connect(to:url, preferredURL:result["pageURL"] as? String ?? "")
                 guard expanded, self.session?.id == id, ownerLease == lease else { manual.disconnect(); return }
-                if manual.connected { controlError = false; return }
+                if manual.connected {
+                    controlError = false; unavailable = false; viewFailure = nil
+                    viewer = nil; viewerRevision = UUID()
+                    return
+                }
                 throw GatewayError("Browser control unavailable")
             }
             throw GatewayError("Browser is still busy")
@@ -457,7 +474,7 @@ struct SteelBrowserCard: View {
     }
 
     @MainActor private func returnControl() async {
-        guard live, let session, attemptedTakeover, !controlBusy else { return }
+        guard live, let session, attemptedTakeover, !controlBusy, !manual.changingTab, manual.dialog == nil else { return }
         let id = session.id, lease = ownerLease
         controlBusy = true; keyboardVisible = false
         defer { controlBusy = false }
@@ -484,6 +501,9 @@ struct SteelBrowserCard: View {
         loading = true
         defer { if requestGeneration == generation { loading = false } }
         unavailable = false
+        viewFailure = nil
+        viewer = nil
+        viewerRevision = UUID()
         if fullScreen { expanded = true }
         do {
             let url: URL
@@ -495,12 +515,17 @@ struct SteelBrowserCard: View {
                     stopped = true; viewer = nil; return
                 }
                 guard data["status"] as? String == "live", let value = data["debugUrl"] as? String,
-                      let checked = SteelBrowserSession.viewerURL(value, id: session.id) else { unavailable = true; return }
+                      let checked = SteelBrowserSession.viewerURL(value, id: session.id) else {
+                    viewFailure = CatalogLanguage.text("Steel не вернул ссылку просмотра.", "Steel did not return a viewer link.", "Steel не повернув посилання перегляду.")
+                    unavailable = true; return
+                }
                 url = checked
             } else {
                 let data = try await store.steelBrowserControlState(sessionID: session.id)
+                guard requestGeneration == generation, self.session?.id == session.id, live else { return }
                 applyControl(data)
                 guard let value = data["debugUrl"] as? String, let checked = SteelBrowserSession.viewerURL(value, id:session.id) else {
+                    viewFailure = CatalogLanguage.text("Steel не вернул ссылку просмотра.", "Steel did not return a viewer link.", "Steel не повернув посилання перегляду.")
                     unavailable = true; return
                 }
                 url = checked
@@ -509,7 +534,12 @@ struct SteelBrowserCard: View {
             viewer = url
             viewerRevision = UUID()
         } catch {
-            if requestGeneration == generation { unavailable = true }
+            if requestGeneration == generation {
+                viewFailure = api == nil
+                    ? CatalogLanguage.text("Не удалось прочитать запись сессии OpenCode. Проверьте подключение или обновите браузер в интеграциях.", "Could not read the OpenCode session record. Check the connection or update the browser integration.", "Не вдалося прочитати запис сесії OpenCode. Перевірте підключення або оновіть браузер в інтеграціях.")
+                    : CatalogLanguage.text("Не удалось получить ссылку с сервера.", "Could not obtain the viewer link from the server.", "Не вдалося отримати посилання із сервера.")
+                unavailable = true
+            }
         }
     }
 
@@ -533,7 +563,7 @@ struct SteelBrowserCard: View {
 private struct SteelLiveView: UIViewRepresentable {
     let url: URL
     let id: String
-    let onFailure: () -> Void
+    let onFailure: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(id: id, onFailure: onFailure) }
 
@@ -559,16 +589,29 @@ private struct SteelLiveView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let id: String
-        let onFailure: () -> Void
-        init(id: String, onFailure: @escaping () -> Void) { self.id = id; self.onFailure = onFailure }
+        let onFailure: (String) -> Void
+        init(id: String, onFailure: @escaping (String) -> Void) { self.id = id; self.onFailure = onFailure }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { onFailure() }
+            if (error as NSError).code != NSURLErrorCancelled { onFailure(CatalogLanguage.text("Ошибка загрузки окна Steel", "Steel viewer failed to load", "Помилка завантаження вікна Steel") + " (\((error as NSError).code))") }
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { onFailure() }
+            if (error as NSError).code != NSURLErrorCancelled { onFailure(CatalogLanguage.text("Ошибка загрузки окна Steel", "Steel viewer failed to load", "Помилка завантаження вікна Steel") + " (\((error as NSError).code))") }
         }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onFailure() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            onFailure(CatalogLanguage.text("Окно браузера остановлено системой.", "Browser window stopped by the system.", "Вікно браузера зупинено системою."))
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse,
+               !(200..<400).contains(response.statusCode) {
+                onFailure("Steel HTTP \(response.statusCode)")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -577,7 +620,12 @@ private struct SteelLiveView: UIViewRepresentable {
                 return
             }
             let value = navigationAction.request.url?.absoluteString ?? ""
-            decisionHandler(SteelBrowserSession.viewerURL(value, id: id) == nil ? .cancel : .allow)
+            guard SteelBrowserSession.viewerURL(value, id: id) != nil else {
+                onFailure(CatalogLanguage.text("Заблокирован недопустимый адрес окна Steel.", "An invalid Steel viewer address was blocked.", "Заблоковано неприпустиму адресу вікна Steel."))
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
     }
 }

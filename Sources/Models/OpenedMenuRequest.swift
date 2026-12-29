@@ -20,7 +20,7 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static let services = [
-        "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "agent-skills", "cli-hub", "exa", "brave", "tavily", "perplexity",
+        "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "agent-skills", "egm-review", "context7", "playwright-cli", "chrome-devtools", "cli-hub", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
@@ -29,9 +29,13 @@ struct OpenedMenuRequest: Hashable {
         "telegram": "Server-local full Telegram user-account CLI for chats, messages, files, groups and channels. Before asking for a connection, explicitly recommend creating a separate account for the agent. Owner installs and signs in directly on the selected engine; never request tdata or credentials in chat. Read only the requested data and obtain explicit confirmation for external actions.",
         "github": "Browse repositories and GitHub Actions, associate an accessible repository with the current project, run configured CI and retrieve artifacts.",
         "codemagic": "Cloud CI for mobile applications; connect a project, launch configured workflows and retrieve build artifacts such as IPA.",
-        "cli-hub": "Install and use individually reviewed command-line tools such as Blender, Shotcut, LibreOffice, Inkscape and others on the selected server. Owner confirmation required; use the exact catalog slug and check actual installed executable. No arbitrary packages or shell commands.",
+        "cli-hub": "Install and use individually reviewed command-line tools such as Blender, Shotcut, LibreOffice, Inkscape and others on the selected server. Owner confirmation required; use the exact catalog slug and check actual installed executable. No arbitrary packages or shell commands. Reverse API Engineer is installation-only until the owner separately approves authorized test capture in an isolated browser; never expose or back up raw HAR or credentials.",
         "context-mode": "Optional local Context Mode plugin for reducing large tool outputs. Install through the owner-confirmed settings on supported engines; restart and check actual availability.",
-        "agent-skills": "26 bundled engineering skills. Request only the relevant skill by exact ID from the read-only catalog; no automatic actions or hooks.",
+        "context7": "Fixed remote MCP for current public library documentation. Owner confirms registration and optional host-bound key; no automatic lookup or source/secrets transmission.",
+        "playwright-cli": "Owner-confirmed scoped Playwright CLI package installation only. Browser setup, external navigation and capture require separate approval.",
+        "chrome-devtools": "Owner-confirmed scoped Chrome DevTools package installation only. No personal browser or automatic launch; verify actual runtime separately.",
+        "egm-review": "Owner-confirmed independent plan review after verified native plugin installation on Codex/Claude, or the bundled Ensemble adaptation. Other engines use self-review guidance only. A settings receipt is not a completed independent review.",
+        "agent-skills": "28 bundled skills and 1 reviewed reference. Request only the relevant skill by exact ID from the read-only catalog; no automatic actions or hooks.",
         "graphify": "Local code knowledge graph. Install the CLI through owner-confirmed settings, then use it in the selected project to map code relationships and query architecture; no API key for code-only extraction.",
         "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
         "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
@@ -150,7 +154,7 @@ struct OpenedMenuRequest: Hashable {
         Settings-only menus: \(menuServices.joined(separator: ", ")).
         \(pluginNote)
         Reviewed CLI-Hub tools (slug: executable): \(CLIHubCatalog.tools.filter(\.canInstall).map { $0.id + ": " + $0.executable }.joined(separator: ", ")).
-        CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the executable at $HOME/.local/share/openedchat/cli-hub/<slug>/bin/<entry-point> and its --help; never install directly or assume backend readiness.
+        CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the executable at $HOME/.local/share/openedchat/cli-hub/<slug>/bin/<entry-point> and its --help (for Reverse API Engineer check Python package metadata instead); never install directly or assume backend readiness. Reverse API Engineer requires separate owner approval before capture, only authorized test sites and a fresh isolated browser without real sessions. Keep default private capture storage outside projects; never read, print, copy, export or back up raw HAR, cookies, credentials or configuration.
         Agent Skills: query opened_list_actions with service agent-skills for the compact index, then specify the exact skill ID to read that one Markdown file. No automatic installs, permissions, commits or releases.
         Graphify: offer the owner-confirmed graphify settings card if the CLI is missing. Check "$HOME/.local/share/openedchat/graphify/current/bin/graphify" --help using the permitted project terminal. From the selected project, use extract . --code-only, query, path and explain; confirm the actual graph exists. No automatic hooks, native skill registration, external semantic API, or paid service is enabled. Do not read credentials or index other projects.
         Telegram: inspect the live catalog service telegram first; only request [[opened-menu: {"action":"connect","service":"telegram"}]] when sign-in or installation is required, and recommend a separate account. If connected, do not ask to reconnect; unverified is unknown, not disconnected. Never ask for a tdata file in chat. With a verified login use the CLI at "\(accountPath)/tg" --config "\(accountPath)/gotd.cli.yaml" --account default; consult --help. Never access other engines' sessions, ask for credentials, copy session files, mass-message, or run external writes without explicit owner confirmation of the exact recipient and action. Respect native sandbox and Telegram terms.

@@ -81,11 +81,11 @@ function commandArguments(args){
   }
   return command
 }
-async function request(key,path,body,fetcher,idempotency){
+async function request(key,path,body,fetcher,idempotency,timeout=25000){
   if(typeof key!=='string'||!key)throw Error('Connect Steel in Settings first')
   const response=await fetcher('https://api.steel.dev/v1'+path,{
     method:body===undefined?'GET':'POST',headers:{'steel-api-key':key,Accept:'application/json','Content-Type':'application/json',...(idempotency?{'Idempotency-Key':idempotency}:{})},
-    body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(25000)
+    body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(timeout)
   })
   if(!response.ok)throw Error('Steel HTTP '+response.status)
   let size=0;const chunks=[]
@@ -136,12 +136,30 @@ export class SteelBrowser {
       try{await this.stopByOwner(s.scope,s.id,key)}catch(e){if(s.status==='live')throw e}
     }
   }
+  async refreshMissingViewer(s,key){
+    if(s.status!=='live'||s.debugUrl||Date.now()>=s.expiresAt)return
+    if(s.viewerRefreshing)return s.viewerRefreshing
+    const pending=(async()=>{
+      try{
+        const details=await request(key,'/sessions/'+s.id+'/live-details',undefined,this.fetcher,undefined,5000)
+        if(s.status!=='live'||Date.now()>=s.expiresAt)return
+        const viewer=!s.debugUrl&&steelViewerURL(details.sessionViewerUrl,s.id)
+        const control=!s.controlURL&&steelControlURL(details.wsUrl,s.id)
+        if(viewer)s.debugUrl=viewer
+        if(control)s.controlURL=control
+        if(viewer||control)this.publish(s)
+      }catch{}
+    })()
+    s.viewerRefreshing=pending
+    try{await pending}finally{if(s.viewerRefreshing===pending)s.viewerRefreshing=null}
+  }
   async view(scope,id,key){
     const s=this.get(scope,id)
     if(s.status==='live'){
       try {
         const current=await request(key,'/sessions/'+s.id,undefined,this.fetcher)
         if(current.id!==s.id)throw Error('Unexpected browser session')
+        if(s.status!=='live'||Date.now()>=s.expiresAt){this.prune();return {...this.record(s),debugUrl:'',canControl:false}}
         if(current.status!=='live'){s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)}
         else {
           const fresh=steelViewerURL(current.debugUrl,s.id)
@@ -153,6 +171,7 @@ export class SteelBrowser {
         s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)
       }
     }
+    if(s.status==='live'&&!s.debugUrl)await this.refreshMissingViewer(s,key)
     return {...this.record(s),debugUrl:s.status==='live'?s.debugUrl:'',canControl:!!s.controlURL}
   }
   watchExecution(s,key){
@@ -214,6 +233,15 @@ export class SteelBrowser {
         const s={id:data.id,scope,status:'live',debugUrl:steelViewerURL(data.debugUrl,data.id),expiresAt:Date.now()+300000,createdAt:Date.now(),next:'',calls:0,busy:false,controlURL:steelControlURL(data.websocketUrl,data.id),pageURL:'',control:initialControl()}
         this.sessions.set(s.id,s);this.startAttempts.delete(scope);if(this.writeControl)this.writeControl(s.id,initialControl());this.publish(s,true)
         const timer=setTimeout(()=>{this.prune()},300100);timer.unref?.()
+        if(!s.debugUrl){
+          await this.refreshMissingViewer(s,key)
+          // Steel may report the session as live before its viewer is ready.
+          // One bounded repeat (no new session or background file writes).
+          if(s.status==='live'&&!s.debugUrl){
+            await new Promise(r=>setTimeout(r,500))
+            await this.refreshMissingViewer(s,key)
+          }
+        }
         return {...this.record(s),action:'start'}
       }catch(e){if(/^Steel HTTP (?!409|429)4\d{2}$/.test(String(e.message)))this.startAttempts.delete(scope);throw e}finally{this.starting.delete(scope)}
     }
@@ -259,6 +287,7 @@ export class SteelBrowser {
       const ok=data.state==='completed'&&Array.isArray(data.results)&&data.results.every(r=>r.ok===true)
       if(ok&&args.action==='snapshot')s.needsSnapshot=false
       if(typeof data.page?.url==='string')s.pageURL=data.page.url.slice(0,1500)
+      if(!s.debugUrl)await this.refreshMissingViewer(s,key)
       const snapshot=String(data.observe?.snapshot??data.results?.find(r=>typeof r.snapshot==='string')?.snapshot??'').slice(0,10000)
       return {...this.record(s),ok,state:String(data.state||'unknown').slice(0,32),page:{tab:String(data.page?.tab||'').slice(0,80),title:String(data.page?.title||'').slice(0,200),url:String(data.page?.url||'').slice(0,1500)},snapshot,
         ...(args.action==='tabs'?{tabs:(data.results?.[0]?.tabs||[]).slice(0,20).map(t=>({tab:t.tab,title:String(t.title||'').slice(0,200),url:String(t.url||'').slice(0,1500)}))}:{}),

@@ -31,6 +31,19 @@ library=read('Sources/Views/ComposerLibraryGallery.swift')
 assert 'count: 3)' in library and 'LazyVGrid(columns: columns, spacing: 2)' in library
 assert 'ScrollView(.vertical)' in library and '.aspectRatio(1, contentMode: .fit)' in library
 assert 'items.count < maxSelectionCount' in gallery
+# Restore the compact Grok-style action pill, not an accent-colored full-width
+# button, while retaining explicit system-picker access with limited access.
+footer=gallery.split('if library.canBrowse {\n                HStack',1)[1].split('.padding(.bottom, 10)',1)[0]
+assert 'if library.authorization == .limited' in footer and 'Button(action: onSystem)' in footer
+assert 'if items.isEmpty' in footer and 'GlassPillBackground()' in footer
+assert 'Выберите не более \\(maxSelectionCount) фото или видео' in footer
+assert '\\(items.count) выбрано' in footer and 'Text(verbatim: t("Добавить", "Add", "Додати"))' in footer
+assert 'Capsule().fill(Color.primary)' in footer and 'Color(uiColor: .systemBackground)' in footer
+assert 'Добавить (' not in footer and 'Capsule().fill(AppTheme.accent)' not in footer
+assert '.frame(maxWidth: .infinity, alignment: .center)' in footer and '.frame(minHeight: 54)' in footer
+thumbnail=library.split('private struct ComposerLibraryThumbnail: View',1)[1].split('enum ComposerLibraryResource',1)[0]
+assert '.background(Color.white.opacity(0.94), in: Circle())' in thumbnail
+assert 'Rectangle().strokeBorder(AppTheme.accent' not in thumbnail
 assert 'PHPhotoLibrary.requestAuthorization(for: .readWrite)' in library
 assert 'guard canBrowse else { assets = nil; unobserve(); return }' in library
 assert 'options.isNetworkAccessAllowed = false' in library and 'cancelImageRequest' in library
@@ -96,4 +109,4 @@ tile=picker.split('struct ComposerMediaTile',1)[1].split('struct OpenCodeSentMed
 assert 'documentTile' in tile and 'var size: CGFloat = 88' in tile
 assert 'Text(verbatim: name)' in tile and 'Button(action: onRemove)' in tile
 assert 'else if isImage, !Task.isCancelled' in tile
-print('Attachment UI: fixed three-column gallery at both detents, scrolling and smooth dismissal, opt-in PhotoKit and privacy picker fallback, bounded selected resource reads and shared attachment tiles')
+print('Attachment UI: fixed three-column gallery at both detents, compact neutral selection pill, scrolling and smooth dismissal, opt-in PhotoKit and privacy picker fallback, bounded selected resource reads and shared attachment tiles')

@@ -87,7 +87,7 @@ private struct DeskMessage: Identifiable, Equatable {
     let id: String
     let kind: Kind
     let text: String
-    var model: String? = nil
+    var modelLabel: String? = nil
     var complete = true
     var toolSymbol: String? = nil
     var toolStatus: ChatIntegrationStatus? = nil
@@ -95,6 +95,51 @@ private struct DeskMessage: Identifiable, Equatable {
     var movie: DeskMovieReference? = nil
     var moviePoster: Data? = nil
 }
+private final class DeskFinalReplyCache {
+    private var outputs: [String: [CodexJSON]] = [:]
+    private var order: [String] = []
+    private var scope = ""
+    func reconciled(_ turns: [CodexJSON], scope key: String) -> [CodexJSON] {
+        guard key == scope else { return turns }
+        return turns.map { turn in
+            guard let id = turn["id"] as? String, let previous = outputs[id] else { return turn }
+            var merged = turn
+            var items = turn["items"] as? [CodexJSON] ?? []
+            for reply in previous {
+                guard let itemID = reply["id"] as? String else { continue }
+                if let index = items.firstIndex(where: { $0["id"] as? String == itemID }) {
+                    let priorText = reply["text"] as? String ?? ""
+                    let incomingText = items[index]["text"] as? String ?? ""
+                    if !Self.visible(items[index]) || (priorText.count > incomingText.count && priorText.hasPrefix(incomingText)) {
+                        items[index] = reply
+                    }
+                } else { items.append(reply) }
+            }
+            merged["items"] = items
+            if ["inProgress", "running", "pending", "queued", "stopping"].contains(turn["status"] as? String ?? "") {
+                merged["status"] = "completed"
+            }
+            return merged
+        }
+    }
+    func remember(_ turns: [CodexJSON], scope key: String) {
+        if scope != key { scope = key; outputs.removeAll(); order.removeAll() }
+        for turn in turns where ["completed", "finished", "success"].contains(turn["status"] as? String ?? "") {
+            guard let id = turn["id"] as? String else { continue }
+            let replies = (turn["items"] as? [CodexJSON] ?? []).filter(Self.visible)
+            guard !replies.isEmpty else { continue }
+            if outputs[id] == nil { order.append(id) }
+            outputs[id] = replies
+        }
+        while order.count > 12 { outputs.removeValue(forKey: order.removeFirst()) }
+    }
+    private static func visible(_ item: CodexJSON) -> Bool {
+        item["type"] as? String == "agentMessage" &&
+        !ChatContextTitle.stripping(from: item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        item["id"] is String
+    }
+}
+
 
 struct CodexDesk: View {
     @Environment(\.openURL) private var openURL
@@ -104,8 +149,10 @@ struct CodexDesk: View {
     @EnvironmentObject private var api: CodexGateway
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var engines = EngineRegistry.shared
+    @ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared
     @StateObject private var voice = CodexVoiceController()
     @EnvironmentObject private var store: AppStore
+    @State private var submittedModelSnapshots: [String: String] = [:]
     @State private var showVoiceMode = false
     @State private var speakNextReply = false
     @State private var voiceNeedsNativeConfirmation = false
@@ -195,6 +242,17 @@ struct CodexDesk: View {
     @State private var initial = true
     @State private var retry = false
     @State private var poll = UUID()
+    @State private var readReceipt = UUID()
+    @State private var finalReplyCache = DeskFinalReplyCache()
+    @State private var settlingTurn: String?
+    @State private var settlingReads = 0
+    @State private var settlingStarted: Date?
+    @State private var settlingAnswerSignature: String?
+    @State private var settlingAnswerHits = 0
+    @State private var finalResponseMissing = false
+    private var awaitingFinalResponse: Bool { !active.isEmpty && settlingTurn == active }
+    private var readScope: String { api.nativeAuthScope + "|" + api.providerID }
+
     @FocusState private var focus: Bool
 
     private var home: String { api.cwd }
@@ -371,7 +429,13 @@ struct CodexDesk: View {
             .ignoresSafeArea()
         }
         .onChange(of: phase) { next in
-            if next == .active { Task { await api.loadLimits() } }
+            if next == .active {
+                Task { await api.loadLimits() }
+                if showingThread && !id.isEmpty && !api.busy && (!active.isEmpty || retry || finalResponseMissing) {
+                    poll = UUID()
+                    if active.isEmpty { Task { await reload(); poll = UUID() } }
+                }
+            }
             if next == .background {
                 if !showVoiceMode { voice.stop() }
                 if voiceNeedsNativeConfirmation {
@@ -431,31 +495,43 @@ struct CodexDesk: View {
         .onChange(of: active) { _ in poll = UUID() }
         .task(id: poll) {
             guard !active.isEmpty else { return }
+            var failures = 0
             while !Task.isCancelled && !active.isEmpty {
-                do { try await Task.sleep(nanoseconds: showVoiceMode ? 700_000_000 : 2_000_000_000) } catch { return }
-                await reload()
+                let delay: UInt64 = awaitingFinalResponse ? 700_000_000 : (showVoiceMode ? 700_000_000 : 2_000_000_000)
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                guard !Task.isCancelled, !active.isEmpty else { return }
+                await reload(quiet: true)
+                guard !Task.isCancelled else { return }
                 if retry {
+                    failures += 1
+                    if failures < 6 { continue }
                     if speakNextReply {
                         speakNextReply = false
                         voice.conversationFailed("Не удалось получить ответ. Проверьте чат.")
                     }
                     return
                 }
+                failures = 0
             }
         }
     }
 
     private var mainMenu: some View {
+        StableMenuContent(snapshot: MenuContentSnapshot(
+            integrationMenuState.snapshot.menuContent(for: selectedIntegrationProject).values,
+            chatSort.rawValue, pinnedOnly, AppLanguage.current.code
+        )) {
         Menu {
             WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
             Divider()
             ProjectIntegrationMenu(project: selectedIntegrationProject, bindRepo: { repo in
                 guard let project = selectedIntegrationProject else { return }
                 GitHubStore.shared.bind(project: project, repo: repo)
-            }, present: { projectIntegration = $0 })
+            }, present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot)
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
         }.accessibilityLabel("Ещё")
+        }.equatable()
     }
 
     private var projectSelector: some View {
@@ -665,8 +741,9 @@ struct CodexDesk: View {
     }
 
     private var processStopAction: (() -> Void)? {
-        guard selectedProcessID == active, !active.isEmpty else { return nil }
+        guard selectedProcessID == active, !active.isEmpty, !awaitingFinalResponse else { return nil }
         return {
+            guard !active.isEmpty, !awaitingFinalResponse else { return }
             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
         }
     }
@@ -680,10 +757,12 @@ struct CodexDesk: View {
             onBack: { showingThread = false }
         ) {
             if api.supportsLimits { CodexQuotaButton() }
-            CodexModelMenu(canChooseProvider: id.isEmpty || restoredCanChooseProvider, turnRunning: !active.isEmpty,
+            CodexModelMenu(reviewDirectory: currentFolder, reviewChat: id.isEmpty ? selection.uuidString : id,
+                           canChooseProvider: id.isEmpty || restoredCanChooseProvider, turnRunning: !active.isEmpty,
                            canManageChat: !id.isEmpty && !loading && !retry,
                            readOnly: $readOnly, nativeMode: nativeModeBinding,
                            accessLocked: loading || retry || confirmNativeTurn || showVoiceMode,
+                           chatScope: id + "|" + currentFolder,
                            onRename: { if checkChatManagement() { renameDraft = threadTitle; showRenameChat = true } },
                            onRemove: { if checkChatManagement() { showRemoveChat = true } })
         }
@@ -753,10 +832,12 @@ struct CodexDesk: View {
                         .frame(width: 1, height: 1)
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if loading {
-                            ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                            if messages.isEmpty && active.isEmpty && !api.busy {
+                                ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                            }
                         } else if retry {
-                            Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }
-                        } else if messages.isEmpty && active.isEmpty {
+                            Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }.disabled(api.busy)
+                        } else if messages.isEmpty && active.isEmpty && !finalResponseMissing {
                             ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.modelTitle(api.model),
                                            provider: api.providerName)
                         }
@@ -764,6 +845,12 @@ struct CodexDesk: View {
                         ForEach(messages) { item in
                             transcriptRow(item)
                                 .environment(\.chatWordScope, wordScope(for: item))
+                        }
+                        if finalResponseMissing && active.isEmpty && !retry {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: CatalogLanguage.text("Ответ завершён, но текст от сервера пока не получен.", "The turn completed, but the response text has not arrived yet.", "Відповідь завершено, але текст із сервера ще не отримано.")).font(.footnote).foregroundStyle(.secondary)
+                                Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }.disabled(api.busy)
+                            }
                         }
                         if let approval = pendingHermesApproval {
                             HermesApprovalCard(approval: approval, onDecision: respondToHermesApproval)
@@ -777,7 +864,7 @@ struct CodexDesk: View {
                             } label: {
                                 HStack(spacing: 7) {
                                     ThinkingGlyph(size: 15)
-                                    Text(verbatim: L10n.text("Думаю…"))
+                                    Text(verbatim: awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text("Думаю…"))
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(AppTheme.working)
                                     Image(systemName: "chevron.right").font(.caption2)
@@ -886,7 +973,9 @@ struct CodexDesk: View {
                     }
                 }
                 if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    MessageBubble(isUser: false, modelLabel: item.model.map { api.engineName + " / " + $0 }, text: content)
+                    MessageBubble(isUser: false, modelLabel: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil), text: content)
+                } else if !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ModelAttributionCaption(label: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil))
                 }
                 if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(visibleText) {
                     ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
@@ -945,7 +1034,7 @@ struct CodexDesk: View {
                 .textSelection(.enabled).padding(12)
                 .background(JuiceCardBackground(cornerRadius: 14))
         case .error:
-            MessageBubble(isUser: false, isError: true, text: item.text)
+            MessageBubble(isUser: false, isError: true, modelLabel: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil), text: item.text)
         }
     }
 
@@ -1040,7 +1129,7 @@ struct CodexDesk: View {
                     }
 
                     Button {
-                        if !active.isEmpty {
+                        if !active.isEmpty && !awaitingFinalResponse {
                             voice.stop()
                             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
                         } else if canSend {
@@ -1053,7 +1142,7 @@ struct CodexDesk: View {
                             Circle().fill(canSend || voiceShortcut ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
                                 .frame(width: 40, height: 40)
                                 .shadow(color: (canSend || voiceShortcut) ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
-                            if api.busy {
+                            if api.busy || awaitingFinalResponse {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: !active.isEmpty ? "stop.fill" : (voiceShortcut ? "waveform" : "arrow.up"))
@@ -1061,8 +1150,8 @@ struct CodexDesk: View {
                                     .foregroundStyle(canSend || voiceShortcut ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
                             }
                         }
-                    }.buttonStyle(.plain).disabled((!canSend && !voiceShortcut) || voice.recording)
-                    .accessibilityLabel(Text(verbatim: L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
+                    }.buttonStyle(.plain).disabled(awaitingFinalResponse || (!canSend && !voiceShortcut) || voice.recording)
+                    .accessibilityLabel(Text(verbatim: awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
                 }
             }
             .padding(.horizontal, 7).padding(.vertical, 6)
@@ -1152,7 +1241,7 @@ struct CodexDesk: View {
 
     private var gatewayVoicePanel: some View {
         CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
-            canInterrupt: !active.isEmpty && !api.busy,
+            canInterrupt: !active.isEmpty && !api.busy && !awaitingFinalResponse,
             model: api.modelTitle(api.model),
             provider: store.voiceProviderConfigured ? store.voiceDialogueProviderTitle : "Apple",
             speechModel: store.voiceProviderConfigured ? store.voiceDialogueSpeechModel : "iOS Speech",
@@ -1171,7 +1260,7 @@ struct CodexDesk: View {
             },
             interrupt: {
                 speakNextReply = false
-                guard !active.isEmpty else { return }
+                guard !active.isEmpty, !awaitingFinalResponse else { return }
                 api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
             },
             close: { showVoiceMode = false })
@@ -1217,7 +1306,7 @@ struct CodexDesk: View {
         [draft.trimmingCharacters(in: .whitespacesAndNewlines), fileText].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     private var canSend: Bool {
-        !api.busy && !loading && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil || !documentAttachments.isEmpty)))
+        !api.busy && !loading && !awaitingFinalResponse && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil || !documentAttachments.isEmpty)))
     }
 
     private func clearAttachment() {
@@ -1432,6 +1521,8 @@ struct CodexDesk: View {
         wordBaseline = nil
         chatScroll.reset()
         active = ""
+        finalReplyCache = DeskFinalReplyCache()
+        readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false
         resumed = false
         retry = false
         loading = entry != nil
@@ -1550,19 +1641,23 @@ struct CodexDesk: View {
         } catch { if !Task.isCancelled, listRefreshID == request { api.error = L10n.error(error) } }
     }
 
-    private func reload() async {
+    private func reload(quiet: Bool = false) async {
         let key = id
         let opening = selection
+        let scope = readScope
+        let receipt = UUID()
+        readReceipt = receipt
+        func current() -> Bool { !Task.isCancelled && key == id && opening == selection && scope == readScope && receipt == readReceipt }
         do {
             try await read()
-            if !Task.isCancelled, key == id, opening == selection { retry = false }
+            if current() { retry = false }
         } catch {
-            if !Task.isCancelled, key == id, opening == selection {
+            if current() {
                 retry = true
-                api.error = L10n.error(error)
+                if !quiet { api.error = L10n.error(error) }
             }
         }
-        if !Task.isCancelled, key == id, opening == selection { loading = false }
+        if current() { loading = false }
     }
 
     private func send(confirmedNative: Bool = false) {
@@ -1620,6 +1715,21 @@ struct CodexDesk: View {
         }
         guard !api.busy, !loadingPhotoAttachment, active.isEmpty else { return }
         let opening = selection
+        let roleAuthScope = api.nativeAuthScope
+        // Freeze the selected models with the rest of the composer snapshot.
+        let selectedEnsembleRoles = api.engineID == "ensemble"
+            ? api.ensembleRoleSelections(chat: wasNew ? opening.uuidString : id, team: model) : [:]
+        if !selectedEnsembleRoles.isEmpty {
+            guard let team = api.catalog(for: api.engineID).first(where: { ($0["model"] as? String) == model }),
+                  let members = team["openedEnsembleMembers"] as? [String], members.count == 2,
+                  selectedEnsembleRoles.allSatisfy({ role, selected in
+                      api.ensembleRoleModelVisible(selected, role: role, program: members[role == "main" ? 0 : 1])
+                  }) else {
+                api.error = CatalogLanguage.text("Выбранная модель скрыта. Выберите другую в «…» или сбросьте выбор.", "A selected model is hidden. Choose another in the chat menu or clear selection.", "Вибрану модель приховано. Оберіть іншу в меню чату або скиньте вибір.")
+                return
+            }
+        }
+        readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false
         let optimisticText = ([text] + pickedDocuments.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
         let draftKey = wasNew ? "new." + directory : id
@@ -1666,6 +1776,10 @@ struct CodexDesk: View {
                 else { throw GatewayError("Не удалось открыть чат") }
                 guard opening == selection else { return }
                 resumed = true
+                if wasNew {
+                    api.migrateEGMReviewer(from: opening.uuidString, to: key)
+                    api.migrateEnsembleRoleSelections(from: opening.uuidString, to: key, team: model)
+                }
                 id = key
                 recoveryKey = key
                 if wasNew { markNewTitle(key) }
@@ -1720,6 +1834,13 @@ struct CodexDesk: View {
             if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
             var params: CodexJSON = ["threadId":id,"model":model,"input":input,
                                       "cwd":directory,"sandboxPolicy":["type":policy]]
+            if !selectedEnsembleRoles.isEmpty {
+                // The selected models are exact, not advisory. Recheck the
+                // current signed gateway before the turn can reach an old adapter.
+                try await api.confirmEnsembleRoleLaunch(team: model, selections: selectedEnsembleRoles, expectedScope: roleAuthScope)
+                guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
+                params["openedRoleModels"] = selectedEnsembleRoles
+            }
             if speakNextReply && showVoiceMode && api.supportsVoiceConversationContext {
                 params["openedVoiceConversation"] = true
             }
@@ -1735,6 +1856,7 @@ struct CodexDesk: View {
             guard opening == selection else { return }
             restoredCanChooseProvider = false
             active = key
+            submittedModelSnapshots[id + ":" + key] = model
             let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
             processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
             // Convert the temporary echo to the active turn identity.
@@ -1751,11 +1873,17 @@ struct CodexDesk: View {
     private func read() async throws {
         let expected = id
         let opening = selection
+        let receipt = readReceipt
+        let scope = readScope
+        let sentActive = active
         let result = try await api.call("thread/read", ["threadId": id, "includeTurns": true])
         try Task.checkCancellation()
-        guard expected == id, opening == selection else { return }
-        guard let thread = result["thread"] as? CodexJSON, let turns = thread["turns"] as? [CodexJSON]
+        guard expected == id, opening == selection, scope == readScope, receipt == readReceipt, sentActive == active else { return }
+        guard let thread = result["thread"] as? CodexJSON, let rawTurns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
+        if !sentActive.isEmpty && rawTurns.last?["id"] as? String != sentActive { return }
+        let cacheScope = scope + "|" + expected
+        let turns = finalReplyCache.reconciled(rawTurns, scope: cacheScope)
         restoredCanChooseProvider = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
         updateContextualTitle(for: expected, turns: turns, thread: thread)
         var history: [DeskMessage] = []
@@ -1853,8 +1981,9 @@ struct CodexDesk: View {
                                                movie: parsed.movie, moviePoster: poster))
                 case "agentMessage":
                     history.append(DeskMessage(id: messageKey, kind: .assistant, text: ChatContextTitle.stripping(from: item["text"] as? String ?? ""),
-                        model: item["model"] as? String ?? turn["model"] as? String,
-                        complete: turn["status"] as? String == "completed"))
+                        modelLabel: MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn, item: item,
+                            requested: submittedModelSnapshots[expected + ":" + turnKey]),
+                        complete: ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")))
                 case "commandExecution":
                     history.append(DeskMessage(id: messageKey, kind: .command, text: item["command"] as? String ?? ""))
                 case "dynamicToolCall":
@@ -1882,7 +2011,9 @@ struct CodexDesk: View {
             }
             appendBrowser()
             if let failure = turn["error"] as? CodexJSON, let message = failure["message"] as? String {
-                history.append(DeskMessage(id: turnKey + ":error", kind: .error, text: message))
+                history.append(DeskMessage(id: turnKey + ":error", kind: .error, text: message,
+                    modelLabel: MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn,
+                        requested: submittedModelSnapshots[expected + ":" + turnKey])))
             }
         }
         if turns.isEmpty, let latest = browsers.last(where: { $0.live }) ?? browsers.last {
@@ -1891,7 +2022,10 @@ struct CodexDesk: View {
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
         let fresh = await ProcessHistory.codexQueued(sessionID: expected, turns: turns)
-        guard !Task.isCancelled, expected == id, opening == selection else { return }
+        guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
+              receipt == readReceipt, sentActive == active else { return }
+        finalReplyCache.remember(turns, scope: cacheScope)
+        retry = false; loading = false
         let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
         if merged != processHistory {
             processHistory = merged
@@ -1904,21 +2038,65 @@ struct CodexDesk: View {
         if ipaPath != nextPath { ipaPath = nextPath }
         if messages != history { messages = history }
         let wasRunning = !active.isEmpty
+        let latest = turns.last
+        let latestID = latest?["id"] as? String ?? ""
+        let latestStatus = latest?["status"] as? String ?? ""
+        let rawLatest = rawTurns.last
+        let latestItems = rawLatest?["items"] as? [CodexJSON] ?? []
+        let rawTerminal = ["completed", "finished", "success"].contains(rawLatest?["status"] as? String ?? "")
+        let success = ["completed", "finished", "success"].contains(latestStatus)
+        let finalPending = latest?["openedFinalPending"] as? Bool == true
+        let running = ["inProgress", "running", "pending", "queued", "stopping"].contains(latestStatus)
+        let visibleAnswer = latestItems.last(where: { item in
+            item["type"] as? String == "agentMessage" && !ChatContextTitle.stripping(from: item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })?["text"] as? String ?? ""
+        let mergedAnswer = (latest?["items"] as? [CodexJSON])?.last(where: { item in
+            item["type"] as? String == "agentMessage" && !(item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })?["text"] as? String ?? ""
+        let confirmedAnswer = !visibleAnswer.isEmpty && mergedAnswer.hasPrefix(visibleAnswer) ? mergedAnswer : visibleAnswer
+        let answer = rawTerminal ? confirmedAnswer : ""
+        let hasUser = latestItems.contains { $0["type"] as? String == "userMessage" }
         if api.engineID == "hermes", let latest = turns.last,
            latest["status"] as? String == "inProgress", let turn = latest["id"] as? String,
            let approval = latest["openedApproval"] as? CodexJSON, let message = approval["message"] as? String {
             pendingHermesApproval = HermesPendingApproval(turnID: turn, requestID: approval["requestID"] as? String ?? "",
                 message: message, canApprove: approval["canApprove"] as? Bool == true, canDeny: approval["canDeny"] as? Bool == true)
         } else { pendingHermesApproval = nil }
-        active = turns.last?["status"] as? String == "inProgress" ? (turns.last?["id"] as? String ?? "") : ""
+        // Do not stop polling just because terminal status arrived ahead of
+        // the visible assistant result. Confirm two more snapshots if present;
+        // allow delayed output a bounded window without replaying the prompt.
+        if success, !latestID.isEmpty, (wasRunning || finalPending || (answer.isEmpty && hasUser && !finalResponseMissing)) {
+            if settlingTurn != latestID {
+                settlingTurn = latestID; settlingReads = 0; settlingStarted = Date()
+                settlingAnswerSignature = nil; settlingAnswerHits = 0
+            }
+            settlingReads += 1
+            if answer.isEmpty {
+                settlingAnswerSignature = nil; settlingAnswerHits = 0
+            } else {
+                let signature = SHA256.hash(data: Data(answer.utf8)).map { String(format: "%02x", $0) }.joined()
+                if settlingAnswerSignature == signature { settlingAnswerHits += 1 }
+                else { settlingAnswerSignature = signature; settlingAnswerHits = 1 }
+            }
+            let elapsed = Date().timeIntervalSince(settlingStarted ?? Date())
+            if elapsed < 45 && settlingReads < 65 && (finalPending || settlingAnswerHits < 2) {
+                active = latestID
+                finalResponseMissing = false
+                return
+            }
+        }
+        finalResponseMissing = success && answer.isEmpty && (!latestID.isEmpty && (hasUser || wasRunning || finalResponseMissing))
+        settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0
+        active = running ? latestID : ""
         if wasRunning && active.isEmpty {
             Task { await api.loadLimits(force: true) }
             if speakNextReply {
                 speakNextReply = false
                 if showVoiceMode, voice.conversationActive {
-                    if let last = turns.last, last["status"] as? String == "completed" {
-                        let response = (last["items"] as? [CodexJSON])?.last(where: { $0["type"] as? String == "agentMessage" })?["text"] as? String ?? ""
-                        voice.speak(ChatContextTitle.stripping(from: response), store: store)
+                    if success && !answer.isEmpty {
+                        voice.speak(ChatContextTitle.stripping(from: answer), store: store)
+                    } else if success {
+                        voice.conversationFailed(CatalogLanguage.text("Текст ответа пока не получен. Проверьте чат.", "Response text has not arrived yet. Check the chat.", "Текст відповіді ще не отримано. Перевірте чат."))
                     } else {
                         let message = (turns.last?["error"] as? CodexJSON)?["message"] as? String ?? "Ответ остановлен. Проверьте чат."
                         voice.conversationFailed(message)

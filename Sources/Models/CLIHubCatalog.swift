@@ -16,7 +16,12 @@ struct CLIHubTool: Identifiable, Hashable {
     let compatibility: Compatibility
     let dependencies: [String]
     let packages: [String]
-    var canInstall: Bool { !sourcePath.isEmpty && compatibility != .platform }
+    var isReverseAPIEngineer: Bool { id == "reverse-api-engineer" && version == "0.20.0" && executable == "reverse-api-engineer" && sourcePath.isEmpty }
+    var pypiWheel: String? {
+        guard isReverseAPIEngineer else { return nil }
+        return "https://files.pythonhosted.org/packages/cc/d2/7f707bbeccc5f22acbcd04b30e6d71a5e9005eb84d4d91e46d71ec54255c/reverse_api_engineer-0.20.0-py3-none-any.whl#sha256=be3438ec3e0f8fe1f57ce4df9a1f3fc3e21da1a1b32761685f45a0ffbfdbd8bd"
+    }
+    var canInstall: Bool { (!sourcePath.isEmpty || pypiWheel != nil) && compatibility != .platform }
     var relativeExecutable: String { ".local/share/openedchat/cli-hub/" + id + "/bin/" + executable }
 }
 
@@ -24,6 +29,7 @@ enum CLIHubCatalog {
     static let revision = "34f519533bc175d2fe287ab8316b0dd99bb9cc43"
     static let registryDate = "2026-06-19"
     static let tools: [CLIHubTool] = [
+        CLIHubTool(id: "reverse-api-engineer", name: "Reverse API Engineer", version: "0.20.0", detail: "Generate API clients from authorized test browser traffic; setup and inspection only until the owner approves capture.", requirements: "Python 3.11+ with venv; Node.js 20.19+ and npm/npx for agent browser mode; separately configured supported SDK and isolated test browser", category: "web", executable: "reverse-api-engineer", sourcePath: "", compatibility: .manual, dependencies: ["npm", "npx"], packages: []),
         CLIHubTool(id: "jumpserver", name: "JumpServer", version: "0.1.0", detail: "Bastion host management — manage assets, users, permissions, sessions, accounts, and audit logs via JumpServer REST API", requirements: "JumpServer v3.0+ instance", category: "devops", executable: "cli-anything-jumpserver", sourcePath: "", compatibility: .manual, dependencies: [], packages: []),
         CLIHubTool(id: "openrefine", name: "OpenRefine", version: "1.0.1", detail: "Agent-native CLI for OpenRefine import, operation-history cleaning, row inspection, export, and session undo/redo through the real local HTTP API.", requirements: "OpenRefine 3.10.x or newer running as a local web server", category: "database", executable: "cli-anything-openrefine", sourcePath: "openrefine/agent-harness", compatibility: .service, dependencies: [], packages: []),
         CLIHubTool(id: "cc-switch", name: "CC Switch", version: "1.0.0", detail: "Manage AI coding tool configurations - inspect providers, skills, MCP servers, usage stats, and proxy settings", requirements: "CC Switch installed with active database", category: "devops", executable: "cli-anything-ccswitch", sourcePath: "", compatibility: .manual, dependencies: [], packages: []),
@@ -120,6 +126,9 @@ enum CLIHubCatalog {
         for item in \(items); do
           slug=${item%%:*}; executable=${item#*:}
           if [ -x "$base/$slug/bin/$executable" ] && [ "$(cat "$base/$slug/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then
+            if [ "$slug" = reverse-api-engineer ]; then
+              "$base/$slug/bin/python" -I -c 'import importlib.metadata as m; assert m.version("reverse-api-engineer") == "0.20.0"' >/dev/null 2>&1 || continue
+            fi
             printf 'OPENED_CLI_FOUND=%s\\n' "$slug"
           fi
         done
@@ -134,7 +143,10 @@ enum CLIHubCatalog {
         printf 'OPENED_CLI_ARCH=%s\\n' "$(uname -m 2>/dev/null || echo unknown)"
         printf 'OPENED_CLI_CORES=%s\\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo unknown)"
         if [ -r /proc/meminfo ]; then awk '$1=="MemTotal:" {printf "OPENED_CLI_RAM=%s\\n",$2}' /proc/meminfo; fi
-        if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then echo OPENED_CLI_PYTHON=1; fi
+        if [ \(quote(tool.id)) = reverse-api-engineer ]; then
+          if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import sys, venv, ensurepip; assert sys.version_info >= (3,11)' >/dev/null 2>&1; then echo OPENED_CLI_PYTHON=1; fi
+          if command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=19)?0:1)' >/dev/null 2>&1; then echo OPENED_CLI_RAE_NODE=1; else echo OPENED_CLI_RAE_NODE=0; fi
+        elif command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then echo OPENED_CLI_PYTHON=1; fi
         if command -v git >/dev/null 2>&1; then echo OPENED_CLI_GIT=1; fi
         for dep in \(deps.isEmpty ? "''" : deps); do
           [ -z "$dep" ] || command -v "$dep" >/dev/null 2>&1 || printf 'OPENED_CLI_MISSING=%s\\n' "$dep"
@@ -147,13 +159,16 @@ enum CLIHubCatalog {
           printf 'OPENED_CLI_BROWSER=%s\\n' "$browser"
         fi
         if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null && { [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && sudo -n true >/dev/null 2>&1; }; }; then echo OPENED_CLI_APT=1; fi
-        if [ -x "$HOME/\(tool.relativeExecutable)" ] && [ "$(cat "$HOME/.local/share/openedchat/cli-hub/\(tool.id)/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then echo OPENED_CLI_INSTALLED=1; fi
+        if [ -x "$HOME/\(tool.relativeExecutable)" ] && [ "$(cat "$HOME/.local/share/openedchat/cli-hub/\(tool.id)/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then
+          if [ \(quote(tool.id)) != reverse-api-engineer ] || "$HOME/.local/share/openedchat/cli-hub/reverse-api-engineer/bin/python" -I -c 'import importlib.metadata as m; assert m.version("reverse-api-engineer") == "0.20.0"' >/dev/null 2>&1; then echo OPENED_CLI_INSTALLED=1; fi
+        fi
         echo OPENED_CLI_CHECK_OK
         """)
     }
 
     private static func validPackages(_ packages: [String], for tool: CLIHubTool) -> Bool {
         tool.canInstall && self.tool(tool.id) == tool
+            && (!tool.isReverseAPIEngineer || packages.isEmpty)
             && Set(packages).count == packages.count
             && Set(packages).isSubset(of: Set(["python3", "python3-venv", "git"] + tool.packages))
     }
@@ -189,7 +204,7 @@ enum CLIHubCatalog {
             guard let approvedPlanHash, approvedPlanHash.count == 64,
                   approvedPlanHash.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
         }
-        let source = "git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + tool.sourcePath
+        let source = tool.pypiWheel ?? ("git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + tool.sourcePath)
         let args = packages.map(quote).joined(separator: " ")
         let prepare = packages.isEmpty ? "" : """
         export LC_ALL=C
@@ -207,8 +222,13 @@ enum CLIHubCatalog {
         set -eu
         [ "$(uname -s)" = Linux ] || { echo 'Linux setup only'; exit 1; }
         \(prepare)
-        command -v python3 >/dev/null; command -v git >/dev/null
-        python3 -c 'import venv, ensurepip'
+        command -v python3 >/dev/null
+        if [ \(quote(tool.id)) = reverse-api-engineer ]; then
+          python3 -I -c 'import sys, venv, ensurepip; assert sys.version_info >= (3,11)' || { echo 'Python 3.11+ with venv is required; install separately.'; exit 1; }
+        else
+          command -v git >/dev/null
+          python3 -c 'import venv, ensurepip'
+        fi
         umask 077
         base="$HOME/.local/share/openedchat/cli-hub"
         mkdir -p -- "$base"
@@ -219,12 +239,33 @@ enum CLIHubCatalog {
         trap 'rmdir -- "$lock"' EXIT
         trap 'exit 130' INT TERM
         [ ! -L "$target" ] || exit 1
-        mkdir -p -- "$target"
-        rm -f -- "$target/.opened-ready"
-        python3 -m venv "$target"
-        "$target/bin/python" -m pip --isolated --disable-pip-version-check install \(quote(source))
-        test -x "$target/bin/\(tool.executable)"
-        "$target/bin/\(tool.executable)" --help >/dev/null
+        if [ \(quote(tool.id)) = reverse-api-engineer ]; then
+          [ -O "$base" ] && [ "$(realpath -e -- "$base")" = "$base" ] || { echo 'Invalid CLI storage folder'; exit 1; }
+          if [ -e "$target" ]; then
+            [ -d "$target" ] && [ -O "$target" ] && [ "$(realpath -e -- "$target")" = "$target" ] && [ -f "$target/.opened-managed" ] && [ ! -L "$target/.opened-managed" ] && [ "$(cat "$target/.opened-managed")" = reverse-api-engineer-0.20.0 ] || { echo 'Existing unmanaged CLI folder; review it manually before installing.'; exit 1; }
+          else
+            mkdir -- "$target"
+            (set -C; printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed")
+          fi
+          rm -f -- "$target/.opened-ready"
+          # Rebuild only this explicitly confirmed, app-managed environment. Never
+          # reuse arbitrary installed Python packages or project-local imports.
+          python3 -I -m venv --clear "$target" || { printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"; exit 1; }
+          printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"
+        else
+          mkdir -p -- "$target"
+          rm -f -- "$target/.opened-ready"
+          python3 -m venv "$target"
+        fi
+        if [ \(quote(tool.id)) = reverse-api-engineer ]; then
+          PIP_CONFIG_FILE=/dev/null "$target/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input install --index-url https://pypi.org/simple --only-binary=:all: \(quote(source))
+          test -x "$target/bin/\(tool.executable)"
+          "$target/bin/python" -I -c 'import importlib.metadata as m; d=m.distribution("reverse-api-engineer"); assert d.version == "0.20.0" and any(x.group == "console_scripts" and x.name == "reverse-api-engineer" for x in d.entry_points)'
+        else
+          "$target/bin/python" -m pip --isolated --disable-pip-version-check install \(quote(source))
+          test -x "$target/bin/\(tool.executable)"
+          "$target/bin/\(tool.executable)" --help >/dev/null
+        fi
         printf '%s\\n' \(quote(revision)) > "$target/.opened-ready"
         du -sk "$target" 2>/dev/null | awk '{print "OPENED_CLI_INSTALLED_KIB=" $1}' || true
         echo OPENED_CLI_INSTALL_OK

@@ -121,6 +121,9 @@ test('CLI-Hub exact slug, catalog and receipt work on all five engines without e
     assert.equal(info.configured,false)
     assert(info.tools.some(x=>x.slug==='shotcut'&&x.entry==='cli-anything-shotcut'))
     assert(info.tools.some(x=>x.slug==='libreoffice'))
+    assert(info.tools.some(x=>x.slug==='reverse-api-engineer'&&x.entry==='reverse-api-engineer'&&x.description.includes('0.20.0')))
+    assert.match(info.commands,/fresh isolated browser/)
+    assert.match(openedMenuProposal({action:'connect',service:'cli-hub',plugin:'reverse-api-engineer'}),/reverse-api-engineer/)
     assert.match(info.commands,/check --help/i)
     assert.deepEqual(JSON.parse(info.example.slice('[[opened-menu: '.length,-2)), {action:'connect',service:'cli-hub',plugin:'shotcut'})
   }
@@ -253,7 +256,7 @@ test('Graphify and separate development/build menus work for all six engines',()
   for (const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']) {
     const categories=openedMenuCatalogScoped(engine).categories.map(c=>c.id)
     assert(categories.includes('development')&&categories.includes('builds'))
-    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'development'}).services.map(s=>s.id),['context-mode','graphify','agent-skills'])
+    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'development'}).services.map(s=>s.id),['context-mode','graphify','agent-skills','egm-review','context7','playwright-cli','chrome-devtools'])
     assert.deepEqual(openedMenuCatalogScoped(engine,{category:'builds'}).services.map(s=>s.id),['github','codemagic','xtool'])
     const graphify=openedMenuCatalogScoped(engine,{service:'graphify'})
     assert.equal(graphify.configured,null)
@@ -298,7 +301,7 @@ test('OpenCode managed MCP reads live owner policy and consumes exact approval o
       return JSON.parse(answer.value).result
     }
     const index=JSON.parse((await invoke({service:'agent-skills'},'opened_list_actions')).content[0].text)
-    assert.equal(index.skills.length,26);assert(!('content' in index))
+    assert.equal(index.skills.length,29);assert(!('content' in index))
     const one=JSON.parse((await invoke({service:'agent-skills',skill:'debugging-and-error-recovery'},'opened_list_actions')).content[0].text)
     assert.equal(one.id,'debugging-and-error-recovery');assert.match(one.content,/^---\nname: debugging-and-error-recovery/);assert(!('skills' in one))
     const off=await invoke(call)
@@ -317,8 +320,8 @@ test('OpenCode managed MCP reads live owner policy and consumes exact approval o
 test('Agent Skills returns a compact index or exactly one intact upstream Markdown skill on every engine',async()=>{
   const {agentSkillsIndex,agentSkillsLookup,agentSkillsRevision}=await import('./agent-skills.mjs')
   const {createHash}=await import('node:crypto')
-  assert.equal(agentSkillsIndex.length,26)
-  assert.equal(new Set(agentSkillsIndex.map(x=>x.id)).size,26)
+  assert.equal(agentSkillsIndex.length,29)
+  assert.equal(new Set(agentSkillsIndex.map(x=>x.id)).size,29)
   const ids=agentSkillsIndex.map(x=>x.id)
   const text=JSON.stringify(agentSkillsLookup())
   assert(text.length<7000)
@@ -327,15 +330,21 @@ test('Agent Skills returns a compact index or exactly one intact upstream Markdo
   for(const id of ids){
     const item=agentSkillsLookup({skill:id})
     const body=Buffer.from(item.content,'utf8')
-    assert.equal(item.blobSHA,createHash('sha1').update('blob '+body.length+'\0').update(body).digest('hex'))
     assert(item.content.startsWith('---\nname: '+id+'\n'))
-    assert.match(item.source,new RegExp(agentSkillsRevision))
+    if(item.format==='reviewed-reference'){
+      assert(item.license&&item.attribution&&item.revision);assert(item.source.includes(item.revision));assert(!('blobSHA' in item))
+      assert.match(item.content,/Never simulate a separate reviewer/)
+    }else{
+      assert.equal(item.blobSHA,createHash('sha1').update('blob '+body.length+'\0').update(body).digest('hex'))
+      if(item.format==='vendored-selected-skill'){assert(item.source.includes(item.revision));assert(item.license&&item.attribution);assert.match(item.policy,/scripts\/resources are not bundled/)}
+      else assert.match(item.source,new RegExp(agentSkillsRevision))
+    }
     assert.match(item.policy,/owner confirmations/)
     assert(!('skills' in item))
   }
   for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
     const catalog=openedMenuCatalogScoped(engine,{service:'agent-skills'})
-    assert.equal(catalog.skills.length,26)
+    assert.equal(catalog.skills.length,29)
     assert(!('content' in catalog))
     const chosen=openedMenuCatalogScoped(engine,{service:'agent-skills',skill:'test-driven-development'})
     assert.equal(chosen.content,agentSkillsLookup({skill:'test-driven-development'}).content)
@@ -352,7 +361,7 @@ test('standalone skill CLI and read-only MCP serve one chosen file without netwo
   const file=fileURLToPath(new URL('./agent-skills.mjs',import.meta.url))
   const proc=(...args)=>spawnSync(process.execPath,[file,...args],{encoding:'utf8'})
   const list=JSON.parse(proc('--list').stdout)
-  assert.equal(list.skills.length,26);assert(!('content' in list))
+  assert.equal(list.skills.length,29);assert(!('content' in list))
   const selected=JSON.parse(proc('--skill','security-and-hardening').stdout)
   assert.equal(selected.id,'security-and-hardening')
   assert.match(selected.content,/^---\nname: security-and-hardening/)
@@ -369,4 +378,39 @@ test('standalone skill CLI and read-only MCP serve one chosen file without netwo
   assert.deepEqual(tools.result.tools.map(t=>t.name),['opened_development_skill'])
   assert.equal(JSON.parse(one.result.content[0].text).content,selected.content)
   assert(bad.error);assert(other.error)
+})
+
+test('reviewed development tool presets are exposed on every engine without automatic invocation',()=>{
+  for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
+    const category=openedMenuCatalogScoped(engine,{category:'development'})
+    for(const slug of ['context7','playwright-cli','chrome-devtools']){
+      assert(category.services.some(item=>item.id===slug))
+      const entry=openedMenuCatalogScoped(engine,{service:slug})
+      assert.equal(entry.configured,null);assert.equal(entry.status,'unverified')
+      assert.match(entry.connect,new RegExp('"service":"'+slug+'"'))
+    }
+    const pw=openedMenuCatalogScoped(engine,{service:'playwright-cli'}),cd=openedMenuCatalogScoped(engine,{service:'chrome-devtools'})
+    assert.equal(pw.package,'@playwright/cli');assert.equal(pw.version,'0.1.27')
+    assert.equal(cd.package,'chrome-devtools-mcp');assert.equal(cd.version,'1.17.0')
+    assert.match(cd.commands,/--no-performance-crux.*--no-usage-statistics/)
+    assert.match(cd.commands,/--workspace.*--sessionId/)
+  }
+})
+
+test('EGM distinguishes verified native install, bundled Ensemble roles and experimental self-review',()=>{
+  for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
+    const native=['codex','claude'].includes(engine),ensemble=engine==='ensemble'
+    const entry=openedMenuCatalogScoped(engine,{service:'egm-review'})
+    assert.equal(entry.compatibility,native?'upstream-supported':'experimental')
+    assert.equal(entry.status,ensemble?'bundled':native?'unverified':'unsupported')
+    assert.equal(entry.configured,ensemble?true:null)
+    assert.match(entry.settings,native||ensemble?/"service":"egm-review"/:/"service":"agent-skills"/)
+    const skill=openedMenuCatalogScoped(engine,{service:'agent-skills',skill:'elephant-goldfish-model'})
+    assert.equal(skill.compatibility,entry.compatibility)
+    assert.match(skill.settings,native||ensemble?/"service":"egm-review"/:/"service":"agent-skills"/)
+    assert(!skill.content.includes('function_call'))
+    if(native){assert.match(entry.commands,/install the pinned official plugin/);assert.match(entry.commands,/not the upstream automatic subagent loop/)}
+    else if(ensemble){assert.match(entry.commands,/bundled/);assert.match(entry.commands,/second member/)}
+    else{assert.match(entry.commands,/self-review guidance only/);assert.match(skill.review,/self-review guidance only/)}
+  }
 })

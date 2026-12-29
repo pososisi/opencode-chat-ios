@@ -22,3 +22,10 @@ assert 'scrollView.clipsToBounds = false' in observer
 assert 'scrollView.adjustedContentInset' in observer
 assert 'ChatBottomAnchor(state: chatScroll)' in opencode and 'ChatBottomAnchor(state: chatScroll)' in codex
 print('Chat chrome: both engines have floating top/bottom controls, no hard clipping, 14pt composer lift and preserved keyboard/bottom anchoring')
+assert 'ChatHeaderButtonGlyph(symbol: "chevron.left")' in opencode
+assert 'ChatHeaderButtonGlyph(symbol: "ellipsis")' in opencode
+assert 'ChromeCircleBackground(diameter: 44, floatsOverContent: true)' in opencode
+assert 'ChromeCircleBackground(diameter: 40, floatsOverContent: true)' in read('Sources/Views/CodexLimits.swift')
+assert 'else if floatsOverContent {\n                Circle().fill(.regularMaterial)' in chrome
+assert 'Circle().fill(Color(uiColor: .secondarySystemBackground))' in chrome
+print('All floating header circles share blurred material and neutral overlay, including the back button.')

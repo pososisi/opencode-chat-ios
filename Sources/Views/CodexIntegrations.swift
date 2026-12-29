@@ -65,7 +65,7 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .design: return tr("Дизайн", "Design", "Дизайн")
         case .development: return tr("Разработка", "Development", "Розробка")
         case .builds: return tr("Сборка", "Builds", "Збірка")
-        case .cli: return tr("CLI-инструменты", "CLI tools", "CLI-інструменти")
+        case .cli: return "CLI"
         case .mcp: return tr("Инструменты MCP", "MCP tools", "Інструменти MCP")
         case .plugins: return tr("GPT-плагины", "GPT plugins", "GPT-плагіни")
         }
@@ -78,10 +78,10 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice · Open UI"
-        case .development: return "Context Mode · Graphify · Agent Skills"
+        case .development: return "Context Mode · Graphify · Agent Skills · Context7"
         case .builds: return "GitHub · Codemagic · xtool"
         case .mcp: return tr("MCP · команды агента · API-ключи", "MCP · agent commands · API keys", "MCP · команди агента · API-ключі")
-        case .cli: return "CLI-Hub · Blender · Shotcut · LibreOffice"
+        case .cli: return "Blender · Shotcut · LibreOffice · Reverse API Engineer"
         case .plugins: return "GPT"
         }
     }
@@ -284,9 +284,18 @@ private struct IntegrationCategoryView: View {
                         IntegrationCatalogRow(title: "Graphify", detail: tr("Граф архитектуры и связей кода проекта.", "Project code architecture and dependency graph.", "Граф архітектури та зв’язків коду проєкту."), symbol: "point.3.connected.trianglepath.dotted", metadata: .service("graphify"))
                     }
                     NavigationLink {
-                        AgentSkillsSettings()
+                        AgentSkillsSettings(api: api, directory: directory)
                     } label: {
-                        IntegrationCatalogRow(title: "Agent Skills", detail: tr("26 навыков разработки, чтение по запросу.", "26 development skills, read on demand.", "26 навичок розробки, читання за запитом."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"))
+                        IntegrationCatalogRow(title: "Agent Skills", detail: tr("29 навыков и методик, чтение по запросу.", "29 skills and reference workflows, read on demand.", "29 навичок і методик, читання за запитом."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"))
+                    }
+                    NavigationLink { Context7Settings(api: api) } label: {
+                        IntegrationCatalogRow(title: "Context7", detail: tr("Документация библиотек через MCP.", "Library documentation via MCP.", "Документація бібліотек через MCP."), symbol: "books.vertical", metadata: .service("context7"))
+                    }
+                    NavigationLink { BrowserDevelopmentCLISettings(tool: .playwright, api: api, directory: directory) } label: {
+                        IntegrationCatalogRow(title: "Playwright CLI", detail: tr("Инструменты тестового браузера.", "Test browser tools.", "Інструменти тестового браузера."), symbol: "terminal", metadata: .service("playwright-cli"))
+                    }
+                    NavigationLink { BrowserDevelopmentCLISettings(tool: .chrome, api: api, directory: directory) } label: {
+                        IntegrationCatalogRow(title: "Chrome DevTools", detail: tr("Диагностика тестового браузера.", "Test browser diagnostics.", "Діагностика тестового браузера."), symbol: "wrench.and.screwdriver", metadata: .service("chrome-devtools"))
                     }
                 case .builds:
                     service("GitHub", detail: tr("Репозитории и сборки Actions.", "Repositories and Actions builds.", "Репозиторії та збірки Actions."), symbol: "arrow.triangle.branch", id: "github") {
@@ -319,7 +328,7 @@ private struct IntegrationCategoryView: View {
 
     private func state(_ id: String) -> IntegrationActivation {
         switch id {
-        case "github": return .init(configured: github.isConnected, enabled: github.isConnected && github.integrationEnabled)
+        case "github": return .init(configured: github.isConnected, enabled: github.isConfigured)
         case "codemagic": return .init(configured: codemagic.isConnected, enabled: codemagic.isConnected && codemagic.integrationEnabled)
         case "cloudflare" where api == nil: return .init(configured: store.cloudflareConnected, enabled: store.cloudflareConnected && store.cloudflareIntegrationEnabled)
         case "juice" where api == nil: return .init(configured: store.juiceConnected, enabled: store.juiceConnected && store.juiceIntegrationEnabled)
@@ -721,7 +730,13 @@ struct OpenedMenuDestination: View {
         case "github": GitHubSettingsView()
         case "codemagic": CodemagicSettingsView()
         case "open-ui": OpenUIReferenceSettings(api: api)
-        case "agent-skills": AgentSkillsSettings()
+        case "agent-skills": AgentSkillsSettings(api: api, directory: directory)
+        case "egm-review":
+            if let api, ["codex", "claude", "ensemble"].contains(api.engineID) { EGMIntegrationSettings(api: api) }
+            else { AgentSkillsSettings(api: api, directory: directory) }
+        case "context7": Context7Settings(api: api, onObserved: onXtoolObserved)
+        case "playwright-cli": BrowserDevelopmentCLISettings(tool: .playwright, api: api, directory: directory, onObserved: onXtoolObserved)
+        case "chrome-devtools": BrowserDevelopmentCLISettings(tool: .chrome, api: api, directory: directory, onObserved: onXtoolObserved)
         case "graphify": GraphifySettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "context-mode": ContextModeSettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "cli-hub": CLIHubSettings(api: api, directory: directory, requested: plugin, onObserved: onXtoolObserved)

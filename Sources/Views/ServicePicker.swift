@@ -177,6 +177,11 @@ struct ServicePicker: View {
                 } else { server(destination) }
             }
         }
+        .sheet(isPresented: $gateway.claudeAccountLoginPresented) {
+            ClaudeAccountLoginView(api: gateway, route: .standalone) {
+                guard try await gateway.check() else { throw GatewayError("Claude account sign-in is not confirmed") }
+            }
+        }
         .onChange(of: path) { if $0.isEmpty && !gateway.busy { reset() } }
         .onChange(of: gateway.ready) { ready in
             if ready, let destination = path.last {
@@ -207,7 +212,7 @@ struct ServicePicker: View {
 
     private func reset() {
         address = ""; token = ""; gateway.code = ""; legacy = false
-        claudeAPIKey = ""; useClaudeAPI = false
+        claudeAPIKey = ""; useClaudeAPI = false; gateway.claudeAccountLoginPresented = false
     }
 
     private func prepare(_ destination: Destination) {
@@ -274,7 +279,11 @@ struct ServicePicker: View {
                 WelcomeAction(title: gateway.busy ? L10n.text("Подключаемся…") : (destination == .claude && useClaudeAPI ? ClaudeAPIKeyField.loginTitle : L10n.text("Подключиться"))) {
                     gateway.run {
                         try await gateway.connect(address, legacy ? token : "", engine: destination.rawValue, rememberLegacy: false,
-                                                  claudeAPIKey: destination == .claude && useClaudeAPI ? claudeAPIKey : nil)
+                                                  claudeAPIKey: destination == .claude && useClaudeAPI ? claudeAPIKey : nil,
+                                                  preferClaudeAccount: destination == .claude && !useClaudeAPI)
+                        if destination == .claude && !useClaudeAPI && !gateway.ready && gateway.claudeAccountLoginSupported {
+                            gateway.presentClaudeAccountLogin()
+                        }
                     }
                 }.disabled(address.isEmpty || (legacy && token.isEmpty) || (destination == .claude && useClaudeAPI && claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if destination == .claude {

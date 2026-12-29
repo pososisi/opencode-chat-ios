@@ -224,6 +224,22 @@ test('custom Responses provider isolates account, keys and endpoint validation',
   assert.ok(Array.isArray(backupListing.entries))
   assert.ok(!backupListing.entries.some(e=>e.fileName==='hardlinked-secret'))
 
+  // HAR files can be opened explicitly in ordinary project Files, but not backed up.
+  const capture = nested+'/capture.har'
+  writeFileSync(capture,'synthetic traffic fixture')
+  mkdirSync(nested+'/.reverse-api')
+  writeFileSync(nested+'/.reverse-api/config.json','{}')
+  assert.equal((await call('workspace/read',{path:nested+'/.reverse-api/config.json'})).status,400)
+  for(const method of ['workspace/backupRead','workspace/backupReadInfo','workspace/backupReadChunk']){
+    assert.equal((await call(method,{path:capture})).status,400)
+  }
+  const capturesOmitted=await(await call('workspace/backupList',{path:nested})).json()
+  assert.ok(!capturesOmitted.entries.some(e=>['capture.har','.reverse-api'].includes(e.fileName)))
+  assert.equal((await call('workspace/read',{path:capture})).status,200)
+  rmSync(capture)
+  rmSync(nested+'/.reverse-api/config.json')
+  rmSync(nested+'/.reverse-api',{recursive:true})
+
   const nestedList=await(await call('workspace/list',{path:nested})).json()
   assert.deepEqual(nestedList.entries.map(e=>e.fileName).sort(),['.profile','картинка.bin'].sort())
   assert.ok(nestedList.entries.every(e=>e.isFile&&!e.isDirectory))

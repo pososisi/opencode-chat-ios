@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct OmniRouteProviderListView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     var showsCloseButton = false
@@ -26,7 +27,16 @@ struct OmniRouteProviderListView: View {
             + matches.filter { !connectedIDs.contains($0.id) }
     }
 
+    private var catalogSnapshot: MenuContentSnapshot {
+        let rows = connections.map { [$0.id, $0.provider, $0.name] }.sorted { $0[0] < $1[0] }
+        let saved = store.omniRouteSavedAccounts.map { [$0.id, $0.provider, $0.name] }.sorted { $0[0] < $1[0] }
+        return MenuContentSnapshot(store.menuReceiptScope, search, rows, saved, ready,
+            busy, loading, loaded, store.omniRouteSettingUp, store.isNetworkActive,
+            errorText, store.omniRouteSetupError, AppLanguage.current.code, paletteRevision)
+    }
+
     var body: some View {
+        StableMenuContent(snapshot: catalogSnapshot) {
         List {
             Section {
                 if store.omniRouteSettingUp || loading { ProgressView(t("Подключаем…", "Connecting…", "Підключаємо…")) }
@@ -94,6 +104,7 @@ struct OmniRouteProviderListView: View {
             }.listRowBackground(AppTheme.cardBackground)
         }
         .settingsSurface()
+        }.equatable()
         .searchable(text: $search, prompt: t("Найти провайдера", "Find provider", "Знайти провайдера"))
         .navigationTitle(t("Модели", "Models", "Моделі"))
         .navigationBarTitleDisplayMode(.inline)

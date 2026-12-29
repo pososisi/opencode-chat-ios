@@ -4,6 +4,7 @@ import UserNotifications
 
 @main
 struct OpenedChatApp: App {
+    @UIApplicationDelegateAdaptor(XtoolAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var theme = ThemeStore.shared
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system.rawValue

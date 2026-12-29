@@ -7,6 +7,7 @@ struct ChatView: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var github = GitHubStore.shared
     @ObservedObject private var codemagic = CodemagicStore.shared
@@ -58,6 +59,7 @@ struct ChatView: View {
     @State private var wordLedger = ChatWordLedger()
     @State private var wordBaseline: Set<String>?
     @State private var timelineCache = ChatTimelineCache()
+    @State private var lateReplyRetry = UUID()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
     @State private var agentDraftID: String?
@@ -75,8 +77,10 @@ struct ChatView: View {
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
+    private let openedEngineLabel: String
 
     init(session: SessionInfo, initialAttachments: [PromptAttachment] = []) {
+        openedEngineLabel = EngineRegistry.shared.activeProfile?.kind == .openCodeFree ? "opencode free" : "opencode"
         let storageID = EngineRegistry.shared.activeProfile?.storageKey(session.id) ?? session.id
         let saved = DraftStore.load(sessionID: storageID)
         _draftSession = State(initialValue: session)
@@ -126,6 +130,11 @@ struct ChatView: View {
 
     private var isBusy: Bool {
         store.busySessions.contains(activeID)
+    }
+
+    private var lateReplyTaskID: String {
+        activeID + "|" + (store.replyDeliveryNotices[activeID]?.id.uuidString ?? "") + "|" + String(isBusy)
+            + "|" + String(scenePhase == .active) + "|" + String(store.isNetworkActive) + "|" + lateReplyRetry.uuidString
     }
 
     private var progress: SessionProgress? {
@@ -428,13 +437,15 @@ struct ChatView: View {
     }
 
     private func selectSpeed(_ model: ModelInfo) {
-        guard !switchingVariant, !isBusy, speedModels.contains(model), let ref = currentSession.model else { return }
+        guard !switchingVariant, !isBusy,
+              let fresh = speedModels.first(where: { $0.uniqueKey == model.uniqueKey }),
+              let ref = currentSession.model else { return }
         let variant = ref.variant.flatMap { value in
-            model.variants?.contains(where: {
-                $0.id == value && (!$0.isFast || model.experimental?.speed?.faster == true)
+            fresh.variants?.contains(where: {
+                $0.id == value && (!$0.isFast || fresh.experimental?.speed?.faster == true)
             }) == true ? value : nil
         }
-        applyModelSelection(ModelRef(id: model.id, providerID: model.providerID, variant: variant))
+        applyModelSelection(ModelRef(id: fresh.id, providerID: fresh.providerID, variant: variant))
     }
 
     private func selectVariant(_ variant: String?) {
@@ -558,6 +569,14 @@ struct ChatView: View {
                 }
             }
             .task(id: activeID) { reloadProcessHistory() }
+            // Only a visible chat performs the finite late-reply reconciliation.
+            // The busy flag is part of the key so the task starts after the
+            // current send has relinquished the transcript, not during it.
+            .task(id: lateReplyTaskID) {
+                guard !isBusy, scenePhase == .active, store.isNetworkActive,
+                      let notice = store.replyDeliveryNotices[activeID] else { return }
+                await store.recoverCompletedReply(sessionID: activeID, noticeID: notice.id)
+            }
             .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
             .onChange(of: isBusy) { busy in
@@ -797,10 +816,12 @@ struct ChatView: View {
     @ViewBuilder
     private var messageListContent: some View {
         if store.messagesBySession[activeID] == nil && !isDraft {
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(.top, 40)
-        } else if messages.isEmpty && !isBusy && outgoing.isEmpty && failures.isEmpty {
+            if outgoing.isEmpty && failures.isEmpty && !isPreparingSession && !isBusy && runningShell == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            }
+        } else if messages.isEmpty && !isBusy && !isPreparingSession && outgoing.isEmpty && failures.isEmpty {
             emptyState
         }
 
@@ -861,6 +882,35 @@ struct ChatView: View {
         }
 
         bottomStatusRow
+        if !isBusy, let notice = store.replyDeliveryNotices[activeID] {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: replyDeliveryText(notice.kind))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button {
+                    lateReplyRetry = UUID()
+                } label: {
+                    Text(verbatim: CatalogLanguage.text("Проверить ответ", "Check for reply", "Перевірити відповідь"))
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
+                .disabled(!store.isNetworkActive || scenePhase != .active)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .id("late-reply-notice")
+        }
+    }
+
+    private func replyDeliveryText(_ kind: OpenCodeReplyDeliveryNotice.Kind) -> String {
+        switch kind {
+        case .toolOnly:
+            return CatalogLanguage.text("Завершено без итогового текстового ответа", "Finished without a final text reply", "Завершено без остаточної текстової відповіді")
+        case .awaitingReply:
+            return CatalogLanguage.text("Процесс завершён. Сервер ещё не передал итоговый ответ.", "The process finished. The server has not delivered its final reply yet.", "Процес завершено. Сервер ще не передав остаточну відповідь.")
+        case .statusUnknown:
+            return CatalogLanguage.text("Связь прервана. Статус ответа пока неизвестен.", "Connection interrupted. Reply status is unknown.", "Зв'язок перервано. Статус відповіді поки невідомий.")
+        }
     }
 
     private var outgoingBubbles: some View {
@@ -893,6 +943,11 @@ struct ChatView: View {
         // `displayText` joins the content parts and scans for agent markers.
         // Read it once per row instead of once per check: on a long answer the
         // repeated joins show up as a hitch whenever a row is created.
+        let priorModel: ModelRef? = {
+            guard message.isAssistant, message.model == nil,
+                  let index = messages.firstIndex(where: { $0.id == message.id }) else { return nil }
+            return messages[..<index].last(where: \.isUser)?.model
+        }()
         let displayText = message.displayText
         let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? OpenedMenuRequest.extract(displayText) : (text: displayText, requests: [])
@@ -950,8 +1005,12 @@ struct ChatView: View {
             if hasContent {
                 MessageBubble(
                     message: message,
-                    text: text
+                    text: text,
+                    engineLabel: openedEngineLabel,
+                    requestedModel: priorModel
                 )
+            } else if message.isAssistant && !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ModelAttributionCaption(label: MessageModelLabel.title(engine: openedEngineLabel, model: message.model?.id ?? priorModel?.id))
             }
 
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
@@ -1138,6 +1197,26 @@ struct ChatView: View {
         }
     }
 
+    private var chatMenuSnapshot: MenuContentSnapshot {
+        // Only the conditions which change visible choices, disabled state,
+        // or the target of an action belong here. Message/progress/heartbeat
+        // fields must never invalidate the presented menu.
+        let available = sessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) }
+            .sorted { $0.uniqueKey < $1.uniqueKey }
+        let providerNames = store.providers.sorted { $0.id < $1.id }.map { [$0.id, $0.name] }
+        let priorities = store.isOpenCodeFree ? OmniRoutePriority.allCases.map { store.omniRoutePriorityReady($0) } : []
+        let modelRows = available.map {
+            MenuContentSnapshot($0.uniqueKey, $0.name, $0.modelID, $0.variants, $0.experimental).values
+        }
+        return MenuContentSnapshot(store.menuReceiptScope, activeID, currentSession.model,
+            currentSession.agent, currentSession.displayTitle, isDraft, sessionDirectory,
+            modelRows, providerNames, providerName, modelName, availableModelVariants,
+            speedModels.sorted { $0.uniqueKey < $1.uniqueKey }.map(\.uniqueKey), selectedVariantName,
+            store.isOpenCodeFree, priorities, fastModeActive, switchingVariant,
+            switchingAccess, isBusy, isPreparingSession, planByDefault,
+            AppLanguage.current.code, paletteRevision)
+    }
+
     private var topBar: some View {
         ChatHeaderChrome(
             title: currentSession.displayTitle,
@@ -1146,8 +1225,10 @@ struct ChatView: View {
             fast: store.isOpenCodeFree ? store.omniRouteMode(currentSession.model) == .fast : fastModeActive,
             onBack: { dismiss() }
         ) {
-            Menu { chatMenu } label: { ChatHeaderButtonGlyph(symbol: "ellipsis") }
-                .accessibilityLabel(Text(verbatim: L10n.text("Ещё")))
+            StableMenuContent(snapshot: chatMenuSnapshot) {
+                Menu { chatMenu } label: { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+                    .accessibilityLabel(Text(verbatim: L10n.text("Ещё")))
+            }.equatable()
         }
     }
 
@@ -1609,9 +1690,12 @@ struct ChatView: View {
             current: currentSession.model,
             title: "\(providerName) | \(modelName)",
             onPick: { model in
+                guard !switchingVariant, !isBusy,
+                      let fresh = sessionModels.first(where: { $0.uniqueKey == model.uniqueKey }),
+                      (fresh.enabled ?? true), store.isModelEnabled(fresh) else { return }
                 let current = currentSession.model
-                guard current?.id != model.id || current?.providerID != model.providerID else { return }
-                applyModelSelection(store.modelRef(model))
+                guard current?.id != fresh.id || current?.providerID != fresh.providerID else { return }
+                applyModelSelection(store.modelRef(fresh))
             },
             refresh: {
                 Task { @MainActor in
@@ -3605,6 +3689,65 @@ struct ChatScrollToBottomButton: View {
     }
 }
 
+// Shared caption, including a localized unknown-model fallback. No
+// consultation of the currently selected model when rendering history.
+enum MessageModelLabel {
+    static func known(_ candidates: String?...) -> String? {
+        for candidate in candidates {
+            guard let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty, raw.count <= 160, raw != "hermes-agent", raw != "Custom API",
+                  raw.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
+            // Hermes wire IDs include an internal generated provider key; the
+            // actual model often contains a genuine slash of its own.
+            if let prefix = raw.range(of: #"^(custom:)?openedchat-[0-9a-f]{32}/"#, options: .regularExpression) {
+                let model = String(raw[prefix.upperBound...])
+                if !model.isEmpty { return model }
+                continue
+            }
+            return raw
+        }
+        return nil
+    }
+
+    static var unknown: String {
+        CatalogLanguage.text("Модель неизвестна", "Unknown model", "Модель невідома")
+    }
+
+    static func title(engine: String, model: String?) -> String {
+        engine + " / " + (known(model) ?? unknown)
+    }
+
+    static func desk(engineID: String, engine: String, turn: CodexJSON, item: CodexJSON? = nil,
+                     requested: String? = nil) -> String {
+        if engineID == "ensemble" {
+            // Older gateways incorrectly put the sender/member name in item.model.
+            // Only explicit runtime metadata is a model; otherwise show the team
+            // selection as a team and make the missing model clear.
+            if let actual = known(item?["openedActualModel"] as? String, turn["openedActualModel"] as? String) {
+                return title(engine: engine, model: actual)
+            }
+            let team = known(turn["openedTeam"] as? String, turn["model"] as? String, requested)
+            let prefix = CatalogLanguage.text("Команда", "Team", "Команда")
+            return title(engine: engine, model: nil) + (team.map { " · " + prefix + ": " + $0 } ?? "")
+        }
+        let model = known(item?["openedActualModel"] as? String, turn["openedActualModel"] as? String,
+                          item?["model"] as? String, turn["model"] as? String,
+                          turn["openedRequestedModel"] as? String, requested)
+        return title(engine: engine, model: model)
+    }
+}
+
+struct ModelAttributionCaption: View {
+    let label: String
+    var body: some View {
+        Text(verbatim: label)
+            .font(AppFont.micro(10))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .padding(.leading, 2)
+    }
+}
+
 struct MessageBubble: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3616,9 +3759,10 @@ struct MessageBubble: View {
     let text: String
     var typing: Bool = false
 
-    init(message: OpenCodeMessage, text: String, typing: Bool = false) {
+    init(message: OpenCodeMessage, text: String, typing: Bool = false, engineLabel: String = "opencode",
+         requestedModel: ModelRef? = nil) {
         self.init(isUser: message.isUser, isError: message.isError,
-                  modelLabel: message.model.map { "opencode / " + $0.id },
+                  modelLabel: message.isUser ? nil : MessageModelLabel.title(engine: engineLabel, model: message.model?.id ?? requestedModel?.id),
                   files: (message.files ?? []).filter { !message.isUser || $0.inlineMediaURI == nil }.map(\.displayName), text: text, typing: typing)
     }
 
@@ -3670,11 +3814,7 @@ struct MessageBubble: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if !isUser, !text.isEmpty,
                        let model = modelLabel, !model.isEmpty {
-                        Text(verbatim: model)
-                            .font(AppFont.micro(10))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .padding(.leading, 2)
+                        ModelAttributionCaption(label: model)
                     }
 
                     if !text.isEmpty {
@@ -3889,7 +4029,7 @@ struct ChatHeaderButtonGlyph: View {
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(AppTheme.primaryInk)
             .frame(width: 44, height: 44)
-            .background(ChromeCircleBackground(diameter: 44))
+            .background(ChromeCircleBackground(diameter: 44, floatsOverContent: true))
             .contentShape(Circle())
     }
 }

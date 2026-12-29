@@ -8,6 +8,9 @@ struct GitHubSettingsView: View {
     @State private var confirmation: IntegrationConfirmation?
     @State private var tokenField = ""
     @State private var labelField = ""
+    @State private var showOAuth = false
+    @State private var showManual = false
+    @State private var confirmDisconnect = false
 
     private let classicURL = URL(string: "https://github.com/settings/tokens")!
     private let fineGrainedURL = URL(string: "https://github.com/settings/tokens?type=beta")!
@@ -16,7 +19,7 @@ struct GitHubSettingsView: View {
         let _ = paletteRevision
         List {
             Section {
-                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", metadata: .service("github"), confirmation: github.isConnected && github.integrationEnabled ? confirmation : nil)
+                IntegrationDetailHeader(title: "GitHub", detail: CatalogLanguage.text("Сборка и артефакты", "Builds and artifacts", "Збірки та артефакти"), symbol: "arrow.triangle.branch", metadata: .service("github"), confirmation: github.isConfigured ? confirmation : nil)
             }
             if github.isConnected {
                 Section {
@@ -25,14 +28,12 @@ struct GitHubSettingsView: View {
                     NavigationLink { ServiceBuildLauncher(useActions: true) } label: {
                         Label(CatalogLanguage.text("Запустить сборку", "Run a build", "Запустити збірку"), systemImage: "hammer.fill")
                     }
-                    .disabled(!github.integrationEnabled)
+                    .disabled(!github.isConfigured)
                 }
             }
-            if github.isConnected {
-                accountSection
-            } else {
-                connectSection
-            }
+            if github.isConnected { accountSection }
+            else { oauthSection }
+            connectSection
 
             if github.isConnected {
                 projectsSection
@@ -42,10 +43,13 @@ struct GitHubSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Как это работает", systemImage: "lock.shield")
                         .font(.footnote.weight(.semibold))
-                    Text("Токен хранится в Keychain на устройстве. Приложение отправляет его только на api.github.com, чтобы показать файлы, изменения и историю репозитория. Агенту токен не передаётся.")
+                    Text(verbatim: CatalogLanguage.text("Учётные данные хранятся в Keychain. Они используются только для GitHub API и официального входа/обновления. Агенту токены не передаются.", "Credentials are stored in Keychain and used only for GitHub API and official sign-in/renewal. Tokens are not sent to the agent.", "Облікові дані зберігаються у Keychain і використовуються лише для GitHub API й офіційного входу/оновлення. Токени не передаються агенту."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text("Пуш делает не приложение, а git на сервере OpenCode. Чтобы агент мог пушить, настройте там git-доступ: SSH-ключ или credential helper с отдельным GitHub-аккаунтом. Этот токен нужен только для чтения в интерфейсе.")
+                    Link(destination: URL(string: "https://github.com/settings/applications")!) {
+                        Label(CatalogLanguage.text("Управлять разрешениями GitHub", "Manage GitHub authorizations", "Керувати дозволами GitHub"), systemImage: "arrow.up.right.square")
+                    }.font(.caption2)
+                    Text(verbatim: CatalogLanguage.text("Для git push агенту нужен отдельный SSH-ключ или доступ git на сервере. Интеграция приложения работает с репозиториями, Actions и артефактами.", "For git push, the agent needs separate SSH or Git credentials on its server. The app integration handles repositories, Actions and artifacts.", "Для git push агенту потрібен окремий SSH-ключ або доступ git на сервері. Інтеграція застосунку працює з репозиторіями, Actions та артефактами."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -55,51 +59,56 @@ struct GitHubSettingsView: View {
         .integrationSurface()
         .navigationTitle("GitHub")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showOAuth) {
+            GitHubDeviceLoginView { confirmation = .init(kind: .verified) }
+        }
+        .confirmationDialog(CatalogLanguage.text("Отключить GitHub? Привязки репозиториев и история сборок в приложении будут очищены.", "Disconnect GitHub? Local repository bindings and build history will be cleared.", "Відключити GitHub? Прив’язки репозиторіїв та історію збірок у застосунку буде очищено."), isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button(CatalogLanguage.text("Отключить", "Disconnect", "Відключити"), role: .destructive) { github.disconnect(); confirmation = nil }
+            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+        }
+        .onDisappear { tokenField = "" }
         .task {
-            if github.isConnected && github.repos.isEmpty {
+            if github.isConfigured && github.repos.isEmpty {
                 await github.refreshRepos()
             }
         }
     }
 
-    private var connectSection: some View {
+    private var oauthSection: some View {
         Section {
             IntegrationCredentialStatus(configured: github.isConnected)
-            IntegrationCredentialTextField(title: CatalogLanguage.text("Название токена", "Token label", "Назва токена"), symbol: "tag", text: $labelField)
+            Button { showOAuth = true } label: {
+                Label(CatalogLanguage.text("Войти через GitHub", "Sign in with GitHub", "Увійти через GitHub"), systemImage: "person.crop.circle")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(github.isBusy)
+        } header: { Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення")) }
+        footer: { Text(verbatim: CatalogLanguage.text("Вход по коду на официальном сайте GitHub.", "Sign in with a code on the official GitHub website.", "Вхід за кодом на офіційному сайті GitHub.")) }
+    }
 
-            IntegrationCredentialField(text: $tokenField, token: true, saved: false)
-
-            Button {
-                Task { @MainActor in
-                    confirmation = nil
-                    let ok = await github.connect(token: tokenField, label: labelField)
-                    if ok {
-                        confirmation = .init(kind: .verified)
-                        tokenField = ""
-                        labelField = ""
+    private var connectSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showManual) {
+                IntegrationCredentialTextField(title: CatalogLanguage.text("Название токена", "Token label", "Назва токена"), symbol: "tag", text: $labelField)
+                IntegrationCredentialField(text: $tokenField, token: true, saved: false)
+                Button {
+                    let submitted = tokenField; tokenField = ""
+                    let label = labelField.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { @MainActor in
+                        if await github.connect(token: submitted, label: label) { confirmation = .init(kind: .verified); labelField = ""; showManual = false }
                     }
-                }
-            } label: {
-                IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: false, token: true), busy: github.isBusy)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(AppTheme.accent)
-            .disabled(github.isBusy || tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            if let error = github.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.danger)
-            }
-        } header: {
-            Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Рекомендуется fine-grained token с минимальными правами: Contents, Pull requests и Metadata — read.", "Use a fine-grained token with minimum permissions: Contents, Pull requests and Metadata — read.", "Рекомендовано fine-grained token з мінімальними правами: Contents, Pull requests і Metadata — read."))
+                } label: {
+                    IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: github.isConnected, token: true), busy: github.isBusy)
+                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    .disabled(github.isBusy || tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Fine-grained: Contents, Pull requests и Metadata — read; Actions — read/write для сборки. Classic: repo, workflow, project.", "Fine-grained: Contents, Pull requests and Metadata — read; Actions — read/write for builds. Classic: repo, workflow, project.", "Fine-grained: Contents, Pull requests і Metadata — read; Actions — read/write для збірки. Classic: repo, workflow, project."))
                 Link(destination: fineGrainedURL) { Label(CatalogLanguage.text("Создать fine-grained token", "Create fine-grained token", "Створити fine-grained token"), systemImage: "arrow.up.right.square") }
-                Link(destination: classicURL) { Text(verbatim: CatalogLanguage.text("Токены classic (не рекомендуются)", "Classic tokens (not recommended)", "Токени classic (не рекомендовано)")) }
-            }.font(.caption).foregroundStyle(AppTheme.accent)
+                Link(destination: classicURL) { Text(verbatim: CatalogLanguage.text("Токены classic", "Classic tokens", "Токени classic")) }
+            } label: {
+                Label(CatalogLanguage.text("Войти вручную по токену", "Sign in manually with token", "Увійти вручну за токеном"), systemImage: "key")
+            }
+            if let error = github.errorMessage { Text(verbatim: error).font(.caption).foregroundStyle(AppTheme.danger) }
         }
+        .onChange(of: showManual) { if !$0 { tokenField = "" } }
     }
 
     private var accountSection: some View {
@@ -109,10 +118,25 @@ struct GitHubSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            LabeledContent("Токен") {
-                Text(github.tokenLabel)
-                    .foregroundStyle(.secondary)
+            LabeledContent(CatalogLanguage.text("Способ входа", "Sign-in method", "Спосіб входу")) {
+                Text(github.credentialKind == "oauth" ? "GitHub OAuth" : github.tokenLabel).foregroundStyle(.secondary)
             }
+            if github.credentialKind == "oauth" {
+                ForEach(["repo", "workflow", "project"], id: \.self) { scope in
+                    HStack {
+                        Text(verbatim: scope); Spacer()
+                        Text(verbatim: github.grantedScopes.contains(scope) ? CatalogLanguage.text("Разрешено", "Granted", "Дозволено") : CatalogLanguage.text("Не подтверждено", "Not confirmed", "Не підтверджено"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if github.credentialExpired {
+                    Text(verbatim: CatalogLanguage.text("Требуется повторный вход в GitHub.", "GitHub sign-in needs to be renewed.", "Потрібно повторно увійти в GitHub."))
+                        .font(.footnote).foregroundStyle(AppTheme.danger)
+                }
+            }
+            Button { showOAuth = true } label: {
+                Label(CatalogLanguage.text(github.credentialKind == "oauth" ? "Войти заново через GitHub" : "Перейти на вход через GitHub", github.credentialKind == "oauth" ? "Sign in again with GitHub" : "Switch to GitHub sign-in", github.credentialKind == "oauth" ? "Увійти знову через GitHub" : "Перейти на вхід через GitHub"), systemImage: "person.crop.circle")
+            }.disabled(github.isBusy)
 
             Button {
                 Task { await github.refreshRepos() }
@@ -126,10 +150,10 @@ struct GitHubSettingsView: View {
                     }
                 }
             }
-            .disabled(github.isBusy)
+            .disabled(github.isBusy || !github.isConfigured)
 
             Button(role: .destructive) {
-                github.disconnect()
+                confirmDisconnect = true
             } label: {
                 Label("Отключить GitHub", systemImage: "xmark.circle")
             }
@@ -204,6 +228,7 @@ struct GitHubSettingsView: View {
             }
         }
         .padding(.vertical, 2)
+        .disabled(!github.isConfigured)
     }
 
     private func bind(_ project: Project, repo: String?) {

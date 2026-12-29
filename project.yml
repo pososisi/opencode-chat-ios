@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.76"
-    CURRENT_PROJECT_VERSION: "87"
+    MARKETING_VERSION: "0.9.77"
+    CURRENT_PROJECT_VERSION: "88"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -40,6 +40,8 @@ targets:
         buildPhase: resources
       - path: Gateway/ensemble-engine.mjs
         buildPhase: resources
+      - path: Gateway/egm-review.mjs
+        buildPhase: resources
       - path: Gateway/opencode-install.sh
         buildPhase: resources
       - path: Resources
@@ -65,6 +67,7 @@ targets:
         CFBundleName: $(PRODUCT_NAME)
         CFBundleExecutable: $(EXECUTABLE_NAME)
         CFBundleDisplayName: Opened chat
+        OpenedChatGitHubOAuthClientID: Ov23liMA2LeloINiy4ut
         CFBundlePackageType: APPL
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

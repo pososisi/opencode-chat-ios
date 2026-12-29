@@ -4,7 +4,7 @@ import { SteelBrowser, steelBrowserSchema, steelBrowserDescription } from './ste
 import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
-import { openSync, closeSync, constants, fstatSync, readSync, createReadStream, writeSync, linkSync } from 'node:fs'
+import { openSync, closeSync, constants, fstatSync, readSync, createReadStream, writeSync, linkSync, ftruncateSync, fdatasyncSync } from 'node:fs'
 import https from 'node:https'
 import nodeTLS from 'node:tls'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
@@ -98,22 +98,33 @@ const buildTool = {
 const openedEngine=process.env.OPENED_ENGINE || 'codex'
 if(!['codex','claude','hermes','ensemble'].includes(openedEngine))throw Error('Unknown Opened Chat engine')
 const {readClaudeAPIKey}=openedEngine==='claude'?await import('./claude-engine.mjs'):{}
-// Bounded, in-memory diagnostics. Only known operation labels and numeric
-// status/timing are stored. Never record request params, URLs, output, errors,
-// headers, tokens, user messages, model IDs or file paths.
+// Bounded transport diagnostics: operation labels and numeric status/timing.
+// Hermes execution outcomes are a separate ring of strictly projected receipts,
+// never a request/response body or free-text error. Retain them independently
+// so frequent thread polling cannot evict all useful run outcomes.
 const diagnosticEntries=[]
-const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read','claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey',
+const hermesRunDiagnostics=new Map()
+const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read','claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey','claude/auth/loginCapabilities','claude/auth/loginStart','claude/auth/loginStatus','claude/auth/loginSubmit','claude/auth/loginCancel',
   'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt','turn/approval',
   'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail',
-  'terminal/start','terminal/status','terminal/stop','terminal/write',
+  'terminal/start','terminal/status','terminal/stop','terminal/write','egm/options','egm/start','egm/status','egm/cancel','egm/pluginStatus','egm/pluginInstall',
   'integration/status','integration/browserControl','integration/browserControlState','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
-  'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','ensemble/memberStatus',
-  'xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
+  'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','ensemble/roleModels','ensemble/memberStatus','ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave',
+  'xtool/importBackgroundStart','xtool/importBackgroundStatus','xtool/importBackgroundCancel','xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
 function recordDiagnostic(method,status,start){
   const operation=diagnosticMethods.has(method)||method==='gateway/start'?method:'unknown'
   diagnosticEntries.push({timestamp:new Date().toISOString(),engine:openedEngine,operation,status,durationMs:Math.max(0,Math.round(performance.now()-start))})
   if(diagnosticEntries.length>200)diagnosticEntries.splice(0,diagnosticEntries.length-200)
+}
+function recordHermesRunDiagnostic(key,row){
+  // createHermesEngine has already enforced the closed safe receipt schema.
+  // Internal IDs only deduplicate/upgrade late SSE events, never leave server.
+  if(openedEngine!=='hermes'||typeof key!=='string'||!row||!['completed','failed','interrupted','unknown'].includes(row.runState))return
+  const {endedAt,...receipt}=row
+  hermesRunDiagnostics.set(key,{timestamp:new Date(endedAt).toISOString(),engine:'hermes',operation:'turn/result',...receipt})
+  const ordered=[...hermesRunDiagnostics].sort((a,b)=>b[1].timestamp.localeCompare(a[1].timestamp))
+  for(const [id] of ordered.slice(50))hermesRunDiagnostics.delete(id)
 }
 let alternateEngine, alternateStarting
 async function getAlternateEngine(){
@@ -153,13 +164,63 @@ async function getAlternateEngine(){
         },mcpTools:['mcp__agent_skills__opened_development_skill','mcp__steel__opened_browser','mcp__steel__opened_custom','mcp__steel__opened_list_actions','mcp__steel__opened_open_ui']})
     }
     const {createHermesEngine}=await import('./hermes-engine.mjs')
-    return createHermesEngine({cwd,stateDir,env,toolInstructions,redactProcess:traceRedactor})
+    return createHermesEngine({cwd,stateDir,env,toolInstructions,redactProcess:traceRedactor,onRunDiagnostic:recordHermesRunDiagnostic})
   })()
   try{alternateEngine=await alternateStarting;return alternateEngine}
   finally{alternateStarting=undefined}
 }
+// Native Codex's turn/item schema does not always expose a model. Persist
+// the actual submitted selection by provider+thread+turn, not the current
+// settings at history-read time. The app-server may report a real reroute.
+const codexMetadataDir=resolve(dirname(DEVICE_FILE),'codex-turn-models')
+const metadataIdentity=value=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\x00-\x1f]/.test(value)
+function modelMetadataLabel(value){
+  return typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,159}$/.test(value)&&
+    !/(?:^|\/)(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(value)&&value!=='hermes-agent'?value:undefined
+}
+function codexMetadataPath(provider,threadId){
+  if(!metadataIdentity(provider)||!metadataIdentity(threadId))return undefined
+  return resolve(codexMetadataDir,createHash('sha256').update(JSON.stringify([provider,threadId])).digest('hex')+'.json')
+}
+function readCodexMetadata(path){
+  if(!path)return {}
+  try {
+    const data=JSON.parse(readFileSync(path,'utf8'))
+    return data&&typeof data==='object'&&!Array.isArray(data)?data:{}
+  }catch{return {}}
+}
+function noteCodexMetadata(provider,threadId,turnId,{requested,actual,rerouted}={}){
+  const path=codexMetadataPath(provider,threadId)
+  if(!path||!metadataIdentity(turnId))return
+  requested=modelMetadataLabel(requested);actual=modelMetadataLabel(actual);rerouted=modelMetadataLabel(rerouted)
+  if(!requested&&!actual&&!rerouted)return
+  const data=readCodexMetadata(path),old=Object.hasOwn(data,turnId)?data[turnId]:null
+  const next={requested:modelMetadataLabel(old?.requested)||requested,
+    actual:actual||modelMetadataLabel(old?.actual),rerouted:rerouted||modelMetadataLabel(old?.rerouted)}
+  if(JSON.stringify(old)===JSON.stringify(next))return
+  try{
+    mkdirSync(codexMetadataDir,{recursive:true,mode:0o700})
+    const temp=path+'.'+randomBytes(8).toString('hex')+'.tmp'
+    writeFileSync(temp,JSON.stringify({...data,[turnId]:next}),{flag:'wx',mode:0o600})
+    renameSync(temp,path)
+  }catch{ /* metadata must never cause an accepted turn to be retried */ }
+}
+function enrichCodexTurn(turn,row,selected){
+  if(!turn||typeof turn!=='object')return turn
+  const requested=modelMetadataLabel(row?.requested)||modelMetadataLabel(selected)
+  const actual=modelMetadataLabel(row?.rerouted)||modelMetadataLabel(turn.model)||modelMetadataLabel(row?.actual)
+  return {...turn,...(requested?{openedRequestedModel:requested}:{}),...(actual?{openedActualModel:actual}:{})}
+}
+function enrichCodexHistory(provider,response){
+  const thread=response?.thread
+  if(!thread||!Array.isArray(thread.turns))return response
+  const data=readCodexMetadata(codexMetadataPath(provider,thread.id))
+  return {...response,thread:{...thread,turns:thread.turns.map(turn=>enrichCodexTurn(turn,
+    metadataIdentity(turn?.id)&&Object.hasOwn(data,turn.id)?data[turn.id]:undefined))}}
+}
+
 let primaryWorker, primaryStarting, primaryRetryAt=0, primaryFailures=0
-async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
+async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null,metadataProvider='chatgpt') {
   const child=spawn('codex',args,{cwd,env:workerEnv,stdio:['pipe','pipe',primary?'inherit':'ignore']})
   const pending=new Map(); let next=0
   const worker={child,alive:true,resumedThreads:new Set(),get pendingCount(){return pending.size},send(msg){
@@ -204,7 +265,12 @@ async function startWorker(args,workerEnv,primary=false,diagnostic=()=>null) {
   createInterface({input:child.stdout}).on('line',line=>{
     if(!worker.alive)return
     let msg;try{msg=JSON.parse(line)}catch{return}
+    if(msg.method==='model/rerouted'){
+      const p=msg.params
+      noteCodexMetadata(metadataProvider,p?.threadId,p?.turnId,{rerouted:p?.toModel})
+    }
     if(msg.method==='turn/completed'){
+      noteCodexMetadata(metadataProvider,msg.params?.threadId,msg.params?.turn?.id,{actual:msg.params?.turn?.model})
       const id=msg.params?.turn?.id
       if(id&&!activeTurns.delete(id)){completedTurns.add(id);if(completedTurns.size>256)completedTurns.delete(completedTurns.values().next().value)}
       writableTurns.delete(id)
@@ -432,7 +498,7 @@ async function initializeCustom(id,selected){
     'model_providers.opened_custom.wire_api="responses"','model_providers.opened_custom.supports_websockets=false',
     'shell_environment_policy.inherit="none"','shell_environment_policy.exclude=["OPENED_PROXY_TOKEN"]']
   try{
-    const worker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv,false,diagnostic)
+    const worker=await startWorker(['app-server',...cfg.flatMap(x=>['-c',x])],workerEnv,false,diagnostic,id)
     workers.set(id,{worker,proxy,lastUsed:Date.now()})
     worker.child.once('exit',()=>{if(workers.get(id)?.worker===worker){workers.delete(id);proxy.closeAllConnections();proxy.close()}})
     return worker
@@ -449,7 +515,7 @@ const customIdleSweep=setInterval(()=>{
 customIdleSweep.unref()
 async function providerCommand(method,params){
   if(method==='provider/status')return providerStatus()
-  if(activeTurns.size||writableTurns.size||build?.state==='running')throw Error('Дождитесь завершения текущей задачи')
+  if(activeTurns.size||writableTurns.size||build?.state==='running'||codexEGM?.review.busy()||codexEGM?.plugin.busy())throw Error('Дождитесь завершения текущей задачи')
   if(method==='provider/save'){
     const id=params?.id==='new'?'custom-'+randomBytes(12).toString('hex'):params?.id??'custom'
     if(id!=='custom'&&params?.id!=='new'&&!providers.has(id))throw Error('Неизвестный провайдер')
@@ -526,11 +592,14 @@ function checkPhonePath(path,fullAccess){
   const root=realpathSync(cwd)
   if(!fullAccess && !containsPath(root,path))throw Error('Выберите путь внутри рабочей папки')
   const home=realpathSync(homedir()), uid=process.getuid?.()
-  const privateRoots=[...['.opened-chat','.codex','.claude','.hermes','.ensemble','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/openedchat/accounts','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
-      .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp'),...(openedEngine==='claude'?[resolve(dirname(DEVICE_FILE))]:[])]
+  const privateRoots=[...['.opened-chat','.codex','.claude','.hermes','.ensemble','.reverse-api','.ssh','.gnupg','.aws','.azure','.config','.local/share/keyrings','.local/share/openedchat/accounts','.local/share/opencode','.local/share/claude','.local/share/hermes','.local/share/codex','.netrc','.npmrc','.git-credentials']
+      .map(name=>resolve(home,name)),resolve(DEVICE_FILE),resolve(DEVICE_FILE+'.tmp'),resolve(dirname(DEVICE_FILE),'xtool-background'),...(['claude','ensemble'].includes(openedEngine)?[resolve(dirname(DEVICE_FILE))]:[])]
   if(fullAccess)privateRoots.push('/proc','/sys','/dev','/root','/run/secrets','/var/run/secrets','/var/lib/docker','/var/lib/kubelet')
   if(process.env.OPENED_TLS)privateRoots.push(resolve(process.env.OPENED_TLS))
   if(env.CODEX_HOME)privateRoots.push(resolve(env.CODEX_HOME))
+  const raeHome=env.RAE_HOME||process.env.RAE_HOME
+  if(typeof raeHome==='string'&&isAbsolute(raeHome)&&resolve(raeHome)!=='/'&&resolve(raeHome)!==home&&!containsPath(resolve(raeHome),home))privateRoots.push(resolve(raeHome))
+  if(path.split('/').some(part=>part.toLowerCase()==='.reverse-api'))throw Error('Доступ запрещён: системный или конфиденциальный путь')
   if(fullAccess&&uid!==undefined){
     try{
       for(const line of readFileSync('/etc/passwd','utf8').split('\n')){
@@ -540,6 +609,7 @@ function checkPhonePath(path,fullAccess){
       }
     }catch{}
   }
+  if(path.split('/').some(part=>/^\.opened-xip-bg-[a-f0-9]{48}\.part$/.test(part)))throw Error('Доступ запрещён: системный или конфиденциальный путь')
   for(const base of privateRoots){
     let canonical=base
     try{canonical=realpathSync(base)}catch{}
@@ -673,9 +743,10 @@ function mediaRPC(method,params){
   }
   throw Error('Unknown media operation')
 }
+function isPrivateCaptureBackup(path){return path.toLowerCase().split('/').some(part=>part==='.reverse-api'||/\.har(?:\.gz|\.zip)?$/.test(part))}
 function backupWorkspace(){
   const root=realpathSync(cwd),home=realpathSync(homedir())
-  if(root==='/'||containsPath(root,home)||root.split('/').some(part=>['.ssh','.opened-chat','.codex','.claude','.hermes','.ensemble','.config','.aws','.gnupg'].includes(part))||['/etc','/proc','/sys','/dev','/run','/usr','/bin','/lib','/var/lib/docker','/var/lib/kubelet'].some(base=>containsPath(base,root)))throw Error('Select a dedicated project workspace before backing up')
+  if(root==='/'||containsPath(root,home)||root.split('/').some(part=>['.ssh','.opened-chat','.codex','.claude','.hermes','.ensemble','.reverse-api','.config','.aws','.gnupg'].includes(part))||['/etc','/proc','/sys','/dev','/run','/usr','/bin','/lib','/var/lib/docker','/var/lib/kubelet'].some(base=>containsPath(base,root)))throw Error('Select a dedicated project workspace before backing up')
   return root
 }
 const restoreUploads=new Map()
@@ -690,6 +761,7 @@ async function restoreFile(method,params){
     if(restoreUploads.size>=4)throw Error('Another restore is running')
     const history=method==='backup/historyStart'
     const target=history?workspacePath(params?.targetRoot,{directory:true}):workspacePath(params?.path,{newFile:true})
+    if(!history&&isPrivateCaptureBackup(target))throw Error('Sensitive capture files are excluded from backups')
     if((history?(params.confirmed!==true||typeof params.sourceRoot!=='string'||typeof params.source!=='string'||target!==realpathSync(cwd)):params.path!==target)||!Number.isSafeInteger(params.size)||params.size<0||! /^[a-f0-9]{64}$/.test(params.sha256))throw Error('Invalid backup file')
     if(!history){try{lstatSync(target);throw Error('Destination exists')}catch(e){if(e.code!=='ENOENT')throw e}}
     else mkdirSync(historyDir,{recursive:true,mode:0o700})
@@ -778,10 +850,12 @@ function workspaceFile(method,params){
     backupWorkspace()
     const path=workspacePath(params?.path,{directory:true})
     if(path!==params.path)throw Error('Backup cannot follow symlinks')
+    if(isPrivateCaptureBackup(path))throw Error('Sensitive capture files are excluded from backups')
     const entries=[]
     for(const node of readdirSync(path,{withFileTypes:true})){
       if(!node.isFile()&&!node.isDirectory())continue
       const child=resolve(path,node.name),st=lstatSync(child)
+      if(isPrivateCaptureBackup(child))continue
       try{checkPhonePath(child,false)}catch{continue}
       if(st.isSymbolicLink()||!(st.isDirectory()||st.isFile())||(st.isFile()&&st.nlink!==1))continue
       entries.push({fileName:node.name,isDirectory:st.isDirectory(),size:st.size})
@@ -792,6 +866,7 @@ function workspaceFile(method,params){
     backupWorkspace()
     const path=workspacePath(params?.path)
     if(path!==params.path)throw Error('Backup cannot follow symlinks')
+    if(isPrivateCaptureBackup(path))throw Error('Sensitive capture files are excluded from backups')
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     const stamp=s=>[s.dev,s.ino,s.size,s.nlink,s.mtimeNs,s.ctimeNs].join(':')
     try{
@@ -809,6 +884,7 @@ function workspaceFile(method,params){
   if(method==='workspace/backupRead'){
     const path=workspacePath(params?.path)
     if(path!==params.path)throw Error('Backup cannot follow symlinks')
+    if(isPrivateCaptureBackup(path))throw Error('Sensitive capture files are excluded from backups')
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
     try{
       const st=fstatSync(fd)
@@ -1034,7 +1110,7 @@ async function handleBuild({id,params},worker) {
 }
 
 function startXtool(params) {
-  if (sdkImport) throw Error('Finish or cancel the Xcode import first')
+  if (sdkImport||backgroundImportBusy()) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
   const folder = realpathSync(params.cwd || cwd)
@@ -1108,6 +1184,163 @@ function sdkArchivePaths(home=homedir()) {
     } catch { return [] }
   })
 }
+// Paired phone approves a single background XIP upload. The scoped bearer is
+// only usable for the exact job's binary POST; it cannot invoke RPC or read data.
+const bgImportTTL=48*60*60*1000
+const bgImportRoot=resolve(dirname(DEVICE_FILE),'xtool-background')
+const bgImportManifest=resolve(bgImportRoot,'job.json')
+let bgImportJob,bgImportLoaded=false,bgImportActive=null
+const bgDigest=value=>createHash('sha256').update(value).digest('hex')
+const bgDevice=()=>device?.keyId?bgDigest(device.keyId+'\n'+PAIR_SECRET):null
+const bgID=x=>typeof x==='string'&&/^[a-f0-9]{48}$/.test(x)
+const bgRequestID=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x)
+const bgSize=x=>Number.isSafeInteger(x)&&x>=4&&x<=32*1024**3
+const bgSHA=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+const bgFields=(p,keys)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===keys.length&&keys.every(k=>Object.hasOwn(p,k))
+function bgStorage(create=false){
+  const parent=dirname(bgImportRoot),parentStat=lstatSync(parent)
+  if(!parentStat.isDirectory()||parentStat.isSymbolicLink()||parentStat.uid!==process.getuid?.()||(parentStat.mode&0o022)!==0||realpathSync(parent)!==parent)throw Error('Unsafe background import storage')
+  if(create)try{mkdirSync(bgImportRoot,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
+  const st=lstatSync(bgImportRoot)
+  if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid?.()||(st.mode&0o077)!==0||realpathSync(bgImportRoot)!==bgImportRoot||containsPath(cwd,bgImportRoot))throw Error('Unsafe background import storage')
+}
+function bgPaths(job){
+  const home=realpathSync(homedir()),downloads=resolve(home,'Downloads')
+  if(!bgID(job.id)||realpathSync(downloads)!==downloads||!statSync(downloads).isDirectory()||statSync(downloads).uid!==process.getuid?.())throw Error('Unsafe background import folder')
+  return {temp:resolve(downloads,'.opened-xip-bg-'+job.id+'.part'),target:resolve(downloads,'Xcode.xip'),downloads}
+}
+function bgRegular(path,links=1){const st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||st.uid!==process.getuid?.()||(st.mode&0o077)!==0||st.nlink!==links)throw Error('Unsafe background import file');return st}
+function bgPersist(job){
+  bgStorage(true)
+  try{bgRegular(bgImportManifest)}catch(e){if(e.code!=='ENOENT')throw e}
+  const next=resolve(bgImportRoot,'job-'+randomBytes(16).toString('hex')+'.tmp');let fd
+  try{fd=openSync(next,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,JSON.stringify(job));fdatasyncSync(fd);closeSync(fd);fd=undefined;renameSync(next,bgImportManifest)}finally{if(fd!==undefined)try{closeSync(fd)}catch{};try{unlinkSync(next)}catch{}}
+}
+function bgRemovePart(job){try{const {temp}=bgPaths(job);bgRegular(temp);unlinkSync(temp)}catch(e){if(e.code!=='ENOENT')throw e}}
+function bgFinishReceipt(job){
+  const {temp,target}=bgPaths(job)
+  // Recovery only for previously SHA-verified publishing state. A link created
+  // before an interrupted manifest commit must identify the exact same inode.
+  const src=bgRegular(temp,2),dst=bgRegular(target,2)
+  if(src.dev!==dst.dev||src.ino!==dst.ino||src.size!==job.size)throw Error('Invalid background import publication')
+  job.state='imported';job.offset=job.size;bgPersist(job)
+  try{unlinkSync(temp)}catch{}
+  observed=attempted=archiveStamp()
+}
+function bgLoad(){
+  if(bgImportLoaded)return bgImportJob
+  let fd,loaded
+  try{bgStorage();fd=openSync(bgImportManifest,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);const st=fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid?.()||(st.mode&0o077)!==0||st.size>8192)throw Error();loaded=JSON.parse(readFileSync(fd,'utf8'))}
+  catch(e){if(e.code==='ENOENT'){bgImportLoaded=true;return}throw Error('Invalid background import storage')}
+  finally{if(fd!==undefined)closeSync(fd)}
+  if(!loaded||!bgID(loaded.id)||(loaded.requestId!==undefined&&!bgRequestID(loaded.requestId))||!bgSHA(loaded.tokenHash)||!bgSHA(loaded.deviceHash)||!bgSHA(loaded.sha256)||!bgSize(loaded.size)||!Number.isSafeInteger(loaded.offset)||loaded.offset<0||loaded.offset>loaded.size||!Number.isSafeInteger(loaded.expiresAt)||!['waiting','receiving','paused','publishing','imported','canceled','expired'].includes(loaded.state))throw Error('Invalid background import storage')
+  if(loaded.state==='publishing'){
+    const {temp,target}=bgPaths(loaded)
+    try{bgFinishReceipt(loaded)}catch(e){
+      // No link occurred: the previous validated upload is not published;
+      // retry from byte zero, never treat unrelated target as this job.
+      try{bgRegular(temp)}catch{throw Error('Invalid background import publication')}
+      loaded.state='paused';bgPersist(loaded)
+    }
+  }else if(['receiving','waiting','paused'].includes(loaded.state)){
+    const {temp}=bgPaths(loaded);loaded.offset=bgRegular(temp).size;if(loaded.offset>loaded.size)throw Error('Invalid background import storage');loaded.state=loaded.offset?'paused':'waiting';bgPersist(loaded)
+  }else if(loaded.state==='imported'){
+    // A crash after receipt but before stage unlink leaves the exact hardlink.
+    const {temp,target}=bgPaths(loaded)
+    try{const src=bgRegular(temp,2),dst=bgRegular(target,2);if(src.dev===dst.dev&&src.ino===dst.ino)unlinkSync(temp)}catch{}
+  }else try{bgRemovePart(loaded)}catch{}
+  bgImportJob=loaded;bgImportLoaded=true;return loaded
+}
+function bgExpire(){
+  const job=bgLoad();if(!job||job.expiresAt>Date.now()||['imported','canceled','expired'].includes(job.state))return job
+  if(bgImportActive?.job===job){job.state='expired';bgPersist(job);bgImportActive.req.destroy()}else{bgRemovePart(job);job.state='expired';job.offset=0;bgPersist(job)}
+  return job
+}
+function backgroundImportBusy(){if(!setupScript)return false;try{const job=bgExpire();return !!bgImportActive||!!job&&['waiting','receiving','paused','publishing'].includes(job.state)}catch{return true}}
+function bgPublic(job){return {id:job.id,state:job.state,offset:job.offset,size:job.size,expiresAt:job.expiresAt,...(job.state==='imported'?{imported:true}:{})}}
+function bgNoArchive(home=homedir()){
+  const target=resolve(home,'Downloads','Xcode.xip')
+  for(const path of new Set([target,...sdkArchivePaths(home)])){try{lstatSync(path);throw Error('An Xcode archive already exists on the server. Move it before importing another.')}catch(e){if(e.code!=='ENOENT')throw e}}
+}
+function backgroundImportRPC(method,params){
+  if(method==='xtool/importBackgroundStart'){
+    if(!(bgFields(params,['size','sha256','confirmed'])||bgFields(params,['size','sha256','confirmed','requestId'])&&bgRequestID(params.requestId))||params.confirmed!==true||!bgSize(params.size)||!bgSHA(params.sha256))throw Error('Invalid confirmed background import request')
+    const previous=bgExpire();if(params.requestId&&previous?.requestId===params.requestId.toLowerCase()&&previous.deviceHash===bgDevice()){if(previous.size!==params.size||previous.sha256!==params.sha256||previous.expiresAt<=Date.now()||['canceled','expired'].includes(previous.state)||bgImportActive)throw Error('Background import request cannot be reused');const token=randomBytes(32).toString('hex');previous.tokenHash=bgDigest(token);bgPersist(previous);return {...bgPublic(previous),token,path:'/xtool/importBackground/'+previous.id}}
+    if(sdkImport||backgroundImportBusy()||['running','checking'].includes(setup.state)||build?.state==='running')throw Error('Finish the active setup, build or import first')
+    if(env.OPENED_XCODE)throw Error('An explicit OPENED_XCODE path is configured; use that path on the server')
+    const deviceHash=bgDevice();if(!deviceHash)throw Error('Pair the device first')
+    const home=realpathSync(homedir()),downloads=resolve(home,'Downloads');mkdirSync(downloads,{recursive:true,mode:0o700});if(realpathSync(downloads)!==downloads)throw Error('Downloads must be a regular folder')
+    bgNoArchive(home)
+    const fs=statfsSync(downloads,{bigint:true});if(fs.bavail*fs.bsize<BigInt(params.size)+4194304n)throw Error('Not enough disk space for Xcode import')
+    const token=randomBytes(32).toString('hex'),job={id:randomBytes(24).toString('hex'),...(params.requestId?{requestId:params.requestId.toLowerCase()}:{}),tokenHash:bgDigest(token),deviceHash,size:params.size,sha256:params.sha256,expiresAt:Date.now()+bgImportTTL,state:'waiting',offset:0}
+    const {temp}=bgPaths(job),fd=openSync(temp,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);closeSync(fd)
+    try{bgPersist(job)}catch(e){try{bgRemovePart(job)}catch{};throw e}
+    bgImportJob=job;bgImportLoaded=true
+    return {...bgPublic(job),token,path:'/xtool/importBackground/'+job.id}
+  }
+  const cancel=method==='xtool/importBackgroundCancel'
+  if(!(bgFields(params,cancel?['id','confirmed']:['id'])&&bgID(params.id)||bgFields(params,cancel?['requestId','confirmed']:['requestId'])&&bgRequestID(params.requestId)||!cancel&&bgFields(params,[]))||(cancel&&params.confirmed!==true))throw Error('Invalid background import request')
+  const job=bgExpire();if(!job||(params.id!==undefined&&job.id!==params.id)||(params.requestId!==undefined&&job.requestId!==params.requestId.toLowerCase())||job.deviceHash!==bgDevice())throw Error('Background import unavailable')
+  if(!cancel)return bgPublic(job)
+  if(job.state==='imported')return {...bgPublic(job),canceled:false}
+  if(!['canceled','expired'].includes(job.state)){job.state='canceled';bgPersist(job);if(bgImportActive?.job===job)bgImportActive.req.destroy();else{bgRemovePart(job);job.offset=0;bgPersist(job)}}
+  return {...bgPublic(job),canceled:true}
+}
+async function receiveBackgroundImport(req,res,reply,id){
+  const refuse=(status,message,extra={})=>{if(!res.headersSent&&!res.destroyed)res.setHeader('Connection','close');return reply(status,{error:message,...extra})}
+  let job
+  try{job=bgExpire()}catch{return refuse(503,'Background import unavailable')}
+  const authorization=req.headers.authorization
+  if(!setupScript||!job||job.id!==id||job.deviceHash!==bgDevice()||typeof authorization!=='string'||!/^Bearer [a-f0-9]{64}$/.test(authorization)||!timingSafeEqual(Buffer.from(bgDigest(authorization.slice(7)),'hex'),Buffer.from(job.tokenHash,'hex'))||req.headers.origin||!['GET','POST','DELETE'].includes(req.method))return refuse(403,'Access denied')
+  if(job.expiresAt<=Date.now())return refuse(410,'Background import expired')
+  if(req.method!=='POST'&&(req.headers['transfer-encoding']!==undefined||req.headers['content-length']!==undefined&&req.headers['content-length']!=='0'))return refuse(400,'Unexpected background import body')
+  if(req.method==='GET')return reply(200,bgPublic(job))
+  if(req.method==='DELETE'){try{if(job.state==='imported')return reply(200,{...bgPublic(job),canceled:false});if(!['canceled','expired'].includes(job.state)){job.state='canceled';bgPersist(job);if(bgImportActive?.job===job)bgImportActive.req.destroy();else{bgRemovePart(job);job.offset=0;bgPersist(job)}}return reply(200,{...bgPublic(job),canceled:true})}catch{return refuse(503,'Background import cancellation unavailable')}}
+  if(job.expiresAt<=Date.now()||['canceled','expired'].includes(job.state))return refuse(410,'Background import expired or canceled')
+  if(bgImportActive||sdkImport||['running','checking'].includes(setup.state)||build?.state==='running')return refuse(409,'Finish the active setup, build or import first')
+  if(job.state==='imported')return reply(200,bgPublic(job))
+  const rawOffset=req.headers['x-opened-upload-offset']??'0'
+  if(typeof rawOffset!=='string'||!/^(?:0|[1-9][0-9]{0,10})$/.test(rawOffset)||!Number.isSafeInteger(Number(rawOffset)))return refuse(400,'Invalid background import offset')
+  const offset=Number(rawOffset)
+  if(offset!==job.offset)return refuse(409,'Background import offset changed',bgPublic(job))
+  if(req.headers['content-range']!==undefined||req.headers['transfer-encoding']!==undefined||req.headers['content-encoding']&&req.headers['content-encoding']!=='identity'||req.headers['content-length']!==String(job.size-offset))return refuse(400,'Expected the exact remaining XIP bytes')
+  if(!['waiting','paused','receiving'].includes(job.state))return refuse(409,'Background import unavailable')
+  let fd,deadline,valid=false,corrupt=false
+  bgImportActive={job,req};const hash=createHash('sha256');let header=Buffer.alloc(0)
+  const cleanup=()=>{if(fd!==undefined)try{closeSync(fd)}catch{};fd=undefined;clearTimeout(deadline);req.socket?.setTimeout(0);bgImportActive=null}
+  try{
+    const {temp,target,downloads}=bgPaths(job);bgNoArchive(realpathSync(homedir()))
+    const old=bgRegular(temp);if(old.size!==offset)throw Error('Background import offset changed');const fs=statfsSync(downloads,{bigint:true});if(fs.bavail*fs.bsize<BigInt(job.size-offset)+4194304n)throw Error('Not enough disk space for Xcode import')
+    fd=openSync(temp,constants.O_RDWR|constants.O_NOFOLLOW|constants.O_NONBLOCK);const st=fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid?.()||(st.mode&0o077)!==0||st.dev!==old.dev||st.ino!==old.ino)throw Error('Unsafe background import file')
+    job.state='receiving';bgPersist(job)
+    req.setTimeout(120000,()=>req.destroy());deadline=setTimeout(()=>req.destroy(),Math.max(1,job.expiresAt-Date.now()));deadline.unref()
+    const acceptHeader=bytes=>{if(header.length<4){header=Buffer.concat([header,bytes.subarray(0,4-header.length)]);if(header.length===4&&!header.equals(Buffer.from('xar!'))){corrupt=true;throw Error('Not a valid Xcode XIP archive')}}}
+    // Rehash the persisted prefix lazily on resume; bounded stream, no memory
+    // accumulation and no digest state serialized past a process restart.
+    if(offset>0){let count=0;const prefix=createReadStream(null,{fd,start:0,end:offset-1,autoClose:false});for await(const bytes of prefix){if(job.state!=='receiving'||req.destroyed&& !req.complete)throw Error('Background import interrupted');count+=bytes.length;acceptHeader(bytes);hash.update(bytes)}if(count!==offset)throw Error('Incomplete background import prefix')}
+    for await(const bytes of req){
+      if(job.state!=='receiving'||job.expiresAt<=Date.now()||job.offset+bytes.length>job.size)throw Error('Invalid background import length')
+      acceptHeader(bytes)
+      let n=0;while(n<bytes.length){const count=writeSync(fd,bytes,n,bytes.length-n,job.offset+n);if(!count)throw Error('Short write');n+=count}job.offset+=n;hash.update(bytes)
+    }
+    if(job.state!=='receiving'||job.expiresAt<=Date.now()||job.offset!==job.size||header.length!==4)throw Error('Incomplete archive');if(hash.digest('hex')!==job.sha256){corrupt=true;throw Error('Corrupted archive')}
+    fdatasyncSync(fd);const finalStat=fstatSync(fd);if(finalStat.size!==job.size||finalStat.nlink!==1||finalStat.dev!==st.dev||finalStat.ino!==st.ino)throw Error('Background import source changed');closeSync(fd);fd=undefined;const finalPath=bgRegular(temp);if(finalPath.dev!==finalStat.dev||finalPath.ino!==finalStat.ino||finalPath.size!==finalStat.size)throw Error('Background import source changed');bgNoArchive(realpathSync(homedir()));job.state='publishing';bgPersist(job)
+    try{linkSync(temp,target)}catch(e){job.state='paused';bgPersist(job);throw e}bgFinishReceipt(job);valid=true
+    reply(200,bgPublic(job))
+  }catch(e){
+    if(!valid&&job.state!=='publishing'&&job.state!=='imported'){
+      if(['canceled','expired'].includes(job.state)){try{bgRemovePart(job)}catch{};job.offset=0}
+      else {if(fd!==undefined)try{if(corrupt){ftruncateSync(fd,0);job.offset=0}fdatasyncSync(fd)}catch{};job.state='paused'}
+      try{bgPersist(job)}catch{}
+    }
+    // Fixed diagnostics only; never echo paths, token, or external error text.
+    if(!res.destroyed)refuse(400,'Background import incomplete or invalid; check the confirmed offset')
+  }finally{cleanup()}
+}
+// Cleanup abandoned staging even while no phone is connected. The transfer's
+// retention deadline is absolute; published Xcode.xip is never deleted.
+if(setupScript)setInterval(()=>{try{bgExpire()}catch{}},60000).unref()
+
 function clearSDKImport() {
   if (!sdkImport) return
   clearTimeout(sdkImport.timer)
@@ -1123,7 +1356,7 @@ function sdkImportRPC(method,params) {
   const downloading=setup.state==='running'||setup.state==='checking'||build?.state==='running'
   if(method==='xtool/importStart') {
     if(params?.confirmed!==true)throw Error('Confirm the Xcode import first')
-    if(downloading||sdkImport)throw Error('Finish the active setup, build or import first')
+    if(downloading||sdkImport||backgroundImportBusy())throw Error('Finish the active setup, build or import first')
     if(env.OPENED_XCODE)throw Error('An explicit OPENED_XCODE path is configured; use that path on the server')
     const size=params?.size
     if(!Number.isSafeInteger(size)||size<4||size>32*1024**3)throw Error('Invalid Xcode archive size (maximum 32 GB)')
@@ -1200,7 +1433,7 @@ function archiveStamp() {
 }
 let observed, attempted
 function checkArchive() {
-  if (sdkImport || !automationEnabled() || build?.state === 'running' ||
+  if (sdkImport || backgroundImportBusy() || !automationEnabled() || build?.state === 'running' ||
       !(setup.state === 'missing' || (setup.state === 'failed' && setup.stage === 'import'))) return
   const stamp = archiveStamp()
   if (stamp && stamp === observed && stamp !== attempted) setupTools()
@@ -1212,7 +1445,7 @@ if (setupScript) {
 }
 
 function setupTools(check = false) {
-  if (sdkImport) throw Error('Finish or cancel the Xcode import first')
+  if (sdkImport||backgroundImportBusy()) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running' || setup.state === 'checking') return setup
   if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
   if (!check) attempted = archiveStamp()
@@ -1830,6 +2063,53 @@ function pluginCommand(method,params){
   return job
 }
 
+// Native EGM packages remain optional for Codex/Claude. Reviewer identity is
+// independent of the main chat provider and bound to the configured account.
+let codexEGM, codexTurnsStarting=0, codexControlMutations=0
+async function nativeCodexReview(){
+  if(codexEGM)return codexEGM
+  const {createNativeEGMPlugin,createEGMReview,reviewModel,reviewProviderHost}=await import('./egm-review.mjs')
+  if(codexEGM)return codexEGM
+  const stateDir=dirname(DEVICE_FILE),salt=randomBytes(32)
+  const plugin=createNativeEGMPlugin({engine:'codex',stateDir,binary:'codex',
+    options:()=>({cwd:stateDir,env:{PATH:env.PATH,HOME:env.HOME||homedir(),CODEX_HOME:env.CODEX_HOME||resolve(homedir(),'.codex'),LANG:env.LANG||'C.UTF-8'}})})
+  const routeID=fields=>createHash('sha256').update(salt).update(JSON.stringify(fields)).digest('hex')
+  async function choices(){
+    if((await plugin.status()).state!=='installed')return []
+    const account=(await rpc('account/read',{refreshToken:false},15000))?.account
+    if(account?.type!=='chatgpt')return []
+    const rows=[]
+    try{
+      let cursor,seen=new Set()
+      for(let i=0;i<5;i++){
+        const data=await rpc('model/list',{limit:100,...(cursor?{cursor}:{})},15000)
+        for(const row of data?.data??[]){
+          const model=row?.model
+          if(typeof model!=='string'||! /^[a-zA-Z0-9_.:/-]{1,160}$/.test(model)||seen.has(model))continue
+          seen.add(model)
+          const id=routeID(['chatgpt',accountGeneration,account.email,model])
+          rows.push({id,label:'ChatGPT',provider:'chatgpt',model,host:'chatgpt.com',native:true})
+        }
+        cursor=data?.nextCursor
+        if(!cursor)break
+      }
+    }catch{}
+    for(const [id,p] of providers){
+      try{
+        if(!p?.key||typeof p.model!=='string'||p.model.includes(p.key)||typeof p.name!=='string'||p.name.includes(p.key)||p.baseURL.includes(p.key))continue
+        const host=reviewProviderHost(p.baseURL,'responses')
+        rows.push({id:routeID([id,p.name,p.model,p.baseURL,p.key]),label:p.name,provider:id,model:p.model,host,baseURL:p.baseURL,key:p.key,mode:'responses'})
+      }catch{}
+    }
+    return rows
+  }
+  const review=createEGMReview({directory:newThreadFolder,
+    routes:async()=> (await choices()).map(({id,label,provider,model,host})=>({id,label,provider,model,host})),
+    resolveRoute:async id=>{if(activeTurns.size||writableTurns.size||codexTurnsStarting||codexControlMutations||loggingOut||plugin.busy())return null;const generation=accountGeneration,selected=(await choices()).find(row=>row.id===id);return activeTurns.size||writableTurns.size||codexTurnsStarting||codexControlMutations||loggingOut||plugin.busy()||generation!==accountGeneration?null:selected||null},
+    run:args=>args.route.native===true?plugin.run(args):reviewModel(args)})
+  codexEGM={plugin,review}
+  return codexEGM
+}
 let workspaceAccount, workspaceAccountAt=0, accountGeneration=0, loggingOut=false
 async function accountFor(method) {
   const local=typeof method==='string'&&(method.startsWith('workspace/')||method.startsWith('fs/')||method.startsWith('terminal/')||method==='plugin/catalog'||method==='plugin/actionStatus'||method==='plugin/details'||method==='integration/actionStatus'||method.startsWith('xtool/import'))
@@ -2026,6 +2306,16 @@ async function restoredHistory(method,params){
   }finally{restoredLocks.delete(id)}
 }
 async function dispatch(method, params) {
+  if(openedEngine!=='codex')return dispatchCore(method,params)
+  const starts=method==='turn/start'
+  const mutation=['provider/save','provider/delete','provider/select','account/logout','plugin/action','egm/pluginInstall'].includes(method)
+  if(starts&&(codexEGM?.review.busy()||codexEGM?.plugin.busy()||codexControlMutations))throw Error('Wait for current Goldfish operation')
+  if(mutation&&(codexTurnsStarting||codexEGM?.plugin.busy()||(method!=='account/logout'&&codexEGM?.review.busy())))throw Error('Wait for current Goldfish operation')
+  if(starts)codexTurnsStarting++
+  if(mutation)codexControlMutations++
+  try{return await dispatchCore(method,params)}finally{if(starts)codexTurnsStarting--;if(mutation)codexControlMutations--}
+}
+async function dispatchCore(method, params) {
   if(method==="backup/importHistory"||(typeof method==='string'&&method.startsWith('backup/history'))||(historyName(params?.threadId)&&(method.startsWith("thread/")||method.startsWith("turn/"))))return restoredHistory(method,params)
   // Consume the signed client receipt at the gateway; never forward unknown
   // Opened Chat RPC fields or accept caller-supplied internal context.
@@ -2041,24 +2331,45 @@ async function dispatch(method, params) {
   }
   // Authentication must work before the agent has signed in. Dispatch is called
   // only after paired-device proof verification; no agent tool routes here.
-  if(['claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey'].includes(method)){
+  if(['claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey','claude/auth/loginCapabilities','claude/auth/loginStart','claude/auth/loginStatus','claude/auth/loginSubmit','claude/auth/loginCancel'].includes(method)){
     if(openedEngine!=='claude')throw Error('This operation requires Claude Code')
     const engine=await getAlternateEngine()
     const result=await engine.rpc(method,params)
-    if(method!=='claude/auth/status'){workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
+    if(!['claude/auth/status','claude/auth/loginCapabilities'].includes(method)){workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++}
     return result
   }
   // The signed idle poll needs no Codex round trip and never issues a ticket.
   if (method === 'xtool/pending' && (!automationEnabled() || !build?.auto || build.state !== 'finished'))
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
+  // Signed owner status, recovery and cancellation must not depend on
+  // a currently reachable agent/provider account. This path never starts a review.
+  if(method==='egm/pluginStatus'||method==='egm/pluginInstall'){
+    if(!['codex','claude'].includes(openedEngine))throw Error('Native Goldfish plugin unavailable for this engine')
+    if(method==='egm/pluginStatus'&&Object.keys(params??{}).length)throw Error('Invalid EGM status request')
+    if(method==='egm/pluginInstall'){
+      if(activeTurns.size||writableTurns.size||build?.state==='running'||loggingOut)throw Error('Wait for current activity')
+      const account=await accountFor(method)
+      if(account?.type!==(openedEngine==='codex'?'chatgpt':'claude'))throw Error('Sign in before installing the plugin')
+    }
+    if(openedEngine==='claude')return (await getAlternateEngine()).rpc(method,params)
+    const {plugin,review}=await nativeCodexReview()
+    if(method==='egm/pluginInstall'&&(review.busy()||activeTurns.size||writableTurns.size||codexTurnsStarting))throw Error('Wait for current review or turn')
+    return method==='egm/pluginStatus'?plugin.status():plugin.install(params)
+  }
+  if(['egm/options','egm/status','egm/cancel'].includes(method)){
+    if(!['codex','claude','hermes','ensemble'].includes(openedEngine))throw Error('Independent review unavailable for this engine')
+    if(typeof params?.cwd!=='string'||!params.cwd||params.cwd===cwd||newThreadFolder(params.cwd)!==params.cwd)throw Error('Select a project inside the workspace')
+    return openedEngine==='codex'?(await nativeCodexReview()).review.rpc(method,params):(await getAlternateEngine()).rpc(method,params)
+  }
   const account = await accountFor(method)
   const codexMode=openedEngine==='codex'
+  if(codexMode&&method==='turn/start'&&(codexEGM?.review.busy()||codexEGM?.plugin.busy()))throw Error('Wait for current Goldfish operation')
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
-      toolSetup:!!setupScript,xtoolImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
+      toolSetup:!!setupScript,xtoolImport:!!setupScript,xtoolBackgroundImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
       workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
-      advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
+      egmNativePlugin:['codex','claude'].includes(openedEngine),egmBundled:openedEngine==='ensemble',ensembleRoleModels:openedEngine==='ensemble'&&(await getAlternateEngine()).roleModelsAvailable===true,advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
   if (loggedIn && setupScript && method === 'xtool/disable') {
@@ -2076,6 +2387,7 @@ async function dispatch(method, params) {
     if (build?.auto && build.state === 'finished') return {id:build.id,path:artifactPath(),watch:writableTurns.size>0}
     return {}
   }
+  if (loggedIn && setupScript && ['xtool/importBackgroundStart','xtool/importBackgroundStatus','xtool/importBackgroundCancel'].includes(method)) return backgroundImportRPC(method,params)
   if (loggedIn && setupScript && ['xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel'].includes(method)) return sdkImportRPC(method,params)
   if (loggedIn && setupScript && method === 'xtool/setup') {
     setupTools()
@@ -2133,7 +2445,12 @@ async function dispatch(method, params) {
     return steelBrowser.stopByOwner(params.threadId,params.sessionId,integrations.steel.key)
   }
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
-  if (openedEngine==='ensemble' && loggedIn && method==='ensemble/memberStatus')return (await getAlternateEngine()).rpc(method,params)
+  if(typeof method==='string'&&method.startsWith('egm/')){
+    if(!['codex','claude','hermes','ensemble'].includes(openedEngine)||method!=='egm/start'||!loggedIn)throw Error('Independent review unavailable for this engine')
+    if(typeof params?.cwd!=='string'||!params.cwd||params.cwd===cwd||newThreadFolder(params.cwd)!==params.cwd)throw Error('Select a project inside the workspace')
+    return openedEngine==='codex'?(await nativeCodexReview()).review.rpc(method,params):(await getAlternateEngine()).rpc(method,params)
+  }
+  if (openedEngine==='ensemble' && loggedIn && ['ensemble/roleModels','ensemble/memberStatus','ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave'].includes(method))return (await getAlternateEngine()).rpc(method,params)
   if (openedEngine==='hermes' && loggedIn && method==='turn/approval')return (await getAlternateEngine()).rpc(method,params)
   if (openedEngine==='hermes' && loggedIn && ['hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete'].includes(method))return (await getAlternateEngine()).rpc(method,params)
   if (codexMode && loggedIn && typeof method==='string' && method.startsWith('provider/')) return providerCommand(method,params)
@@ -2171,7 +2488,7 @@ async function dispatch(method, params) {
     if(method==='thread/read'){const browsers=steelBrowser.records(params.threadId);if(browsers.length)return {...response,openedBrowsers:browsers}}
     return response
   }
-  if (method === 'account/logout') { pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginCatalog.apps={state:'idle',runtimeState:'idle',entries:[]};pluginCatalog.mcp={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
+  if (method === 'account/logout') { codexEGM?.review.close();pluginAccountEpoch++;pluginCatalog.generation++;pluginCatalog.started=0;pluginCatalog.local={state:'idle',entries:[]};pluginCatalog.remote={state:'idle',entries:[]};pluginCatalog.apps={state:'idle',runtimeState:'idle',entries:[]};pluginCatalog.mcp={state:'idle',entries:[]};pluginRecords.clear();pluginJobs.clear();revokeTicket(); if (build) build.auto = false; await stopCustom();providerID='chatgpt' }
   if (!loggedIn || !allowed.has(method)) { if(method==='account/logout')loggingOut=false; throw Error('Требуется вход через ChatGPT') }
   const routedMethods=['thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','turn/start','turn/interrupt','model/list']
   const requestedProvider=routedMethods.includes(method)?params?.openedProvider:undefined
@@ -2218,7 +2535,14 @@ async function dispatch(method, params) {
         if(resumed?.thread?.id!==params.threadId)throw Error('Не удалось открыть чат провайдера')
         route.resumedThreads.add(params.threadId)
       }
-      const result = await route.rpc(method,params)
+      let result = await route.rpc(method,params)
+      if(result?.turn){
+        const tid=result.turn.id
+        noteCodexMetadata(selectedID,params.threadId,tid,{requested:params.model,actual:result.turn.model})
+        const rows=readCodexMetadata(codexMetadataPath(selectedID,params.threadId))
+        const row=metadataIdentity(tid)&&Object.hasOwn(rows,tid)?rows[tid]:undefined
+        result={...result,turn:enrichCodexTurn(result.turn,row,params.model)}
+      }
       const turnId = result.turn?.id
       if (turnId && route.alive && !completedTurns.delete(turnId) && !['completed','failed','interrupted'].includes(result.turn?.status)) {activeTurns.add(turnId);turnRoutes.set(turnId,route)}
       if (activeTurns.has(turnId) && params.threadId && params.sandboxPolicy?.type === 'workspaceWrite')
@@ -2240,6 +2564,11 @@ async function dispatch(method, params) {
   try { response = await route.rpc(method, params) }
   finally { if(method==='account/logout'){loggingOut=false;workspaceAccount=undefined;workspaceAccountAt=0;accountGeneration++} }
   if(useCustom&&['thread/start','thread/resume'].includes(method)&&typeof response?.thread?.id==='string')route.resumedThreads.add(response.thread.id)
+  if(method==='thread/read'||method==='thread/resume')response=enrichCodexHistory(selectedID,response)
+  if(method==='thread/delete'){
+    const path=codexMetadataPath(selectedID,params.threadId)
+    if(path)try{unlinkSync(path)}catch{}
+  }
   if(method==='thread/read'){const browsers=steelBrowser.records(params.threadId);if(browsers.length)response={...response,openedBrowsers:browsers}}
   if (method === 'thread/read' && build?.threadId && build.threadId === params.threadId &&
       build.state === 'finished' && artifactPath().endsWith('.ipa')) {
@@ -2253,12 +2582,17 @@ const tls = process.env.OPENED_TLS
 const server = tls ? https.createServer({
   key:readFileSync(tls+'/key.pem'), cert:readFileSync(tls+'/cert.pem'), minVersion:'TLSv1.2'
 }) : http.createServer()
+// XIP uploads can take hours; preserve the normal RPC request deadline.
+server.requestTimeout=bgImportTTL
 server.on('request', async (req,res) => {
   function reply(status, body) {
     if(res.destroyed||res.writableEnded||res.headersSent)return
     res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
     res.end(JSON.stringify(body))
   }
+  const bgMatch=/^\/xtool\/importBackground\/([a-f0-9]{48})$/.exec(req.url??'')
+  if(bgMatch)return receiveBackgroundImport(req,res,reply,bgMatch[1])
+  const requestDeadline=setTimeout(()=>req.destroy(),300000);requestDeadline.unref();req.once('end',()=>clearTimeout(requestDeadline));req.once('close',()=>clearTimeout(requestDeadline));res.once('finish',()=>clearTimeout(requestDeadline))
   if (ticket && req.url === ticket.url && Date.now() < ticket.expires &&
       !req.headers.origin && ['GET','HEAD'].includes(req.method)) {
     res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':ticket.size,
@@ -2328,7 +2662,7 @@ server.on('request', async (req,res) => {
     }
     // Only verified paired-device requests reach diagnostics, even if the
     // underlying agent is temporarily unavailable.
-    if(method==='diagnostics/logs')return reply(200,{entries:diagnosticEntries.slice().reverse()})
+    if(method==='diagnostics/logs')return reply(200,{entries:[...diagnosticEntries,...hermesRunDiagnostics.values()].sort((a,b)=>b.timestamp.localeCompare(a.timestamp))})
     // This is exclusively a paired-phone RPC, not an agent tool. No OAuth
     // credentials or arbitrary filesystem data; only user-entered API keys.
     if(method==='backup/credentials'){

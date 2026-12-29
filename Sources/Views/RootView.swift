@@ -99,13 +99,18 @@ private struct EngineWorkspace: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if profile.kind.usesOpenCode && opened {
                 OpenCodeTabs()
             } else if !profile.kind.usesOpenCode && gateway.ready {
                 CodexTabs { engines.remove(profile.id) }.environmentObject(gateway)
             } else {
                 startup
+            }
+        }
+        .sheet(isPresented: $gateway.claudeAccountLoginPresented) {
+            ClaudeAccountLoginView(api: gateway, route: .standalone) {
+                guard try await gateway.check() else { throw GatewayError("Claude account sign-in is not confirmed") }
             }
         }
         .environmentObject(store)
@@ -150,6 +155,7 @@ private struct EngineWorkspace: View {
         .onChange(of: gateway.ready) { ready in
             guard canConnect, !profile.kind.usesOpenCode, ready, gateway.reachable, !connecting else { return }
             engines.report(.idle, for: profile.id)
+            XtoolImportCoordinator.shared.reconnect(host: profile.kind.usesOpenCode ? .openCode : .codex(gateway), store: store)
             scheduleBackupOnce()
         }
         .onChange(of: gateway.reachable) { reachable in
@@ -208,6 +214,11 @@ private struct EngineWorkspace: View {
                             }
                         }.disabled(connecting || gateway.busy || (showClaudeAPIForm && claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                         if let error = gateway.error { Text(verbatim: L10n.diagnostic(error)).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    if profile.kind == .claude && !gateway.ready && gateway.claudeAccountLoginSupported {
+                        Button(CatalogLanguage.text("Войти через аккаунт Claude", "Sign in with Claude account", "Увійти через акаунт Claude")) {
+                            gateway.presentClaudeAccountLogin()
+                        }.disabled(connecting || gateway.busy)
                     }
                     if !gateway.code.isEmpty {
                         Text(verbatim: gateway.code).font(.title.monospaced())
@@ -304,6 +315,9 @@ private struct EngineWorkspace: View {
                 }
             } else {
                 if !gateway.ready {
+                    if profile.kind == .claude && gateway.claudeAccountLoginPresented && gateway.claudeAccountLoginSupported {
+                        engines.report(.connecting, for: profile.id); return
+                    }
                     try await gateway.connect(credentials.address, credentials.secret, engine: profile.kind.rawValue, rememberLegacy: false)
                     guard canConnect, !Task.isCancelled else { return }
                     if !gateway.ready { engines.report(.connecting, for: profile.id); return }

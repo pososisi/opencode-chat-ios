@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 func codexReasoningTitle(_ value: String) -> String {
     switch value.lowercased() {
@@ -15,11 +16,13 @@ func codexReasoningTitle(_ value: String) -> String {
 }
 
 struct CodexModelsView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
+    @Environment(\.scenePhase) private var scenePhase
     @State private var search = ""
     @State private var name = ""
     @State private var model = ""
-    @State private var baseURL = "https://api.openai.com/v1"
+    @State private var baseURL = ""
     @State private var key = ""
     @State private var edit = false
     @State private var confirmDelete = false
@@ -32,6 +35,22 @@ struct CodexModelsView: View {
     @State private var hermesAPIMode = "chat_completions"
     @State private var hermesError: String?
     @State private var ensembleStates: [String: String] = [:]
+    @State private var ensembleLoadedScope = ""
+    @State private var ensembleStatusLoading = false
+    @State private var ensembleStatusFailed = false
+    @State private var ensembleStatusRequest = 0
+    @State private var ensembleMemberConnection: EnsembleMemberConnectionTarget?
+    @State private var ensembleConnectionScope = ""
+    private enum EnsembleRoleTab: String { case main, reviewer }
+    @State private var ensembleRoleTab: EnsembleRoleTab = .main
+    @State private var ensembleMainSearch = ""
+    @State private var ensembleReviewerSearch = ""
+    @State private var ensembleRoleModels: [String] = []
+    @State private var ensembleRoleCatalogScope = ""
+    @State private var ensembleRoleCatalogLoad = UUID()
+    @State private var ensembleRoleCatalogAvailable = false
+    @State private var ensembleRoleCatalogLoading = false
+    @State private var ensembleRoleCatalogError = false
 
     private struct ProviderCard: Identifiable {
         let id: String
@@ -82,7 +101,9 @@ struct CodexModelsView: View {
         let query = CatalogQuery(search)
         if api.engineID == "hermes" {
             let modelsByProvider = Dictionary(grouping: api.hermesCatalogModels, by: \.providerID)
-            return api.hermesCatalogProviders.compactMap { provider in
+            return api.hermesCatalogProviders.sorted {
+                menuNameOrder($0.name, $0.id, $1.name, $1.id)
+            }.compactMap { provider in
                 let all = modelsByProvider[provider.id] ?? []
                 let matchesProvider = query.matches([provider.name, provider.id])
                 let matching = matchesProvider ? all : all.filter { query.matches([provider.name, $0.name, $0.modelID]) }
@@ -92,7 +113,7 @@ struct CodexModelsView: View {
                                         active: all.isEmpty ? native?["hasKey"] as? Bool == true : all.contains { $0.enabled == true },
                                         info: native)
                 let entries = matching.sorted {
-                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                    menuNameOrder($0.name, $0.uniqueKey, $1.name, $1.uniqueKey)
                 }.map { ModelEntry(id: $0.id, title: $0.name) }
                 return ProviderGroup(card: card, models: entries, groupID: provider.id, allIDs: all.map(\.id))
             }
@@ -111,67 +132,264 @@ struct CodexModelsView: View {
                 return ModelEntry(id: id, title: title)
             }
             guard matchesProvider || !models.isEmpty else { return nil }
-            return ProviderGroup(card: card, models: models)
+            return ProviderGroup(card: card, models: models.sorted { menuNameOrder($0.title, $0.id, $1.title, $1.id) })
+        }.sorted { menuNameOrder($0.card.name, $0.id, $1.card.name, $1.id) }
+    }
+
+    private struct EnsembleTeam: Identifiable {
+        let id: String
+        let title: String
+        let members: [String]
+    }
+
+    private var ensembleScope: String { api.profileScope + "|" + api.menuReceiptScope }
+    private var ensembleStatesCurrent: Bool {
+        api.engineID == "ensemble" && api.isNetworkActive && scenePhase == .active && ensembleLoadedScope == ensembleScope
+    }
+    private var scopedEnsembleStates: [String: String] {
+        ensembleStatesCurrent && !ensembleStatusLoading && !ensembleStatusFailed ? ensembleStates : [:]
+    }
+
+    private var ensembleTeams: [EnsembleTeam] {
+        var seen = Set<String>()
+        return api.catalog(for: api.engineID).compactMap { item -> EnsembleTeam? in
+            guard let id = item["model"] as? String, !id.isEmpty,
+                  let members = item["openedEnsembleMembers"] as? [String], members.count == 2,
+                  members.allSatisfy({ !$0.isEmpty }), members[0] != members[1],
+                  seen.insert(id).inserted else { return nil }
+            return EnsembleTeam(id: id, title: item["displayName"] as? String ?? id, members: members)
+        }.sorted { menuNameOrder($0.title, $0.id, $1.title, $1.id) }
+    }
+
+    private func ensembleMemberKind(_ program: String) -> EngineKind? {
+        switch program {
+        case "opencode": return .openCode
+        case "claude": return .claude
+        case "codex": return .codex
+        case "hermes": return .hermes
+        default: return nil
         }
     }
 
-    private var ensembleRoster: some View {
-        let members = [EngineKind.openCode, .claude, .codex, .hermes]
-        let catalog = api.catalog(for: api.engineID)
-        return Section {
-            ForEach(members, id: \.self) { member in
-                let program = member == .openCode ? "opencode" : member.rawValue
-                let presets = catalog.filter { ($0["openedEnsembleMembers"] as? [String] ?? []).contains(program) }
-                DisclosureGroup {
-                    if presets.isEmpty {
-                        Text(verbatim: member == .hermes
-                             ? CatalogLanguage.text("Нативный адаптер Hermes для Ensemble пока не подтверждён.", "A native Hermes adapter for Ensemble has not been verified.", "Нативний адаптер Hermes для Ensemble ще не підтверджено.")
-                             : CatalogLanguage.text("Настройте этого агента на том же сервере Ensemble.", "Configure this agent on the same Ensemble server.", "Налаштуйте цього агента на тому ж сервері Ensemble."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        Text(verbatim: CatalogLanguage.text("Модель задаётся в конфигурации агента на сервере.", "Its model is configured on the server.", "Модель задається в конфігурації агента на сервері."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                        ForEach(presets.compactMap { item -> ModelEntry? in
-                            guard let id = item["model"] as? String else { return nil }
-                            return ModelEntry(id: id, title: item["displayName"] as? String ?? id)
-                        }) { preset in
-                            Button { api.select(preset.id) } label: {
-                                HStack {
-                                    Text(verbatim: preset.title)
-                                    Spacer()
-                                    if api.model == preset.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
-                                }
-                            }
-                            .disabled(!api.visibleIDs.contains(preset.id))
-                        }
-                    }
-                    if member == .codex || member == .claude {
-                        Link(CatalogLanguage.text("Подключить на сервере", "Connect on server", "Підключити на сервері"),
-                             destination: URL(string: "https://michelhelsdingen.github.io/ensemble/getting-started")!)
-                            .foregroundStyle(AppTheme.accent)
-                    }
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(member.title).font(.headline)
-                            Text(verbatim: ensembleMemberStatus(program, hasPresets: !presets.isEmpty))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: { Image(systemName: member.symbol).foregroundStyle(AppTheme.accent) }
-                }
-                .listRowBackground(AppTheme.cardBackground)
-            }
-        } header: {
-            Text(verbatim: CatalogLanguage.text("Участники Ensemble", "Ensemble members", "Учасники Ensemble"))
-        } footer: {
-            Text(verbatim: CatalogLanguage.text("Команды доступны по конфигурации сервера; вход и модели каждого участника проверяются отдельно.", "Teams follow the server configuration; each member's login and model are managed separately.", "Команди доступні за конфігурацією сервера; вхід і моделі учасників перевіряються окремо."))
+    private func ensembleMemberTitle(_ program: String) -> String {
+        ensembleMemberKind(program)?.title ?? program
+    }
+
+    private var ensembleConfiguredMembers: [String] {
+        let catalogMembers = Set(ensembleTeams.flatMap(\.members))
+        let reported = ensembleStatesCurrent && !ensembleStatusFailed ? ensembleStates.filter { $0.value != "notConfigured" }.map(\.key) : []
+        return Array(catalogMembers.union(reported)).sorted {
+            menuNameOrder(ensembleMemberTitle($0), $0, ensembleMemberTitle($1), $1)
         }
+    }
+
+    private var ensembleRoleTitle: String {
+        ensembleRoleTab == .main
+            ? CatalogLanguage.text("Основной агент", "Main agent", "Основний агент")
+            : CatalogLanguage.text("Ревьюер", "Reviewer", "Рев’юер")
+    }
+    private var selectedEnsembleTeam: EnsembleTeam? {
+        ensembleTeams.first { $0.id == api.model }
+    }
+    private var ensembleRoleIndex: Int { ensembleRoleTab == .main ? 0 : 1 }
+    private var ensembleSelectedMember: String? { selectedEnsembleTeam?.members[ensembleRoleIndex] }
+    private var ensembleRoleScope: String {
+        ensembleScope + "|" + api.model + "|" + ensembleRoleTab.rawValue
+    }
+    private var ensembleRoleModelsCurrent: Bool {
+        ensembleRoleCatalogScope == ensembleRoleScope && ensembleRoleCatalogAvailable
+    }
+    private var ensembleSearchBinding: Binding<String> {
+        ensembleRoleTab == .main ? $ensembleMainSearch : $ensembleReviewerSearch
+    }
+    private var ensembleRoleCandidates: [EnsembleTeam] {
+        let opposite = selectedEnsembleTeam?.members[1 - ensembleRoleIndex]
+        return ensembleTeams.filter { opposite == nil || $0.members[1 - ensembleRoleIndex] == opposite }
+    }
+    private func selectEnsembleRole(_ team: EnsembleTeam) {
+        guard !api.busy, ensembleRoleCandidates.contains(where: { $0.id == team.id }) else { return }
+        // Older versions could hide an entire team. The new tabs select an
+        // actual pair; explicitly make only that selected pair visible.
+        if !api.visibleIDs.contains(team.id) { api.setModelVisible(team.id, true) }
+        api.select(team.id)
+    }
+    private var ensembleScopedModels: [String] {
+        ensembleRoleModelsCurrent ? ensembleRoleModels : []
+    }
+    private var reverseEnsembleTeam: EnsembleTeam? {
+        guard let current = selectedEnsembleTeam else { return nil }
+        return ensembleTeams.first { $0.members == Array(current.members.reversed()) }
+    }
+    private func swapEnsembleRoles(_ team: EnsembleTeam) {
+        guard !api.busy, reverseEnsembleTeam?.id == team.id else { return }
+        // A swap is a separate explicit action, never an implicit change to
+        // the other role when selecting only the current role's engine.
+        if !api.visibleIDs.contains(team.id) { api.setModelVisible(team.id, true) }
+        api.select(team.id)
+    }
+    @ViewBuilder private func ensembleEngineCard(_ candidates: [EnsembleTeam]) -> some View {
+        if !candidates.isEmpty {
+            Menu {
+                ForEach(candidates) { pair in
+                    let program = pair.members[ensembleRoleIndex]
+                    Button { selectEnsembleRole(pair) } label: {
+                        let title = ensembleMemberTitle(program) + (selectedEnsembleTeam == nil
+                            ? " · " + ensembleMemberTitle(pair.members[1 - ensembleRoleIndex]) : "")
+                        if selectedEnsembleTeam?.id == pair.id { Label(title, systemImage: "checkmark") }
+                        else { Text(verbatim: title) }
+                    }
+                }
+                if let reversed = reverseEnsembleTeam {
+                    Divider()
+                    Button { swapEnsembleRoles(reversed) } label: {
+                        Label(CatalogLanguage.text("Поменять роли", "Swap roles", "Поміняти ролі") + " · "
+                            + ensembleMemberTitle(reversed.members[0]) + " → " + ensembleMemberTitle(reversed.members[1]),
+                            systemImage: "arrow.left.arrow.right")
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: ensembleSelectedMember.flatMap(ensembleMemberKind)?.symbol ?? "cpu")
+                        .font(.system(size: 19, weight: .semibold)).foregroundStyle(AppTheme.accent)
+                        .frame(width: 42, height: 42)
+                        .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: ensembleSelectedMember.map(ensembleMemberTitle)
+                            ?? CatalogLanguage.text("Движок не выбран", "No engine selected", "Рушій не вибрано"))
+                            .font(.headline).foregroundStyle(AppTheme.primaryInk)
+                        if let program = ensembleSelectedMember {
+                            Text(verbatim: ensembleMemberStatus(program)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.disabled(api.busy)
+                .accessibilityHint(Text(verbatim: CatalogLanguage.text("Изменить движок этой роли", "Change this role’s engine", "Змінити рушій цієї ролі")))
+        } else {
+            Text(verbatim: CatalogLanguage.text("Нет доступной пары движков", "No available engine pair", "Немає доступної пари рушіїв")).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+    @ViewBuilder private var ensembleCatalogContent: some View {
+        let query = CatalogQuery(ensembleSearchBinding.wrappedValue)
+        let candidates = ensembleRoleCandidates
+        let selectedProgram = ensembleSelectedMember ?? ""
+        let selectedProgramTitle = ensembleMemberTitle(selectedProgram)
+        let models = ensembleScopedModels.filter { model in
+            let provider = selectedProgram == "opencode"
+                ? (model.components(separatedBy: "/").first ?? selectedProgramTitle)
+                : selectedProgramTitle
+            return query.matches([model, provider, selectedProgramTitle])
+        }
+        Section {
+            ensembleEngineCard(candidates)
+        } header: { Text(verbatim: ensembleRoleTitle) }.listRowBackground(AppTheme.cardBackground)
+
+        if let program = ensembleSelectedMember {
+            let role = ensembleRoleTab.rawValue
+            let actionScope = ensembleRoleScope
+            if ensembleRoleCatalogLoading && ensembleRoleCatalogScope == ensembleRoleScope {
+                ProgressView(CatalogLanguage.text("Загружаем модели…", "Loading models…", "Завантажуємо моделі…"))
+                    .listRowBackground(AppTheme.cardBackground)
+            } else if models.isEmpty {
+                Text(verbatim: !ensembleRoleModelsCurrent
+                     ? CatalogLanguage.text("Настройте подключение участника или обновите сервер.", "Configure this member or update the server.", "Налаштуйте підключення учасника або оновіть сервер.")
+                     : query.isEmpty
+                        ? CatalogLanguage.text("Нет доступных моделей", "No available models", "Немає доступних моделей")
+                        : CatalogLanguage.text("Ничего не найдено", "No results", "Нічого не знайдено"))
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+            } else {
+                let groupName: (String) -> String = { model in
+                    program == "opencode" ? model.components(separatedBy: "/").first ?? ensembleMemberTitle(program) : ensembleMemberTitle(program)
+                }
+                let groups = Dictionary(grouping: models, by: groupName)
+                let allGroups = Dictionary(grouping: ensembleScopedModels, by: groupName)
+                ForEach(groups.keys.sorted(), id: \.self) { group in
+                    let entries = (groups[group] ?? []).sorted()
+                    let allEntries = (allGroups[group] ?? []).sorted()
+                    let enabled = allEntries.filter { api.ensembleRoleModelVisible($0, role: role, program: program) }.count
+                    ModelProviderSection {
+                        ModelProviderHeader(title: group, subtitle: "\(enabled) / \(allEntries.count)", active: enabled > 0,
+                            onActivation: {
+                                guard !api.busy else { return }
+                                api.setEnsembleRoleModelsVisible(allEntries, role: role, program: program, visible: enabled != allEntries.count)
+                            }) {
+                            Menu {
+                                Button { openEnsembleMemberConnection(program, expectedScope: actionScope) } label: {
+                                    Label(CatalogLanguage.text("Провайдеры и API-ключи", "Providers and API keys", "Провайдери та API-ключі"), systemImage: "key.horizontal")
+                                }
+                            } label: { ModelProviderMenuIcon() }
+                            .buttonStyle(.borderless)
+                            .disabled(api.busy || !api.isNetworkActive)
+                            .accessibilityLabel(CatalogLanguage.text("Провайдеры и API-ключи", "Providers and API keys", "Провайдери та API-ключі"))
+                        }
+                    } rows: {
+                        ForEach(entries, id: \.self) { model in
+                            let enabled = api.ensembleRoleModelVisible(model, role: role, program: program)
+                            ModelToggleRow(title: model, subtitle: "", isEnabled: enabled, isAvailable: !api.busy,
+                                onToggle: { api.setEnsembleRoleModelVisible(model, role: role, program: program, visible: !enabled) })
+                        }
+                    }
+                }
+                Text(verbatim: CatalogLanguage.text("Отмеченные модели доступны в меню чата.", "Marked models are available in the chat menu.", "Позначені моделі доступні в меню чату."))
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+            }
+        }
+        if ensembleStatesCurrent && ensembleStatusFailed || ensembleRoleCatalogScope == ensembleRoleScope && ensembleRoleCatalogError {
+            Text(verbatim: CatalogLanguage.text("Не удалось обновить данные. Потяните вниз для обновления.", "Could not refresh data. Pull down to refresh.", "Не вдалося оновити дані. Потягніть униз для оновлення."))
+                .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+        }
+    }
+
+    private func openEnsembleMemberConnection(_ program: String, expectedScope: String? = nil) {
+        guard api.engineID == "ensemble", !api.busy, api.isNetworkActive,
+              ensembleSelectedMember == program,
+              expectedScope == nil || expectedScope == ensembleRoleScope else { return }
+        ensembleConnectionScope = ensembleRoleScope
+        ensembleMemberConnection = EnsembleMemberConnectionTarget(program: program, scope: ensembleScope,
+                                                                     team: api.model, role: ensembleRoleTab.rawValue)
+    }
+
+    private func providerSnapshot(_ card: ProviderCard) -> [AnyHashable] {
+        let info = card.info
+        return MenuContentSnapshot(card.id, card.name, card.active,
+                                   info?["id"] as? String, info?["name"] as? String,
+                                   info?["model"] as? String, info?["models"] as? [String],
+                                   info?["baseURL"] as? String, info?["apiMode"] as? String,
+                                   info?["editable"] as? Bool, info?["active"] as? Bool,
+                                   info?["hasKey"] as? Bool).values
+    }
+
+    private func catalogSnapshot(_ groups: [ProviderGroup]) -> MenuContentSnapshot {
+        if api.engineID == "ensemble" {
+            let teams = ensembleTeams.map { MenuContentSnapshot($0.id, $0.title, $0.members).values }
+            return MenuContentSnapshot(api.menuReceiptScope, api.profileScope, api.engineID, ensembleSearchBinding.wrappedValue, api.isNetworkActive, ensembleRoleTab.rawValue, ensembleRoleCatalogScope, ensembleRoleCatalogAvailable, ensembleRoleCatalogLoading, ensembleRoleCatalogError, ensembleScopedModels, api.ensembleRoleVisibilityRevision,
+                teams, ensembleConfiguredMembers, scopedEnsembleStates.sorted { $0.key < $1.key }.map { [$0.key, $0.value] },
+                ensembleStatesCurrent && ensembleStatusLoading, ensembleStatesCurrent && ensembleStatusFailed,
+                api.busy, api.visibleIDs.sorted(), api.model, AppLanguage.current.code, paletteRevision)
+        }
+        let rows = groups.map { group in
+            let ids = group.allIDs ?? api.IDs(for: group.card.id)
+            return MenuContentSnapshot(group.id, providerSnapshot(group.card),
+                ids.sorted(), api.hiddenIDs(for: group.card.id),
+                group.models.map { [$0.id, $0.title] }).values
+        }
+        let visibility = api.providerIDs.sorted().map { [$0] + api.IDs(for: $0, visibleOnly: true) }
+        return MenuContentSnapshot(api.menuReceiptScope, api.engineID, search, rows,
+            api.busy, modelIDs.isEmpty, api.hermesProvidersSupported, hermesError,
+            api.multiProviderSupported, api.providersSupported, visibility,
+            AppLanguage.current.code, paletteRevision)
     }
 
     var body: some View {
         let groups = filteredGroups
-        ModelCatalogSurface(search: $search, refresh: refreshModels) {
-            if api.engineID == "ensemble" { ensembleRoster }
+        StableMenuContent(snapshot: catalogSnapshot(groups)) {
+        ModelCatalogSurface(search: api.engineID == "ensemble" ? ensembleSearchBinding : $search, refresh: refreshModels) {
+            if api.engineID == "ensemble" {
+                ensembleCatalogContent
+            } else {
             if api.engineID == "hermes" {
                 if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(AppTheme.danger) }
                 if !api.hermesProvidersSupported {
@@ -220,8 +438,27 @@ struct CodexModelsView: View {
                     }
                 }.listRowBackground(AppTheme.cardBackground)
             }
+            }
         }
+        }.equatable()
         .toolbar {
+            if api.engineID == "ensemble" {
+                ToolbarItem(placement: .principal) {
+                    Picker(CatalogLanguage.text("Роль", "Role", "Роль"), selection: $ensembleRoleTab) {
+                        Text(verbatim: CatalogLanguage.text("Основной агент", "Main agent", "Основний агент")).tag(EnsembleRoleTab.main)
+                        Text(verbatim: CatalogLanguage.text("Ревьюер", "Reviewer", "Рев’юер")).tag(EnsembleRoleTab.reviewer)
+                    }.pickerStyle(.segmented).frame(maxWidth: 270)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        if let program = ensembleSelectedMember { openEnsembleMemberConnection(program) }
+                    } label: {
+                        Image(systemName: "plus.circle")
+                    }
+                    .disabled(api.busy || !api.isNetworkActive || ensembleSelectedMember == nil)
+                    .accessibilityLabel(CatalogLanguage.text("Добавить провайдера или подключение", "Add provider or connection", "Додати провайдера або підключення"))
+                }
+            }
             if (api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty)) || api.hermesProvidersSupported {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { openEditor(nil) } label: {
@@ -231,12 +468,30 @@ struct CodexModelsView: View {
                 }
             }
         }
+        .task(id: api.engineID == "ensemble" ? ensembleScope + "|" + String(scenePhase == .active) + "|" + String(api.isNetworkActive) : "") {
+            if api.engineID == "ensemble", scenePhase == .active {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+                await refreshEnsembleStatus()
+            }
+        }
+        .task(id: api.engineID == "ensemble" ? ensembleRoleScope + "|" + String(scenePhase == .active) + "|" + String(api.isNetworkActive) : "") {
+            if api.engineID == "ensemble", scenePhase == .active { await refreshEnsembleRoleModels() }
+        }
         .task {
-            if api.engineID == "ensemble" { await refreshEnsembleStatus() }
             if api.hermesProvidersSupported {
                 do { try await api.loadHermesProviders() }
                 catch { hermesError = L10n.error(error) }
             }
+        }
+        .sheet(item: $ensembleMemberConnection, onDismiss: {
+            let scope = ensembleConnectionScope
+            ensembleConnectionScope = ""
+            if api.engineID == "ensemble", api.isNetworkActive, ensembleRoleScope == scope {
+                Task { await refreshEnsembleStatus(); await refreshEnsembleRoleModels() }
+            }
+        }) { target in
+            EnsembleMemberConnectionView(api: api, target: target, title: ensembleMemberTitle(target.program))
         }
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
@@ -257,28 +512,86 @@ struct CodexModelsView: View {
         guard !api.busy else { return }
         api.busy = true
         defer { api.busy = false }
-        do { try await api.loadModels(); if api.hermesProvidersSupported { try await api.loadHermesProviders() }; if api.engineID == "ensemble" { await refreshEnsembleStatus() } }
+        do { try await api.loadModels(); if api.hermesProvidersSupported { try await api.loadHermesProviders() } }
         catch { api.error = error.localizedDescription }
+        if api.engineID == "ensemble" { await refreshEnsembleStatus(); await refreshEnsembleRoleModels() }
+    }
+
+    @MainActor
+    private func refreshEnsembleRoleModels() async {
+        let scope = ensembleRoleScope, operation = UUID()
+        ensembleRoleCatalogLoad = operation
+        ensembleRoleCatalogScope = scope; ensembleRoleModels = []
+        ensembleRoleCatalogAvailable = false; ensembleRoleCatalogError = false; ensembleRoleCatalogLoading = false
+        guard api.engineID == "ensemble", api.isNetworkActive, scenePhase == .active,
+              let program = ensembleSelectedMember else { return }
+        let team = api.model, role = ensembleRoleTab.rawValue
+        ensembleRoleCatalogLoading = true
+        defer { if ensembleRoleCatalogLoad == operation, ensembleRoleScope == scope { ensembleRoleCatalogLoading = false } }
+        do {
+            let response = try await api.call("ensemble/roleModels", ["team": team, "role": role], allowWakeRetry: false)
+            guard !Task.isCancelled, ensembleRoleScope == scope, ensembleRoleCatalogLoad == operation,
+                  response["team"] as? String == team else { return }
+            ensembleRoleCatalogAvailable = response["available"] as? Bool == true
+            if let row = (response["roles"] as? [CodexJSON])?.first(where: { ($0["role"] as? String) == role && ($0["program"] as? String) == program }) {
+                ensembleRoleModels = Array(Set((row["models"] as? [CodexJSON] ?? []).compactMap { $0["id"] as? String })).sorted()
+            }
+        } catch {
+            if !Task.isCancelled, ensembleRoleScope == scope, ensembleRoleCatalogLoad == operation { ensembleRoleCatalogError = true }
+        }
     }
 
     @MainActor
     private func refreshEnsembleStatus() async {
-        guard let result = try? await api.call("ensemble/memberStatus"),
-              let rows = result["members"] as? [CodexJSON] else { return }
-        ensembleStates = Dictionary(rows.compactMap { row -> (String, String)? in
-            guard let program = row["program"] as? String, let state = row["state"] as? String else { return nil }
-            return (program, state)
-        }, uniquingKeysWith: { first, _ in first })
+        guard api.engineID == "ensemble", api.isNetworkActive, !Task.isCancelled else { return }
+        let scope = ensembleScope
+        ensembleStatusRequest += 1
+        let request = ensembleStatusRequest
+        if ensembleLoadedScope != scope { ensembleStates = [:]; ensembleLoadedScope = scope }
+        ensembleStatusLoading = true
+        ensembleStatusFailed = false
+        defer {
+            if ensembleStatusRequest == request && ensembleLoadedScope == scope {
+                if Task.isCancelled { ensembleStatusFailed = true }
+                ensembleStatusLoading = false
+            }
+        }
+        do {
+            let result = try await api.call("ensemble/memberStatus")
+            guard !Task.isCancelled, api.engineID == "ensemble", api.isNetworkActive,
+                  ensembleScope == scope, ensembleStatusRequest == request else { return }
+            guard let rows = result["members"] as? [CodexJSON] else {
+                ensembleStatusFailed = true; return
+            }
+            ensembleStates = Dictionary(rows.compactMap { row -> (String, String)? in
+                guard let program = row["program"] as? String, !program.isEmpty,
+                      let state = row["state"] as? String else { return nil }
+                return (program, state == "unverified" && row["apiConfigured"] as? Bool == true ? "apiConfigured" : state)
+            }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            guard !Task.isCancelled, api.engineID == "ensemble", api.isNetworkActive,
+                  ensembleScope == scope, ensembleStatusRequest == request else { return }
+            ensembleStatusFailed = true
+        }
     }
 
-    private func ensembleMemberStatus(_ program: String, hasPresets: Bool) -> String {
-        switch ensembleStates[program] {
+    private func ensembleMemberStatus(_ program: String) -> String {
+        if !api.isNetworkActive || scenePhase != .active {
+            return CatalogLanguage.text("Вход не проверен", "Sign-in not verified", "Вхід не перевірено")
+        }
+        if !ensembleStatesCurrent || ensembleStatusLoading {
+            return CatalogLanguage.text("Проверяем вход…", "Checking sign-in…", "Перевіряємо вхід…")
+        }
+        if ensembleStatusFailed {
+            return CatalogLanguage.text("Вход не подтверждён", "Sign-in not verified", "Вхід не підтверджено")
+        }
+        switch scopedEnsembleStates[program] {
         case "authenticated": return CatalogLanguage.text("Вход подтверждён", "Signed in", "Вхід підтверджено")
+        case "apiConfigured": return CatalogLanguage.text("API-ключ настроен", "API key configured", "API-ключ налаштовано")
         case "missingCLI": return CatalogLanguage.text("CLI не установлен", "CLI not installed", "CLI не встановлено")
         case "loginRequired": return CatalogLanguage.text("Требуется вход", "Sign-in required", "Потрібен вхід")
-        default: return hasPresets
-            ? CatalogLanguage.text("Вход не проверен", "Sign-in not verified", "Вхід не перевірено")
-            : CatalogLanguage.text("Не настроен", "Not configured", "Не налаштовано")
+        case "notConfigured": return CatalogLanguage.text("Не настроен", "Not configured", "Не налаштовано")
+        default: return CatalogLanguage.text("Вход не проверен", "Sign-in not verified", "Вхід не перевірено")
         }
     }
 
@@ -302,6 +615,8 @@ struct CodexModelsView: View {
                 } : nil)
             ) {
                 if let info = provider.info, api.engineID != "hermes" || info["editable"] as? Bool == true {
+                    StableMenuContent(snapshot: MenuContentSnapshot(api.menuReceiptScope,
+                        providerSnapshot(provider), api.busy, AppLanguage.current.code, paletteRevision)) {
                     Menu {
                         if api.engineID == "hermes", (info["active"] as? Bool) != true,
                            let id = info["id"] as? String {
@@ -322,6 +637,7 @@ struct CodexModelsView: View {
                         }
                     } label: { ModelProviderMenuIcon() }
                     .buttonStyle(.borderless).accessibilityLabel("Редактировать провайдера")
+                    }.equatable()
                 }
             }
             .disabled(api.busy)
@@ -357,11 +673,21 @@ struct CodexModelsView: View {
         .presentationDragIndicator(.visible)
     }
 
+    private var configuredModels: [String] {
+        ProviderModelDiscovery.ids(in: model)
+    }
+
+    private var modelSelectionLimit: Int {
+        api.engineID == "hermes" && api.hermesMultipleModelsSupported ? 32 : 1
+    }
+
     private var canSave: Bool {
         !saving
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !configuredModels.isEmpty && configuredModels.count <= modelSelectionLimit
             && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (api.engineID != "codex" || (ProviderModelDiscovery.isCodexAddress(baseURL) && configuredModels.allSatisfy(ProviderModelDiscovery.isCodexModel)))
+            && (api.engineID != "hermes" || (configuredModels.count <= 32 && configuredModels.allSatisfy { $0.count <= 160 }))
             && (!key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!keyOnly && originalURL == baseURL))
     }
 
@@ -385,7 +711,7 @@ struct CodexModelsView: View {
 
             Section {
                 if !keyOnly {
-                    TextField("https://api.example.com/v1", text: $baseURL)
+                    TextField(CatalogLanguage.text("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API"), text: $baseURL)
                         .textContentType(.URL).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     if api.engineID == "hermes" {
@@ -411,10 +737,21 @@ struct CodexModelsView: View {
 
             if !keyOnly {
                 Section {
-                    TextField("model-1.0", text: $model)
+                    TextField("model-1.0", text: $model, axis: .vertical)
+                        .lineLimit(1...5)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    ProviderModelSuggestions(baseURL: baseURL, key: key,
+                        mode: api.engineID == "hermes" && hermesAPIMode == "anthropic_messages" ? .anthropic : .openAI,
+                        models: $model, selectionLimit: modelSelectionLimit, codexRules: api.engineID == "codex")
                 } header: {
                     Text("ID модели")
+                } footer: {
+                    if api.engineID == "hermes" {
+                        Text(CatalogLanguage.text("В списке будут только указанные модели. Первая является основной.", "Only the specified models will appear. The first is the default.", "У списку будуть лише вказані моделі. Перша є основною."))
+                    }
+                    if modelSelectionLimit == 1 {
+                        Text(CatalogLanguage.text("Для этого провайдера можно выбрать одну модель.", "This provider supports one configured model.", "Для цього провайдера можна вибрати одну модель."))
+                    }
                 }.listRowBackground(AppTheme.cardBackground)
             }
 
@@ -436,9 +773,11 @@ struct CodexModelsView: View {
         self.keyOnly = keyOnly
         editingID = provider?["id"] as? String
         name = provider?["name"] as? String ?? ""
-        model = provider?["model"] as? String ?? ""
+        let primaryModel = provider?["model"] as? String ?? ""
+        let extra = (provider?["models"] as? [String] ?? []).filter { $0 != primaryModel }
+        model = ([primaryModel] + extra).filter { !$0.isEmpty }.joined(separator: ", ")
         originalURL = provider?["baseURL"] as? String
-        baseURL = originalURL ?? "https://api.openai.com/v1"
+        baseURL = originalURL ?? ""
         hermesAPIMode = provider?["apiMode"] as? String ?? "chat_completions"
         key = ""
         saveError = nil
@@ -446,7 +785,8 @@ struct CodexModelsView: View {
     }
 
     private func save() {
-        guard !saving else { return }
+        guard canSave, let selectedModel = configuredModels.first else { return }
+        let selectedModels = configuredModels
         let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
         saving = true
         saveError = nil
@@ -456,14 +796,15 @@ struct CodexModelsView: View {
                 if api.engineID == "hermes" {
                     try await api.saveHermesProvider(id: editingID,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                        model: selectedModel,
+                        models: selectedModels,
                         baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                         key: secret, apiMode: hermesAPIMode)
                 } else {
                 try await api.saveProvider(
                     id: editingID,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                    model: selectedModel,
                     baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                     key: secret
                 )
@@ -480,8 +821,42 @@ struct CodexModelsView: View {
 }
 
 struct CodexModelMenu: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
     @State private var reasoningRequest: ReasoningSliderRequest?
+    private struct ReviewerOption: Equatable {
+        let id: String
+        let provider: String
+        let model: String
+        var identity: String { provider + "|" + model }
+    }
+    private struct ReviewSheet: Identifiable {
+        let id = UUID()
+        let directory: String
+        let chat: String
+        let reviewer: String?
+        let team: String?
+        let ensembleModel: String?
+        let scope: String
+    }
+    @State private var reviewerOptions: [ReviewerOption] = []
+    @State private var reviewerIdentity = ""
+    @State private var reviewerLoadedScope = ""
+    @State private var reviewerLoadID = UUID()
+    @State private var reviewerInstalled = false
+    private struct RoleOption: Equatable {
+        let role: String
+        let program: String
+        let id: String
+        let reviewerID: String?
+    }
+    @State private var roleOptions: [RoleOption] = []
+    @State private var roleDefaults: [String: String] = [:]
+    @State private var roleChoices: [String: String] = [:]
+    @State private var roleCatalogueAvailable = false
+    @State private var reviewSheet: ReviewSheet?
+    var reviewDirectory = ""
+    var reviewChat = ""
     var canChooseProvider = false
     var turnRunning = false
     var canManageChat = false
@@ -494,6 +869,7 @@ struct CodexModelMenu: View {
     }
     @Binding var nativeMode: NativeChatAccessMode
     var accessLocked = false
+    var chatScope = ""
     var onRename: () -> Void = {}
     var onRemove: () -> Void = {}
 
@@ -521,16 +897,108 @@ struct CodexModelMenu: View {
         )
     }
 
+    private var menuProviderIDs: [String] {
+        api.providerIDs.sorted {
+            if ($0 == "chatgpt") != ($1 == "chatgpt") { return $0 == "chatgpt" }
+            return menuNameOrder(api.providerTitle($0), $0, api.providerTitle($1), $1)
+        }
+    }
+
+    private func tr(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
+    private var mainRole: String { tr("Основная модель", "Main model", "Основна модель") }
+    private var reviewerRole: String { tr("Ревьюер", "Reviewer", "Рев’юер") }
+    private var reviewerScope: String {
+        api.nativeAuthScope + "|" + api.menuReceiptScope + "|" + chatScope + "|" + reviewChat + "|" + String(api.egmPluginRevision) + "|" + (api.engineID == "ensemble" ? api.model : "")
+    }
+    private var reviewerPreferenceKey: String {
+        api.egmReviewerPreferenceKey(reviewChat)
+    }
+    private var scopedReviewerOptions: [ReviewerOption] {
+        guard reviewerLoadedScope == reviewerScope, reviewerInstalled, api.egmNativeSupported,
+              api.isNetworkActive, api.ready else { return [] }
+        return reviewerOptions.filter { api.IDs(for: $0.provider, visibleOnly: true).contains($0.model) }
+    }
+    private var selectedReviewer: ReviewerOption? {
+        scopedReviewerOptions.first { $0.identity == reviewerIdentity }
+    }
+    private var showNativeReviewer: Bool {
+        reviewerLoadedScope == reviewerScope && reviewerInstalled && api.egmNativeSupported &&
+        api.isNetworkActive && api.ready && ["codex", "claude"].contains(api.engineID)
+    }
+    private func chooseReviewer(_ provider: String, _ model: String) {
+        guard !locked, let option = scopedReviewerOptions.first(where: { $0.provider == provider && $0.model == model }) else { return }
+        reviewerIdentity = option.identity
+        if !reviewChat.isEmpty { UserDefaults.standard.set(option.identity, forKey: reviewerPreferenceKey) }
+    }
+    private func loadReviewers() async {
+        let scope = reviewerScope, operation = UUID()
+        reviewerLoadID = operation
+        reviewerInstalled = false; reviewerOptions = []; reviewerIdentity = ""
+        roleOptions = []; roleDefaults = [:]; roleChoices = [:]; roleCatalogueAvailable = false
+        reviewerLoadedScope = scope
+        if api.engineID == "ensemble" {
+            guard api.ready, api.isNetworkActive, selectedTeam != nil, !reviewChat.isEmpty else { return }
+            let team = api.model
+            roleChoices = api.ensembleRoleSelections(chat: reviewChat, team: team)
+            do {
+                let response = try await api.call("ensemble/roleModels", ["team": team], allowWakeRetry: false)
+                guard !Task.isCancelled, reviewerScope == scope, reviewerLoadID == operation,
+                      response["team"] as? String == team, api.isNetworkActive else { return }
+                roleCatalogueAvailable = response["available"] as? Bool == true
+                guard roleCatalogueAvailable else { return }
+                for row in response["roles"] as? [CodexJSON] ?? [] {
+                    guard let role = row["role"] as? String, let program = row["program"] as? String,
+                          (role == "main" && program == selectedTeam?.lead) || (role == "reviewer" && program == selectedTeam?.reviewer) else { continue }
+                    let models = (row["models"] as? [CodexJSON] ?? []).compactMap { model -> RoleOption? in
+                        guard let id = model["id"] as? String, !id.isEmpty else { return nil }
+                        return RoleOption(role: role, program: program, id: id, reviewerID: model["reviewerId"] as? String)
+                    }
+                    roleOptions += models
+                    if let defaultModel = row["defaultModel"] as? String, models.contains(where: { $0.id == defaultModel }) {
+                        roleDefaults[role] = defaultModel
+                    }
+                }
+            } catch {
+                if !Task.isCancelled, reviewerScope == scope, reviewerLoadID == operation { roleCatalogueAvailable = false }
+            }
+            return
+        }
+        guard api.egmNativeSupported, api.isNetworkActive, api.ready,
+              ["codex", "claude"].contains(api.engineID), !reviewDirectory.isEmpty, !reviewChat.isEmpty,
+              reviewDirectory != api.cwd else { return }
+        let preference = reviewerPreferenceKey
+        do {
+            let status = try await api.call("egm/pluginStatus", allowWakeRetry: false)
+            guard !Task.isCancelled, reviewerScope == scope, reviewerLoadID == operation, api.isNetworkActive else { return }
+            guard status["state"] as? String == "installed" else { return }
+            reviewerInstalled = true
+            let response = try await api.call("egm/options", ["cwd": reviewDirectory, "chat": reviewChat], allowWakeRetry: false)
+            guard !Task.isCancelled, reviewerScope == scope, reviewerLoadID == operation, api.isNetworkActive else { return }
+            reviewerOptions = (response["routes"] as? [CodexJSON] ?? []).compactMap { row in
+                guard let id = row["id"] as? String, let provider = row["provider"] as? String,
+                      let model = row["model"] as? String, !id.isEmpty, !model.isEmpty else { return nil }
+                return ReviewerOption(id: id, provider: provider, model: model)
+            }
+            reviewerIdentity = UserDefaults.standard.string(forKey: preference) ?? ""
+        } catch {
+            if !Task.isCancelled, reviewerScope == scope, reviewerLoadID == operation { reviewerOptions = [] }
+        }
+    }
     @ViewBuilder
-    private var modelChoices: some View {
-        if api.multiProviderSupported && canChooseProvider {
-            ForEach(api.providerIDs, id: \.self) { provider in
-                let ids = api.IDs(for: provider, visibleOnly: true)
+    private func modelChoices(reviewer: Bool = false) -> some View {
+        if api.multiProviderSupported && (canChooseProvider || reviewer) {
+            ForEach(menuProviderIDs, id: \.self) { provider in
+                let ids = api.IDs(for: provider, visibleOnly: true).filter { id in
+                    !reviewer || scopedReviewerOptions.contains { $0.provider == provider && $0.model == id }
+                }
                 if !ids.isEmpty {
                     Menu(api.providerTitle(provider)) {
                         ForEach(ids, id: \.self) { model in
-                            Button { api.selectProviderModel(provider: provider, model: model, allowRestoredChange: canChooseProvider) } label: {
-                                if provider == api.providerID && model == api.model {
+                            Button {
+                                if reviewer { chooseReviewer(provider, model) }
+                                else { api.selectProviderModel(provider: provider, model: model, allowRestoredChange: canChooseProvider) }
+                            } label: {
+                                if reviewer ? (selectedReviewer?.provider == provider && selectedReviewer?.model == model) : (provider == api.providerID && model == api.model) {
                                     Label(model, systemImage: "checkmark")
                                 } else { Text(model) }
                             }
@@ -539,16 +1007,141 @@ struct CodexModelMenu: View {
                 }
             }
         } else {
-            ForEach(api.visibleIDs, id: \.self) { model in
-                Button { api.select(model) } label: {
-                    if model == api.model { Label(api.modelTitle(model), systemImage: "checkmark") }
+            ForEach(api.visibleIDs.sorted { menuNameOrder(api.modelTitle($0), $0, api.modelTitle($1), $1) }.filter { id in
+                !reviewer || scopedReviewerOptions.contains { $0.provider == api.providerID && $0.model == id }
+            }, id: \.self) { model in
+                Button {
+                    if reviewer { chooseReviewer(api.providerID, model) }
+                    else { api.select(model) }
+                } label: {
+                    if reviewer ? selectedReviewer?.model == model : model == api.model { Label(api.modelTitle(model), systemImage: "checkmark") }
                     else { Text(api.modelTitle(model)) }
                 }
             }
         }
     }
+    private struct RoleTeam: Identifiable {
+        let id: String
+        let lead: String
+        let reviewer: String
+    }
+    private var roleTeams: [RoleTeam] {
+        api.catalog(for: api.engineID).compactMap { row in
+            guard let id = row["model"] as? String, api.visibleIDs.contains(id),
+                  let members = row["openedEnsembleMembers"] as? [String], members.count == 2,
+                  members[0] != members[1] else { return nil }
+            return RoleTeam(id: id, lead: members[0], reviewer: members[1])
+        }.sorted { $0.id < $1.id }
+    }
+    private var selectedTeam: RoleTeam? { roleTeams.first { $0.id == api.model } }
+    private func memberTitle(_ member: String) -> String {
+        switch member {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "opencode": return "OpenCode"
+        case "hermes": return "Hermes Agent"
+        default: return member
+        }
+    }
+    private var currentRoleOptions: [RoleOption] {
+        guard reviewerLoadedScope == reviewerScope, roleCatalogueAvailable,
+              api.ready, api.isNetworkActive else { return [] }
+        return roleOptions
+    }
+    private func roleSelected(_ role: String) -> String? {
+        roleChoices[role]
+    }
+    private func chooseRoleModel(_ option: RoleOption) {
+        guard !locked, currentRoleOptions.contains(option), selectedTeam != nil,
+              api.ensembleRoleModelVisible(option.id, role: option.role, program: option.program) else { return }
+        api.setEnsembleRoleSelection(chat: reviewChat, team: api.model, role: option.role, model: option.id)
+        roleChoices[option.role] = option.id
+    }
+    private func clearRoleModel(_ role: String) {
+        guard !locked, selectedTeam != nil else { return }
+        api.setEnsembleRoleSelection(chat: reviewChat, team: api.model, role: role, model: nil)
+        roleChoices[role] = nil
+    }
+    private var selectedEnsembleReviewer: RoleOption? {
+        currentRoleOptions.first { $0.role == "reviewer" && $0.id == roleSelected("reviewer") && $0.reviewerID != nil && api.ensembleRoleModelVisible($0.id, role: "reviewer", program: $0.program) }
+    }
+    private func launchReview(_ option: ReviewerOption? = nil, ensembleOption: RoleOption? = nil) {
+        guard !locked, api.ready, api.isNetworkActive, !reviewDirectory.isEmpty, !reviewChat.isEmpty,
+              reviewDirectory != api.cwd else { return }
+        if api.engineID == "ensemble" {
+            guard api.egmBundled, selectedTeam != nil, let ensembleOption,
+                  selectedEnsembleReviewer == ensembleOption else { return }
+        } else {
+            guard showNativeReviewer, let option, scopedReviewerOptions.contains(option) else { return }
+        }
+        reviewSheet = ReviewSheet(directory: reviewDirectory, chat: reviewChat,
+            reviewer: ensembleOption?.reviewerID ?? option?.id,
+            team: api.engineID == "ensemble" ? api.model : nil, ensembleModel: ensembleOption?.id,
+            scope: reviewerScope)
+    }
+    @ViewBuilder private func roleMenu(_ role: String) -> some View {
+        let isReviewer = role == "reviewer"
+        let choices = currentRoleOptions.filter { $0.role == role && api.ensembleRoleModelVisible($0.id, role: role, program: $0.program) }.sorted { menuNameOrder($0.id, $0.id, $1.id, $1.id) }
+        let member = isReviewer ? selectedTeam?.reviewer : selectedTeam?.lead
+        let hiddenSelection = roleChoices[role].map { id in
+            member.map { !api.ensembleRoleModelVisible(id, role: role, program: $0) } ?? false
+        } ?? false
+        Menu {
+            if let member { Text(verbatim: memberTitle(member)) }
+            if choices.isEmpty {
+                Text(verbatim: roleCatalogueAvailable
+                     ? tr("Нет доступных моделей", "No available models", "Немає доступних моделей")
+                     : tr("Настройте участников или обновите сервер", "Configure members or update server", "Налаштуйте учасників або оновіть сервер"))
+            }
+            ForEach(choices, id: \.id) { choice in
+                Button { chooseRoleModel(choice) } label: {
+                    if roleSelected(role) == choice.id { Label(choice.id, systemImage: "checkmark") }
+                    else { Text(verbatim: choice.id) }
+                }
+            }
+            if hiddenSelection {
+                Text(verbatim: tr("Выбранная модель скрыта. Выберите другую или сбросьте выбор.", "Selected model is hidden. Choose another or clear selection.", "Вибрану модель приховано. Оберіть іншу або скиньте вибір."))
+            }
+            if roleChoices[role] != nil {
+                Button { clearRoleModel(role) } label: { Label(tr("Сбросить выбор", "Clear selection", "Скинути вибір"), systemImage: "arrow.uturn.backward") }
+            }
+            if isReviewer && api.egmBundled {
+                Divider()
+                Button { launchReview(ensembleOption: selectedEnsembleReviewer) } label: {
+                    Label(tr("Начать независимое ревью", "Start independent review", "Почати незалежне рев’ю"), systemImage: "checklist")
+                }.disabled(selectedEnsembleReviewer == nil)
+                if roleSelected("reviewer") != nil && selectedEnsembleReviewer == nil && !hiddenSelection {
+                    Text(verbatim: tr("Для независимого ревью нужен совместимый API участника", "Independent review requires a compatible member API", "Для незалежного рев’ю потрібен сумісний API учасника"))
+                }
+            }
+            Button { Task { await loadReviewers() } } label: { Label(tr("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise") }
+        } label: {
+            Label((isReviewer ? reviewerRole : mainRole) + (roleSelected(role).map { " · " + $0 } ?? " · " + tr("По умолчанию", "Default", "Типово")) + (hiddenSelection ? " · " + tr("Скрыта", "Hidden", "Приховано") : ""), systemImage: isReviewer ? "checkmark.shield" : "cpu")
+        }.disabled(locked || selectedTeam == nil)
+    }
+    @ViewBuilder private var ensembleRoles: some View {
+        roleMenu("main")
+        roleMenu("reviewer")
+    }
+
+    private var menuSnapshot: MenuContentSnapshot {
+        let groups = menuProviderIDs.map { id in
+            [id, api.providerTitle(id)] + api.IDs(for: id, visibleOnly: true)
+        }
+        let hermesModels = api.hermesCatalogModels.filter { $0.enabled == true }
+            .sorted { $0.uniqueKey < $1.uniqueKey }.map { [$0.uniqueKey, $0.id, $0.name] }
+        let hermesProviders = api.hermesCatalogProviders.sorted { $0.id < $1.id }.map { [$0.id, $0.name] }
+        let regularModels = api.visibleIDs.sorted().map { [$0, api.modelTitle($0)] }
+        return MenuContentSnapshot(api.menuReceiptScope, chatScope, api.engineID,
+            api.providerID, api.providerName, api.model, api.modelTitle(api.model),
+            groups, hermesModels, hermesProviders, regularModels,
+            api.multiProviderSupported, canChooseProvider, levels, api.supportsFast, api.fast, api.effort,
+            api.nativeAccessRequired, api.supportsAdvisoryPlan, nativeMode.rawValue, readOnly,
+            locked, accessLocked, canManageChat, reviewerScope, showNativeReviewer, reviewerIdentity, scopedReviewerOptions.map { [$0.id, $0.provider, $0.model] }, api.egmBundled, api.ensembleRoleVisibilityRevision, roleTeams.map { [$0.id, $0.lead, $0.reviewer] }, roleCatalogueAvailable, roleChoices.sorted { $0.key < $1.key }.map { [$0.key, $0.value] }, roleDefaults.sorted { $0.key < $1.key }.map { [$0.key, $0.value] }, currentRoleOptions.map { [$0.role, $0.program, $0.id, $0.reviewerID ?? ""] }, AppLanguage.current.code, paletteRevision)
+    }
 
     var body: some View {
+        StableMenuContent(snapshot: menuSnapshot) {
         Menu {
             if api.engineID == "hermes" {
                 let visible = api.hermesCatalogModels.filter { $0.enabled == true }
@@ -559,13 +1152,32 @@ struct CodexModelMenu: View {
                                         onPick: { api.select($0.id) },
                                         refresh: { api.run { try await api.loadModels(); try await api.loadHermesProviders() } })
                     .disabled(locked)
+            } else if api.engineID == "ensemble" {
+                ensembleRoles
             } else {
                 Menu {
-                    modelChoices
+                    modelChoices()
                 } label: {
                     Label([api.providerName, api.modelTitle(api.model)].filter { !$0.isEmpty }.joined(separator: " | "), systemImage: "cpu")
                 }
                 .disabled(locked)
+            }
+            if showNativeReviewer {
+                Menu {
+                    modelChoices(reviewer: true)
+                    if scopedReviewerOptions.isEmpty {
+                        Text(verbatim: tr("Нет доступных моделей", "No available models", "Немає доступних моделей"))
+                    }
+                    Divider()
+                    Button { launchReview(selectedReviewer) } label: {
+                        Label(tr("Начать независимое ревью", "Start independent review", "Почати незалежне рев’ю"), systemImage: "checklist")
+                    }.disabled(selectedReviewer == nil)
+                    Button { Task { await loadReviewers() } } label: {
+                        Label(tr("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise")
+                    }
+                } label: {
+                    Label(reviewerRole + (selectedReviewer.map { " · " + $0.model } ?? ""), systemImage: "checkmark.shield")
+                }.disabled(locked)
             }
             if !levels.isEmpty {
                 Button(action: openReasoningSlider) {
@@ -623,6 +1235,18 @@ struct CodexModelMenu: View {
             ChatHeaderButtonGlyph(symbol: "ellipsis")
         }
         .accessibilityLabel("Модель и режим")
+        }.equatable()
+        .task(id: reviewerScope + "|" + String(api.egmNativeSupported) + "|" + String(api.isNetworkActive) + "|" + String(api.ready)) {
+            await loadReviewers()
+        }
+        .sheet(item: $reviewSheet) { request in
+            NavigationStack {
+                if request.scope == reviewerScope {
+                    EGMReviewSettings(api: api, directory: request.directory, chat: request.chat, preferredReviewer: request.reviewer, teamSelection: request.team, ensembleReviewerModel: request.ensembleModel)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { reviewSheet = nil } } }
+                }
+            }
+        }
         .sheet(item: $reasoningRequest) { request in
             ReasoningSliderSheet(request: request) { value in
                 guard request.scope == api.menuReceiptScope,

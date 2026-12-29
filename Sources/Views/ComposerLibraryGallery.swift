@@ -142,12 +142,16 @@ private struct ComposerLibraryThumbnail: View {
             }
             .overlay(alignment: .topTrailing) {
                 if let order {
-                    Text(String(order)).font(.caption.weight(.bold)).foregroundStyle(.black)
-                        .frame(width: 24, height: 24).background(AppTheme.accent, in: Circle()).padding(5)
+                    Text(String(order))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.black)
+                        .frame(width: 22, height: 22)
+                        .background(Color.white.opacity(0.94), in: Circle())
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.15), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+                        .padding(6)
                 }
-            }
-            .overlay {
-                if order != nil { Rectangle().strokeBorder(AppTheme.accent, lineWidth: 3) }
             }
             .contentShape(Rectangle())
             .onAppear { load() }

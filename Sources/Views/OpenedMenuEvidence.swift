@@ -50,7 +50,8 @@ enum OpenedMenuEvidence {
         case "open-ui" where api == nil:
             guard let enabled = try? await store.openCodeOpenUIEnabled() else { return Result(state: .unverified) }
             return Result(state: enabled ? .enabled : .disabled)
-        case "context-mode", "graphify", "cli-hub", "telegram": return Result(state: xtoolObserved ?? .unverified)
+        case "egm-review": return Result(state: .unverified) // Opening the screen never proves a review ran.
+        case "context-mode", "graphify", "context7", "playwright-cli", "chrome-devtools", "cli-hub", "telegram": return Result(state: xtoolObserved ?? .unverified)
         case "xtool":
             if let api {
                 guard api.supportsXtool, api.supportsToolSetup else { return Result(state: .unsupported) }

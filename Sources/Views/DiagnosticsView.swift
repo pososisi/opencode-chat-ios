@@ -70,7 +70,7 @@ struct DiagnosticsView: View {
                     }
                 }
             } footer: {
-                Text(verbatim: t("Только диагностика запросов. Адреса, ключи, тексты, пути и содержимое ошибок не записываются.", "Request diagnostics only. Addresses, keys, texts, paths and error contents are not logged.", "Лише діагностика запитів. Адреси, ключі, тексти, шляхи та вміст помилок не записуються."))
+                Text(verbatim: t("Транспорт HTTP и результат запуска модели показаны отдельно. Адреса, ключи, тексты и пути не записываются.", "HTTP transport and model run outcomes are separate. Addresses, keys, texts and paths are not logged.", "Транспорт HTTP і результат запуску моделі показані окремо. Адреси, ключі, тексти та шляхи не записуються."))
             }
             if showServer {
                 serverSection
@@ -165,9 +165,9 @@ struct DiagnosticsView: View {
         } header: {
             Text(verbatim: t("На сервере", "On server", "На сервері"))
         } footer: {
-            Text(verbatim: t("Сводка запросов без содержимого системных логов. Очистка журнала устройства не удаляет записи с сервера.",
-                             "Request summary without system log contents. Clearing device logs does not delete server entries.",
-                             "Зведення запитів без умісту системних журналів. Очищення журналу пристрою не видаляє записи із сервера."))
+            Text(verbatim: t("Запросы HTTP и результаты запусков Hermes, без исходных системных логов. Очистка журнала устройства не удаляет записи с сервера.",
+                             "HTTP requests and Hermes run outcomes without raw system logs. Clearing device logs does not delete server entries.",
+                             "Запити HTTP і результати запусків Hermes, без вихідних системних журналів. Очищення журналу пристрою не видаляє записи із сервера."))
         }
     }
 
@@ -196,6 +196,22 @@ struct DiagnosticsView: View {
     }
 
     private func entryDetail(_ entry: DiagnosticsEntry) -> String {
+        if let run = entry.run {
+            var values = ["run=" + run.state.rawValue, t("Этап", "Stage", "Етап") + ": " + run.stage.rawValue]
+            if let provider = run.selectedProvider { values.append(t("Провайдер", "Provider", "Провайдер") + ": " + provider) }
+            if let model = run.selectedModel { values.append(t("Модель", "Model", "Модель") + ": " + model) }
+            if let provider = run.runtimeProvider, provider != run.selectedProvider { values.append(t("Фактический провайдер", "Actual provider", "Фактичний провайдер") + ": " + provider) }
+            if let model = run.runtimeModel, model != run.selectedModel { values.append(t("Фактическая модель", "Actual model", "Фактична модель") + ": " + model) }
+            if let status = run.providerStatus { values.append("Provider HTTP " + String(status)) }
+            if let status = run.hermesStatus { values.append("Hermes API HTTP " + String(status)) }
+            if let reason = run.reason {
+                values.append(reason == "no_details" ? t("Причина не передана Hermes", "No details returned by Hermes", "Причину не передано Hermes") : reason)
+            }
+            if let limit = run.tokenLimit { values.append("token limit " + String(limit)) }
+            if let requested = run.requestedTokens { values.append("requested " + String(requested)) }
+            if let source = run.source { values.append(source.rawValue) }
+            return values.joined(separator: " · ")
+        }
         var values = [outcomeTitle(entry.outcome)]
         if let status = entry.httpStatus { values.append("HTTP " + String(status)) }
         if let state = entry.processState { values.append(state.rawValue) }
@@ -208,6 +224,7 @@ struct DiagnosticsView: View {
         case .success: return t("Успешно", "Success", "Успішно")
         case .failure: return t("Ошибка", "Failed", "Помилка")
         case .cancelled: return t("Отменено", "Cancelled", "Скасовано")
+        case .unknown: return t("Неизвестно", "Unknown", "Невідомо")
         }
     }
 
@@ -215,6 +232,21 @@ struct DiagnosticsView: View {
         var lines: [String] = []
         let iso = ISO8601DateFormatter()
         let append = { (entry: DiagnosticsEntry, source: String) in
+            if let run = entry.run {
+                var fields = ["run=" + run.state.rawValue, "stage=" + run.stage.rawValue]
+                if let provider = run.selectedProvider { fields.append("provider=" + provider) }
+                if let model = run.selectedModel { fields.append("model=" + model) }
+                if let provider = run.runtimeProvider { fields.append("actualProvider=" + provider) }
+                if let model = run.runtimeModel { fields.append("actualModel=" + model) }
+                if let status = run.providerStatus { fields.append("providerHTTP=" + String(status)) }
+                if let status = run.hermesStatus { fields.append("hermesHTTP=" + String(status)) }
+                if let reason = run.reason { fields.append("reason=" + reason) }
+                if let source = run.source { fields.append("evidence=" + source.rawValue) }
+                if let limit = run.tokenLimit { fields.append("tokenLimit=" + String(limit)) }
+                if let requested = run.requestedTokens { fields.append("requestedTokens=" + String(requested)) }
+                lines.append(iso.string(from: entry.timestamp) + " " + source + " " + exportName(for: entry) + " " + entry.operation + " " + fields.joined(separator: " ") + " " + String(entry.durationMs) + "ms")
+                return
+            }
             lines.append("\(iso.string(from: entry.timestamp)) \(source) \(exportName(for: entry)) \(entry.operation) \(entry.outcome.rawValue)\(entry.httpStatus.map { " HTTP \($0)" } ?? "")\(entry.processState.map { " process=\($0.rawValue)" } ?? "")\(entry.exitCode.map { " exit=\($0)" } ?? "") \(entry.durationMs)ms")
         }
         for entry in localEntries { append(entry, "device") }
@@ -243,8 +275,21 @@ struct DiagnosticsView: View {
                       let date = fractional.date(from: dateText) ?? plain.date(from: dateText),
                       let rawEngine = item["engine"] as? String, rawEngine == engine.rawValue,
                       let operation = item["operation"] as? String,
-                      let status = item["status"] as? Int,
                       let duration = item["durationMs"] as? Int else { return nil }
+                if engine == .hermes && operation == "turn/result" {
+                    guard let rawState = item["runState"] as? String, let state = DiagnosticsRunState(rawValue: rawState),
+                          let rawStage = item["stage"] as? String, let stage = DiagnosticsRunStage(rawValue: rawStage) else { return nil }
+                    let evidence = item["evidence"] as? CodexJSON ?? [:]
+                    let run = DiagnosticsRunDetail(state: state, stage: stage,
+                        selectedModel: item["selectedModel"] as? String, selectedProvider: item["selectedProvider"] as? String,
+                        runtimeModel: item["runtimeModel"] as? String, runtimeProvider: item["runtimeProvider"] as? String,
+                        reason: evidence["reason"] as? String, source: (evidence["source"] as? String).flatMap(DiagnosticsFailureSource.init(rawValue:)),
+                        providerStatus: evidence["providerStatus"] as? Int, hermesStatus: evidence["hermesStatus"] as? Int,
+                        tokenLimit: evidence["tokenLimit"] as? Int, requestedTokens: evidence["requestedTokens"] as? Int)
+                    return DiagnosticsEntry(timestamp: date, engine: engine, operation: operation, outcome: state.outcome,
+                                            httpStatus: nil, durationMs: duration, profileID: profileID, run: run)
+                }
+                guard let status = item["status"] as? Int else { return nil }
                 return DiagnosticsEntry(timestamp: date, engine: engine,
                     operation: DiagnosticsOperation.gateway(operation),
                     outcome: (200..<300).contains(status) ? .success : .failure,

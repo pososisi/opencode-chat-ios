@@ -2,6 +2,7 @@ import Foundation
 
 enum GitHubError: LocalizedError {
     case notConfigured
+    case authenticationRequired
     case unauthorized(String)
     case notFound
     case api(Int, String)
@@ -12,6 +13,8 @@ enum GitHubError: LocalizedError {
         switch self {
         case .notConfigured:
             return "GitHub не подключён."
+        case .authenticationRequired:
+            return "GitHub отклонил авторизацию. Войдите снова."
         case .unauthorized(let message):
             return message.isEmpty ? "GitHub не разрешил доступ к этому репозиторию." : message
         case .notFound:
@@ -27,6 +30,7 @@ enum GitHubError: LocalizedError {
 }
 
 struct GitHubUser: Decodable, Hashable {
+    let id: Int
     let login: String
     let name: String?
 }
@@ -398,7 +402,7 @@ struct GitHubClient {
         body: [String: Any]?
     ) throws -> URLRequest {
         guard isConfigured else { throw GitHubError.notConfigured }
-        guard let url = URL(string: path, relativeTo: Self.apiBase) else {
+        guard let url = URL(string: path, relativeTo: Self.apiBase), url.scheme == "https", url.host == "api.github.com", url.user == nil, url.password == nil else {
             throw GitHubError.unreachable
         }
 
@@ -427,8 +431,10 @@ struct GitHubClient {
 
         let data: Data
         let response: URLResponse
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: nil), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await session.data(for: request)
         } catch {
             throw GitHubError.unreachable
         }
@@ -442,17 +448,18 @@ struct GitHubClient {
             if http.statusCode == 404 {
                 throw GitHubError.notFound
             }
-            if http.statusCode == 401 || http.statusCode == 403 {
+            if http.statusCode == 401 { throw GitHubError.authenticationRequired }
+            if http.statusCode == 403 {
                 if apiMessage.localizedCaseInsensitiveContains("workflow") {
                     throw GitHubError.unauthorized(
                         "GitHub не разрешил запуск workflow. Токену нужен доступ Actions: read and write (у classic-токена — scope workflow)."
                     )
                 }
-                throw GitHubError.unauthorized(apiMessage)
+                throw GitHubError.unauthorized("")
             }
             throw GitHubError.api(
                 http.statusCode,
-                apiMessage.isEmpty ? "GitHub ответил кодом \(http.statusCode)." : apiMessage
+                "GitHub ответил кодом \(http.statusCode)."
             )
         }
 

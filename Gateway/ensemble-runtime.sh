@@ -67,13 +67,52 @@ ensemble_prepare_tmux() {
   return 1
 }
 
+# Only this exact pinned file may receive the fail-closed alias adaptation.
+# Unknown reserved aliases never resolve by substring to an ordinary engine.
+ensemble_role_alias_patch() {
+  local source="$1/lib/agent-config.ts"
+  OPENED_ENSEMBLE_ROLE_MODELS=0
+  if [[ -f "$source" && ! -L "$source" && -O "$source" ]] && python3 - "$source" <<'PYROLE'
+import hashlib,os,sys,tempfile
+p=sys.argv[1]
+oldhash='f6cef318e80c095f826c4ab163dccb58ba729620c5b5ca8e5a0139c73112a511'
+newhash='7396ec937c9e756bc955a8d5adaafdd6516aefadac6b66c8e3237523f770fb93'
+with open(p,'rb') as f: original=f.read()
+digest=lambda b:hashlib.sha256(b).hexdigest()
+if digest(original)==newhash: sys.exit(0)
+if digest(original)!=oldhash: sys.exit(1)
+old=b"  if (config[p]) return { agent: config[p], how: 'exact', requested: program }\n"
+# Keep native program substrings for upstream Codex cwd and Claude delivery.
+new=old+'''  // Opened Chat run-specific aliases must never fall back to another model.
+  if (/^(codex|claude|opencode)-opened-role-[a-f0-9]{32}$/.test(p)) {
+    return { agent: { name: program, command: '/bin/false', flags: [],
+      readyMarker: 'opened-role-unavailable', inputMethod: 'sendKeys', color: 'white', icon: '○' },
+      how: 'fallback', requested: program }
+  }
+'''.encode()
+if original.count(old)!=1: sys.exit(1)
+updated=original.replace(old,new)
+if digest(updated)!=newhash: sys.exit(1)
+fd,temp=tempfile.mkstemp(prefix='.opened-role-',dir=os.path.dirname(p))
+try:
+    with os.fdopen(fd,'wb') as f: f.write(updated)
+    os.chmod(temp,os.stat(p,follow_symlinks=False).st_mode & 0o777)
+    os.replace(temp,p)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+PYROLE
+  then OPENED_ENSEMBLE_ROLE_MODELS=1
+  else echo "Ensemble role-model overrides unavailable for this runtime; ordinary teams remain available."; fi
+  export OPENED_ENSEMBLE_ROLE_MODELS
+}
+
 ensemble_prepare() {
   local base="$1" state=0 runtime="$1/ensemble-runtime" stage
   ensemble_port_state || state=$?
   case "$state" in
     1)
       ensemble_health || { echo "Port 23000 is occupied by a different local service." >&2; return 1; }
-      export OPENED_ENSEMBLE_MANAGED=0
+      export OPENED_ENSEMBLE_MANAGED=0 OPENED_ENSEMBLE_ROLE_MODELS=0
       echo "Existing loopback Ensemble detected; Opened Chat will not stop it."
       return 0 ;;
     2) echo "Port 23000 is not loopback-only. Refusing to connect." >&2; return 1 ;;
@@ -105,6 +144,7 @@ ensemble_prepare() {
   ensemble_private_dir "$base/ensemble-data/runtime" &&
   ensemble_private_dir "$base/ensemble-tmux" || return 1
   export OPENED_ENSEMBLE_MANAGED=1
+  ensemble_role_alias_patch "$runtime"
   # The actual upstream agent CLIs still require the user's own authorization.
   # Reuse a separately installed, user-owned Codex CLI when available.
   local codex_bin="$HOME/.opened-chat/personal/node_modules/.bin"
@@ -122,7 +162,7 @@ ensemble_run() {
   cd "$base/ensemble-runtime" || return 1
   # Dedicated state/socket; no background export of team contents, external
   # alert hubs or Telegram. Never pass pairing secrets into agent processes.
-  unset PAIR_SECRET DEVICE_FILE OPENED_TLS OPENED_URL OPENED_HERMES_API_KEY TMUX
+  unset PAIR_SECRET DEVICE_FILE OPENED_TLS OPENED_URL OPENED_HERMES_API_KEY TMUX ENSEMBLE_AGENT_FLAGS
   unset ENSEMBLE_TELEGRAM_BOT_TOKEN ENSEMBLE_TELEGRAM_CHAT_ID ALERT_HUB_SECRET
   unset ENSEMBLE_HEALTH_CMD ENSEMBLE_ROSTER_CMD ENSEMBLE_PLAN_CMD ENSEMBLE_EVENTS_CMD
   export ENSEMBLE_HOST=127.0.0.1 ENSEMBLE_PORT=23000 NODE_ENV=production

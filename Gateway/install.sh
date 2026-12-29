@@ -139,7 +139,7 @@ printf '%s\n' "$host" > "$dir/last-host"
 # Embedded by the iOS copy button or loaded next to this script.
 source_file="$(dirname "$0")/server.mjs"
 if [[ "$source_file" != "$dir/server.mjs" ]]; then cp "$source_file" "$dir/server.mjs"; fi
-for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-runtime.sh agent-instructions.mjs agent-skills.mjs steel-browser.mjs agent-memory.mjs; do
+for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-runtime.sh agent-instructions.mjs agent-skills.mjs steel-browser.mjs agent-memory.mjs egm-review.mjs; do
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done

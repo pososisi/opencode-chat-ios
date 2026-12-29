@@ -1,15 +1,497 @@
+import { createEGMReview, reviewProviderHost } from './egm-review.mjs'
 import { advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
-import { randomUUID } from 'node:crypto'
-import { realpathSync, statSync, readFileSync, writeFileSync, renameSync, accessSync, constants } from 'node:fs'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { realpathSync, statSync, lstatSync, fstatSync, readFileSync, writeFileSync, renameSync, accessSync, constants, existsSync, mkdirSync, unlinkSync, openSync, closeSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { execFile } from 'node:child_process'
+import { isIP } from 'node:net'
+import { execFile, spawn } from 'node:child_process'
+
+import { verifyClaudeAPIKey, readClaudeAPIKey, createClaudeAccountLogin } from './claude-engine.mjs'
 
 const titles={codex:'Codex',claude:'Claude Code',opencode:'OpenCode'}
 const finished=new Set(['completed','disbanded','failed'])
 const identifier=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(value)
 const stamp=()=>Math.floor(Date.now()/1000)
+const modelLabel=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,159}$/.test(value)&&!/(?:^|\/)(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(value)?value:undefined
 
-export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructions}={}){
+const memberMethods=new Set(['ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave'])
+const exactParams=(p,keys)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>keys.includes(k))
+const shellArg=s=>"'"+String(s).replaceAll("'","'\\''")+"'"
+const cleanID=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,159}$/.test(x)&&!/(?:^|[/:])(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(x)
+const privateKeyValid=x=>typeof x==='string'&&x.length>=4&&x.length<=4096&&!/[\x00-\x20\x7f]/.test(x)
+const officialCodexURL='https://auth.openai.com/codex/device'
+const absentCustomProvider=Symbol('absent custom provider')
+function privateDir(path,create=false){
+  if(create&&!existsSync(path))mkdirSync(path,{mode:0o700})
+  const st=lstatSync(path)
+  if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o077)!==0||realpathSync(path)!==path)throw Error('Unsafe Ensemble member directory')
+  return path
+}
+function readPrivate(path,fallback){
+  let fd
+  try{
+    fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+    const st=fstatSync(fd)
+    if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>1024*1024)throw Error('Unsafe Ensemble member file')
+    return JSON.parse(readFileSync(fd,'utf8'))
+  }catch(e){if(e.code==='ENOENT')return fallback;throw Error('Invalid Ensemble member storage')}
+  finally{if(fd!==undefined)closeSync(fd)}
+}
+function writePrivate(path,object,mode=0o600){
+  try{const st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o077)!==0)throw Error()}
+  catch(e){if(e.code!=='ENOENT')throw Error('Unsafe Ensemble member file')}
+  const temp=path+'.'+randomUUID()+'.tmp'
+  try{writeFileSync(temp,typeof object==='string'?object:JSON.stringify(object),{mode,flag:'wx'});renameSync(temp,path)}
+  catch{try{unlinkSync(temp)}catch{};throw Error('Could not save Ensemble member configuration')}
+}
+function removePrivate(path){try{const st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o077)!==0)throw Error();unlinkSync(path)}catch(e){if(e.code!=='ENOENT')throw Error('Unsafe Ensemble member file')}}
+// Serialized into the isolated Codex member launcher. A per-process loopback
+// token keeps the provider key out of the CLI, its tools and tmux command line.
+function codexMemberProxy(){
+  const fs=require('node:fs'),http=require('node:http'),https=require('node:https'),dns=require('node:dns/promises'),net=require('node:net'),crypto=require('node:crypto'),{spawn}=require('node:child_process')
+  const [file,home,bin,...args]=process.argv.slice(1)
+  const fail=()=>{process.stderr.write('Ensemble custom Responses configuration unavailable\n');process.exit(2)}
+  let c,url
+  try{const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&63)!==0||st.size>8192)fail();c=JSON.parse(fs.readFileSync(fd,'utf8'))}finally{fs.closeSync(fd)}
+    const h=fs.lstatSync(home);if(!h.isDirectory()||h.uid!==process.getuid()||(h.mode&63)!==0||fs.realpathSync(home)!==home)fail()
+    url=new URL(c.baseURL+'/responses');if(typeof c.key!=='string'||c.key.length<4||c.key.length>4096||/[\x00-\x20\x7f]/.test(c.key)||typeof c.model!=='string'||!/^[A-Za-z0-9._:/-]{1,128}$/.test(c.model)||url.protocol!=='https:'||url.port||url.username||url.password||url.search||url.hash||net.isIP(url.hostname)||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname)||url.hostname.endsWith('.local')||!/^\/[A-Za-z0-9._/-]*$/.test(url.pathname)||c.model.includes(c.key)||url.href.includes(c.key))fail()
+  }catch{fail()}
+  const publicIPv4=address=>{if(net.isIP(address)!==4)return false;const[a,b,d]=address.split('.').map(Number);return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&(b===168||b===0||b===88&&d===99)||a===100&&b>=64&&b<=127||a===198&&(b===18||b===19||b===51&&d===100)||a===203&&b===0&&d===113)}
+  const token=crypto.randomBytes(32).toString('hex')
+  let active=0
+  const proxy=http.createServer({headersTimeout:10000,requestTimeout:30000,keepAliveTimeout:1000},async(req,res)=>{
+    const reject=(code,message)=>{if(res.destroyed)return;if(res.headersSent)return res.destroy();res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Connection':'close'});res.end(JSON.stringify({error:{message}}))}
+    if(req.method!=='POST'||req.url!=='/responses'||req.headers.authorization!=='Bearer '+token)return reject(403,'Invalid local Responses API request')
+    if(active>=4)return reject(429,'Too many local Responses API requests')
+    const maxBody=16*1024*1024,declared=req.headers['content-length']
+    if(declared!==undefined&&(!/^\d+$/.test(declared)||Number(declared)>maxBody))return reject(413,'Responses API request too large')
+    active++
+    let upstream,deadline,dnsTimer,bodyTimer,ended=false
+    const done=()=>{if(ended)return;ended=true;active--;clearTimeout(deadline);clearTimeout(bodyTimer);upstream?.destroy()}
+    res.once('close',done);res.once('finish',done)
+    bodyTimer=setTimeout(()=>{reject(408,'Responses API request timed out');req.destroy()},30000);bodyTimer.unref()
+    try{
+      const chunks=[];let size=0
+      for await(const chunk of req){size+=chunk.length;if(size>maxBody){reject(413,'Responses API request too large');req.destroy();return}chunks.push(chunk)}
+      clearTimeout(bodyTimer)
+      if(ended||req.aborted||res.destroyed)return
+      if(!size)return reject(400,'Empty Responses API request')
+      const records=await Promise.race([dns.lookup(url.hostname,{family:4,all:true}),new Promise((_,fail)=>{dnsTimer=setTimeout(()=>fail(Error('DNS timeout')),10000);dnsTimer.unref()})]);clearTimeout(dnsTimer)
+      if(ended||req.aborted||res.destroyed)return
+      if(!records.length||records.some(r=>!publicIPv4(r.address)))return reject(403,'Responses API requires a public IPv4 address');const address=records[0].address
+      upstream=https.request(url,{method:'POST',headers:{Authorization:'Bearer '+c.key,'Content-Type':'application/json',Accept:'text/event-stream','Content-Length':size},agent:false,family:4,lookup:(_host,opts,cb)=>opts.all?cb(null,[{address,family:4}]):cb(null,address,4),timeout:300000},response=>{
+        if(ended||res.destroyed)return response.destroy()
+        response.on('error',()=>res.destroy());response.on('aborted',()=>res.destroy())
+        if(response.statusCode<200||response.statusCode>=300){response.resume();return reject(response.statusCode>=400&&response.statusCode<=599?response.statusCode:502,'Responses API upstream returned HTTP '+response.statusCode)}
+        res.writeHead(response.statusCode,{'Content-Type':response.headers['content-type']||'text/event-stream','Cache-Control':'no-store'});response.pipe(res)
+      });deadline=setTimeout(()=>{upstream.destroy();reject(504,'Responses API timed out')},300000);deadline.unref();upstream.on('timeout',()=>{upstream.destroy();reject(504,'Responses API timed out')});upstream.on('error',()=>reject(502,'Responses API connection failed'));upstream.end(Buffer.concat(chunks,size))
+    }catch{if(!ended)reject(502,'Responses API DNS or HTTPS connection failed')}
+  })
+  proxy.on('error',fail);proxy.listen(0,'127.0.0.1',()=>{
+    const cfg=['model_provider="opened_ensemble_custom"','model='+JSON.stringify(c.model),'model_providers.opened_ensemble_custom.name="Opened Chat API"','model_providers.opened_ensemble_custom.base_url='+JSON.stringify('http://127.0.0.1:'+proxy.address().port),'model_providers.opened_ensemble_custom.env_key="OPENED_ENSEMBLE_CODEX_TOKEN"','model_providers.opened_ensemble_custom.requires_openai_auth=false','model_providers.opened_ensemble_custom.wire_api="responses"','model_providers.opened_ensemble_custom.supports_websockets=false','shell_environment_policy.inherit="none"','shell_environment_policy.exclude=["OPENED_ENSEMBLE_CODEX_TOKEN"]']
+    const child=spawn(bin,[...cfg.flatMap(x=>['-c',x]),...args],{env:{...process.env,CODEX_HOME:home,OPENED_ENSEMBLE_CODEX_TOKEN:token},stdio:'inherit'})
+    child.on('error',fail);child.once('exit',(code,signal)=>{proxy.closeAllConnections();proxy.close();process.exit(code??(signal?1:0))})
+    for(const sig of ['SIGINT','SIGTERM','SIGHUP'])process.on(sig,()=>{try{child.kill(sig)}catch{}})
+  })
+}
+function captureMember(bin,args,options,timeout=12000){return new Promise((ok,fail)=>{
+  execFile(bin,args,{...options,timeout,maxBuffer:1024*1024,encoding:'utf8'},(error,output)=>{
+    if(error)return fail(Error('Native member CLI request failed'))
+    ok(output)
+  })
+})}
+function codexAuthWorker(bin,options){
+  const child=spawn(bin,['app-server'],{...options,stdio:['pipe','pipe','ignore'],detached:true})
+  let alive=true,next=0,buffer='';const pending=new Map(),completion=new Map()
+  function stop(){
+    if(!alive)return
+    alive=false
+    for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('Codex authentication process ended'))};pending.clear()
+    if(!child.pid||child.exitCode!==null||child.signalCode!==null)return
+    try{process.kill(-child.pid,'SIGTERM')}catch{}
+    const later=setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL')}catch{}},2000);later.unref()
+    child.once('exit',()=>clearTimeout(later))
+  }
+  function send(value){if(!alive||child.stdin.destroyed)throw Error('Codex authentication process unavailable');child.stdin.write(JSON.stringify(value)+'\n',e=>{if(e)stop()})}
+  child.on('exit',stop);child.on('error',stop);child.stdin.on('error',stop);child.stdout.on('error',stop)
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data',chunk=>{
+    buffer+=chunk
+    if(buffer.length>1024*1024){stop();return}
+    let e
+    while((e=buffer.indexOf('\n'))>=0){
+      const line=buffer.slice(0,e);buffer=buffer.slice(e+1)
+      let msg;try{msg=JSON.parse(line)}catch{continue}
+      if(msg.method==='account/login/completed'&&typeof msg.params?.loginId==='string'&&typeof msg.params?.success==='boolean'){completion.set(msg.params.loginId,msg.params.success);while(completion.size>8)completion.delete(completion.keys().next().value);continue}
+      if(msg.method&&msg.id!==undefined){try{send({id:msg.id,error:{code:-32601,message:'Authentication only'}})}catch{};continue}
+      const p=pending.get(msg.id);if(!p)continue
+      pending.delete(msg.id);clearTimeout(p.timer)
+      if(msg.error)p.reject(Error('Codex rejected authentication request'))
+      else p.resolve(msg.result)
+    }
+  })
+  function rpc(method,params={}){
+    if(!['initialize','account/login/start','account/read','account/login/cancel','model/list'].includes(method))throw Error('Authentication only')
+    return new Promise((resolve,reject)=>{
+      const id=++next,timer=setTimeout(()=>{pending.delete(id);reject(Error('Codex authentication timed out'))},15000)
+      pending.set(id,{resolve,reject,timer})
+      try{send({id,method,params})}catch(e){clearTimeout(timer);pending.delete(id);reject(e)}
+    })
+  }
+  return{rpc,stop,alive:()=>alive,completed:id=>completion.get(id),async initialize(){await rpc('initialize',{clientInfo:{name:'opened_ensemble_auth',version:'1.0'},capabilities:{experimentalApi:true}});send({method:'initialized'})}}
+}
+function createMembers({root,stateDir,env,programs,managed,executable,idle,verifyKey=verifyClaudeAPIKey,listClaudeModels=fetchClaudeModels}){
+  const uid=process.getuid(),membersRoot=resolve(stateDir,'members'),extraPath=resolve(stateDir,'ensemble-data','agents-extra.json'),baseFile=resolve(stateDir,'ensemble-runtime','agents.json')
+  let mutation=false,attempt=null,closed=false
+  const pathEnv=Object.fromEntries(Object.entries(env).filter(([k,v])=>typeof v==='string'&&['HOME','PATH','USER','LOGNAME','LANG','LC_ALL','TERM','SHELL'].includes(k)))
+  function capability(program){try{
+    if(!managed||!programs.includes(program)||!executable(program))return false
+    privateDir(stateDir);privateDir(resolve(stateDir,'ensemble-data'))
+    const base=realpathSync(baseFile)
+    if(base!==baseFile||!statSync(base).isFile()||statSync(base).uid!==uid)return false
+    const raw=JSON.parse(readFileSync(base,'utf8'))[program]
+    if(!raw||raw.command!==program||!Array.isArray(raw.flags)||raw.flags.some(x=>typeof x!=='string'))return false
+    const extra=readPrivate(extraPath,{})
+    if(Object.hasOwn(extra,program)&&extra[program]?.command!==resolve(membersRoot,program,'launch'))return false
+    return true
+  }catch{return false}}
+  function requireMember(program){if(closed||!capability(program))throw Error('Managed Ensemble member configuration is unavailable')}
+  function paths(program){
+    requireMember(program)
+    privateDir(membersRoot,true)
+    const p=privateDir(resolve(membersRoot,program),true)
+    if(program==='opencode'){
+      for(const name of ['config','data','cache','state'])privateDir(resolve(p,name),true)
+      privateDir(resolve(p,'config','opencode'),true);privateDir(resolve(p,'data','opencode'),true)
+    }
+    return p
+  }
+  function memberEnv(program,p){
+    const result={...pathEnv}
+    if(program==='codex')result.CODEX_HOME=p
+    if(program==='claude')result.CLAUDE_CONFIG_DIR=p
+    if(program==='opencode')Object.assign(result,{XDG_CONFIG_HOME:resolve(p,'config'),XDG_DATA_HOME:resolve(p,'data'),XDG_CACHE_HOME:resolve(p,'cache'),XDG_STATE_HOME:resolve(p,'state'),OPENCODE_DISABLE_PROJECT_CONFIG:'1'})
+    return result
+  }
+  function launcher(program,p,roleAlias=null,explicitModel=null){
+    const bin=executable(program);if(!bin)throw Error('Member CLI missing')
+    const childEnv=memberEnv(program,p)
+    let body=''
+    if(roleAlias!==null){
+      if(!cleanID(explicitModel)||roleAlias!==program+'-opened-role-'+roleAlias.split('-').at(-1)||! /^(codex|claude|opencode)-opened-role-[a-f0-9]{32}$/.test(roleAlias))throw Error('Invalid role model alias')
+      // Reject competing model/provider switches supplied by a launch environment.
+      body='for a in "$@"; do case "$a" in --model|-m|--model=*|-m=*|--config|-c|--config=*|-c=*|--profile|-p|--profile=*|--oss|--local-provider|--remote|--settings|--settings=*|--agent|--agent=*|--agents|--agents=*) exit 2;; esac; done\nset -- --model '+shellArg(explicitModel)+' "$@"\n'
+    }
+    if(program==='claude'){
+      const keyFile=resolve(p,'claude-api-credentials.json')
+      // Read the validated key only inside this member's process; never into
+      // Ensemble agentEnv, tmux's command line, or another member's environment.
+      const readCode='const fs=require("node:fs");let fd;try{fd=fs.openSync(process.argv[1],fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);const s=fs.fstatSync(fd);if(!s.isFile()||s.nlink!==1||s.uid!==process.getuid()||(s.mode&63)!==0||s.size>1024)process.exit(2);const k=JSON.parse(fs.readFileSync(fd,"utf8")).key;if(!/^sk-ant-api[A-Za-z0-9_-]{20,512}$/.test(k))process.exit(2);process.stdout.write(k)}catch(e){if(e.code!=="ENOENT")process.exit(2)}finally{if(fd!==undefined)fs.closeSync(fd)}'
+      body+='k=$('+shellArg(process.execPath)+' -e '+shellArg(readCode)+' '+shellArg(keyFile)+') || exit 2\nif [ -n "$k" ]; then export ANTHROPIC_API_KEY="$k" ANTHROPIC_BASE_URL=https://api.anthropic.com; fi\nunset k\n'
+    }
+    if(program==='codex'){
+      const file=resolve(p,'custom-provider.json'),home=resolve(p,'custom-home')
+      body+='if [ -e '+shellArg(file)+' ] || [ -L '+shellArg(file)+' ]; then\nexec '+shellArg(process.execPath)+' -e '+shellArg('('+codexMemberProxy.toString()+')()')+' '+shellArg(file)+' '+shellArg(home)+' '+shellArg(bin)+' "$@"\nfi\n'
+    }
+    if(program==='opencode'&&roleAlias===null){
+      const modelFile=resolve(p,'config','opencode','opencode.json')
+      const readCode='const fs=require("node:fs");try{const fd=fs.openSync(process.argv[1],fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||s.nlink!==1||s.uid!==process.getuid()||(s.mode&63)!==0||s.size>1048576)process.exit(2);const m=JSON.parse(fs.readFileSync(fd,"utf8")).model;if(typeof m==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,159}$/.test(m))process.stdout.write(m)}finally{fs.closeSync(fd)}}catch(e){if(e.code!=="ENOENT")process.exit(2)}'
+      body+='m=$('+shellArg(process.execPath)+' -e '+shellArg(readCode)+' '+shellArg(modelFile)+') || exit 2\nif [ -n "$m" ]; then set -- --model "$m" "$@"; fi\n'
+    }
+    body+='exec '+shellArg(bin)+' "$@"'
+    const fixedEnv=Object.entries(childEnv).map(([k,v])=>shellArg(k+'='+v)).join(' ')
+    const wrapper='#!/bin/bash\numask 077\nexec /usr/bin/env -i '+fixedEnv+' /bin/bash -c '+shellArg('set -eu\numask 077\n'+body)+' _ "$@"\n'
+    const launchPath=resolve(p,roleAlias??'launch'),entry=roleAlias??program
+    const base=JSON.parse(readFileSync(baseFile,'utf8'))[program]
+    const extra=readPrivate(extraPath,{})
+    if(roleAlias!==null&&(Object.hasOwn(extra,entry)||existsSync(launchPath)||Object.keys(extra).filter(k=>/^(codex|claude|opencode)-opened-role-[a-f0-9]{32}$/.test(k)).length>=200))throw Error('Too many or conflicting Ensemble role launches; finish existing teams')
+    if(roleAlias===null&&Object.hasOwn(extra,program)&&extra[program]?.command!==launchPath)throw Error('Ensemble member has an owner-managed launcher')
+    writePrivate(launchPath,wrapper,0o700)
+    try{writePrivate(extraPath,{...extra,[entry]:{...base,command:launchPath}})}catch(e){if(roleAlias!==null)removePrivate(launchPath);throw e}
+    return {p,bin,options:{cwd:p,env:childEnv}}
+  }
+  const claudeLogin=createClaudeAccountLogin({binary:()=>executable('claude'),options:()=>{const p=paths('claude');return {cwd:p,env:memberEnv('claude',p)}},available:()=>capability('claude')&&!readClaudeAPIKey(paths('claude')),idle:()=>!mutation&&attempt?.state!=='awaitingApproval'&&idle()})
+  function requireIdle(){if(mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy()||!idle())throw Error('Wait for the current Ensemble run or authentication to finish')}
+  async function change(fn){requireIdle();mutation=true;try{return await fn()}finally{mutation=false}}
+  function clearAttempt(state){if(!attempt)return;attempt.state=state;clearTimeout(attempt.timer);attempt.worker?.stop();delete attempt.worker;delete attempt.userCode;delete attempt.verificationUrl}
+  function publicAttempt(local=attempt){const {state,loginId,userCode,verificationUrl}=local;return {state,loginId,...(state==='awaitingApproval'?{userCode,verificationUrl}:{})}}
+  async function codexStart(){
+    if(attempt?.state==='awaitingApproval')return publicAttempt()
+    return change(async()=>{
+      const p=paths('codex');if(readPrivate(resolve(p,'custom-provider.json'),absentCustomProvider)!==absentCustomProvider)throw Error('Switch the member to ChatGPT before device authorization');const native=launcher('codex',p)
+      // Read the native account type before starting device authorization.
+      const worker=codexAuthWorker(native.bin,native.options)
+      try{
+        await worker.initialize()
+        const before=await worker.rpc('account/read',{refreshToken:false})
+        if(before?.account?.type==='chatgpt'){worker.stop();return {state:'authenticated'}}
+        if(before?.account?.type){worker.stop();throw Error('Embedded Codex member already has a different login')}
+        const result=await worker.rpc('account/login/start',{type:'chatgptDeviceCode'})
+        if(typeof result?.userCode!=='string'||!/^[-A-Z0-9]{4,32}$/i.test(result.userCode)||typeof result.loginId!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(result.loginId)||
+            (result.verificationUrl&&result.verificationUrl!==officialCodexURL))throw Error('Unexpected Codex device authorization response')
+        const loginId=randomUUID()
+        attempt={state:'awaitingApproval',loginId,nativeID:result.loginId,userCode:result.userCode,verificationUrl:officialCodexURL,worker,p,native,timer:null}
+        attempt.timer=setTimeout(()=>{if(attempt?.loginId===loginId&&attempt.state==='awaitingApproval')clearAttempt('expired')},10*60_000);attempt.timer.unref()
+        return publicAttempt()
+      }catch(e){worker.stop();throw Error('Unable to start Codex device authorization')}
+    })
+  }
+  function checkAttempt(id){if(typeof id!=='string'||id.length>40||!attempt||attempt.loginId!==id)throw Error('Unknown Codex authentication attempt')}
+  async function codexStatus(id){
+    checkAttempt(id);if(attempt.state!=='awaitingApproval')return publicAttempt()
+    if(!attempt.worker?.alive()){clearAttempt('failed');return publicAttempt()}
+    const local=attempt
+    if(local.worker.completed(local.nativeID)===false){clearAttempt('failed');return publicAttempt()}
+    try{const account=await local.worker.rpc('account/read',{refreshToken:false})
+      if(attempt!==local||local.state!=='awaitingApproval')return publicAttempt(local)
+      if(account?.account?.type==='chatgpt'){
+        await captureMember(local.native.bin,['login','status'],local.native.options,7000)
+        if(attempt===local&&local.state==='awaitingApproval')clearAttempt('authenticated')
+      }
+    }catch{if(attempt===local&&local.state==='awaitingApproval'&&!local.worker?.alive())clearAttempt('failed')}
+    return publicAttempt(local)
+  }
+  async function codexCancel(id){
+    checkAttempt(id);if(attempt.state!=='awaitingApproval')return publicAttempt()
+    const local=attempt
+    // Reserve cancellation until the exact native worker is terminated.
+    mutation=true;local.state='cancelled';clearTimeout(local.timer)
+    try{try{await local.worker.rpc('account/login/cancel',{loginId:local.nativeID})}catch{}
+      if(attempt===local)clearAttempt('cancelled');else local.worker?.stop()
+      return {state:'cancelled',loginId:id}
+    }finally{mutation=false}
+  }
+  async function codexCustomCompatible(p){try{const version=await captureMember(executable('codex'),['--version'],{cwd:p,env:memberEnv('codex',p)},7000);return /\bcodex-cli 0\.(?:18[0-9]|19[0-9]|[2-9][0-9]{2,})\.\d+\b/.test(version)}catch{return false}}
+  function checkedCodexCustom({baseURL,model,key}={}){
+    if(!privateKeyValid(key)||!cleanID(model)||!/^[A-Za-z0-9._:/-]{1,128}$/.test(model)||model.includes(key)||typeof baseURL!=='string'||baseURL.includes(key))throw Error('Invalid Codex custom provider fields')
+    let url;try{url=new URL(baseURL)}catch{throw Error('Invalid Codex HTTPS URL')}
+    if(url.protocol!=='https:'||url.port||url.username||url.password||url.search||url.hash||isIP(url.hostname)||!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname)||url.hostname.endsWith('.local')||!/^\/[A-Za-z0-9._/-]*$/.test(url.pathname)||url.href.length>2048||url.href.includes(key))throw Error('Enter a public HTTPS Responses endpoint')
+    return {baseURL:url.href.replace(/\/+$/,''),model,key}
+  }
+  function codexCustomStatus(p){const c=readPrivate(resolve(p,'custom-provider.json'),absentCustomProvider);if(c===absentCustomProvider)return {mode:'chatgpt',configured:false};try{if(!exactParams(c,['baseURL','model','key']))throw Error();const valid=checkedCodexCustom(c);if(valid.baseURL!==c.baseURL)throw Error();privateDir(resolve(p,'custom-home'));return {mode:'custom',configured:true,baseURL:valid.baseURL,model:valid.model}}catch{throw Error('Invalid stored Codex provider configuration')}}
+  async function codexCustomSave({baseURL,model,key}){return change(async()=>{
+    const p=paths('codex');if(!await codexCustomCompatible(p))throw Error('Installed Codex CLI does not support this provider configuration')
+    const checked=checkedCodexCustom({baseURL,model,key})
+    privateDir(resolve(p,'custom-home'),true);launcher('codex',p)
+    writePrivate(resolve(p,'custom-provider.json'),checked)
+    return codexCustomStatus(p)
+  })}
+  async function codexUseChatGPT(){return change(async()=>{const p=paths('codex');removePrivate(resolve(p,'custom-provider.json'));launcher('codex',p);return codexCustomStatus(p)})}
+  async function claudeStatus(){const p=paths('claude');return {configured:!!readClaudeAPIKey(p)}}
+  async function claudeSave(key,remove=false){return change(async()=>{
+    const p=paths('claude')
+    if(!remove)try{await verifyKey(key)}catch{throw Error('Claude API key verification failed')}
+    launcher('claude',p)
+    const f=resolve(p,'claude-api-credentials.json')
+    if(remove)removePrivate(f);else writePrivate(f,{key})
+    return {configured:!!readClaudeAPIKey(p)}
+  })}
+  function opencodeFiles(p){return{config:resolve(p,'config','opencode','opencode.json'),auth:resolve(p,'data','opencode','auth.json')}}
+  async function opencodeVersion(p){
+    const bin=executable('opencode')
+    return (await captureMember(bin,['--version'],{cwd:p,env:memberEnv('opencode',p)},7000)).trim()
+  }
+  async function opencodeCatalog(){
+    const p=paths('opencode'),{config,auth}=opencodeFiles(p),conf=readPrivate(config,{}),credentials=readPrivate(auth,{})
+    const bin=executable('opencode')
+    const data=await captureMember(bin,['models'],{cwd:p,env:memberEnv('opencode',p)},20000)
+    const found=new Map()
+    for(const line of data.split(/\r?\n/)){
+      const id=line.trim()
+      if(!cleanID(id)||!id.includes('/')||id.length>160)continue
+      const provider=id.slice(0,id.indexOf('/'));if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(provider))continue
+      if(Object.values(credentials).some(c=>typeof c?.key==='string'&&c.key&&(id.includes(c.key))))continue
+      if(!found.has(provider))found.set(provider,{id:provider,name:provider,configured:Object.hasOwn(credentials,provider),models:[]})
+      const group=found.get(provider)
+      if(!group.models.some(m=>m.id===id))group.models.push({id,name:id.slice(provider.length+1)})
+    }
+    const providers=[...found.values()].sort((a,b)=>a.id.localeCompare(b.id))
+    if(providers.reduce((n,x)=>n+x.models.length,0)>10000)throw Error('OpenCode model catalogue too large')
+    const selectedModel=cleanID(conf.model)&&providers.some(x=>x.models.some(m=>m.id===conf.model))?conf.model:undefined
+    return {providers,...(selectedModel?{selectedModel}:{})}
+  }
+  async function opencodeSelect(model){return change(async()=>{
+    if(!cleanID(model))throw Error('Invalid OpenCode model')
+    const catalog=await opencodeCatalog()
+    if(!catalog.providers.some(p=>p.models.some(x=>x.id===model)))throw Error('Select an available local OpenCode model')
+    const p=paths('opencode'),files=opencodeFiles(p),conf=readPrivate(files.config,{})
+    launcher('opencode',p);writePrivate(files.config,{...conf,model})
+    if(readPrivate(files.config,{}).model!==model)throw Error('OpenCode model configuration readback failed')
+    return {selectedModel:model}
+  })}
+  async function opencodeSave(params){return change(async()=>{
+    const {providerID,name,baseURL,models,key}=params
+    if(typeof providerID!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(providerID)||['__proto__','constructor','prototype','opencode','openai','chatgpt'].includes(providerID.toLowerCase())||
+       typeof name!=='string'||name.trim().length<1||name.length>100||/[\x00-\x1f]/.test(name)||!privateKeyValid(key)||!Array.isArray(models)||!models.length||models.length>32||models.some(x=>!cleanID(x)||x.includes(key)||['__proto__','constructor','prototype'].includes(x))||[providerID,name,baseURL].some(x=>typeof x==='string'&&x.includes(key)))throw Error('Invalid OpenCode provider fields')
+    let url;try{url=new URL(baseURL)}catch{throw Error('Invalid OpenCode HTTPS URL')}
+    if(url.protocol!=='https:'||!url.hostname||url.username||url.password||url.search||url.hash||url.href.length>2048)throw Error('Enter a trusted HTTPS endpoint')
+    const p=paths('opencode')
+    if(!/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(p)))throw Error('OpenCode provider editing is unavailable for this CLI version')
+    const files=opencodeFiles(p),config=readPrivate(files.config,{}),auth=readPrivate(files.auth,{})
+    if(Object.hasOwn(config.provider??{},providerID)||Object.hasOwn(auth,providerID))throw Error('Provider already exists; use a distinct ID')
+    const entry={name:name.trim(),npm:'@ai-sdk/openai-compatible',options:{baseURL:url.href.replace(/\/+$/,'')},models:Object.fromEntries([...new Set(models)].map(id=>[id,{name:id}]))}
+    const next={...config,provider:{...(config.provider??{}),[providerID]:entry}},nextAuth={...auth,[providerID]:{type:'api',key}}
+    launcher('opencode',p)
+    try{
+      writePrivate(files.auth,nextAuth);writePrivate(files.config,next)
+      const catalog=await opencodeCatalog(),group=catalog.providers.find(x=>x.id===providerID)
+      if(!group||!models.every(id=>group.models.some(m=>m.id===providerID+'/'+id)))throw Error('OpenCode did not load the configured models')
+      return {configured:true,providerID,baseURL:entry.options.baseURL,models:[...new Set(models)]}
+    }catch{writePrivate(files.auth,auth);writePrivate(files.config,config);throw Error('OpenCode could not load this provider configuration')}
+  })}
+  async function capabilities(){
+    return {managed,members:await Promise.all(programs.map(async program=>{
+      const ready=capability(program),entry={program}
+      if(program==='codex'){entry.deviceAuth=ready;entry.customProvider=ready&&await codexCustomCompatible(paths('codex'))}
+      if(program==='claude'){entry.apiKey=ready;entry.accountLogin=ready&&(await claudeLogin.capabilities()).accountLogin}
+      if(program==='opencode'){entry.catalog=ready;entry.modelSelect=ready;entry.providerSave=false
+        if(ready)try{entry.providerSave=/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(paths('opencode')))}catch{}
+      }
+      return entry
+    }))}
+  }
+  async function rpc(method,params={}){
+    if(!memberMethods.has(method))throw Error('Operation unavailable in Ensemble')
+    if(method==='ensemble/memberCapabilities'){if(!exactParams(params,[]))throw Error('Invalid request');return capabilities()}
+    const program=method.split('/')[1];requireMember(program)
+    const confirm=keys=>{if(!exactParams(params,[...keys,'confirmed'])||params.confirmed!==true)throw Error('Confirm member configuration in Opened Chat')}
+    switch(method){
+      case 'ensemble/codex/providerStatus':if(!exactParams(params,[]))throw Error('Invalid request');return codexCustomStatus(paths('codex'))
+      case 'ensemble/codex/providerSave':confirm(['baseURL','model','key']);return codexCustomSave(params)
+      case 'ensemble/codex/providerUseChatGPT':confirm([]);return codexUseChatGPT()
+      case 'ensemble/codex/loginStart':confirm([]);return codexStart()
+      case 'ensemble/codex/loginStatus':if(!exactParams(params,['loginId']))throw Error('Invalid request');return codexStatus(params.loginId)
+      case 'ensemble/codex/loginCancel':confirm(['loginId']);return codexCancel(params.loginId)
+      case 'ensemble/claude/loginStart':confirm([]);if(!claudeLogin.busy()){requireIdle();const p=paths('claude');if(readClaudeAPIKey(p))throw Error('Remove the configured API key before signing in');launcher('claude',p)}return claudeLogin.start(params)
+      case 'ensemble/claude/loginStatus':return claudeLogin.status(params)
+      case 'ensemble/claude/loginSubmit':return claudeLogin.submit(params)
+      case 'ensemble/claude/loginCancel':return claudeLogin.cancel(params)
+      case 'ensemble/claude/apiStatus':if(!exactParams(params,[]))throw Error('Invalid request');return claudeStatus()
+      case 'ensemble/claude/apiSave':confirm(['key']);return claudeSave(params.key)
+      case 'ensemble/claude/apiRemove':confirm([]);return claudeSave('',true)
+      case 'ensemble/opencode/catalog':if(!exactParams(params,[])||mutation)throw Error('Wait for member configuration to finish');return opencodeCatalog()
+      case 'ensemble/opencode/modelSelect':confirm(['model']);return opencodeSelect(params.model)
+      case 'ensemble/opencode/providerSave':confirm(['providerID','name','baseURL','models','key']);return opencodeSave(params)
+    }
+  }
+  async function roleCatalog(program){
+    const empty={program,models:[]}
+    if(!launchConfigured(program)||mutation||closed)return empty
+    try{
+      const p=paths(program)
+      if(program==='codex'){
+        const state=codexCustomStatus(p)
+        if(state.mode==='custom')return {program,models:[{id:state.model}],defaultModel:state.model}
+        const worker=codexAuthWorker(executable('codex'),{cwd:p,env:memberEnv('codex',p)})
+        try{
+          await worker.initialize()
+          if((await worker.rpc('account/read',{refreshToken:false}))?.account?.type!=='chatgpt')return empty
+          let cursor,defaultModel;const models=[],seen=new Set()
+          for(let i=0;i<5;i++){
+            const result=await worker.rpc('model/list',{limit:100,...(cursor?{cursor}:{})})
+            for(const row of result?.data??[]){const id=row?.model;if(!cleanID(id)||seen.has(id))continue;seen.add(id);models.push({id});if(row.isDefault===true)defaultModel=id}
+            cursor=result?.nextCursor;if(!cursor)break
+          }
+          return {program,models,...(defaultModel?{defaultModel}:{})}
+        }finally{worker.stop()}
+      }
+      if(program==='claude'){
+        const key=readClaudeAPIKey(p),configured=readPrivate(resolve(p,'settings.json'),{})?.model
+        if(key){
+          const models=[...new Set((await listClaudeModels(key)).filter(x=>cleanID(x)&&/^claude-[A-Za-z0-9._-]{1,100}$/.test(x)&&!x.includes(key)))].slice(0,500).map(id=>({id}))
+          return {program,models,...(models.some(x=>x.id===configured)?{defaultModel:configured}:{})}
+        }
+        // Native OAuth CLI provides no account-scoped complete catalogue.
+        // Expose only an actual explicit configured model after authentication.
+        const scoped=statusOptions(program),raw=await captureMember(scoped.bin,['auth','status'],scoped.options,7000),account=JSON.parse(raw)
+        if(account.loggedIn!==true||account.authMethod!=='claude.ai'||account.configDirectory!==p||!cleanID(configured))return empty
+        return {program,models:[{id:configured}],defaultModel:configured}
+      }
+      const catalog=await opencodeCatalog(),selected=catalog.selectedModel
+      const models=catalog.providers.flatMap(group=>group.models.filter(x=>group.configured||x.id===selected).map(x=>({id:x.id}))).slice(0,500)
+      return {program,models,...(models.some(x=>x.id===selected)?{defaultModel:selected}:{})}
+    }catch{return empty}
+  }
+  function roleLaunch(program,model,turnId){
+    const alias=program+'-opened-role-'+turnId.replaceAll('-','')
+    const p=paths(program)
+    launcher(program,p,alias,model)
+    return {program,alias,model}
+  }
+  function removeRoleLaunch(entry){
+    const {program,alias}=entry??{}
+    if(!programs.includes(program)||typeof alias!=='string'||!alias.startsWith(program+'-opened-role-')||! /^(codex|claude|opencode)-opened-role-[a-f0-9]{32}$/.test(alias))return
+    try{
+      const p=paths(program),path=resolve(p,alias),extra=readPrivate(extraPath,{})
+      if(extra[alias]?.command!==path)return
+      delete extra[alias]
+      writePrivate(extraPath,extra);removePrivate(path)
+    }catch{} // Never remove a foreign/replaced entry. Keep until explicit repair.
+  }
+  // Only use an explicitly configured API model. No native CLI process,
+  // OAuth token extraction, shared team transcript or implicit default.
+  function reviewRoute(program,requested){
+    if(!['codex','claude','opencode'].includes(program)||!launchConfigured(program))return null
+    try{
+      const p=paths(program)
+      if(program==='codex'){
+        if(codexCustomStatus(p).mode!=='custom')return null
+        const c=checkedCodexCustom(readPrivate(resolve(p,'custom-provider.json'),{}))
+        if(requested&&requested!==c.model)return null
+        return {id:program,label:titles[program],...c,mode:'responses'}
+      }
+      if(program==='claude'){
+        const key=readClaudeAPIKey(p),model=requested??readPrivate(resolve(p,'settings.json'),{})?.model
+        // Do not invent a default or forward Claude OAuth tokens. A precise
+        // API model must already have been set in this member's private settings.
+        if(!key||!cleanID(model)||!/^claude-[A-Za-z0-9._-]{1,100}$/.test(model)||model.includes(key))return null
+        return {id:program,label:titles[program],model,key,baseURL:'https://api.anthropic.com/v1',mode:'anthropic'}
+      }
+      const files=opencodeFiles(p),config=readPrivate(files.config,{}),auth=readPrivate(files.auth,{})
+      const choice=requested??config.model
+      if(!cleanID(choice)||!choice.includes('/'))return null
+      const split=choice.indexOf('/'),providerID=choice.slice(0,split),model=choice.slice(split+1)
+      if(!Object.hasOwn(config.provider??{},providerID)||!Object.hasOwn(auth,providerID))return null
+      const provider=config.provider[providerID],cred=auth[providerID]
+      if(provider?.npm!=='@ai-sdk/openai-compatible'||!Object.hasOwn(provider.models??{},model)||cred?.type!=='api'||!privateKeyValid(cred.key)||model.includes(cred.key)||typeof provider.options?.baseURL!=='string'||provider.options.baseURL.includes(cred.key))return null
+      const baseURL=provider.options.baseURL
+      return {id:program,label:titles[program],model,key:cred.key,baseURL,mode:'chat_completions'}
+    }catch{return null}
+  }
+  function statusOptions(program){
+    const p=resolve(membersRoot,program),launch=resolve(p,'launch')
+    try{if(capability(program)&&readPrivate(extraPath,{})[program]?.command===launch){privateDir(membersRoot);privateDir(p);const st=lstatSync(launch);if(st.isFile()&&!st.isSymbolicLink()&&st.uid===uid&&st.nlink===1&&(st.mode&0o777)===0o700&&realpathSync(launch)===launch)return {bin:launch,options:{cwd:p,env:memberEnv(program,p)}}}}catch{}
+    return null
+  }
+  function launchConfigured(program){if(!statusOptions(program))return false;if(program!=='opencode')return true;try{return cleanID(readPrivate(opencodeFiles(paths(program)).config,{}).model)}catch{return false}}
+  return{rpc,statusOptions,launchConfigured,reviewRoute,roleCatalog,roleLaunch,removeRoleLaunch,codexMode:()=>{try{return statusOptions('codex')?codexCustomStatus(paths('codex')).mode:'invalid'}catch{return 'invalid'}},busy:()=>mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy(),close(){closed=true;clearAttempt('cancelled');claudeLogin.close()}}
+}
+
+async function fetchClaudeModels(key){
+  const ids=[]
+  let cursor
+  for(let page=0;page<5;page++){
+    const u=new URL('https://api.anthropic.com/v1/models');u.searchParams.set('limit','100');if(cursor)u.searchParams.set('after_id',cursor)
+    const response=await fetch(u,{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),headers:{'x-api-key':key,'anthropic-version':'2023-06-01'}})
+    if(!response.ok)throw Error('Claude model catalogue unavailable')
+    const chunks=[];let size=0;for await(const chunk of response.body){size+=chunk.length;if(size>1024*1024)throw Error('Claude model catalogue too large');chunks.push(chunk)}
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if(!Array.isArray(data.data))throw Error('Invalid Claude model catalogue')
+    for(const model of data.data)if(typeof model?.id==='string')ids.push(model.id)
+    if(data.has_more!==true)break
+    if(!cleanID(data.last_id)||cursor===data.last_id)throw Error('Invalid Claude model catalogue cursor')
+    cursor=data.last_id
+  }
+  return ids
+}
+
+function verifyRoleAliasRuntime(stateDir){
+  try{
+    const path=resolve(stateDir,'ensemble-runtime','lib','agent-config.ts'),st=lstatSync(path)
+    return st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&st.size<50000&&realpathSync(path)===path&&createHash('sha256').update(readFileSync(path)).digest('hex')==='7396ec937c9e756bc955a8d5adaafdd6516aefadac6b66c8e3237523f770fb93'
+  }catch{return false}
+}
+export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructions,verifyMemberClaudeAPIKey=verifyClaudeAPIKey,listMemberClaudeModels=fetchClaudeModels,reviewRun,requestOverride,verifyRoleRuntime=verifyRoleAliasRuntime}={}){
   const root=realpathSync(cwd),file=resolve(stateDir,'ensemble-threads.json')
   const configured=String(env.OPENED_ENSEMBLE_PROGRAMS||'codex,claude').split(',').map(x=>x.trim())
   const programs=[...new Set(configured)].filter(x=>Object.hasOwn(titles,x))
@@ -33,6 +515,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
   // Do not confuse installed team definitions with authenticated CLI accounts.
   // These probes read local auth state only, never trigger a model request.
   const managed=env.OPENED_ENSEMBLE_MANAGED==='1'
+  const roleModelsAvailable=managed&&env.OPENED_ENSEMBLE_ROLE_MODELS==='1'&&verifyRoleRuntime(stateDir)
   function executable(program){
     for(const dir of String(env.PATH||'').split(':').filter(x=>x.startsWith('/'))){
       const path=resolve(dir,program)
@@ -40,17 +523,45 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     }
     return null
   }
+  let launching=false
+  const members=createMembers({root,stateDir,env,programs,managed,executable,verifyKey:verifyMemberClaudeAPIKey,listClaudeModels:listMemberClaudeModels,idle:()=>!launching&&!review.busy()&&!Object.values(threads).some(t=>t.turns?.some(x=>x.status==='inProgress'||x.uncertain))})
+  const reviewSalt=randomBytes(32)
+  const reviewerID=route=>route.id+':'+createHmac('sha256',reviewSalt).update(JSON.stringify([route.id,route.model,route.baseURL,route.key,route.mode])).digest('hex')
+  const review=createEGMReview({
+    directory,run:reviewRun,
+    routes:async({team,reviewerModel})=>{
+      const selected=validModel(team)
+      if(!selected) return []
+      if(reviewerModel&&(!roleModelsAvailable||!(await members.roleCatalog(selected.openedEnsembleMembers[1])).models.some(x=>x.id===reviewerModel)))return []
+      const route=members.reviewRoute(selected.openedEnsembleMembers[1],reviewerModel)
+      if(!route)return []
+      try{return [{id:reviewerID(route),label:route.label,model:route.model,host:reviewProviderHost(route.baseURL,route.mode)}]}catch{return []}
+    },
+    resolveRoute:async(id,{team,reviewerModel})=>{
+      const selected=validModel(team)
+      // Reviewer must be the independently configured worker, not team lead.
+      if(!selected||members.busy()||launching)return null
+      if(reviewerModel&&(!roleModelsAvailable||!(await members.roleCatalog(selected.openedEnsembleMembers[1])).models.some(x=>x.id===reviewerModel)))return null
+      const route=members.reviewRoute(selected.openedEnsembleMembers[1],reviewerModel)
+      return route&&reviewerID(route)===id?route:null
+    }
+  })
   async function memberStatus(program) {
     if(!programs.includes(program))return {program,state:'notConfigured'}
     if(!managed)return {program,state:'unverified'}
-    const bin=executable(program)
-    if(!bin)return {program,state:'missingCLI'}
+    const scoped=members.statusOptions(program)
+    if(!executable(program))return {program,state:'missingCLI'}
+    if(!scoped)return {program,state:program==='opencode'?'unverified':'loginRequired'}
+    const bin=scoped.bin
     if(program==='opencode')return {program,state:'unverified'}
+    if(program==='codex'){const mode=members.codexMode();if(mode==='custom')return {program,state:'unverified',apiConfigured:true};if(mode==='invalid')return {program,state:'unverified',apiConfigured:false}}
     const args=program==='codex'?['login','status']:['auth','status']
     const clean=Object.fromEntries(Object.entries(env).filter(([k])=>['HOME','PATH','USER','LOGNAME','LANG','LC_ALL','CODEX_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','CLAUDE_CONFIG_DIR','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN'].includes(k)))
-    return new Promise(ok=>execFile(bin,args,{env:clean,cwd:root,timeout:7000,maxBuffer:128000},(error,output)=>{
+    return new Promise(ok=>execFile(bin,args,{...(scoped?.options??{env:clean,cwd:root}),timeout:7000,maxBuffer:128000},(error,output)=>{
       if(program==='claude'){
-        try{const data=JSON.parse(output);if(typeof data.loggedIn==='boolean')return ok({program,state:data.loggedIn&&!error?'authenticated':'loginRequired'})}catch{}
+        let apiConfigured=false;try{apiConfigured=!!readClaudeAPIKey(scoped.options.cwd)}catch{}
+        try{const data=JSON.parse(output);if(typeof data.loggedIn==='boolean'){const account=data.loggedIn&&!error&&data.authMethod==='claude.ai'&&data.configDirectory===scoped.options.cwd;return ok({program,state:apiConfigured?(data.loggedIn&&!error?'authenticated':'unverified'):account?'authenticated':'loginRequired',apiConfigured})}}catch{}
+        return ok({program,state:'unverified',apiConfigured})
       }else if(!error)return ok({program,state:'authenticated'})
       else if(error.code===1&&!error.killed)return ok({program,state:'loginRequired'})
       ok({program,state:'unverified'})
@@ -59,6 +570,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
   async function roster(){return Promise.all(Object.keys(titles).map(memberStatus))}
 
   async function request(path,method='GET',body){
+    if(requestOverride)return requestOverride(path,method,body)
     const response=await fetch(url+path,{method,redirect:'error',signal:AbortSignal.timeout(method==='POST'?60000:10000),
       headers:body?{'content-type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined})
     if(!response.ok)throw Error('Ensemble HTTP '+response.status)
@@ -73,27 +585,71 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     healthAt=Date.now();return healthy
   }
   function publicThread(t,includeTurns=false){
-    return {id:t.id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,createdAt:t.createdAt,updatedAt:t.updatedAt,...(includeTurns?{turns:t.turns}: {})}
+    return {id:t.id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,createdAt:t.createdAt,updatedAt:t.updatedAt,...(includeTurns?{turns:t.turns.map(({finalReplyUntil,_roleAliases,...turn})=>({...turn,...(turn.status==='completed'&&Number.isFinite(finalReplyUntil)&&finalReplyUntil>Date.now()?{openedFinalPending:true}:{})}))}: {})}
   }
+  const updatingTeams=new Map()
   async function update(t){
     const turn=t.turns.at(-1)
-    if(!turn?.teamId||turn.status!=='inProgress')return
-    const details=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId))
-    if(details.team?.id!==turn.teamId||!Array.isArray(details.messages))throw Error('Invalid Ensemble team details')
-    const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&typeof m.from==='string'&&m.from!=='user'&&m.from!=='opened-chat')
-    const agentItems=messages.map(m=>({id:m.id,type:'agentMessage',text:m.content.slice(0,48000),model:m.from.slice(0,80)}))
-    turn.items=[...turn.items.filter(i=>i.type==='userMessage'||i.type==='teamStart'),...agentItems]
-    if(finished.has(details.team.status)){
-      const summary=details.team.result?.summary
-      if(typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',model:'Ensemble',text:summary.slice(0,48000)})
-      turn.status=details.team.status==='failed'?'failed':'completed'
-    }
-    t.updatedAt=stamp();save()
+    const recovering=turn?.status==='completed'&&Number.isFinite(turn.finalReplyUntil)&&turn.finalReplyUntil>Date.now()
+    if(!turn?.teamId||turn.status!=='inProgress'&&!recovering)return
+    if(updatingTeams.has(turn.id))return updatingTeams.get(turn.id)
+    const reading=(async()=>{
+      let details
+      try{details=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId))}
+      catch(e){if(recovering)return;throw e}
+      if(details.team?.id!==turn.teamId||!Array.isArray(details.messages))throw Error('Invalid Ensemble team details')
+      if(turn.uncertain){
+        // An ambiguous/mismatched model launch can be recovered only as a
+        // failed operation. Never expose unconfirmed-model output as success.
+        if(details.team.name!=='opened-chat-'+turn.id)throw Error('Cannot confirm ownership of the uncertain Ensemble team')
+        if(finished.has(details.team.status)){
+          turn.status='failed';turn.uncertain=false
+          for(const entry of turn._roleAliases??[])members.removeRoleLaunch(entry)
+          delete turn._roleAliases;t.updatedAt=stamp();save()
+        }
+        return
+      }
+      if(t.turns.at(-1)!==turn||!recovering&&turn.status!=='inProgress'||recovering&&!finished.has(details.team.status))return
+      const previous=JSON.stringify(turn)
+      const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&m.content.trim()&&typeof m.from==='string'&&m.from!=='user'&&m.from!=='opened-chat')
+      const results=new Map(turn.items.filter(i=>i.type==='agentMessage'&&i.id!==turn.id+'-summary').map(i=>[i.id,i]))
+      for(const m of messages)results.set(m.id,{id:m.id,type:'agentMessage',text:m.content.slice(0,48000),openedMember:m.from.slice(0,80),...(modelLabel(m.model)?{openedActualModel:modelLabel(m.model)}:{})})
+      const oldSummary=turn.items.find(i=>i.id===turn.id+'-summary')
+      turn.items=[...turn.items.filter(i=>i.type==='userMessage'||i.type==='teamStart'),...results.values()]
+      if(finished.has(details.team.status)){
+        const summary=details.team.result?.summary
+        if(typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
+        else if(oldSummary)turn.items.push(oldSummary)
+        if(!recovering){turn.status=details.team.status==='failed'?'failed':'completed';for(const entry of turn._roleAliases??[])members.removeRoleLaunch(entry);delete turn._roleAliases}
+        if(turn.status==='completed'&&!turn.items.some(i=>i.id===turn.id+'-summary')&&!turn.finalReplyUntil)turn.finalReplyUntil=Date.now()+45000
+        else if(turn.items.some(i=>i.id===turn.id+'-summary'))delete turn.finalReplyUntil
+      }
+      if(JSON.stringify(turn)!==previous){t.updatedAt=stamp();save()}
+    })()
+    updatingTeams.set(turn.id,reading)
+    try{return await reading}finally{updatingTeams.delete(turn.id)}
   }
   async function rpc(method,params={}){
+    if(['egm/options','egm/start','egm/status','egm/cancel'].includes(method))return review.rpc(method,params)
+    if(memberMethods.has(method))return members.rpc(method,params)
     switch(method){
       case 'account/read':return{account:await check()?{type:'ensemble'}:null}
       case 'model/list':return{data:teams,nextCursor:null}
+      case 'ensemble/roleModels':{
+        if(!exactParams(params,['team','role'])||params.role!==undefined&&!['main','reviewer'].includes(params.role))throw Error('Invalid role-model catalogue request')
+        const team=validModel(params.team);if(!team)throw Error('Select a configured Ensemble team')
+        if(!roleModelsAvailable)return {team:team.model,available:false,roles:[]}
+        const roles=await Promise.all(team.openedEnsembleMembers.map((program,i)=>({program,i})).filter(({i})=>!params.role||params.role===(i===0?'main':'reviewer')).map(async({program,i})=>{
+          const cat=await members.roleCatalog(program),role=i===0?'main':'reviewer'
+          return {...cat,role,models:cat.models.map(model=>{
+            if(role!=='reviewer')return model
+            const route=members.reviewRoute(program,model.id)
+            if(!route)return model
+            try{return {...model,reviewerId:reviewerID(route),host:reviewProviderHost(route.baseURL,route.mode)}}catch{return model}
+          })}
+        }))
+        return {team:team.model,available:true,roles}
+      }
       case 'ensemble/memberStatus':return {managed,members:await roster()}
       case 'thread/list':return{data:Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).map(t=>publicThread(t)),nextCursor:null}
       case 'thread/start':{
@@ -114,6 +670,9 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         await update(t);return{thread:publicThread(t,true)}
       }
       case 'turn/start':{
+        if(members.busy()||launching||review.busy())throw Error('Wait for Ensemble member authentication, configuration or review to finish')
+        launching=true
+        try {
         const {planning}=nativeAccessMode(params.sandboxPolicy,native)
         const t=lookup(params.threadId)
         if(t.archived)throw Error('Chat is archived')
@@ -123,43 +682,91 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         if(prior?.status==='inProgress'||prior?.uncertain)throw Error('Check the previous Ensemble run before starting another')
         const model=validModel(params.model||t.model);if(!model)throw Error('Select a configured Ensemble team')
         if(managed){
-          const blocked=(await Promise.all(model.openedEnsembleMembers.map(memberStatus))).find(x=>['missingCLI','loginRequired'].includes(x.state))
-          if(blocked)throw Error(titles[blocked.program]+(blocked.state==='missingCLI'?': install the CLI on the Ensemble server.':': sign in on the Ensemble server before launching this team.'))
+          const blocked=(await Promise.all(model.openedEnsembleMembers.map(memberStatus))).find(x=>!members.launchConfigured(x.program)||(x.program!=='opencode'&&x.state!=='authenticated'&&!(['claude','codex'].includes(x.program)&&x.apiConfigured===true))||x.state==='missingCLI')
+          if(blocked)throw Error(titles[blocked.program]+(blocked.state==='missingCLI'?': install the CLI on the Ensemble server.':': configure this Ensemble member before launching this team.'))
+        }
+        const requestedRoleModels=params.openedRoleModels
+        if(requestedRoleModels!==undefined){
+          if(!roleModelsAvailable||!exactParams(requestedRoleModels,['main','reviewer'])||Object.keys(requestedRoleModels).some(key=>!cleanID(requestedRoleModels[key])))throw Error('Invalid or unavailable Ensemble role model selection')
+          const roles=['main','reviewer']
+          for(let i=0;i<2;i++)if(requestedRoleModels[roles[i]]!==undefined){
+            const catalog=await members.roleCatalog(model.openedEnsembleMembers[i])
+            if(!catalog.models.some(x=>x.id===requestedRoleModels[roles[i]]))throw Error('Selected Ensemble member model is no longer available')
+          }
         }
         if(!Array.isArray(params.input)||params.input.some(b=>b?.type!=='text'||typeof b.text!=='string'))throw Error('Use project file attachments, not inline images')
         const prompt=params.input.map(b=>b.text).join('\n').trim()
         if(!prompt||prompt.length>120000)throw Error('Invalid Ensemble prompt')
-        const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,
+        const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,openedTeam:model.displayName,
           items:[{id:randomUUID(),type:'userMessage',content:[{type:'text',text:prompt}]}],uncertain:true}
         const history=prior?.items?.filter(i=>i.type==='agentMessage').slice(-3).map(i=>i.text).join('\n').slice(-6000)
         const instructions=await toolInstructions?.({threadId:t.id,writable:!planning})||''
         const description=[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
           params.openedClientReceiptContext||'',
           'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Send final findings to the team feed.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
-        t.turns.push(turn);t.model=model.model;t.preview=t.preview||prompt.slice(0,120);t.name=t.name||prompt.slice(0,80);t.updatedAt=stamp();save()
+        const roles=['main','reviewer'],launches=[]
+        if(requestedRoleModels&&Object.keys(requestedRoleModels).length){
+          try{
+            for(let i=0;i<2;i++)if(requestedRoleModels[roles[i]]!==undefined)launches.push(members.roleLaunch(model.openedEnsembleMembers[i],requestedRoleModels[roles[i]],turn.id))
+          }catch(e){for(const entry of launches)members.removeRoleLaunch(entry);throw e}
+          turn._roleAliases=launches
+          turn.openedRequestedRoleModels={...requestedRoleModels}
+        }
+        const before={model:t.model,preview:t.preview,name:t.name,updatedAt:t.updatedAt}
+        t.turns.push(turn);t.model=model.model;t.preview=t.preview||prompt.slice(0,120);t.name=t.name||prompt.slice(0,80);t.updatedAt=stamp()
+        try{save()}catch(e){t.turns.pop();Object.assign(t,before);for(const entry of launches)members.removeRoleLaunch(entry);throw e}
         try{
           const teamName='opened-chat-'+turn.id
-          const result=await request('/api/ensemble/teams','POST',{name:teamName,description,
-            agents:model.openedEnsembleMembers.map((program,i)=>({program,role:i===0?'lead':'worker',hostId:'local'})),
-            workingDirectory:t.cwd,feedMode:'live',useWorktrees:false,staged:false})
+          const agents=model.openedEnsembleMembers.map((program,i)=>({program:launches.find(x=>x.program===program)?.alias??program,role:i===0?'lead':'worker',hostId:'local'}))
+          const result=await request('/api/ensemble/teams','POST',{name:teamName,description,agents,
+            workingDirectory:t.cwd,feedMode:'live',useWorktrees:false,staged:false,agentsExplicit:true})
           if(!identifier(result.team?.id))throw Error('Invalid team receipt')
-          turn.teamId=result.team.id;turn.uncertain=false
+          turn.teamId=result.team.id
+          if(launches.length&&(!Array.isArray(result.team.agents)||result.team.agents.length!==agents.length||
+            agents.some((agent,i)=>result.team.agents[i]?.program!==agent.program||result.team.agents[i]?.role!==agent.role))){
+            // Stop only this just-created team after exact ownership check.
+            // If the stop is ambiguous, retain its ID and aliases for polling
+            // and explicit cancellation; never claim the launch succeeded.
+            try{
+              const details=result.team.name===teamName?result:await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId))
+              if(details.team?.id===turn.teamId&&details.team?.name===teamName){
+                const stopped=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId)+'/disband','POST',{})
+                if(stopped.team?.id===turn.teamId&&finished.has(stopped.team.status)){
+                  turn.uncertain=false
+                  for(const entry of launches)members.removeRoleLaunch(entry)
+                  delete turn._roleAliases
+                }
+              }
+            }catch{}
+            throw Error('Ensemble did not confirm the selected model launch aliases')
+          }
+          turn.uncertain=false
           turn.items.push({id:turn.id+'-team',type:'teamStart',tool:'Ensemble',members:model.openedEnsembleMembers,status:'completed'})
           save()
-          return{turn:{id:turn.id,status:turn.status,items:turn.items}}
-        }catch(e){turn.status='failed';turn.error={message:'Ensemble launch outcome is uncertain; inspect the local Ensemble teams before retrying.'};save();throw e}
+          return{turn:{id:turn.id,status:turn.status,model:turn.model,openedTeam:turn.openedTeam,...(turn.openedRequestedRoleModels?{openedRequestedRoleModels:turn.openedRequestedRoleModels}:{}),items:turn.items}}
+        }catch(e){
+          turn.status=turn.uncertain&&turn.teamId?'inProgress':'failed'
+          turn.error={message:turn.uncertain?'Ensemble launch outcome is uncertain; inspect or stop the owned team before retrying.':'Ensemble did not confirm the selected model launch; the owned team was stopped.'}
+          save();throw e
+        }
+        } finally { launching=false }
       }
       case 'turn/interrupt':{
         const t=lookup(params.threadId),turn=t.turns.find(x=>x.id===params.turnId)
         if(!turn?.teamId||turn.status!=='inProgress')throw Error('No active Ensemble team')
+        const uncertain=turn.uncertain===true
+        if(uncertain){
+          const details=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId))
+          if(details.team?.id!==turn.teamId||details.team?.name!=='opened-chat-'+turn.id)throw Error('Cannot confirm ownership of the uncertain Ensemble team')
+        }
         const result=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId)+'/disband','POST',{})
         if(result.team?.id!==turn.teamId||!finished.has(result.team.status))throw Error('Ensemble stop was not confirmed')
         const summary=result.team.result?.summary
-        if(typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',model:'Ensemble',text:summary.slice(0,48000)})
-        turn.status=result.team.status==='failed'?'failed':result.team.status==='disbanded'?'interrupted':'completed';t.updatedAt=stamp();save();return{}
+        if(!uncertain&&typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
+        turn.status=uncertain||result.team.status==='failed'?'failed':result.team.status==='disbanded'?'interrupted':'completed';turn.uncertain=false;for(const entry of turn._roleAliases??[])members.removeRoleLaunch(entry);delete turn._roleAliases;t.updatedAt=stamp();save();return{}
       }
       default:throw Error('Operation unavailable in Ensemble')
     }
   }
-  return{rpc}
+  return{rpc,roleModelsAvailable,close(){review.close();members.close()}}
 }

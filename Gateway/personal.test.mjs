@@ -262,7 +262,7 @@ echo @missing
     if(args.service==='agent-skills'&&success){
       const data=JSON.parse(answer.contentItems[0].text)
       if(args.skill){assert.equal(data.id,args.skill);assert(!('skills' in data))}
-      else {assert.equal(data.skills.length,26);assert(!('content' in data))}
+      else {assert.equal(data.skills.length,29);assert(!('content' in data))}
     }
     assert.equal((await call('xtool/status',{})).id,built.id)
   }

@@ -59,7 +59,8 @@ final class SteelManualBrowser: ObservableObject {
     private var pageSession: String?
     private var generation = UUID()
     private var inputTail: Task<Void, Never>?
-    private var changingTab = false
+    private var dialogTask: Task<Void, Never>?
+    @Published private(set) var changingTab = false
     private var finishing = false
 
     nonisolated static func controlURL(_ value: String, sessionID: String) -> URL? {
@@ -120,6 +121,7 @@ final class SteelManualBrowser: ObservableObject {
         generation = UUID()
         receiver?.cancel(); receiver = nil
         inputTail?.cancel(); inputTail = nil
+        dialogTask?.cancel(); dialogTask = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
         transport?.invalidateAndCancel(); transport = nil
         let old = pending; pending.removeAll()
@@ -137,6 +139,7 @@ final class SteelManualBrowser: ObservableObject {
     // Drain already-sent owner actions before handing back to the agent.
     func finish() async {
         finishing = true
+        if let dialogTask { await dialogTask.value }
         if let inputTail { await inputTail.value }
         connected = false
         if let pageSession {
@@ -244,42 +247,67 @@ final class SteelManualBrowser: ObservableObject {
     }
 
     private func attach(_ id: String, activate: Bool) async throws {
+        let stamp = generation
+        func checkAttachment() throws {
+            guard generation == stamp, socket != nil, !finishing else { throw CancellationError() }
+        }
+        try checkAttachment()
         if let old = pageSession {
             _ = try? await request("Page.stopScreencast", session: old)
+            try checkAttachment()
             _ = try? await request("Target.detachFromTarget", ["sessionId":old])
+            try checkAttachment()
         }
         pageSession = nil; image = nil; viewport = .zero
-        if activate { _ = try await request("Target.activateTarget", ["targetId":id]) }
+        if activate {
+            _ = try await request("Target.activateTarget", ["targetId":id])
+            try checkAttachment()
+        }
         let response = try await request("Target.attachToTarget", ["targetId":id, "flatten":true])
+        try checkAttachment()
         guard let target = response["sessionId"] as? String else { throw GatewayError("Browser page unavailable") }
         pageSession = target; activeTab = id
         _ = try await request("Page.enable", session: target)
+        try checkAttachment()
         let metrics = try await request("Page.getLayoutMetrics", session: target)
+        try checkAttachment()
         if let v = metrics["cssVisualViewport"] as? CodexJSON,
            let width = v["clientWidth"] as? Double, let height = v["clientHeight"] as? Double {
             viewport = CGSize(width: width, height: height)
         }
         _ = try await request("Page.startScreencast", ["format":"jpeg", "quality":80, "maxWidth":1440, "maxHeight":1800, "everyNthFrame":1], session: target)
+        try checkAttachment()
     }
 
     func switchTab(_ id: String) async {
-        guard !changingTab, tabs.contains(where: { $0.id == id }), socket != nil, activeTab != id else { return }
+        guard !changingTab, !finishing, dialog == nil, tabs.contains(where: { $0.id == id }), socket != nil, activeTab != id else { return }
         changingTab = true
-        defer { changingTab = false }
+        let stamp = generation
+        defer { if generation == stamp { changingTab = false } }
         if let inputTail { await inputTail.value }
-        do { try await attach(id, activate: true); connected = true }
-        catch { failConnection() }
+        guard !finishing, generation == stamp, socket != nil, dialog == nil else { return }
+        do {
+            try await attach(id, activate: true)
+            if generation == stamp && !finishing { connected = true }
+        } catch { if generation == stamp && !finishing { failConnection() } }
     }
 
     func newTab() async {
-        guard connected else { return }
+        guard connected, !changingTab, !finishing, dialog == nil else { return }
+        changingTab = true
+        let stamp = generation
+        defer { if generation == stamp { changingTab = false } }
+        if let inputTail { await inputTail.value }
+        guard !finishing, generation == stamp, socket != nil, dialog == nil else { return }
         do {
             let result = try await request("Target.createTarget", ["url":"about:blank"])
+            guard generation == stamp, !finishing else { return }
             if let id = result["targetId"] as? String {
                 if !tabs.contains(where: { $0.id == id }) { tabs.append(Tab(id: id, title: "", url: "about:blank")) }
-                await switchTab(id)
+                try await attach(id, activate: true)
+                if generation == stamp && !finishing { connected = true }
             }
-        } catch { failed = true }
+        } catch { if generation == stamp && !finishing { failed = true } }
     }
 
     private func enqueue(_ operation: @escaping @MainActor (String) async throws -> Void) {
@@ -322,11 +350,13 @@ final class SteelManualBrowser: ObservableObject {
         enqueue { page in _ = try await self.request("Input.insertText", ["text":text], session: page) }
     }
     func answerDialog(accept: Bool) {
-        guard dialog != nil else { return }
-        guard connected, let page = pageSession else { return }
-        Task {
+        guard dialog != nil, connected, !finishing, dialogTask == nil, let page = pageSession else { return }
+        let stamp = generation
+        dialogTask = Task { @MainActor in
+            defer { if generation == stamp { dialogTask = nil } }
+            guard !Task.isCancelled, generation == stamp, pageSession == page else { return }
             do { _ = try await request("Page.handleJavaScriptDialog", ["accept":accept], session:page) }
-            catch { failed = true }
+            catch { if generation == stamp && !finishing { failed = true } }
         }
     }
     func key(_ key: String) {

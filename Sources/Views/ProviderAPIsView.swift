@@ -23,6 +23,10 @@ struct ProviderAPIsView: View {
 
     var body: some View {
         let _ = paletteRevision
+        let rows = profiles
+        StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope, provider, rows,
+            store.credentialsAvailable, store.timeout(for: provider), busyID, errorText,
+            AppLanguage.current.code, paletteRevision)) {
         List {
             Section {
                 HStack(spacing: 12) {
@@ -54,7 +58,7 @@ struct ProviderAPIsView: View {
             }
 
             Section {
-                if profiles.isEmpty {
+                if rows.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Для этого провайдера ещё нет API.")
                             .font(.subheadline.weight(.medium))
@@ -64,7 +68,7 @@ struct ProviderAPIsView: View {
                     }
                     .padding(.vertical, 4)
                 } else {
-                    ForEach(profiles) { profile in
+                    ForEach(rows) { profile in
                         apiRow(profile)
                     }
                 }
@@ -95,6 +99,7 @@ struct ProviderAPIsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        }.equatable()
         .navigationTitle(Text("Выбрать API"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -215,6 +220,8 @@ struct ProviderAPIsView: View {
             }
             .buttonStyle(.plain)
             .disabled(busyID != nil)
+            StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope,
+                provider.id, profile, busyID, AppLanguage.current.code, paletteRevision)) {
             Menu {
                 Button {
                     renameProfile = profile
@@ -232,6 +239,7 @@ struct ProviderAPIsView: View {
             .buttonStyle(.borderless)
             .disabled(busyID != nil)
             .accessibilityLabel("Редактировать API")
+            }.equatable()
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {

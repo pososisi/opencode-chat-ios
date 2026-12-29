@@ -42,19 +42,33 @@ struct ModelsView: View {
             return ProviderGroup(
                 provider: provider,
                 models: matching.sorted {
-                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                    menuNameOrder($0.name, $0.uniqueKey, $1.name, $1.uniqueKey)
                 },
                 totalCount: all.count,
                 enabledCount: all.filter { store.isModelEnabled($0) }.count
             )
         }
-        .sorted { $0.provider.name.localizedCaseInsensitiveCompare($1.provider.name) == .orderedAscending }
+        .sorted { menuNameOrder($0.provider.name, $0.provider.id, $1.provider.name, $1.provider.id) }
+    }
+
+    private func catalogSnapshot(_ groups: [ProviderGroup]) -> MenuContentSnapshot {
+        let rows = groups.map { group in
+            MenuContentSnapshot(group.provider, group.totalCount, group.enabledCount,
+                store.isProviderEnabled(group.provider.id), store.activeAPILabel(for: group.provider),
+                store.timeout(for: group.provider),
+                group.models.map { MenuContentSnapshot($0.uniqueKey, $0.name, $0.id, store.isModelEnabled($0)).values }
+            ).values
+        }
+        return MenuContentSnapshot(store.menuReceiptScope, search, rows,
+            store.models.isEmpty, store.isLoading && store.providers.isEmpty,
+            editingBusy, providerError, AppLanguage.current.code, paletteRevision)
     }
 
     var body: some View {
         let _ = paletteRevision
         let visibleGroups = groups
         NavigationStack {
+            StableMenuContent(snapshot: catalogSnapshot(visibleGroups)) {
             ModelCatalogSurface(search: $search, refresh: { await store.refreshAll() }) {
                 if let providerError {
                     Text(providerError).foregroundStyle(AppTheme.danger).font(.footnote)
@@ -94,6 +108,7 @@ struct ModelsView: View {
                     }.listRowBackground(AppTheme.cardBackground)
                 }
             }
+            }.equatable()
             .task {
                 if store.models.isEmpty {
                     await store.refreshAll()
@@ -146,6 +161,7 @@ struct ModelsView: View {
     }
 
     private var addProviderMenu: some View {
+        StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope, AppLanguage.current.code, paletteRevision)) {
         Menu {
             Button { showAddProvider = true } label: {
                 Label("Провайдер из каталога", systemImage: "list.bullet")
@@ -157,6 +173,7 @@ struct ModelsView: View {
             Image(systemName: "plus.circle")
         }
         .accessibilityLabel("Добавить провайдера")
+        }.equatable()
     }
 
     private func providerHeader(_ group: ProviderGroup) -> some View {
@@ -188,6 +205,8 @@ struct ModelsView: View {
     }
 
     private func providerActions(_ group: ProviderGroup) -> some View {
+        StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope, group.provider,
+            editingBusy, AppLanguage.current.code, paletteRevision)) {
         Menu {
             Button {
                 editingBusy = true
@@ -218,6 +237,7 @@ struct ModelsView: View {
         .buttonStyle(.borderless)
         .disabled(editingBusy)
         .accessibilityLabel("Редактировать провайдера")
+        }.equatable()
     }
 
     private var emptyState: some View {
@@ -365,12 +385,15 @@ struct ModelToggleRow: View {
 /// is used for OpenCode and the signed gateway's engines.
 struct ModelCatalogSurface<Content: View>: View {
     @Binding var search: String
+    var showsSearch = true
     let refresh: @MainActor () async -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         List {
-            CatalogSearchRow(text: $search, placeholder: L10n.text("Поиск модели или провайдера"))
+            if showsSearch {
+                CatalogSearchRow(text: $search, placeholder: L10n.text("Поиск модели или провайдера"))
+            }
             content()
         }
         .settingsSurface()

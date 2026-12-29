@@ -39,6 +39,18 @@ assert 'c.host == "connect.steel.dev"' in manual and 'items.count == 2' in manua
 assert 'systemCursor:false' in gateway and 'interactive:false' in gateway
 assert 'integration/browserControlState' in server and 'integration/browserControl' in server
 assert 'opened-steel-owner-' in mcp and 'opened-steel-owner-' in store
+client=read('Sources/Network/OpenCodeClient.swift')
+assert 'readSteelSessionFile(folder:' in client and 'readSteelSessionFile(folder:' in store
+assert '(name, folder), (encoded, "/"), ("/" + encoded, nil)' in client
+assert 'document.type == "directory"' in store
+assert "if(record.status==='live')" in mcp
+assert 'refreshMissingViewer' in gateway and '/live-details' in gateway
+assert 'viewFailure' in card and 'navigationResponse.isForMainFrame' in card
+assert 's.viewerRefreshing)return s.viewerRefreshing' in gateway
+assert 'viewer == nil' in card and 'SteelBrowserSession.viewerURL(link, id: id)' in card
+assert 'controlError = false; unavailable = false; viewFailure = nil' in card
+assert 'ownerMode && attemptedTakeover && (!manual.connected' in card
+assert 'An invalid Steel viewer address was blocked.' in card
 assert 'this.control(s).controller' in gateway and 'fresh snapshot' in gateway
 assert 'SteelGestureGeometry.swift Support/steel-gesture-geometry.test.swift' in read('codemagic.yaml')
 print('Steel live card: shared session ownership, native direct gestures, keyboard and no agent control link')

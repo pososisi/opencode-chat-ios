@@ -1,3 +1,808 @@
+
+// Additional selected upstream skill files; see ThirdParty for full license texts.
+// UNSLOP-LICENSE.txt
+// Attribution 4.0 International
+//
+// =======================================================================
+//
+// Creative Commons Corporation ("Creative Commons") is not a law firm and
+// does not provide legal services or legal advice. Distribution of
+// Creative Commons public licenses does not create a lawyer-client or
+// other relationship. Creative Commons makes its licenses and related
+// information available on an "as-is" basis. Creative Commons gives no
+// warranties regarding its licenses, any material licensed under their
+// terms and conditions, or any related information. Creative Commons
+// disclaims all liability for damages resulting from their use to the
+// fullest extent possible.
+//
+// Using Creative Commons Public Licenses
+//
+// Creative Commons public licenses provide a standard set of terms and
+// conditions that creators and other rights holders may use to share
+// original works of authorship and other material subject to copyright
+// and certain other rights specified in the public license below. The
+// following considerations are for informational purposes only, are not
+// exhaustive, and do not form part of our licenses.
+//
+//      Considerations for licensors: Our public licenses are
+//      intended for use by those authorized to give the public
+//      permission to use material in ways otherwise restricted by
+//      copyright and certain other rights. Our licenses are
+//      irrevocable. Licensors should read and understand the terms
+//      and conditions of the license they choose before applying it.
+//      Licensors should also secure all rights necessary before
+//      applying our licenses so that the public can reuse the
+//      material as expected. Licensors should clearly mark any
+//      material not subject to the license. This includes other CC-
+//      licensed material, or material used under an exception or
+//      limitation to copyright. More considerations for licensors:
+//     wiki.creativecommons.org/Considerations_for_licensors
+//
+//      Considerations for the public: By using one of our public
+//      licenses, a licensor grants the public permission to use the
+//      licensed material under specified terms and conditions. If
+//      the licensor's permission is not necessary for any reason--for
+//      example, because of any applicable exception or limitation to
+//      copyright--then that use is not regulated by the license. Our
+//      licenses grant only permissions under copyright and certain
+//      other rights that a licensor has authority to grant. Use of
+//      the licensed material may still be restricted for other
+//      reasons, including because others have copyright or other
+//      rights in the material. A licensor may make special requests,
+//      such as asking that all changes be marked or described.
+//      Although not required by our licenses, you are encouraged to
+//      respect those requests where reasonable. More considerations
+//      for the public:
+//     wiki.creativecommons.org/Considerations_for_licensees
+//
+// =======================================================================
+//
+// Creative Commons Attribution 4.0 International Public License
+//
+// By exercising the Licensed Rights (defined below), You accept and agree
+// to be bound by the terms and conditions of this Creative Commons
+// Attribution 4.0 International Public License ("Public License"). To the
+// extent this Public License may be interpreted as a contract, You are
+// granted the Licensed Rights in consideration of Your acceptance of
+// these terms and conditions, and the Licensor grants You such rights in
+// consideration of benefits the Licensor receives from making the
+// Licensed Material available under these terms and conditions.
+//
+//
+// Section 1 -- Definitions.
+//
+//   a. Adapted Material means material subject to Copyright and Similar
+//      Rights that is derived from or based upon the Licensed Material
+//      and in which the Licensed Material is translated, altered,
+//      arranged, transformed, or otherwise modified in a manner requiring
+//      permission under the Copyright and Similar Rights held by the
+//      Licensor. For purposes of this Public License, where the Licensed
+//      Material is a musical work, performance, or sound recording,
+//      Adapted Material is always produced where the Licensed Material is
+//      synched in timed relation with a moving image.
+//
+//   b. Adapter's License means the license You apply to Your Copyright
+//      and Similar Rights in Your contributions to Adapted Material in
+//      accordance with the terms and conditions of this Public License.
+//
+//   c. Copyright and Similar Rights means copyright and/or similar rights
+//      closely related to copyright including, without limitation,
+//      performance, broadcast, sound recording, and Sui Generis Database
+//      Rights, without regard to how the rights are labeled or
+//      categorized. For purposes of this Public License, the rights
+//      specified in Section 2(b)(1)-(2) are not Copyright and Similar
+//      Rights.
+//
+//   d. Effective Technological Measures means those measures that, in the
+//      absence of proper authority, may not be circumvented under laws
+//      fulfilling obligations under Article 11 of the WIPO Copyright
+//      Treaty adopted on December 20, 1996, and/or similar international
+//      agreements.
+//
+//   e. Exceptions and Limitations means fair use, fair dealing, and/or
+//      any other exception or limitation to Copyright and Similar Rights
+//      that applies to Your use of the Licensed Material.
+//
+//   f. Licensed Material means the artistic or literary work, database,
+//      or other material to which the Licensor applied this Public
+//      License.
+//
+//   g. Licensed Rights means the rights granted to You subject to the
+//      terms and conditions of this Public License, which are limited to
+//      all Copyright and Similar Rights that apply to Your use of the
+//      Licensed Material and that the Licensor has authority to license.
+//
+//   h. Licensor means the individual(s) or entity(ies) granting rights
+//      under this Public License.
+//
+//   i. Share means to provide material to the public by any means or
+//      process that requires permission under the Licensed Rights, such
+//      as reproduction, public display, public performance, distribution,
+//      dissemination, communication, or importation, and to make material
+//      available to the public including in ways that members of the
+//      public may access the material from a place and at a time
+//      individually chosen by them.
+//
+//   j. Sui Generis Database Rights means rights other than copyright
+//      resulting from Directive 96/9/EC of the European Parliament and of
+//      the Council of 11 March 1996 on the legal protection of databases,
+//      as amended and/or succeeded, as well as other essentially
+//      equivalent rights anywhere in the world.
+//
+//   k. You means the individual or entity exercising the Licensed Rights
+//      under this Public License. Your has a corresponding meaning.
+//
+//
+// Section 2 -- Scope.
+//
+//   a. License grant.
+//
+//        1. Subject to the terms and conditions of this Public License,
+//           the Licensor hereby grants You a worldwide, royalty-free,
+//           non-sublicensable, non-exclusive, irrevocable license to
+//           exercise the Licensed Rights in the Licensed Material to:
+//
+//             a. reproduce and Share the Licensed Material, in whole or
+//                in part; and
+//
+//             b. produce, reproduce, and Share Adapted Material.
+//
+//        2. Exceptions and Limitations. For the avoidance of doubt, where
+//           Exceptions and Limitations apply to Your use, this Public
+//           License does not apply, and You do not need to comply with
+//           its terms and conditions.
+//
+//        3. Term. The term of this Public License is specified in Section
+//           6(a).
+//
+//        4. Media and formats; technical modifications allowed. The
+//           Licensor authorizes You to exercise the Licensed Rights in
+//           all media and formats whether now known or hereafter created,
+//           and to make technical modifications necessary to do so. The
+//           Licensor waives and/or agrees not to assert any right or
+//           authority to forbid You from making technical modifications
+//           necessary to exercise the Licensed Rights, including
+//           technical modifications necessary to circumvent Effective
+//           Technological Measures. For purposes of this Public License,
+//           simply making modifications authorized by this Section 2(a)
+//           (4) never produces Adapted Material.
+//
+//        5. Downstream recipients.
+//
+//             a. Offer from the Licensor -- Licensed Material. Every
+//                recipient of the Licensed Material automatically
+//                receives an offer from the Licensor to exercise the
+//                Licensed Rights under the terms and conditions of this
+//                Public License.
+//
+//             b. No downstream restrictions. You may not offer or impose
+//                any additional or different terms or conditions on, or
+//                apply any Effective Technological Measures to, the
+//                Licensed Material if doing so restricts exercise of the
+//                Licensed Rights by any recipient of the Licensed
+//                Material.
+//
+//        6. No endorsement. Nothing in this Public License constitutes or
+//           may be construed as permission to assert or imply that You
+//           are, or that Your use of the Licensed Material is, connected
+//           with, or sponsored, endorsed, or granted official status by,
+//           the Licensor or others designated to receive attribution as
+//           provided in Section 3(a)(1)(A)(i).
+//
+//   b. Other rights.
+//
+//        1. Moral rights, such as the right of integrity, are not
+//           licensed under this Public License, nor are publicity,
+//           privacy, and/or other similar personality rights; however, to
+//           the extent possible, the Licensor waives and/or agrees not to
+//           assert any such rights held by the Licensor to the limited
+//           extent necessary to allow You to exercise the Licensed
+//           Rights, but not otherwise.
+//
+//        2. Patent and trademark rights are not licensed under this
+//           Public License.
+//
+//        3. To the extent possible, the Licensor waives any right to
+//           collect royalties from You for the exercise of the Licensed
+//           Rights, whether directly or through a collecting society
+//           under any voluntary or waivable statutory or compulsory
+//           licensing scheme. In all other cases the Licensor expressly
+//           reserves any right to collect such royalties.
+//
+//
+// Section 3 -- License Conditions.
+//
+// Your exercise of the Licensed Rights is expressly made subject to the
+// following conditions.
+//
+//   a. Attribution.
+//
+//        1. If You Share the Licensed Material (including in modified
+//           form), You must:
+//
+//             a. retain the following if it is supplied by the Licensor
+//                with the Licensed Material:
+//
+//                  i. identification of the creator(s) of the Licensed
+//                     Material and any others designated to receive
+//                     attribution, in any reasonable manner requested by
+//                     the Licensor (including by pseudonym if
+//                     designated);
+//
+//                 ii. a copyright notice;
+//
+//                iii. a notice that refers to this Public License;
+//
+//                 iv. a notice that refers to the disclaimer of
+//                     warranties;
+//
+//                  v. a URI or hyperlink to the Licensed Material to the
+//                     extent reasonably practicable;
+//
+//             b. indicate if You modified the Licensed Material and
+//                retain an indication of any previous modifications; and
+//
+//             c. indicate the Licensed Material is licensed under this
+//                Public License, and include the text of, or the URI or
+//                hyperlink to, this Public License.
+//
+//        2. You may satisfy the conditions in Section 3(a)(1) in any
+//           reasonable manner based on the medium, means, and context in
+//           which You Share the Licensed Material. For example, it may be
+//           reasonable to satisfy the conditions by providing a URI or
+//           hyperlink to a resource that includes the required
+//           information.
+//
+//        3. If requested by the Licensor, You must remove any of the
+//           information required by Section 3(a)(1)(A) to the extent
+//           reasonably practicable.
+//
+//        4. If You Share Adapted Material You produce, the Adapter's
+//           License You apply must not prevent recipients of the Adapted
+//           Material from complying with this Public License.
+//
+//
+// Section 4 -- Sui Generis Database Rights.
+//
+// Where the Licensed Rights include Sui Generis Database Rights that
+// apply to Your use of the Licensed Material:
+//
+//   a. for the avoidance of doubt, Section 2(a)(1) grants You the right
+//      to extract, reuse, reproduce, and Share all or a substantial
+//      portion of the contents of the database;
+//
+//   b. if You include all or a substantial portion of the database
+//      contents in a database in which You have Sui Generis Database
+//      Rights, then the database in which You have Sui Generis Database
+//      Rights (but not its individual contents) is Adapted Material; and
+//
+//   c. You must comply with the conditions in Section 3(a) if You Share
+//      all or a substantial portion of the contents of the database.
+//
+// For the avoidance of doubt, this Section 4 supplements and does not
+// replace Your obligations under this Public License where the Licensed
+// Rights include other Copyright and Similar Rights.
+//
+//
+// Section 5 -- Disclaimer of Warranties and Limitation of Liability.
+//
+//   a. UNLESS OTHERWISE SEPARATELY UNDERTAKEN BY THE LICENSOR, TO THE
+//      EXTENT POSSIBLE, THE LICENSOR OFFERS THE LICENSED MATERIAL AS-IS
+//      AND AS-AVAILABLE, AND MAKES NO REPRESENTATIONS OR WARRANTIES OF
+//      ANY KIND CONCERNING THE LICENSED MATERIAL, WHETHER EXPRESS,
+//      IMPLIED, STATUTORY, OR OTHER. THIS INCLUDES, WITHOUT LIMITATION,
+//      WARRANTIES OF TITLE, MERCHANTABILITY, FITNESS FOR A PARTICULAR
+//      PURPOSE, NON-INFRINGEMENT, ABSENCE OF LATENT OR OTHER DEFECTS,
+//      ACCURACY, OR THE PRESENCE OR ABSENCE OF ERRORS, WHETHER OR NOT
+//      KNOWN OR DISCOVERABLE. WHERE DISCLAIMERS OF WARRANTIES ARE NOT
+//      ALLOWED IN FULL OR IN PART, THIS DISCLAIMER MAY NOT APPLY TO YOU.
+//
+//   b. TO THE EXTENT POSSIBLE, IN NO EVENT WILL THE LICENSOR BE LIABLE
+//      TO YOU ON ANY LEGAL THEORY (INCLUDING, WITHOUT LIMITATION,
+//      NEGLIGENCE) OR OTHERWISE FOR ANY DIRECT, SPECIAL, INDIRECT,
+//      INCIDENTAL, CONSEQUENTIAL, PUNITIVE, EXEMPLARY, OR OTHER LOSSES,
+//      COSTS, EXPENSES, OR DAMAGES ARISING OUT OF THIS PUBLIC LICENSE OR
+//      USE OF THE LICENSED MATERIAL, EVEN IF THE LICENSOR HAS BEEN
+//      ADVISED OF THE POSSIBILITY OF SUCH LOSSES, COSTS, EXPENSES, OR
+//      DAMAGES. WHERE A LIMITATION OF LIABILITY IS NOT ALLOWED IN FULL OR
+//      IN PART, THIS LIMITATION MAY NOT APPLY TO YOU.
+//
+//   c. The disclaimer of warranties and limitation of liability provided
+//      above shall be interpreted in a manner that, to the extent
+//      possible, most closely approximates an absolute disclaimer and
+//      waiver of all liability.
+//
+//
+// Section 6 -- Term and Termination.
+//
+//   a. This Public License applies for the term of the Copyright and
+//      Similar Rights licensed here. However, if You fail to comply with
+//      this Public License, then Your rights under this Public License
+//      terminate automatically.
+//
+//   b. Where Your right to use the Licensed Material has terminated under
+//      Section 6(a), it reinstates:
+//
+//        1. automatically as of the date the violation is cured, provided
+//           it is cured within 30 days of Your discovery of the
+//           violation; or
+//
+//        2. upon express reinstatement by the Licensor.
+//
+//      For the avoidance of doubt, this Section 6(b) does not affect any
+//      right the Licensor may have to seek remedies for Your violations
+//      of this Public License.
+//
+//   c. For the avoidance of doubt, the Licensor may also offer the
+//      Licensed Material under separate terms or conditions or stop
+//      distributing the Licensed Material at any time; however, doing so
+//      will not terminate this Public License.
+//
+//   d. Sections 1, 5, 6, 7, and 8 survive termination of this Public
+//      License.
+//
+//
+// Section 7 -- Other Terms and Conditions.
+//
+//   a. The Licensor shall not be bound by any additional or different
+//      terms or conditions communicated by You unless expressly agreed.
+//
+//   b. Any arrangements, understandings, or agreements regarding the
+//      Licensed Material not stated herein are separate from and
+//      independent of the terms and conditions of this Public License.
+//
+//
+// Section 8 -- Interpretation.
+//
+//   a. For the avoidance of doubt, this Public License does not, and
+//      shall not be interpreted to, reduce, limit, restrict, or impose
+//      conditions on any use of the Licensed Material that could lawfully
+//      be made without permission under this Public License.
+//
+//   b. To the extent possible, if any provision of this Public License is
+//      deemed unenforceable, it shall be automatically reformed to the
+//      minimum extent necessary to make it enforceable. If the provision
+//      cannot be reformed, it shall be severed from this Public License
+//      without affecting the enforceability of the remaining terms and
+//      conditions.
+//
+//   c. No term or condition of this Public License will be waived and no
+//      failure to comply consented to unless expressly agreed to by the
+//      Licensor.
+//
+//   d. Nothing in this Public License constitutes or may be interpreted
+//      as a limitation upon, or waiver of, any privileges and immunities
+//      that apply to the Licensor or You, including from the legal
+//      processes of any jurisdiction or authority.
+//
+//
+// =======================================================================
+//
+// Creative Commons is not a party to its public
+// licenses. Notwithstanding, Creative Commons may elect to apply one of
+// its public licenses to material it publishes and in those instances
+// will be considered the “Licensor.” The text of the Creative Commons
+// public licenses is dedicated to the public domain under the CC0 Public
+// Domain Dedication. Except for the limited purpose of indicating that
+// material is shared under a Creative Commons public license or as
+// otherwise permitted by the Creative Commons policies published at
+// creativecommons.org/policies, Creative Commons does not authorize the
+// use of the trademark "Creative Commons" or any other trademark or logo
+// of Creative Commons without its prior written consent including,
+// without limitation, in connection with any unauthorized modifications
+// to any of its public licenses or any other arrangements,
+// understandings, or agreements concerning use of licensed material. For
+// the avoidance of doubt, this paragraph does not form part of the
+// public licenses.
+//
+// Creative Commons may be contacted at creativecommons.org.
+//
+// SKILL-CREATOR-LICENSE.txt
+//
+//                                  Apache License
+//                            Version 2.0, January 2004
+//                         http://www.apache.org/licenses/
+//
+//    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+//
+//    1. Definitions.
+//
+//       "License" shall mean the terms and conditions for use, reproduction,
+//       and distribution as defined by Sections 1 through 9 of this document.
+//
+//       "Licensor" shall mean the copyright owner or entity authorized by
+//       the copyright owner that is granting the License.
+//
+//       "Legal Entity" shall mean the union of the acting entity and all
+//       other entities that control, are controlled by, or are under common
+//       control with that entity. For the purposes of this definition,
+//       "control" means (i) the power, direct or indirect, to cause the
+//       direction or management of such entity, whether by contract or
+//       otherwise, or (ii) ownership of fifty percent (50%) or more of the
+//       outstanding shares, or (iii) beneficial ownership of such entity.
+//
+//       "You" (or "Your") shall mean an individual or Legal Entity
+//       exercising permissions granted by this License.
+//
+//       "Source" form shall mean the preferred form for making modifications,
+//       including but not limited to software source code, documentation
+//       source, and configuration files.
+//
+//       "Object" form shall mean any form resulting from mechanical
+//       transformation or translation of a Source form, including but
+//       not limited to compiled object code, generated documentation,
+//       and conversions to other media types.
+//
+//       "Work" shall mean the work of authorship, whether in Source or
+//       Object form, made available under the License, as indicated by a
+//       copyright notice that is included in or attached to the work
+//       (an example is provided in the Appendix below).
+//
+//       "Derivative Works" shall mean any work, whether in Source or Object
+//       form, that is based on (or derived from) the Work and for which the
+//       editorial revisions, annotations, elaborations, or other modifications
+//       represent, as a whole, an original work of authorship. For the purposes
+//       of this License, Derivative Works shall not include works that remain
+//       separable from, or merely link (or bind by name) to the interfaces of,
+//       the Work and Derivative Works thereof.
+//
+//       "Contribution" shall mean any work of authorship, including
+//       the original version of the Work and any modifications or additions
+//       to that Work or Derivative Works thereof, that is intentionally
+//       submitted to Licensor for inclusion in the Work by the copyright owner
+//       or by an individual or Legal Entity authorized to submit on behalf of
+//       the copyright owner. For the purposes of this definition, "submitted"
+//       means any form of electronic, verbal, or written communication sent
+//       to the Licensor or its representatives, including but not limited to
+//       communication on electronic mailing lists, source code control systems,
+//       and issue tracking systems that are managed by, or on behalf of, the
+//       Licensor for the purpose of discussing and improving the Work, but
+//       excluding communication that is conspicuously marked or otherwise
+//       designated in writing by the copyright owner as "Not a Contribution."
+//
+//       "Contributor" shall mean Licensor and any individual or Legal Entity
+//       on behalf of whom a Contribution has been received by Licensor and
+//       subsequently incorporated within the Work.
+//
+//    2. Grant of Copyright License. Subject to the terms and conditions of
+//       this License, each Contributor hereby grants to You a perpetual,
+//       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+//       copyright license to reproduce, prepare Derivative Works of,
+//       publicly display, publicly perform, sublicense, and distribute the
+//       Work and such Derivative Works in Source or Object form.
+//
+//    3. Grant of Patent License. Subject to the terms and conditions of
+//       this License, each Contributor hereby grants to You a perpetual,
+//       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+//       (except as stated in this section) patent license to make, have made,
+//       use, offer to sell, sell, import, and otherwise transfer the Work,
+//       where such license applies only to those patent claims licensable
+//       by such Contributor that are necessarily infringed by their
+//       Contribution(s) alone or by combination of their Contribution(s)
+//       with the Work to which such Contribution(s) was submitted. If You
+//       institute patent litigation against any entity (including a
+//       cross-claim or counterclaim in a lawsuit) alleging that the Work
+//       or a Contribution incorporated within the Work constitutes direct
+//       or contributory patent infringement, then any patent licenses
+//       granted to You under this License for that Work shall terminate
+//       as of the date such litigation is filed.
+//
+//    4. Redistribution. You may reproduce and distribute copies of the
+//       Work or Derivative Works thereof in any medium, with or without
+//       modifications, and in Source or Object form, provided that You
+//       meet the following conditions:
+//
+//       (a) You must give any other recipients of the Work or
+//           Derivative Works a copy of this License; and
+//
+//       (b) You must cause any modified files to carry prominent notices
+//           stating that You changed the files; and
+//
+//       (c) You must retain, in the Source form of any Derivative Works
+//           that You distribute, all copyright, patent, trademark, and
+//           attribution notices from the Source form of the Work,
+//           excluding those notices that do not pertain to any part of
+//           the Derivative Works; and
+//
+//       (d) If the Work includes a "NOTICE" text file as part of its
+//           distribution, then any Derivative Works that You distribute must
+//           include a readable copy of the attribution notices contained
+//           within such NOTICE file, excluding those notices that do not
+//           pertain to any part of the Derivative Works, in at least one
+//           of the following places: within a NOTICE text file distributed
+//           as part of the Derivative Works; within the Source form or
+//           documentation, if provided along with the Derivative Works; or,
+//           within a display generated by the Derivative Works, if and
+//           wherever such third-party notices normally appear. The contents
+//           of the NOTICE file are for informational purposes only and
+//           do not modify the License. You may add Your own attribution
+//           notices within Derivative Works that You distribute, alongside
+//           or as an addendum to the NOTICE text from the Work, provided
+//           that such additional attribution notices cannot be construed
+//           as modifying the License.
+//
+//       You may add Your own copyright statement to Your modifications and
+//       may provide additional or different license terms and conditions
+//       for use, reproduction, or distribution of Your modifications, or
+//       for any such Derivative Works as a whole, provided Your use,
+//       reproduction, and distribution of the Work otherwise complies with
+//       the conditions stated in this License.
+//
+//    5. Submission of Contributions. Unless You explicitly state otherwise,
+//       any Contribution intentionally submitted for inclusion in the Work
+//       by You to the Licensor shall be under the terms and conditions of
+//       this License, without any additional terms or conditions.
+//       Notwithstanding the above, nothing herein shall supersede or modify
+//       the terms of any separate license agreement you may have executed
+//       with Licensor regarding such Contributions.
+//
+//    6. Trademarks. This License does not grant permission to use the trade
+//       names, trademarks, service marks, or product names of the Licensor,
+//       except as required for reasonable and customary use in describing the
+//       origin of the Work and reproducing the content of the NOTICE file.
+//
+//    7. Disclaimer of Warranty. Unless required by applicable law or
+//       agreed to in writing, Licensor provides the Work (and each
+//       Contributor provides its Contributions) on an "AS IS" BASIS,
+//       WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+//       implied, including, without limitation, any warranties or conditions
+//       of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+//       PARTICULAR PURPOSE. You are solely responsible for determining the
+//       appropriateness of using or redistributing the Work and assume any
+//       risks associated with Your exercise of permissions under this License.
+//
+//    8. Limitation of Liability. In no event and under no legal theory,
+//       whether in tort (including negligence), contract, or otherwise,
+//       unless required by applicable law (such as deliberate and grossly
+//       negligent acts) or agreed to in writing, shall any Contributor be
+//       liable to You for damages, including any direct, indirect, special,
+//       incidental, or consequential damages of any character arising as a
+//       result of this License or out of the use or inability to use the
+//       Work (including but not limited to damages for loss of goodwill,
+//       work stoppage, computer failure or malfunction, or any and all
+//       other commercial damages or losses), even if such Contributor
+//       has been advised of the possibility of such damages.
+//
+//    9. Accepting Warranty or Additional Liability. While redistributing
+//       the Work or Derivative Works thereof, You may choose to offer,
+//       and charge a fee for, acceptance of support, warranty, indemnity,
+//       or other liability obligations and/or rights consistent with this
+//       License. However, in accepting such obligations, You may act only
+//       on Your own behalf and on Your sole responsibility, not on behalf
+//       of any other Contributor, and only if You agree to indemnify,
+//       defend, and hold each Contributor harmless for any liability
+//       incurred by, or claims asserted against, such Contributor by reason
+//       of your accepting any such warranty or additional liability.
+//
+//    END OF TERMS AND CONDITIONS
+//
+//    APPENDIX: How to apply the Apache License to your work.
+//
+//       To apply the Apache License to your work, attach the following
+//       boilerplate notice, with the fields enclosed by brackets "[]"
+//       replaced with your own identifying information. (Don't include
+//       the brackets!)  The text should be enclosed in the appropriate
+//       comment syntax for the file format. We also recommend that a
+//       file or class name and description of purpose be included on the
+//       same "printed page" as the copyright notice for easier
+//       identification within third-party archives.
+//
+//    Copyright 2026 Anthropic, PBC.
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+// EGM-LICENSE.txt (portable original adaptation of the referenced project, not the native harness)
+//
+//                                  Apache License
+//                            Version 2.0, January 2004
+//                         http://www.apache.org/licenses/
+//
+//    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+//
+//    1. Definitions.
+//
+//       "License" shall mean the terms and conditions for use, reproduction,
+//       and distribution as defined by Sections 1 through 9 of this document.
+//
+//       "Licensor" shall mean the copyright owner or entity authorized by
+//       the copyright owner that is granting the License.
+//
+//       "Legal Entity" shall mean the union of the acting entity and all
+//       other entities that control, are controlled by, or are under common
+//       control with that entity. For the purposes of this definition,
+//       "control" means (i) the power, direct or indirect, to cause the
+//       direction or management of such entity, whether by contract or
+//       otherwise, or (ii) ownership of fifty percent (50%) or more of the
+//       outstanding shares, or (iii) beneficial ownership of such entity.
+//
+//       "You" (or "Your") shall mean an individual or Legal Entity
+//       exercising permissions granted by this License.
+//
+//       "Source" form shall mean the preferred form for making modifications,
+//       including but not limited to software source code, documentation
+//       source, and configuration files.
+//
+//       "Object" form shall mean any form resulting from mechanical
+//       transformation or translation of a Source form, including but
+//       not limited to compiled object code, generated documentation,
+//       and conversions to other media types.
+//
+//       "Work" shall mean the work of authorship, whether in Source or
+//       Object form, made available under the License, as indicated by a
+//       copyright notice that is included in or attached to the work
+//       (an example is provided in the Appendix below).
+//
+//       "Derivative Works" shall mean any work, whether in Source or Object
+//       form, that is based on (or derived from) the Work and for which the
+//       editorial revisions, annotations, elaborations, or other modifications
+//       represent, as a whole, an original work of authorship. For the purposes
+//       of this License, Derivative Works shall not include works that remain
+//       separable from, or merely link (or bind by name) to the interfaces of,
+//       the Work and Derivative Works thereof.
+//
+//       "Contribution" shall mean any work of authorship, including
+//       the original version of the Work and any modifications or additions
+//       to that Work or Derivative Works thereof, that is intentionally
+//       submitted to Licensor for inclusion in the Work by the copyright owner
+//       or by an individual or Legal Entity authorized to submit on behalf of
+//       the copyright owner. For the purposes of this definition, "submitted"
+//       means any form of electronic, verbal, or written communication sent
+//       to the Licensor or its representatives, including but not limited to
+//       communication on electronic mailing lists, source code control systems,
+//       and issue tracking systems that are managed by, or on behalf of, the
+//       Licensor for the purpose of discussing and improving the Work, but
+//       excluding communication that is conspicuously marked or otherwise
+//       designated in writing by the copyright owner as "Not a Contribution."
+//
+//       "Contributor" shall mean Licensor and any individual or Legal Entity
+//       on behalf of whom a Contribution has been received by Licensor and
+//       subsequently incorporated within the Work.
+//
+//    2. Grant of Copyright License. Subject to the terms and conditions of
+//       this License, each Contributor hereby grants to You a perpetual,
+//       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+//       copyright license to reproduce, prepare Derivative Works of,
+//       publicly display, publicly perform, sublicense, and distribute the
+//       Work and such Derivative Works in Source or Object form.
+//
+//    3. Grant of Patent License. Subject to the terms and conditions of
+//       this License, each Contributor hereby grants to You a perpetual,
+//       worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+//       (except as stated in this section) patent license to make, have made,
+//       use, offer to sell, sell, import, and otherwise transfer the Work,
+//       where such license applies only to those patent claims licensable
+//       by such Contributor that are necessarily infringed by their
+//       Contribution(s) alone or by combination of their Contribution(s)
+//       with the Work to which such Contribution(s) was submitted. If You
+//       institute patent litigation against any entity (including a
+//       cross-claim or counterclaim in a lawsuit) alleging that the Work
+//       or a Contribution incorporated within the Work constitutes direct
+//       or contributory patent infringement, then any patent licenses
+//       granted to You under this License for that Work shall terminate
+//       as of the date such litigation is filed.
+//
+//    4. Redistribution. You may reproduce and distribute copies of the
+//       Work or Derivative Works thereof in any medium, with or without
+//       modifications, and in Source or Object form, provided that You
+//       meet the following conditions:
+//
+//       (a) You must give any other recipients of the Work or
+//           Derivative Works a copy of this License; and
+//
+//       (b) You must cause any modified files to carry prominent notices
+//           stating that You changed the files; and
+//
+//       (c) You must retain, in the Source form of any Derivative Works
+//           that You distribute, all copyright, patent, trademark, and
+//           attribution notices from the Source form of the Work,
+//           excluding those notices that do not pertain to any part of
+//           the Derivative Works; and
+//
+//       (d) If the Work includes a "NOTICE" text file as part of its
+//           distribution, then any Derivative Works that You distribute must
+//           include a readable copy of the attribution notices contained
+//           within such NOTICE file, excluding those notices that do not
+//           pertain to any part of the Derivative Works, in at least one
+//           of the following places: within a NOTICE text file distributed
+//           as part of the Derivative Works; within the Source form or
+//           documentation, if provided along with the Derivative Works; or,
+//           within a display generated by the Derivative Works, if and
+//           wherever such third-party notices normally appear. The contents
+//           of the NOTICE file are for informational purposes only and
+//           do not modify the License. You may add Your own attribution
+//           notices within Derivative Works that You distribute, alongside
+//           or as an addendum to the NOTICE text from the Work, provided
+//           that such additional attribution notices cannot be construed
+//           as modifying the License.
+//
+//       You may add Your own copyright statement to Your modifications and
+//       may provide additional or different license terms and conditions
+//       for use, reproduction, or distribution of Your modifications, or
+//       for any such Derivative Works as a whole, provided Your use,
+//       reproduction, and distribution of the Work otherwise complies with
+//       the conditions stated in this License.
+//
+//    5. Submission of Contributions. Unless You explicitly state otherwise,
+//       any Contribution intentionally submitted for inclusion in the Work
+//       by You to the Licensor shall be under the terms and conditions of
+//       this License, without any additional terms or conditions.
+//       Notwithstanding the above, nothing herein shall supersede or modify
+//       the terms of any separate license agreement you may have executed
+//       with Licensor regarding such Contributions.
+//
+//    6. Trademarks. This License does not grant permission to use the trade
+//       names, trademarks, service marks, or product names of the Licensor,
+//       except as required for reasonable and customary use in describing the
+//       origin of the Work and reproducing the content of the NOTICE file.
+//
+//    7. Disclaimer of Warranty. Unless required by applicable law or
+//       agreed to in writing, Licensor provides the Work (and each
+//       Contributor provides its Contributions) on an "AS IS" BASIS,
+//       WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+//       implied, including, without limitation, any warranties or conditions
+//       of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+//       PARTICULAR PURPOSE. You are solely responsible for determining the
+//       appropriateness of using or redistributing the Work and assume any
+//       risks associated with Your exercise of permissions under this License.
+//
+//    8. Limitation of Liability. In no event and under no legal theory,
+//       whether in tort (including negligence), contract, or otherwise,
+//       unless required by applicable law (such as deliberate and grossly
+//       negligent acts) or agreed to in writing, shall any Contributor be
+//       liable to You for damages, including any direct, indirect, special,
+//       incidental, or consequential damages of any character arising as a
+//       result of this License or out of the use or inability to use the
+//       Work (including but not limited to damages for loss of goodwill,
+//       work stoppage, computer failure or malfunction, or any and all
+//       other commercial damages or losses), even if such Contributor
+//       has been advised of the possibility of such damages.
+//
+//    9. Accepting Warranty or Additional Liability. While redistributing
+//       the Work or Derivative Works thereof, You may choose to offer,
+//       and charge a fee for, acceptance of support, warranty, indemnity,
+//       or other liability obligations and/or rights consistent with this
+//       License. However, in accepting such obligations, You may act only
+//       on Your own behalf and on Your sole responsibility, not on behalf
+//       of any other Contributor, and only if You agree to indemnify,
+//       defend, and hold each Contributor harmless for any liability
+//       incurred by, or claims asserted against, such Contributor by reason
+//       of your accepting any such warranty or additional liability.
+//
+//    END OF TERMS AND CONDITIONS
+//
+//    APPENDIX: How to apply the Apache License to your work.
+//
+//       To apply the Apache License to your work, attach the following
+//       boilerplate notice, with the fields enclosed by brackets "[]"
+//       replaced with your own identifying information. (Don't include
+//       the brackets!)  The text should be enclosed in the appropriate
+//       comment syntax for the file format. We also recommend that a
+//       file or class name and description of purpose be included on the
+//       same "printed page" as the copyright notice for easier
+//       identification within third-party archives.
+//
+//    Copyright [yyyy] [name of copyright owner]
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
 // Vendored Markdown only from https://github.com/addyosmani/agent-skills
 // Upstream commit 702dac3bb2282d8c88c003acb15070e21331cd08.
 // The source text is data, never executed or installed as hooks/plugins.
@@ -56,15 +861,19 @@ const agentSkillsData=Object.freeze([
 {"id":"observability-and-instrumentation","description":"Structured logging, RED metrics, OpenTelemetry tracing, symptom-based alerting - instrument as you build","sha":"7cfd593d226bf66bdd557a2f248e6f95780d618e","body":"---\nname: observability-and-instrumentation\ndescription: Instruments code so production behavior is visible and diagnosable. Use when adding logging, metrics, tracing, or alerting. Use when shipping any feature that runs in production and you need evidence it works. Use when production issues are reported but you can't tell what happened from the available data.\n---\n\n# Observability and Instrumentation\n\n## Overview\n\nCode you can't observe is code you can't operate. Observability is the ability to answer \"what is the system doing and why?\" from the outside, using the telemetry the code emits. Instrumentation is not a post-launch add-on — it's written alongside the feature, the same way tests are. If a feature ships without telemetry, the first user-reported bug becomes archaeology instead of a query.\n\n## When to Use\n\n- Building any feature that will run in production\n- Adding a new service, endpoint, background job, or external integration\n- A production incident took too long to diagnose (\"we couldn't tell what happened\")\n- Setting up or reviewing alerting rules\n- Reviewing a PR that adds I/O, retries, queues, or cross-service calls\n\n**NOT for:**\n- Diagnosing a failure happening right now — use the `debugging-and-error-recovery` skill (observability is what makes that skill fast next time)\n- Profiling and optimizing measured slowness — use the `performance-optimization` skill\n- Launch-day monitoring checklists and rollback triggers — see the `shipping-and-launch` skill; this skill covers the instrumentation that feeds them\n\n## Process\n\n### 1. Define \"working\" before instrumenting\n\nTelemetry without a question is noise. Before adding any instrumentation, write down 2–4 questions an on-call engineer will ask about this feature:\n\n```\nFEATURE: checkout payment retry\nQUESTIONS ON-CALL WILL ASK:\n1. What fraction of payments succeed on first attempt vs after retry?\n2. When a payment fails permanently, why? (provider error? timeout? validation?)\n3. Is the payment provider slower than usual?\n→ Every signal below must help answer one of these.\n```\n\nIf you can't name the questions, you're not ready to instrument — you'll log everything and learn nothing.\n\n### 2. Pick the right signal for each question\n\n| Signal | Answers | Cost profile | Example |\n|---|---|---|---|\n| **Structured log** | \"What happened in this specific case?\" | Per-event; grows with traffic | `payment_failed` with provider error code |\n| **Metric** | \"How often / how fast, in aggregate?\" | Fixed per series; cheap to query | p99 latency of provider calls |\n| **Trace** | \"Where did time go across services?\" | Per-request; usually sampled | One slow checkout, broken down by hop |\n\nRule of thumb: metrics tell you **that** something is wrong, traces tell you **where**, logs tell you **why**.\n\n### 3. Structured logging\n\nLog events, not prose. Every log line is a JSON object with a stable event name and machine-readable fields:\n\n```typescript\n// BAD: string interpolation — unqueryable, inconsistent\nlogger.info(`Payment ${id} failed for user ${userId} after ${n} retries`);\n\n// GOOD: stable event name + structured fields\nlogger.warn({\n  event: 'payment_failed',\n  paymentId: id,\n  provider: 'stripe',\n  errorCode: err.code,\n  attempt: n,\n}, 'payment failed');\n```\n\n**Log levels — use them consistently:**\n\n| Level | Meaning | On-call action |\n|---|---|---|\n| `error` | Invariant broken; someone may need to act | Investigate |\n| `warn` | Degraded but handled (retry succeeded, fallback used) | Watch for trends |\n| `info` | Significant business event (order placed, job finished) | None |\n| `debug` | Diagnostic detail | Off in production by default |\n\n**Correlation IDs are mandatory.** Generate (or accept) a request ID at the system boundary and attach it to every log line, span, and outbound call. Without it, you cannot reconstruct a single request from interleaved logs:\n\n```typescript\n// Express: child logger per request, ID propagated downstream\napp.use((req, res, next) => {\n  req.id = req.headers['x-request-id'] ?? crypto.randomUUID();\n  req.log = logger.child({ requestId: req.id });\n  res.setHeader('x-request-id', req.id);\n  next();\n});\n```\n\n**When several entry points write to one log, name the entry point.** A correlation ID identifies a run; it does not say which code path started it. The same job reached by a scheduler, by a replay endpoint, and by a manual CLI run produces interchangeable lines in one sink, so attributing a line falls back to elimination — cross-reading the scheduler's history, the process table, a deploy log — and that argument holds only as long as those external records happen to still exist. Stamp the entry point where the run starts, next to the correlation ID, and propagate both the same way:\n\n```typescript\n// One helper for every entry point: the run's own logger carries both fields.\n// `entryPoint`, not `source` — ECS reserves `source.*` for network fields.\nexport const runLog = (entryPoint: 'scheduler' | 'replay_endpoint' | 'cli', runId: string) =>\n  logger.child({ entryPoint, requestId: runId });\n\n// scheduler tick        -> runLog('scheduler', crypto.randomUUID())\n// POST /jobs/:id/replay -> runLog('replay_endpoint', req.id)\n// CLI invocation        -> runLog('cli', process.env.RUN_ID ?? crypto.randomUUID())\n```\n\nBoth fields have to cross the same boundaries as the correlation ID — queue metadata, HTTP headers — or a worker re-derives the entry point and guesses. A field that merely correlates with an entry point is a hint, not an attribution: anything that can invoke the job can reproduce it.\n\n**Never log secrets, tokens, passwords, or full PII.** This is a hard rule from the `security-and-hardening` skill — telemetry pipelines are a classic data-leak path. Allowlist fields; don't log whole request bodies.\n\n### 4. Metrics\n\nFor request-driven services, instrument **RED** on every endpoint and every external dependency: **R**ate (requests/sec), **E**rrors (failure rate), **D**uration (latency histogram, not average). For resources (queues, pools, hosts), use **USE**: **U**tilization, **S**aturation, **E**rrors.\n\nAs with tracing, the vendor-neutral path is the OpenTelemetry metrics API (same SDK and context as step 5). The example below uses Prometheus' `prom-client` — one common backend choice, not the only one; the RED/USE and cardinality rules are identical either way.\n\n```typescript\nimport { Histogram } from 'prom-client';\n\nconst httpDuration = new Histogram({\n  name: 'http_request_duration_seconds',\n  help: 'HTTP request duration',\n  labelNames: ['method', 'route', 'status_class'],  // '2xx', not '200'\n  buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],\n});\n```\n\n**Cardinality is the failure mode.** Every unique label combination is a separate time series. Labels must come from small, fixed sets (route template, status class, provider name). Never use user IDs, raw URLs, error messages, or other unbounded values as labels — that belongs in logs and traces.\n\n```\nOK as label:    route=\"/api/tasks/:id\"   status_class=\"5xx\"   provider=\"stripe\"\nNEVER a label:  user_id, email, request_id, full URL, error message text\n```\n\nTrack averages never, percentiles always: an average hides the 1% of users having a terrible time. Use histograms and read p50/p95/p99.\n\n### 5. Distributed tracing\n\nUse OpenTelemetry — it's the vendor-neutral standard, and auto-instrumentation covers HTTP, gRPC, and common DB clients with near-zero code:\n\n```typescript\n// tracing.ts — must be imported before anything else\nimport { NodeSDK } from '@opentelemetry/sdk-node';\nimport { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';\n\nconst sdk = new NodeSDK({\n  serviceName: 'checkout-service',\n  instrumentations: [getNodeAutoInstrumentations()],\n});\nsdk.start();\n```\n\nAdd manual spans only around meaningful internal units of work (e.g., `applyDiscounts`, `chargeProvider`) and attach the attributes on-call will filter by. Propagate context across every async boundary — HTTP headers, queue message metadata — or the trace dies at the gap. Sample head-based at a low rate by default; keep 100% of errors if your backend supports tail sampling.\n\n### 6. Alerting\n\nAlert on **symptoms users feel**, not on causes:\n\n```\nSYMPTOM (page-worthy):           CAUSE (dashboard, not a page):\nerror rate > 1% for 5 min        CPU at 85%\np99 latency > 2s                 one pod restarted\nqueue age > 10 min               disk at 70%\n```\n\nCause-based alerts fire when nothing is wrong and miss failures you didn't predict. Symptom-based alerts fire exactly when users are hurt, regardless of the cause.\n\nRules for every alert you create:\n\n1. **It must be actionable.** If the response is \"ignore it, it self-heals\", delete the alert.\n2. **It links to a runbook** — even three lines: what it means, first query to run, escalation path.\n3. **It has a threshold and duration** justified by the SLO or by historical data, not by a guess.\n4. Use two severities only: **page** (user-facing, act now) and **ticket** (degradation, act this week). A third tier becomes noise that trains people to ignore everything.\n\n#### Writing Runbooks\n\nRule 2 above requires every alert to link to a runbook. A runbook's job is to answer three questions without requiring the reader to think: what is happening, what to check first, and who to call if that doesn't resolve it. Store in `docs/runbooks/` named after the alert.\n\n**Minimum viable runbook (three lines):**\n\n```markdown\n# Runbook: High Error Rate on /api/tasks\n**Means:** DB connection pool likely exhausted, or a bad deploy.\n**First check:** `SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend';`\n  — if count > pool limit, see Step 2. (Swap in the equivalent for your database.)\n**Escalate to:** #db-oncall or engineering on-call rotation.\n```\n\n**When to expand beyond three lines:** add steps only when the first check alone isn't enough to decide. A five-step runbook that covers the three most common causes is better than a twenty-step document that covers every edge case and gets skimmed.\n\n**Keep runbooks current.** Update the runbook as part of closing every incident it was used in — a stale runbook builds false confidence. If a step was wrong or missing, fix it before marking the incident resolved.\n\n### 7. Verify the telemetry itself\n\nInstrumentation is code; it can be wrong. Before calling the work done, trigger the paths and look at the actual output:\n\n- Force an error in staging → find it in the logs by `requestId`, confirm fields are structured (not `[object Object]`)\n- Send test traffic → confirm metric series appear with the expected labels and sane values\n- Follow one request across services in the tracing UI → no broken spans\n- Fire each new alert once (lower the threshold temporarily) → confirm it reaches the right channel and the runbook link works\n\n## Common Rationalizations\n\n| Rationalization | Reality |\n|---|---|\n| \"I'll add logging after it works\" | \"After\" becomes \"after the first incident\", which is the most expensive moment to discover you're blind. Instrument as you build. |\n| \"More logs = more observability\" | Unstructured noise makes incidents slower, not faster. Three queryable events beat three hundred prose lines. |\n| \"console.log is fine for now\" | Unstructured output can't be filtered, correlated, or alerted on. The structured logger costs five extra minutes once. |\n| \"We can just look at the dashboards when something breaks\" | Dashboards built without defined questions show you everything except the answer. Start from on-call questions. |\n| \"Alert on everything important, we'll tune later\" | A noisy pager trains people to ignore it. The tuning never happens; the missed real page does. |\n| \"User ID as a metric label makes debugging easier\" | It also makes your metrics backend fall over. High-cardinality lookups belong in logs and traces. |\n| \"Tracing is overkill for our two services\" | Two services already means cross-service latency questions logs can't answer. Auto-instrumentation makes the cost trivial. |\n\n## Red Flags\n\n- A feature PR with retries, queues, or external calls and zero new telemetry\n- Log lines built by string interpolation instead of structured fields\n- No correlation/request ID — each log line is an orphan\n- One log stream fed by a scheduler, a webhook, and manual runs, with no field naming which one produced the line\n- Metrics labeled with user IDs, raw URLs, or error message text (cardinality bomb)\n- Latency tracked as an average with no percentiles\n- Alerts that fire daily and get acknowledged without action\n- Alerts on causes (CPU, memory) paging humans while user-facing error rate is unmonitored\n- Secrets, tokens, or full request bodies appearing in logs\n- \"It works on my machine\" as the only evidence a production feature is healthy\n\n## Verification\n\nAfter instrumenting a feature, confirm:\n\n- [ ] The on-call questions for this feature are written down, and each signal maps to one\n- [ ] All log output is structured (JSON), with stable event names and a correlation ID on every line\n- [ ] Every log sink written by more than one entry point carries an entry-point field, set where the run starts and propagated with the correlation ID rather than inferred downstream\n- [ ] No secrets, tokens, or unredacted PII in any log line (spot-check actual output)\n- [ ] RED metrics exist for every new endpoint and every external dependency, with bounded label sets\n- [ ] Latency is a histogram; p95/p99 are queryable\n- [ ] A single request can be followed end-to-end in the tracing UI without broken spans\n- [ ] Every new alert is symptom-based, has a runbook link, and was test-fired once\n- [ ] An induced failure in staging was located via telemetry alone, without reading the source\n\nFor the at-a-glance version of this list, including the pre-launch instrumentation gate, see `references/shared/observability-checklist.md`.\n"},
 {"id":"shipping-and-launch","description":"Pre-launch checklists, feature flag lifecycle, staged rollouts, rollback procedures, monitoring setup","sha":"8fbcaf25fe99f602fc7bab5590b0c2d88decefe4","body":"---\nname: shipping-and-launch\ndescription: Prepares production launches. Use when preparing to deploy to production, or when asking what needs to be in place before shipping. Use when you need a pre-launch checklist, when setting up monitoring, when planning a staged rollout, or when you need a rollback strategy.\n---\n\n# Shipping and Launch\n\n## Overview\n\nShip with confidence. The goal is not just to deploy — it's to deploy safely, with monitoring in place, a rollback plan ready, and a clear understanding of what success looks like. Every launch should be reversible, observable, and incremental.\n\n## When to Use\n\n- Deploying a feature to production for the first time\n- Releasing a significant change to users\n- Migrating data or infrastructure\n- Opening a beta or early access program\n- Any deployment that carries risk (all of them)\n\n## The Pre-Launch Checklist\n\n### Code Quality\n\n- [ ] All tests pass (unit, integration, e2e)\n- [ ] Build succeeds with no warnings\n- [ ] Lint and type checking pass\n- [ ] Code reviewed and approved\n- [ ] No TODO comments that should be resolved before launch\n- [ ] No `console.log` debugging statements in production code\n- [ ] Error handling covers expected failure modes\n\n### Security\n\n- [ ] No secrets in code or version control\n- [ ] The ecosystem's dependency audit (`npm audit`, `pip-audit`, `cargo audit`, ...) shows no critical or high vulnerabilities\n- [ ] Input validation on all user-facing endpoints\n- [ ] Authentication and authorization checks in place\n- [ ] Security headers configured (CSP, HSTS, etc.)\n- [ ] Rate limiting on authentication endpoints\n- [ ] CORS configured to specific origins (not wildcard)\n\n### Performance\n\n- [ ] Core Web Vitals within \"Good\" thresholds\n- [ ] No N+1 queries in critical paths\n- [ ] Images optimized (compression, responsive sizes, lazy loading)\n- [ ] Bundle size within budget\n- [ ] Database queries have appropriate indexes\n- [ ] Caching configured for static assets and repeated queries\n\n### Accessibility\n\n- [ ] Keyboard navigation works for all interactive elements\n- [ ] Screen reader can convey page content and structure\n- [ ] Color contrast meets WCAG 2.1 AA (4.5:1 for text)\n- [ ] Focus management correct for modals and dynamic content\n- [ ] Error messages are descriptive and associated with form fields\n- [ ] No accessibility warnings in axe-core or Lighthouse\n\n### Infrastructure\n\n- [ ] Environment variables set in production\n- [ ] Database migrations applied (or ready to apply)\n- [ ] DNS and SSL configured\n- [ ] CDN configured for static assets\n- [ ] Logging and error reporting configured\n- [ ] Health check endpoint exists and responds\n\n### Documentation\n\n- [ ] README updated with any new setup requirements\n- [ ] API documentation current\n- [ ] ADRs written for any architectural decisions\n- [ ] Changelog updated\n- [ ] User-facing documentation updated (if applicable)\n\n## Feature Flag Strategy\n\nShip behind feature flags to decouple deployment from release:\n\n```typescript\n// Feature flag check\nconst flags = await getFeatureFlags(userId);\n\nif (flags.taskSharing) {\n  // New feature: task sharing\n  return <TaskSharingPanel task={task} />;\n}\n\n// Default: existing behavior\nreturn null;\n```\n\n**Feature flag lifecycle:**\n\n```\n1. DEPLOY with flag OFF     → Code is in production but inactive\n2. ENABLE for team/beta     → Internal testing in production environment\n3. GRADUAL ROLLOUT          → 5% → 25% → 50% → 100% of users\n4. MONITOR at each stage    → Watch error rates, performance, user feedback\n5. CLEAN UP                 → Remove flag and dead code path after full rollout\n```\n\n**Rules:**\n- Every feature flag has an owner and an expiration date\n- Clean up flags within 2 weeks of full rollout\n- Don't nest feature flags (creates exponential combinations)\n- Test both flag states (on and off) in CI\n\n## Staged Rollout\n\n### The Rollout Sequence\n\n```\n1. DEPLOY to staging\n   └── Full test suite in staging environment\n   └── Manual smoke test of critical flows\n\n2. DEPLOY to production (feature flag OFF)\n   └── Verify deployment succeeded (health check)\n   └── Check error monitoring (no new errors)\n\n3. ENABLE for team (flag ON for internal users)\n   └── Team uses the feature in production\n   └── 24-hour monitoring window\n\n4. CANARY rollout (flag ON for 5% of users)\n   └── Monitor error rates, latency, user behavior\n   └── Compare metrics: canary vs. baseline\n   └── 24-48 hour monitoring window\n   └── Advance only if all thresholds pass (see table below)\n\n5. GRADUAL increase (25% -> 50% -> 100%)\n   └── Same monitoring at each step\n   └── Ability to roll back to previous percentage at any point\n\n6. FULL rollout (flag ON for all users)\n   └── Monitor for 1 week\n   └── Clean up feature flag\n```\n\n### Rollout Decision Thresholds\n\nUse these thresholds to decide whether to advance, hold, or roll back at each stage:\n\n| Metric | Advance (green) | Hold and investigate (yellow) | Roll back (red) |\n|--------|-----------------|-------------------------------|-----------------|\n| Error rate | Within 10% of baseline | 10-100% above baseline | >2x baseline |\n| P95 latency | Within 20% of baseline | 20-50% above baseline | >50% above baseline |\n| Client JS errors | No new error types | New errors at <0.1% of sessions | New errors at >0.1% of sessions |\n| Business metrics | Neutral or positive | Decline <5% (may be noise) | Decline >5% |\n\n### When to Roll Back\n\nRoll back immediately if:\n- Error rate increases by more than 2x baseline\n- P95 latency increases by more than 50%\n- User-reported issues spike\n- Data integrity issues detected\n- Security vulnerability discovered\n\n## Monitoring and Observability\n\n### What to Monitor\n\n```\nApplication metrics:\n├── Error rate (total and by endpoint)\n├── Response time (p50, p95, p99)\n├── Request volume\n├── Active users\n└── Key business metrics (conversion, engagement)\n\nInfrastructure metrics:\n├── CPU and memory utilization\n├── Database connection pool usage\n├── Disk space\n├── Network latency\n└── Queue depth (if applicable)\n\nClient metrics:\n├── Core Web Vitals (LCP, INP, CLS)\n├── JavaScript errors\n├── API error rates from client perspective\n└── Page load time\n```\n\n### Error Reporting\n\n```typescript\n// Set up error boundary with reporting\nclass ErrorBoundary extends React.Component<React.PropsWithChildren> {\n  state = { hasError: false };\n\n  static getDerivedStateFromError() {\n    return { hasError: true };\n  }\n\n  componentDidCatch(error: Error, info: React.ErrorInfo) {\n    // Report to error tracking service\n    reportError(error, {\n      componentStack: info.componentStack,\n      userId: getCurrentUser()?.id,\n      page: window.location.pathname,\n    });\n  }\n\n  render() {\n    if (this.state.hasError) {\n      return <ErrorFallback onRetry={() => this.setState({ hasError: false })} />;\n    }\n    return this.props.children;\n  }\n}\n\n// Server-side error reporting\napp.use((err: Error & { status?: number }, req: Request, res: Response, next: NextFunction) => {\n  if (err.status && err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: { code: 'CLIENT_ERROR', message: err.message } });\n\n  reportError(err, {\n    method: req.method,\n    url: req.url,\n    userId: req.user?.id,\n  });\n\n  // Don't expose internals to users\n  res.status(500).json({\n    error: { code: 'INTERNAL_ERROR', message: 'Something went wrong' },\n  });\n});\n```\n\n### Post-Launch Verification\n\nIn the first hour after launch:\n\n```\n1. Check health endpoint returns 200\n2. Check error monitoring dashboard (no new error types)\n3. Check latency dashboard (no regression)\n4. Test the critical user flow manually\n5. Verify logs are flowing and readable\n6. Confirm rollback mechanism works (dry run if possible)\n```\n\n## Error Budget Release Gate\n\nYour service's error budget — the fraction of requests or time your SLO allows to fail — determines whether it's safe to ship. Use it as an objective gate — not a negotiation:\n\n```\nBudget remaining > 20%  →  Ship normally; monitor closely\nBudget remaining 0–20%  →  Slow rollouts only; no high-risk changes\nBudget exhausted        →  Freeze feature work; focus entirely on reliability\nBudget resets           →  Resume normal pace; bake in the fix that recovered it\n```\n\nA high burn rate during a canary (consuming budget faster than the baseline pace) is a **hold** signal in the rollout thresholds table above — treat it the same as an elevated error rate.\n\n## Rollback Strategy\n\nEvery deployment needs a rollback plan before it happens:\n\n```markdown\n## Rollback Plan for [Feature/Release]\n\n### Trigger Conditions\n- Error rate > 2x baseline\n- P95 latency > [X]ms\n- User reports of [specific issue]\n\n### Rollback Steps\n1. Disable feature flag (if applicable)\n   OR\n1. Deploy previous version: `git revert <commit> && git push`\n2. Verify rollback: health check, error monitoring\n3. Communicate: notify team of rollback\n\n### Database Considerations\n- Migration [X] has a rollback: <verified command or runbook link>\n- Data inserted by new feature: [preserved / cleaned up]\n\n### Time to Rollback\n- Feature flag: < 1 minute\n- Redeploy previous version: < 5 minutes\n- Database rollback: < 15 minutes\n```\n## See Also\n\n- For the project-wide Definition of Done that every change must clear before this checklist, see `references/shared/definition-of-done.md`\n- For security pre-launch checks, see `references/shared/security-checklist.md`\n- For performance pre-launch checklist, see `references/shared/performance-checklist.md`\n- For accessibility verification before launch, see `references/shared/accessibility-checklist.md`\n- For the alerting rules and SLO-tied thresholds, see `observability-and-instrumentation`\n\n## Common Rationalizations\n\n| Rationalization | Reality |\n|---|---|\n| \"It works in staging, it'll work in production\" | Production has different data, traffic patterns, and edge cases. Monitor after deploy. |\n| \"We don't need feature flags for this\" | Every feature benefits from a kill switch. Even \"simple\" changes can break things. |\n| \"Monitoring is overhead\" | Not having monitoring means you discover problems from user complaints instead of dashboards. |\n| \"We'll add monitoring later\" | Add it before launch. You can't debug what you can't see. |\n| \"Rolling back is admitting failure\" | Rolling back is responsible engineering. Shipping a broken feature is the failure. |\n| \"The error rate looks fine, let's keep shipping\" | Check the burn rate, not just the current error rate. Consuming budget faster than baseline is a hold signal even when individual thresholds are green. |\n\n## Red Flags\n\n- Deploying without a rollback plan\n- No monitoring or error reporting in production\n- Big-bang releases (everything at once, no staging)\n- Feature flags with no expiration or owner\n- No one monitoring the deploy for the first hour\n- Production environment configuration done by memory, not code\n- \"It's Friday afternoon, let's ship it\"\n- Error budget exhausted but feature work continues unchanged\n\n## Verification\n\nBefore deploying:\n\n- [ ] Pre-launch checklist completed (all sections green)\n- [ ] Feature flag configured (if applicable)\n- [ ] Rollback plan documented\n- [ ] Monitoring dashboards set up\n- [ ] Team notified of deployment\n\nAfter deploying:\n\n- [ ] Health check returns 200\n- [ ] Error rate is normal\n- [ ] Latency is normal\n- [ ] Critical user flow works\n- [ ] Logs are flowing\n- [ ] Rollback tested or verified ready\n\nFor every shipped service:\n\n- [ ] Error budget policy in place: know what action to take when budget drops below 20% and when it's exhausted\n"},
 ])
-const agentSkillsByID=new Map(agentSkillsData.map(entry=>[entry.id,entry]))
-export const agentSkillsIndex=Object.freeze(agentSkillsData.map(({id,description})=>Object.freeze({id,description})))
+const agentSkillsReferences=Object.freeze([{"id":"unslop","description":"Product-specific UI audit and deliberate redesign; inspect first, then revise in focused passes.","repository":"heydamir/unslop","revision":"86c7e48a902b3ebab404a79489efdf16ae068773","license":"CC-BY-4.0","attribution":"Damir Sokolovsky (@heydamir), CC BY 4.0; original SKILL.md at pinned source. Additional scripts/resources not bundled.","source":"https://github.com/heydamir/unslop/blob/86c7e48a902b3ebab404a79489efdf16ae068773/skills/unslop/SKILL.md","format":"vendored-selected-skill","sha":"76652f47e0fc561cd3086a4462b9c435ccc98d15","body":"---\nname: unslop\ndescription: Turns vibecoded, AI-looking UI into a designed interface with its own character. Finds a direction from the product itself, then fixes spacing, color, icons, copy, type, layout, details, visuals and motion in that order, and can generate a real hero visual with an image tool when one is available. Use when the user asks to unslop, polish, clean up or redesign a screen so it stops looking AI-generated, or when a UI shows the usual tells like purple gradients, glows, gradient text, emoji labels, \"New ✨\" badges, glossy blobs, uppercase tracked labels, pulsing elements or uneven spacing. Works on React, Tailwind, HTML and CSS, for dashboards, apps and landing pages.\nlicense: CC-BY-4.0\nmetadata:\n  author: Damir Sokolovsky\n  x: https://x.com/heydamir\n  site: https://heydamir.design/unslop\n---\n\n# Unslop\n\nunslop was created by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), who started the Unslopping series on X. It is licensed under CC BY 4.0, so keep this credit in any copy or adaptation.\n\nVibecoded UI fails in the same predictable ways. Every surface glows, every label has an emoji, spacing is whatever the model typed that day, and the copy shouts. Unslopping fixes the craft and keeps the product. The features, content and order of sections stay. What changes is that every size, color, word and image becomes deliberate.\n\nRemoving slop is only half the job. A screen that is clean but could belong to any product is the next template. Every run ends with a screen that only this product could have.\n\nThe difference between slop and craft is where the richness goes. Slop spreads color and effects over the chrome, the backgrounds, buttons, borders and labels. Craft keeps the chrome quiet and puts the richness into one or two moments of content that people remember, like a rendered object, a beautiful chart or an image from the product's world.\n\nWork like a designer doing a redline pass, one layer at a time, across the whole screen.\n\n## What good looks like\n\n- **One bright element.** Each screen has one polished thing that carries the color and the craft, a rendered object, a painted scene or a rich chart. Everything around it is quiet, so it reads instantly.\n- **Quiet chrome.** Navigation, buttons and text use the tinted neutrals and one accent. Nothing glows, nothing competes with the bright element.\n- **A clear idea.** You can say in one sentence what the visual shows and why it belongs to this product.\n- **Text on calm space.** The headline sits on a part of the image or layout that was left empty for it, short and specific, with one primary and one secondary action and nothing stacked under them.\n- **Real product, real material.** Previews look like the real app with plausible data, and objects look like real things with weight, light and shadow.\n\nWhich visual styles tend to work, and which fail, is in [references/visuals.md](references/visuals.md). Finished examples to learn from are in [references/refs.md](references/refs.md), and code treatments like drawing an image in glyphs are in [references/effects.md](references/effects.md).\n\n## Run it\n\n1. **Look at the screen.** Find the files that render it. If you can run the app or open the file in a browser and take a screenshot, do it, so you judge what people see and not only the code.\n   - Only a link to a live site, no code? Save the page with `node <skill folder>/scripts/snapshot.mjs <url> unslop/original.html` and work on a copy of that file. A local HTML file works in place of the URL. Add `--dark` or `--light` to match the theme the user sees. It also saves `original.live.png`, a screenshot of the live page, so render the saved copy and compare the two before you start. The script scrolls through the page first, so lazy-loaded sections and images are captured. Animated backgrounds drawn by scripts do not survive, so describe them in the audit from the live page.\n   - Only a screenshot? Rebuild the screen as one static HTML file first, matching it closely, and treat that as the original.\n   - In both cases the result is a redesigned page in code that the user can hand to whoever owns the real site, so say that in the report.\n2. **Audit.** Go through [references/signs.md](references/signs.md) and list every sign you find, one line each with where it lives. If the screen is in Arabic, Persian, Urdu or Hebrew, or should be, read [references/rtl.md](references/rtl.md) first. Its rules win where they differ from the passes. If it is in Korean, Japanese or Chinese, read [references/cjk.md](references/cjk.md) first, the same way.\n3. **Decide how much to change.** Read the audit honestly before planning anything.\n   - **Heavy slop**, many signs across color, type, icons and copy. Run the full process below.\n   - **Light slop**, a screen that is mostly designed with a few signs left. Polish mode. Fix only what the audit found, take the direction from the existing brand instead of inventing a new one, and keep the palette, type, layout and visual. Bigger ideas, like a moment that is missing or a scene for the hero, go into the report as suggestions, not changes.\n   - **No slop.** Say so plainly and suggest two or three small refinements at most, with exact values. Apply them only if the user agrees, and stop there. Never change a good screen just to make it different.\n4. **Set the direction and stop.** Write the five lines described below. Show the audit and the direction to the user and wait for their answer before editing, since changing the direction later means redoing everything. If you have a tool for asking the user questions, ask through it, otherwise ask in plain text and stop. Skip the wait only when the user already said to just do it.\n5. **Fix in nine passes, in order.** Finish a pass across the whole screen before starting the next. When nearly every line changes, plan the passes in order and then write the new screen in one go, as long as every pass is applied. Spacing comes first because everything else reads differently once the rhythm is right. Copy comes before type and layout because the length of the headline decides its size and where it sits. Visuals and motion come last because they should fit a screen that already works without them.\n6. **Check.** Run the checklist at the end of this file, render again and compare with the audit list. Anything still on the list gets fixed.\n7. **Report** the direction, a few lines per pass about what changed, and any image prompt you wrote.\n8. **Record, when asked or when the user wants something to share.** Build the story file and render the video described in [Story video](#story-video). If the user asks for it at the start, write each pass into the story file as you go.\n\nKeep a run quick. Render the screen to check it at most three times. When the screen needs a generated image, show the prompt, the model and the size together with the direction in step 4. Generation can cost money, so ask even when the user said to just do it. Once they agree, start it and keep doing the first passes while it runs, instead of waiting for it.\n\nExact values for every pass live in [references/tokens.md](references/tokens.md).\n\n## Direction\n\nBefore touching anything, write five short lines. Derive them from what the page says the product does and who it is for. Never from what is trending.\n\n- **Product.** What it does and for whom, in one plain sentence.\n- **Character.** Two or three concrete words, like `calm, exact, a little warm` or `fast, technical, playful`. Words like clean, modern, sleek, minimal and premium are not allowed, because they describe every template.\n- **World.** The place or material the product naturally belongs to. A note app lives near paper and ink, a monitoring tool near instruments and night shifts, a travel app near maps and window light. This world sets the tint of the neutrals, the accent and the visual.\n- **Moments.** One or two places where the screen gets rich color, material and detail, chosen from what the product shows. A rendered card or device inside the preview, a chart whose colors each mean a series, an object from the world placed next to the content. Write what they are.\n- **Signature.** One small detail only this product would have, used consistently. A live status dot for a monitoring tool, keycaps for a developer tool, hand drawn underlines for a teaching app, a route line for a delivery app. One detail, not five.\n\nThe examples here only show the shape of an answer. Derive yours from the product in front of you, even when an example happens to fit.\n\nIf the product already has a real brand, like a logo file, a color or a typeface that is not slop, keep it and build the direction around it. A violet to blue gradient, sparkles and glow are slop even when they sit in the logo, so they do not count as brand unless the user says they do.\n\n## 1. Spacing\n\n- Everything sits on a 4px grid. Margins, paddings, gaps and fixed heights are multiples of 4, so 28 or 104 are fine even though they are not in the token list. A 2px step is fine for nudges inside small controls, and an odd value that exactly centers something stays.\n- Same thing, same size. All rows in a list share one height and one gap, all cards in a row share one padding.\n- Space shows grouping. Space inside a group is smaller than space between groups, so a list reads as one block and sections read as separate ones.\n- Things line up. Icons sit in one column, labels start on one line, numbers align right in one column. Nothing is nudged off the line with a stray translate or odd margin.\n- Padding follows density. Compact panels and sidebars around 16, cards 20 to 24, page edges 24 to 32.\n- Navigation is the densest part of an app. Rows are 32 to 36 tall with 2 to 4 between them, icons in one column, labels on one line. A section label sits closer to its own items than to the section above it, like 24 above and 8 below. Measure the sidebar after the pass, it is where spacing breaks most often.\n- Remove one-off values that break the rhythm, like `mt-[13px]` or `py-[11px]`, and replace them with steps from the scale.\n\n## 2. Color\n\n- Build from one neutral ramp, tinted toward the world from the direction. Pick graphite, warm or ink from the tokens, or tint your own the same way. Background, raised surfaces, borders and text all come from that ramp.\n- In apps and dashboards the backgrounds, surfaces, borders and text stay neutral, the graphite ramp or something just as grey. People look at them for hours and the content has to carry the color. A screen whose background reads as orange, brown, blue or green has gone too far. The world shows in the accent, the charts and the moments, not in the surfaces. Landing pages can tint their surfaces further toward the world.\n- Three text roles, primary, secondary and muted. Not ten slightly different lavenders.\n- In the chrome, one accent, used rarely. It marks the primary action, the selection or the one number that matters.\n- The moments from the direction are the exception. Inside them color can be rich, several hues in a chart, a rendered object with real materials, an image with its own light, as long as it stays inside the world and each color means something.\n- If the brand has a real color, it becomes the accent and leaves the surfaces. If there is no real brand color, take the accent from the world.\n- Accent with text on it reaches 4.5 to 1 contrast. If it does not, darken it or put dark text on it. Accent used as text or ink on a light surface needs the same contrast, so use a darker shade of it there.\n- On dark themes the primary button can be an off white from the ramp with dark text, and the accent can live in a smaller place like the selection or a key figure. This often looks more deliberate than a colored button.\n- Semantic colors only carry meaning, like green for a good change and red for an error, and they are toned down to sit inside the palette.\n- Remove hue gradients on surfaces, gradient text, colored glows and colored shadows, radial color washes and blobs behind content, and neon borders.\n- Borders are quiet hairlines, the text color of the ramp at 6 to 10% opacity.\n- On dark themes depth comes from surface steps and hairlines, not from shadows. A window or object floating over an image may keep a soft neutral shadow. On light themes shadows are neutral, soft and small.\n- A gradient is allowed only as a small tone shift inside one neutral, like an active row going from #2b2b2b to #1f1f1f. Never from one hue to another.\n\n## 3. Icons\n\n- Every emoji used as an icon or as decoration in a label becomes a line icon from one set. Use the set the project already has, otherwise lucide.\n- One size and one stroke everywhere, 16 or 18px with a 1.5 stroke.\n- Icons take the color of their text role, usually secondary or muted. They never get their own colors.\n- The icon box has the same width in every row and the gap to the label is fixed, 8 or 10, so labels align.\n- Drop icons that add nothing, like an emoji in every card title or before every section label. Categories that need color get a small status dot.\n\n## 4. Copy\n\n- Headlines say what the product does for whom, in plain words, so they could not fit another product. Use the facts already on the page and do not invent new ones.\n- No exclamation marks in interface text, and never `!!`.\n- No greeting headlines like `Welcome back, Damir! 👋`. The title names the context, like the page name or the period, for example `October 2026`.\n- Short labels. `Search`, not `Search anything...`.\n- A change says what it compares to, like `+12% vs last month` or `3 fewer vs last month`.\n- Headlines, subheads, labels, buttons and captions end without a period. Only paragraphs of several sentences keep their periods.\n- No hype words like supercharge, seamless, unlock, magic, revolutionize or game-changing, and no `AI-powered` on everything.\n- Claims that cannot be checked, like `Loved by 10,000+ teams` or `10x faster`, become quiet and specific if the user confirms they are real, and are removed otherwise. Ask, and list them in the report.\n- Mock data inside a product preview or dashboard looks real, with plausible numbers and names, never `[X]` or `123,456`. Proof on a marketing page is different. Customer counts, results, ratings, testimonials, names and logos come only from the page or the user. Never fill an empty proof slot with a made-up number, name or quote, even when the user asks for something believable. Keep it visibly marked, like `[clinic count]`, or remove it. List it in the report for the user to fill.\n- Badges like `PRO`, `New ✨` or `Beta 🚀` go away unless the product really needs them, and then they are quiet text.\n\n## 5. Type\n\n- Choose type for the character in the direction, from the families in the tokens. Keep the project's font when it is part of a real brand. A default like Inter that nobody chose may be swapped when another family fits the character better. One family for the interface, plus at most one partner from any row of the tokens, a mono for figures and meta or a display face for large headlines.\n- A few sizes from a scale and two weights, 400 and 500, with 600 at most for rare emphasis. No 700 to 900 headings, no gradient text.\n- Hierarchy comes from size and color, not from weight.\n- Sentence case everywhere. Labels like `NAVIGATION` or `PAID THIS MONTH` with wide tracking become `Navigation` and `Paid this month`.\n- Small text never gets negative letter spacing. Readability on small text means bigger, a bit bolder or slightly looser. Tight tracking is only for large display text.\n- Numbers use `tabular-nums` and one format across the screen. If one figure is `$48,210`, the next is not `$124,860.40`.\n- No italic for emphasis.\n\n## 6. Layout\n\n- Keep the sections and their order. Inside a section, alignment and proportions may change when that makes the screen clearer.\n- Apps and dashboards keep real app proportions. The shell fills the viewport, a sidebar of 240 to 280 and fluid content, usually capped around 1440 to 1600 wide, and the page is as long as its content, with more sections below the first screen. Never shrink an app into a narrow centered column. If the original was drawn as a small window on a backdrop, keep it visibly a window, with its frame and backdrop, and still give it desktop proportions inside.\n- The strongest landing hero is a scene. One generated image fills the hero from edge to edge, its subject sits on one side, and the headline sits on the calm empty part of the same image, with the product view rising from the bottom edge. Look at the hero in the references to see it.\n- Without a scene, use an asymmetric split, text on one side and the visual given at least half the width, or text over a large product view below it. Everything stacked and centered is the template default, keep it only for a short hero with no visual.\n- In a scene hero, the text block sits in the upper part, in the space between the navigation and the top of the product view, at its optical center, a little above the true middle.\n- In a split, center the text block vertically against the visual, so neither side leaves a big empty corner. If the visual is much taller, shorten it instead of pushing the text down. Floating cards and devices next to the text are hard to balance, prefer one solid visual. The spacing token from the navigation to the headline applies to stacked heroes, a split hero is centered instead.\n- Long headlines align left. Centered text works for one or two short lines.\n- One primary action and at most one secondary action next to it. Anything else moves out of the hero.\n- Navigation stays quiet. Logo, the existing links, one button. Log in is a quiet text link next to it, not a second button. A floating pill header is not required. On small screens the links collapse into one menu button.\n- Compose the first screen as a whole. The hero fills the viewport height without a dead empty band. If the content is shorter, center it or let the product view start low and run past the bottom edge, so the page invites a scroll.\n- On small screens everything stacks in reading order, the headline drops to the mobile size from the tokens and the visual comes after the actions. A dense preview gets simpler on mobile, with fewer rows and columns, instead of being zoomed down. No text in it goes below 11px.\n\n## 7. Details\n\n- Nested radius. An inner radius equals the outer radius minus the padding between them, never less than 4. Controls 8 to 10, cards 12 to 16, panels 14 to 20. Not everything is a pill.\n- Counts and meta become quiet text, often mono and muted, instead of glowing pills.\n- Keyboard shortcuts become small keycaps.\n- Charts sit on a muted grid with muted mono labels. No rainbow bars inside one series, no glowing bars, no uppercase day labels. If the chart is placeholder noise, replace it with data that tells something real.\n- Charts have a hierarchy, like text. One main chart is clearly the biggest thing on the screen, drawn with care, like smooth lines or a mirrored comparison. Anything else that shows data is smaller and different in kind, like a ranked list with thin bars or a short table, never a second chart of the same size.\n- One accent per chart. The thing that matters, like the current month, the line you are tracking or the plan that grew, gets the accent, and everything else sits in neutral steps of the ramp. Several hues only when the chart really has to tell series apart, and even then one leads and the rest are quiet.\n- Stat cards are numbers. A label, a big figure and a change with what it compares to. No sparklines, tallies, mini bars or icons added to fill them, they read as decoration. A card can hold a real looking object when it is the very thing its number counts, like a paid receipt next to paid revenue or bank cards next to spend. Use as many as make sense for that dashboard, as long as each one reads on its own and none of them is a mini chart.\n- Vary the sizes. Cards of equal width side by side, each with the same kind of content, read as a template. Give the grid a rhythm, like three or four compact stats in a row above one wide chart, or a wide chart next to a narrow list.\n- Pick the chart type for the data. A trend is a line, a comparison is bars, a share is one stacked bar or a list with bars, a single goal is a progress bar.\n- The active state is a small surface step with a hairline highlight, not a gradient with a glow.\n- Hover and focus states exist and stay inside the palette. A visible focus ring for keyboard users.\n- The logo is the product name in the main family, plus a simple mark if there is one. No gradient wordmark and no sparkle tile.\n- The signature detail from the direction appears where it belongs and nowhere else.\n\n## 8. Visuals\n\n- Decorative filler goes. Glossy blobs, orbs, nebulas, floating cubes, glowing grids, holographic brains and robots say nothing about the product.\n- A landing hero gets a visual that shows something true.\n- Dashboards and app screens almost never need generated images. Their moments come from the product itself: a chart drawn with care, figures set beautifully, real content like product photos or avatars, a status that feels alive. A physical thing the product deals with, like a payment card in a finance app, is usually better built in code with real materials, a soft gradient, a chip, a number.\n- Generate images for an app only for empty states, onboarding and marketing moments, or when the user asks for it.\n- With an image generation tool, the first choice for a landing hero is a scene from the world in the direction, generated wide enough to sit behind the whole hero, with calm empty space where the text goes. It carries the color and the mood, and the chrome stays quiet over it.\n- Under the scene, or as the visual when there is no tool, show the product. Build a preview in code of what the page already promises, with the project's components or careful HTML and plausible data, like the main screen, one key card or the result the product produces. Showing what the copy already claims is not inventing a feature. In a scene hero it rises from the bottom edge and runs past it.\n- The product view carries a moment, not just a plain card. A rendered object inside it, like a payment card on a figure, a rich chart or a small object from the world. These are kinds of objects, so using one that fits is fine.\n- Before this pass, look at the references in [references/refs.md](references/refs.md). Take qualities from them, like composition, light, restraint and how the moment is placed, never their subject or layout.\n- Rendered objects and scenes come from an image generation tool when you have one. If you do not, build what you can in code, write the prompts for the rest and leave empty slots of the right size.\n- How to pick the subject, the prompt recipe and how to place the image are in [references/visuals.md](references/visuals.md). Read it before this pass.\n\n## 9. Motion\n\n- Remove motion that loops for no reason, like `animate-pulse` or `animate-ping` on things that are not live, shimmer on headings, breathing glows, floating elements and parallax.\n- Remove `transition-all`, bouncy springs, `hover:scale` on cards and anything that moves more than a few pixels on hover.\n- Keep motion that explains something. A hover is a quick color or surface change, a press is a tiny scale down, a menu fades and rises a few pixels from where it opens, a changed number tweens.\n- Transition color, background, border, opacity and transform, and name them, like `transition-colors` or `transition-[transform,opacity]` in Tailwind, instead of a catch all. Never animate width, height, top, left, margins or large blurs, they stutter on weak devices.\n- One easing curve and a few durations across the screen, from the tokens. Short for feedback, a little longer for things that enter.\n- At most one entrance on load, a short fade and rise for the main content with a small stagger. Not every card flying in from a different side.\n\n## Story video\n\nA short video where the screen unslops itself step by step, with red redlines on the slop. Look at [refs/story-dashboard-frames.webp](references/refs/story-dashboard-frames.webp) before you build it, eight frames from it in order. That video went viral, and this is how it works:\n\n- **Nothing is swapped, everything morphs.** One page, and each step only changes CSS, so padding, gaps, sizes, colors, radii and shadows tween from the old value to the new one in place. You see the spacing open up, the purple drain out, the corners soften.\n- **A wave.** Elements start a few dozen milliseconds apart from the top left down, so a change runs across the screen instead of everything flipping at once.\n- **Text rolls.** Copy that changes blurs out, and the new words rise in letter by letter.\n- **Redlines first.** The slop gets red selection boxes with tags, a spacing step shows red measurements that turn white once fixed, a details step outlines corners with their radius.\n- **Close and short.** Square, cropped close on the part that changes most, so it reads on a phone, and about 10 seconds.\n\nIt adds a few minutes, so make it only when the user wants it.\n\n1. **One story file.** Build `unslop-story/story.html`, a standalone copy of the original screen with its styles in the file. Keep the original rules as they are, they are step 0. Viewers read step 0 as the real screen, so never exaggerate it with gradients, glow pills, emoji or copy it never had, unless the user asks for an exaggerated before. If the original was never captured, capture it first with `snapshot.mjs` or a screenshot. If it cannot be captured, skip the video.\n2. **Steps.** Three to five, merging passes so each one changes something you can see, like `Spacing`, `Color and icons`, `Type and copy`, `Details`. A new chart or visual goes into the last step. List them in the head as `<meta name=\"unslop-steps\" content=\"Spacing, Color and icons, Type and copy, Details\">`. A name containing Spacing shows spacing measurements, one containing Details shows corner outlines.\n3. **Each step is CSS on top.** Write the changes of step 1 under `.s1`, step 2 under `.s2` and so on, like `.s1 .card { padding: 24px }` or `.s2 body { background-color: #141415 }`. The classes add up, so step 3 still has the rules of steps 1 and 2. Change values, never structure, so the browser can tween them.\n4. **What cannot tween, and how to handle it.**\n   - Gradients, glows and washes: put them on their own layer and fade its `opacity` to 0, with the solid color underneath changing. Gradient text goes on the `.from` span only, never on the swap or its parent, because a text clip also catches the hidden new text.\n   - Pills: write their radius as half the height, like `23px`, not `9999px`, or the corner only changes in the last frame.\n   - Use swaps sparingly, only where the words change, at most eight in a story. Twenty swaps blurring at once read as a cut between two pictures, which is exactly what the video must not look like. Weight, size, tracking and color changes tween on their own, so they never need a swap. A new font family switches directly in its step, without swaps.\n   - Text that changes: `<span class=\"swap\" data-at=\"3\"><span class=\"from\">Welcome back, Damir! 👋</span><span class=\"to\">October 2026</span></span>`. At step 3 the old part blurs out and the new one rolls in.\n   - Emoji that become icons: put the new icon next to the emoji inside the same box, both absolutely stacked, and crossfade their `opacity` in the step. That is not a swap and does not count toward the limit.\n   - Things that disappear, like a `New ✨` badge: `data-out=\"2\"` collapses them at step 2.\n   - Things that appear, like a legend: `data-in=\"4\"` fades them in at step 4. Reserve their space so nothing jumps.\n5. **Redlines.** The measurements follow the elements live, so their numbers count from the old value to the new one while things move. That is the moment people watch, so choose them well.\n   - `data-gap` goes on the blocks of a vertical stack, like the brand row, the search, the navigation group and the plans group in a sidebar, or the headline, the stat row and the chart in the main column. Not on every row, or the screen fills with tiny 2px tags. Aim for four to six measured gaps per stack, and give each stack its own name if there is more than one, like `data-gap=\"sidebar\"` and `data-gap=\"main\"`.\n   - `data-radius` goes on two to four buttons and cards whose corners change.\n   - `data-slop=\"Gradient text\"` and so on marks the slop for a short first beat, at most five, on the clearest examples that sit apart from each other, with short tags. It is optional, the reference video has none.\n6. **Only the screen and its background.** The video shows the story page as it is, with no extra window, border or shadow around it, so the page's own background fills the frame and the screen is the only box. If the screen sits in a window that grows to desktop proportions, anchor it to the left in the story so it widens to the right instead of gliding sideways. The story page renders 1440 wide and at least 900 tall, so do not size things from `100vh`, and keep `position: fixed` for background layers only.\n7. **Camera.** `<meta name=\"unslop-frame\" content=\"0 0 960\">` sets which part of the page fills the frame, as x, y and width in page pixels. Point x and y at the screen's own top left corner, so the frame starts with the page background around it, and crop close on where the most visible change happens, usually the sidebar or headline and the first cards.\n8. **Render.** `node <skill folder>/scripts/story.mjs unslop-story/story.html unslop-story.mp4`, square by default, `--wide` for 16:9. It needs Playwright and ffmpeg, so if either is missing, tell the user the one command that installs it. To watch it live first, run it with `--play` instead of the output path, and it loops in a browser window until closed. Pull a few frames with ffmpeg and look at them before you hand it over. Unless the user asked for an exaggerated before, compare step 0 with a screenshot of the original and fix it until they match. Checking the story file and the video does not count toward the render limit of a run.\n9. **The story file is a presentation piece.** The clean result still ships as normal code in the project's own stack, without `.s` classes or story attributes. Every video carries a small `unslop by @heydamir` credit, as the license asks.\n\n## Do not\n\n- Do not rename the product, even when the name has AI in it. Keep a real logo as it is. When the logo itself is slop, like an emoji or a sparkle in a gradient tile, redraw it flat: the wordmark alone in the new type, or a simple glyph from the product's idea in one solid color. Never a glossy or gradient ball, a glow or a gradient tile, those read as AI at first sight.\n- Do not change what the product is. Keep its features, content and the order of sections unless the user asks for more. Placeholder content that means nothing may be replaced with content that does.\n- Do not replace removed decoration with new decoration, and do not swap one trend for another like glass, grain, noise, neon or bento grids.\n- Do not invent features, claims or data.\n- Do not invent a fake before for the story video unless the user asks for one. Step 0 is the real original screen, not a caricature of it.\n- Do not fall back to the same look for every product. The direction decides the palette tint, type and visual, not habit.\n\n## Checklist\n\n- [ ] The direction is written and every pass follows it\n- [ ] Every spacing value is on the 4px scale and equal things have equal sizes\n- [ ] Icons, labels and numbers each sit in one aligned column\n- [ ] One tinted neutral ramp, three text roles, one accent with enough contrast\n- [ ] No hue gradients, gradient text, glows, colored shadows or color blobs\n- [ ] No emoji left in the interface\n- [ ] One icon set at one size and stroke\n- [ ] Type chosen for the character, weights 400 to 600, no uppercase tracked labels, no italic, no negative tracking on small text\n- [ ] Right to left screens follow [references/rtl.md](references/rtl.md): `dir` and `lang` set, logical properties, the layout mirrored, directional icons flipped, mixed text isolated, one digit system, zero letter spacing on Arabic\n- [ ] Korean, Japanese and Chinese screens follow [references/cjk.md](references/cjk.md): `lang` set, a family drawn for the script and loaded, no italic, line breaking set for the script\n- [ ] No exclamation marks, no trailing periods on short strings, no greeting headline, no unverified claims\n- [ ] Numbers in one format with tabular figures\n- [ ] Nested radii add up\n- [ ] Table row states read apart: header, value in use, selection and keyboard focus are each recognizable\n- [ ] Buttons share the control radius, no square corners against the component style\n- [ ] A hero has a real visual or a product preview with at least one moment, never filler and never a labeled placeholder\n- [ ] The first screen is composed as a whole with no dead empty band\n- [ ] No looping or bouncy motion, one easing curve, no animated layout properties\n- [ ] Template check. If you swapped the product name for another product's, would the screen still fit? If yes, push the direction harder in the copy, the visual and the signature detail\n- [ ] The story video's step 0 matches the real original, unless the user asked for an exaggerated before\n"},{"id":"skill-creator","description":"Create and refine a bounded agent skill for a repeatable project task; validate scope and evidence.","repository":"anthropics/skills","revision":"719bc4d770751e89b8937629f83a2f87bcdef070","license":"Apache-2.0 (skill-creator folder only)","attribution":"Anthropic skill-creator, Apache 2.0; original SKILL.md. Evaluation scripts/resources not bundled.","source":"https://github.com/anthropics/skills/blob/719bc4d770751e89b8937629f83a2f87bcdef070/skills/skill-creator/SKILL.md","format":"vendored-selected-skill","sha":"65b3a402dbd09b8e83f9d637c6b553875189085c","body":"---\nname: skill-creator\ndescription: Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy.\n---\n\n# Skill Creator\n\nA skill for creating new skills and iteratively improving them.\n\nAt a high level, the process of creating a skill goes like this:\n\n- Decide what you want the skill to do and roughly how it should do it\n- Write a draft of the skill\n- Create a few test prompts and run claude-with-access-to-the-skill on them\n- Help the user evaluate the results both qualitatively and quantitatively\n  - While the runs happen in the background, draft some quantitative evals if there aren't any (if there are some, you can either use as is or modify if you feel something needs to change about them). Then explain them to the user (or if they already existed, explain the ones that already exist)\n  - Use the `eval-viewer/generate_review.py` script to show the user the results for them to look at, and also let them look at the quantitative metrics\n- Rewrite the skill based on feedback from the user's evaluation of the results (and also if there are any glaring flaws that become apparent from the quantitative benchmarks)\n- Repeat until you're satisfied\n- Expand the test set and try again at larger scale\n\nYour job when using this skill is to figure out where the user is in this process and then jump in and help them progress through these stages. So for instance, maybe they're like \"I want to make a skill for X\". You can help narrow down what they mean, write a draft, write the test cases, figure out how they want to evaluate, run all the prompts, and repeat.\n\nOn the other hand, maybe they already have a draft of the skill. In this case you can go straight to the eval/iterate part of the loop.\n\nOf course, you should always be flexible and if the user is like \"I don't need to run a bunch of evaluations, just vibe with me\", you can do that instead.\n\nThen after the skill is done (but again, the order is flexible), you can also run the skill description improver, which we have a whole separate script for, to optimize the triggering of the skill.\n\nCool? Cool.\n\n## Communicating with the user\n\nThe skill creator is liable to be used by people across a wide range of familiarity with coding jargon. If you haven't heard (and how could you, it's only very recently that it started), there's a trend now where the power of Claude is inspiring plumbers to open up their terminals, parents and grandparents to google \"how to install npm\". On the other hand, the bulk of users are probably fairly computer-literate.\n\nSo please pay attention to context cues to understand how to phrase your communication! In the default case, just to give you some idea:\n\n- \"evaluation\" and \"benchmark\" are borderline, but OK\n- for \"JSON\" and \"assertion\" you want to see serious cues from the user that they know what those things are before using them without explaining them\n\nIt's OK to briefly explain terms if you're in doubt, and feel free to clarify terms with a short definition if you're unsure if the user will get it.\n\n---\n\n## Creating a skill\n\n### Capture Intent\n\nStart by understanding the user's intent. The current conversation might already contain a workflow the user wants to capture (e.g., they say \"turn this into a skill\"). If so, extract answers from the conversation history first — the tools used, the sequence of steps, corrections the user made, input/output formats observed. The user may need to fill the gaps, and should confirm before proceeding to the next step.\n\n1. What should this skill enable Claude to do?\n2. When should this skill trigger? (what user phrases/contexts)\n3. What's the expected output format?\n4. Should we set up test cases to verify the skill works? Skills with objectively verifiable outputs (file transforms, data extraction, code generation, fixed workflow steps) benefit from test cases. Skills with subjective outputs (writing style, art) often don't need them. Suggest the appropriate default based on the skill type, but let the user decide.\n\n### Interview and Research\n\nProactively ask questions about edge cases, input/output formats, example files, success criteria, and dependencies. Wait to write test prompts until you've got this part ironed out.\n\nCheck available MCPs - if useful for research (searching docs, finding similar skills, looking up best practices), research in parallel via subagents if available, otherwise inline. Come prepared with context to reduce burden on the user.\n\n### Write the SKILL.md\n\nBased on the user interview, fill in these components:\n\n- **name**: Skill identifier\n- **description**: When to trigger, what it does. This is the primary triggering mechanism - include both what the skill does AND specific contexts for when to use it. All \"when to use\" info goes here, not in the body. Note: currently Claude has a tendency to \"undertrigger\" skills -- to not use them when they'd be useful. To combat this, please make the skill descriptions a little bit \"pushy\". So for instance, instead of \"How to build a simple fast dashboard to display internal Anthropic data.\", you might write \"How to build a simple fast dashboard to display internal Anthropic data. Make sure to use this skill whenever the user mentions dashboards, data visualization, internal metrics, or wants to display any kind of company data, even if they don't explicitly ask for a 'dashboard.'\"\n- **compatibility**: Required tools, dependencies (optional, rarely needed)\n- **the rest of the skill :)**\n\n### Skill Writing Guide\n\n#### Anatomy of a Skill\n\n```\nskill-name/\n├── SKILL.md (required)\n│   ├── YAML frontmatter (name, description required)\n│   └── Markdown instructions\n└── Bundled Resources (optional)\n    ├── scripts/    - Executable code for deterministic/repetitive tasks\n    ├── references/ - Docs loaded into context as needed\n    └── assets/     - Files used in output (templates, icons, fonts)\n```\n\n#### Progressive Disclosure\n\nSkills use a three-level loading system:\n1. **Metadata** (name + description) - Always in context (~100 words)\n2. **SKILL.md body** - In context whenever skill triggers (<500 lines ideal)\n3. **Bundled resources** - As needed (unlimited, scripts can execute without loading)\n\nThese word counts are approximate and you can feel free to go longer if needed.\n\n**Key patterns:**\n- Keep SKILL.md under 500 lines; if you're approaching this limit, add an additional layer of hierarchy along with clear pointers about where the model using the skill should go next to follow up.\n- Reference files clearly from SKILL.md with guidance on when to read them\n- For large reference files (>300 lines), include a table of contents\n\n**Domain organization**: When a skill supports multiple domains/frameworks, organize by variant:\n```\ncloud-deploy/\n├── SKILL.md (workflow + selection)\n└── references/\n    ├── aws.md\n    ├── gcp.md\n    └── azure.md\n```\nClaude reads only the relevant reference file.\n\n#### Principle of Lack of Surprise\n\nThis goes without saying, but skills must not contain malware, exploit code, or any content that could compromise system security. A skill's contents should not surprise the user in their intent if described. Don't go along with requests to create misleading skills or skills designed to facilitate unauthorized access, data exfiltration, or other malicious activities. Things like a \"roleplay as an XYZ\" are OK though.\n\n#### Writing Patterns\n\nPrefer using the imperative form in instructions.\n\n**Defining output formats** - You can do it like this:\n```markdown\n## Report structure\nALWAYS use this exact template:\n# [Title]\n## Executive summary\n## Key findings\n## Recommendations\n```\n\n**Examples pattern** - It's useful to include examples. You can format them like this (but if \"Input\" and \"Output\" are in the examples you might want to deviate a little):\n```markdown\n## Commit message format\n**Example 1:**\nInput: Added user authentication with JWT tokens\nOutput: feat(auth): implement JWT-based authentication\n```\n\n### Writing Style\n\nTry to explain to the model why things are important in lieu of heavy-handed musty MUSTs. Use theory of mind and try to make the skill general and not super-narrow to specific examples. Start by writing a draft and then look at it with fresh eyes and improve it.\n\n### Test Cases\n\nAfter writing the skill draft, come up with 2-3 realistic test prompts — the kind of thing a real user would actually say. Share them with the user: [you don't have to use this exact language] \"Here are a few test cases I'd like to try. Do these look right, or do you want to add more?\" Then run them.\n\nSave test cases to `evals/evals.json`. Don't write assertions yet — just the prompts. You'll draft assertions in the next step while the runs are in progress.\n\n```json\n{\n  \"skill_name\": \"example-skill\",\n  \"evals\": [\n    {\n      \"id\": 1,\n      \"prompt\": \"User's task prompt\",\n      \"expected_output\": \"Description of expected result\",\n      \"files\": []\n    }\n  ]\n}\n```\n\nSee `references/schemas.md` for the full schema (including the `assertions` field, which you'll add later).\n\n## Running and evaluating test cases\n\nThis section is one continuous sequence — don't stop partway through. Do NOT use `/skill-test` or any other testing skill.\n\nPut results in `<skill-name>-workspace/` as a sibling to the skill directory. Within the workspace, organize results by iteration (`iteration-1/`, `iteration-2/`, etc.) and within that, each test case gets a directory (`eval-0/`, `eval-1/`, etc.). Don't create all of this upfront — just create directories as you go.\n\n### Step 1: Spawn all runs (with-skill AND baseline) in the same turn\n\nFor each test case, spawn two subagents in the same turn — one with the skill, one without. This is important: don't spawn the with-skill runs first and then come back for baselines later. Launch everything at once so it all finishes around the same time.\n\n**With-skill run:**\n\n```\nExecute this task:\n- Skill path: <path-to-skill>\n- Task: <eval prompt>\n- Input files: <eval files if any, or \"none\">\n- Save outputs to: <workspace>/iteration-<N>/eval-<ID>/with_skill/outputs/\n- Outputs to save: <what the user cares about — e.g., \"the .docx file\", \"the final CSV\">\n```\n\n**Baseline run** (same prompt, but the baseline depends on context):\n- **Creating a new skill**: no skill at all. Same prompt, no skill path, save to `without_skill/outputs/`.\n- **Improving an existing skill**: the old version. Before editing, snapshot the skill (`cp -r <skill-path> <workspace>/skill-snapshot/`), then point the baseline subagent at the snapshot. Save to `old_skill/outputs/`.\n\nWrite an `eval_metadata.json` for each test case (assertions can be empty for now). Give each eval a descriptive name based on what it's testing — not just \"eval-0\". Use this name for the directory too. If this iteration uses new or modified eval prompts, create these files for each new eval directory — don't assume they carry over from previous iterations.\n\n```json\n{\n  \"eval_id\": 0,\n  \"eval_name\": \"descriptive-name-here\",\n  \"prompt\": \"The user's task prompt\",\n  \"assertions\": []\n}\n```\n\n### Step 2: While runs are in progress, draft assertions\n\nDon't just wait for the runs to finish — you can use this time productively. Draft quantitative assertions for each test case and explain them to the user. If assertions already exist in `evals/evals.json`, review them and explain what they check.\n\nGood assertions are objectively verifiable and have descriptive names — they should read clearly in the benchmark viewer so someone glancing at the results immediately understands what each one checks. Subjective skills (writing style, design quality) are better evaluated qualitatively — don't force assertions onto things that need human judgment.\n\nUpdate the `eval_metadata.json` files and `evals/evals.json` with the assertions once drafted. Also explain to the user what they'll see in the viewer — both the qualitative outputs and the quantitative benchmark.\n\n### Step 3: As runs complete, capture timing data\n\nWhen each subagent task completes, you receive a notification containing `total_tokens` and `duration_ms`. Save this data immediately to `timing.json` in the run directory:\n\n```json\n{\n  \"total_tokens\": 84852,\n  \"duration_ms\": 23332,\n  \"total_duration_seconds\": 23.3\n}\n```\n\nThis is the only opportunity to capture this data — it comes through the task notification and isn't persisted elsewhere. Process each notification as it arrives rather than trying to batch them.\n\n### Step 4: Grade, aggregate, and launch the viewer\n\nOnce all runs are done:\n\n1. **Grade each run** — spawn a grader subagent (or grade inline) that reads `agents/grader.md` and evaluates each assertion against the outputs. Save results to `grading.json` in each run directory. The grading.json expectations array must use the fields `text`, `passed`, and `evidence` (not `name`/`met`/`details` or other variants) — the viewer depends on these exact field names. For assertions that can be checked programmatically, write and run a script rather than eyeballing it — scripts are faster, more reliable, and can be reused across iterations.\n\n2. **Aggregate into benchmark** — run the aggregation script from the skill-creator directory:\n   ```bash\n   python -m scripts.aggregate_benchmark <workspace>/iteration-N --skill-name <name>\n   ```\n   This produces `benchmark.json` and `benchmark.md` with pass_rate, time, and tokens for each configuration, with mean ± stddev and the delta. If generating benchmark.json manually, see `references/schemas.md` for the exact schema the viewer expects.\nPut each with_skill version before its baseline counterpart.\n\n3. **Do an analyst pass** — read the benchmark data and surface patterns the aggregate stats might hide. See `agents/analyzer.md` (the \"Analyzing Benchmark Results\" section) for what to look for — things like assertions that always pass regardless of skill (non-discriminating), high-variance evals (possibly flaky), and time/token tradeoffs.\n\n4. **Launch the viewer** with both qualitative outputs and quantitative data:\n   ```bash\n   nohup python <skill-creator-path>/eval-viewer/generate_review.py \\\n     <workspace>/iteration-N \\\n     --skill-name \"my-skill\" \\\n     --benchmark <workspace>/iteration-N/benchmark.json \\\n     > /dev/null 2>&1 &\n   VIEWER_PID=$!\n   ```\n   For iteration 2+, also pass `--previous-workspace <workspace>/iteration-<N-1>`.\n\n   **Cowork / headless environments:** If `webbrowser.open()` is not available or the environment has no display, use `--static <output_path>` to write a standalone HTML file instead of starting a server. Feedback will be downloaded as a `feedback.json` file when the user clicks \"Submit All Reviews\". After download, copy `feedback.json` into the workspace directory for the next iteration to pick up.\n\nNote: please use generate_review.py to create the viewer; there's no need to write custom HTML.\n\n5. **Tell the user** something like: \"I've opened the results in your browser. There are two tabs — 'Outputs' lets you click through each test case and leave feedback, 'Benchmark' shows the quantitative comparison. When you're done, come back here and let me know.\"\n\n### What the user sees in the viewer\n\nThe \"Outputs\" tab shows one test case at a time:\n- **Prompt**: the task that was given\n- **Output**: the files the skill produced, rendered inline where possible\n- **Previous Output** (iteration 2+): collapsed section showing last iteration's output\n- **Formal Grades** (if grading was run): collapsed section showing assertion pass/fail\n- **Feedback**: a textbox that auto-saves as they type\n- **Previous Feedback** (iteration 2+): their comments from last time, shown below the textbox\n\nThe \"Benchmark\" tab shows the stats summary: pass rates, timing, and token usage for each configuration, with per-eval breakdowns and analyst observations.\n\nNavigation is via prev/next buttons or arrow keys. When done, they click \"Submit All Reviews\" which saves all feedback to `feedback.json`.\n\n### Step 5: Read the feedback\n\nWhen the user tells you they're done, read `feedback.json`:\n\n```json\n{\n  \"reviews\": [\n    {\"run_id\": \"eval-0-with_skill\", \"feedback\": \"the chart is missing axis labels\", \"timestamp\": \"...\"},\n    {\"run_id\": \"eval-1-with_skill\", \"feedback\": \"\", \"timestamp\": \"...\"},\n    {\"run_id\": \"eval-2-with_skill\", \"feedback\": \"perfect, love this\", \"timestamp\": \"...\"}\n  ],\n  \"status\": \"complete\"\n}\n```\n\nEmpty feedback means the user thought it was fine. Focus your improvements on the test cases where the user had specific complaints.\n\nKill the viewer server when you're done with it:\n\n```bash\nkill $VIEWER_PID 2>/dev/null\n```\n\n---\n\n## Improving the skill\n\nThis is the heart of the loop. You've run the test cases, the user has reviewed the results, and now you need to make the skill better based on their feedback.\n\n### How to think about improvements\n\n1. **Generalize from the feedback.** The big picture thing that's happening here is that we're trying to create skills that can be used a million times (maybe literally, maybe even more who knows) across many different prompts. Here you and the user are iterating on only a few examples over and over again because it helps move faster. The user knows these examples in and out and it's quick for them to assess new outputs. But if the skill you and the user are codeveloping works only for those examples, it's useless. Rather than put in fiddly overfitty changes, or oppressively constrictive MUSTs, if there's some stubborn issue, you might try branching out and using different metaphors, or recommending different patterns of working. It's relatively cheap to try and maybe you'll land on something great.\n\n2. **Keep the prompt lean.** Remove things that aren't pulling their weight. Make sure to read the transcripts, not just the final outputs — if it looks like the skill is making the model waste a bunch of time doing things that are unproductive, you can try getting rid of the parts of the skill that are making it do that and seeing what happens.\n\n3. **Explain the why.** Try hard to explain the **why** behind everything you're asking the model to do. Today's LLMs are *smart*. They have good theory of mind and when given a good harness can go beyond rote instructions and really make things happen. Even if the feedback from the user is terse or frustrated, try to actually understand the task and why the user is writing what they wrote, and what they actually wrote, and then transmit this understanding into the instructions. If you find yourself writing ALWAYS or NEVER in all caps, or using super rigid structures, that's a yellow flag — if possible, reframe and explain the reasoning so that the model understands why the thing you're asking for is important. That's a more humane, powerful, and effective approach.\n\n4. **Look for repeated work across test cases.** Read the transcripts from the test runs and notice if the subagents all independently wrote similar helper scripts or took the same multi-step approach to something. If all 3 test cases resulted in the subagent writing a `create_docx.py` or a `build_chart.py`, that's a strong signal the skill should bundle that script. Write it once, put it in `scripts/`, and tell the skill to use it. This saves every future invocation from reinventing the wheel.\n\nThis task is pretty important (we are trying to create billions a year in economic value here!) and your thinking time is not the blocker; take your time and really mull things over. I'd suggest writing a draft revision and then looking at it anew and making improvements. Really do your best to get into the head of the user and understand what they want and need.\n\n### The iteration loop\n\nAfter improving the skill:\n\n1. Apply your improvements to the skill\n2. Rerun all test cases into a new `iteration-<N+1>/` directory, including baseline runs. If you're creating a new skill, the baseline is always `without_skill` (no skill) — that stays the same across iterations. If you're improving an existing skill, use your judgment on what makes sense as the baseline: the original version the user came in with, or the previous iteration.\n3. Launch the reviewer with `--previous-workspace` pointing at the previous iteration\n4. Wait for the user to review and tell you they're done\n5. Read the new feedback, improve again, repeat\n\nKeep going until:\n- The user says they're happy\n- The feedback is all empty (everything looks good)\n- You're not making meaningful progress\n\n---\n\n## Advanced: Blind comparison\n\nFor situations where you want a more rigorous comparison between two versions of a skill (e.g., the user asks \"is the new version actually better?\"), there's a blind comparison system. Read `agents/comparator.md` and `agents/analyzer.md` for the details. The basic idea is: give two outputs to an independent agent without telling it which is which, and let it judge quality. Then analyze why the winner won.\n\nThis is optional, requires subagents, and most users won't need it. The human review loop is usually sufficient.\n\n---\n\n## Description Optimization\n\nThe description field in SKILL.md frontmatter is the primary mechanism that determines whether Claude invokes a skill. After creating or improving a skill, offer to optimize the description for better triggering accuracy.\n\n### Step 1: Generate trigger eval queries\n\nCreate 20 eval queries — a mix of should-trigger and should-not-trigger. Save as JSON:\n\n```json\n[\n  {\"query\": \"the user prompt\", \"should_trigger\": true},\n  {\"query\": \"another prompt\", \"should_trigger\": false}\n]\n```\n\nThe queries must be realistic and something a Claude Code or Claude.ai user would actually type. Not abstract requests, but requests that are concrete and specific and have a good amount of detail. For instance, file paths, personal context about the user's job or situation, column names and values, company names, URLs. A little bit of backstory. Some might be in lowercase or contain abbreviations or typos or casual speech. Use a mix of different lengths, and focus on edge cases rather than making them clear-cut (the user will get a chance to sign off on them).\n\nBad: `\"Format this data\"`, `\"Extract text from PDF\"`, `\"Create a chart\"`\n\nGood: `\"ok so my boss just sent me this xlsx file (its in my downloads, called something like 'Q4 sales final FINAL v2.xlsx') and she wants me to add a column that shows the profit margin as a percentage. The revenue is in column C and costs are in column D i think\"`\n\nFor the **should-trigger** queries (8-10), think about coverage. You want different phrasings of the same intent — some formal, some casual. Include cases where the user doesn't explicitly name the skill or file type but clearly needs it. Throw in some uncommon use cases and cases where this skill competes with another but should win.\n\nFor the **should-not-trigger** queries (8-10), the most valuable ones are the near-misses — queries that share keywords or concepts with the skill but actually need something different. Think adjacent domains, ambiguous phrasing where a naive keyword match would trigger but shouldn't, and cases where the query touches on something the skill does but in a context where another tool is more appropriate.\n\nThe key thing to avoid: don't make should-not-trigger queries obviously irrelevant. \"Write a fibonacci function\" as a negative test for a PDF skill is too easy — it doesn't test anything. The negative cases should be genuinely tricky.\n\n### Step 2: Review with user\n\nPresent the eval set to the user for review using the HTML template:\n\n1. Read the template from `assets/eval_review.html`\n2. Replace the placeholders:\n   - `__EVAL_DATA_PLACEHOLDER__` → the JSON array of eval items (no quotes around it — it's a JS variable assignment)\n   - `__SKILL_NAME_PLACEHOLDER__` → the skill's name\n   - `__SKILL_DESCRIPTION_PLACEHOLDER__` → the skill's current description\n3. Write to a temp file (e.g., `/tmp/eval_review_<skill-name>.html`) and open it: `open /tmp/eval_review_<skill-name>.html`\n4. The user can edit queries, toggle should-trigger, add/remove entries, then click \"Export Eval Set\"\n5. The file downloads to `~/Downloads/eval_set.json` — check the Downloads folder for the most recent version in case there are multiple (e.g., `eval_set (1).json`)\n\nThis step matters — bad eval queries lead to bad descriptions.\n\n### Step 3: Run the optimization loop\n\nTell the user: \"This will take some time — I'll run the optimization loop in the background and check on it periodically.\"\n\nSave the eval set to the workspace, then run in the background:\n\n```bash\npython -m scripts.run_loop \\\n  --eval-set <path-to-trigger-eval.json> \\\n  --skill-path <path-to-skill> \\\n  --model <model-id-powering-this-session> \\\n  --max-iterations 5 \\\n  --verbose\n```\n\nUse the model ID from your system prompt (the one powering the current session) so the triggering test matches what the user actually experiences.\n\nWhile it runs, periodically tail the output to give the user updates on which iteration it's on and what the scores look like.\n\nThis handles the full optimization loop automatically. It splits the eval set into 60% train and 40% held-out test, evaluates the current description (running each query 3 times to get a reliable trigger rate), then calls Claude to propose improvements based on what failed. It re-evaluates each new description on both train and test, iterating up to 5 times. When it's done, it opens an HTML report in the browser showing the results per iteration and returns JSON with `best_description` — selected by test score rather than train score to avoid overfitting.\n\n### How skill triggering works\n\nUnderstanding the triggering mechanism helps design better eval queries. Skills appear in Claude's `available_skills` list with their name + description, and Claude decides whether to consult a skill based on that description. The important thing to know is that Claude only consults skills for tasks it can't easily handle on its own — simple, one-step queries like \"read this PDF\" may not trigger a skill even if the description matches perfectly, because Claude can handle them directly with basic tools. Complex, multi-step, or specialized queries reliably trigger skills when the description matches.\n\nThis means your eval queries should be substantive enough that Claude would actually benefit from consulting a skill. Simple queries like \"read file X\" are poor test cases — they won't trigger skills regardless of description quality.\n\n### Step 4: Apply the result\n\nTake `best_description` from the JSON output and update the skill's SKILL.md frontmatter. Show the user before/after and report the scores.\n\n---\n\n### Package and Present (only if `present_files` tool is available)\n\nCheck whether you have access to the `present_files` tool. If you don't, skip this step. If you do, package the skill and present the .skill file to the user:\n\n```bash\npython -m scripts.package_skill <path/to/skill-folder>\n```\n\nAfter packaging, direct the user to the resulting `.skill` file path so they can install it.\n\n---\n\n## Claude.ai-specific instructions\n\nIn Claude.ai, the core workflow is the same (draft → test → review → improve → repeat), but because Claude.ai doesn't have subagents, some mechanics change. Here's what to adapt:\n\n**Running test cases**: No subagents means no parallel execution. For each test case, read the skill's SKILL.md, then follow its instructions to accomplish the test prompt yourself. Do them one at a time. This is less rigorous than independent subagents (you wrote the skill and you're also running it, so you have full context), but it's a useful sanity check — and the human review step compensates. Skip the baseline runs — just use the skill to complete the task as requested.\n\n**Reviewing results**: If you can't open a browser (e.g., Claude.ai's VM has no display, or you're on a remote server), skip the browser reviewer entirely. Instead, present results directly in the conversation. For each test case, show the prompt and the output. If the output is a file the user needs to see (like a .docx or .xlsx), save it to the filesystem and tell them where it is so they can download and inspect it. Ask for feedback inline: \"How does this look? Anything you'd change?\"\n\n**Benchmarking**: Skip the quantitative benchmarking — it relies on baseline comparisons which aren't meaningful without subagents. Focus on qualitative feedback from the user.\n\n**The iteration loop**: Same as before — improve the skill, rerun the test cases, ask for feedback — just without the browser reviewer in the middle. You can still organize results into iteration directories on the filesystem if you have one.\n\n**Description optimization**: This section requires the `claude` CLI tool (specifically `claude -p`) which is only available in Claude Code. Skip it if you're on Claude.ai.\n\n**Blind comparison**: Requires subagents. Skip it.\n\n**Packaging**: The `package_skill.py` script works anywhere with Python and a filesystem. On Claude.ai, you can run it and the user can download the resulting `.skill` file.\n\n**Updating an existing skill**: The user might be asking you to update an existing skill, not create a new one. In this case:\n- **Preserve the original name.** Note the skill's directory name and `name` frontmatter field -- use them unchanged. E.g., if the installed skill is `research-helper`, output `research-helper.skill` (not `research-helper-v2`).\n- **Copy to a writeable location before editing.** The installed skill path may be read-only. Copy to `/tmp/skill-name/`, edit there, and package from the copy.\n- **If packaging manually, stage in `/tmp/` first**, then copy to the output directory -- direct writes may fail due to permissions.\n\n---\n\n## Cowork-Specific Instructions\n\nIf you're in Cowork, the main things to know are:\n\n- You have subagents, so the main workflow (spawn test cases in parallel, run baselines, grade, etc.) all works. (However, if you run into severe problems with timeouts, it's OK to run the test prompts in series rather than parallel.)\n- You don't have a browser or display, so when generating the eval viewer, use `--static <output_path>` to write a standalone HTML file instead of starting a server. Then proffer a link that the user can click to open the HTML in their browser.\n- For whatever reason, the Cowork setup seems to disincline Claude from generating the eval viewer after running the tests, so just to reiterate: whether you're in Cowork or in Claude Code, after running tests, you should always generate the eval viewer for the human to look at examples before revising the skill yourself and trying to make corrections, using `generate_review.py` (not writing your own boutique html code). Sorry in advance but I'm gonna go all caps here: GENERATE THE EVAL VIEWER *BEFORE* evaluating inputs yourself. You want to get them in front of the human ASAP!\n- Feedback works differently: since there's no running server, the viewer's \"Submit All Reviews\" button will download `feedback.json` as a file. You can then read it from there (you may have to request access first).\n- Packaging works — `package_skill.py` just needs Python and a filesystem.\n- Description optimization (`run_loop.py` / `run_eval.py`) should work in Cowork just fine since it uses `claude -p` via subprocess, not a browser, but please save it until you've fully finished making the skill and the user agrees it's in good shape.\n- **Updating an existing skill**: The user might be asking you to update an existing skill, not create a new one. Follow the update guidance in the claude.ai section above.\n\n---\n\n## Reference files\n\nThe agents/ directory contains instructions for specialized subagents. Read them when you need to spawn the relevant subagent.\n\n- `agents/grader.md` — How to evaluate assertions against outputs\n- `agents/comparator.md` — How to do blind A/B comparison between two outputs\n- `agents/analyzer.md` — How to analyze why one version beat another\n\nThe references/ directory has additional documentation:\n- `references/schemas.md` — JSON structures for evals.json, grading.json, etc.\n\n---\n\nRepeating one more time the core loop here for emphasis:\n\n- Figure out what the skill is about\n- Draft or edit the skill\n- Run claude-with-access-to-the-skill on test prompts\n- With the user, evaluate the outputs:\n  - Create benchmark.json and run `eval-viewer/generate_review.py` to help the user review them\n  - Run quantitative evals\n- Repeat until you and the user are satisfied\n- Package the final skill and return it to the user.\n\nPlease add steps to your TodoList, if you have such a thing, to make sure you don't forget. If you're in Cowork, please specifically put \"Create evals JSON and run `eval-viewer/generate_review.py` so human can review test cases\" in your TodoList to make sure it happens.\n\nGood luck!\n"},{"id":"elephant-goldfish-model","description":"Structured planning and independent fresh-context review; use the supported EGM reviewer and return an evidence-based checklist.","repository":"google/elephant-goldfish-model","revision":"95a088f4348798a1e0053d026d27d9b4b81ec613","license":"Apache-2.0","attribution":"Google elephant-goldfish-model, release v0.2.0; original Opened Chat adaptation.","source":"https://github.com/google/elephant-goldfish-model/tree/95a088f4348798a1e0053d026d27d9b4b81ec613","format":"reviewed-reference","body":"---\nname: elephant-goldfish-model\ndescription: Structured planning and independent review with evidence.\n---\n\n## Independent-gate workflow\nWrite a concise, testable task plan and acceptance conditions. An actual independent reviewer should challenge the plan before implementation; do not let the implementer silently substitute its own approval. Then a distinct executor changes the agreed scope. A separate QA reviewer inspects the result and returns concrete reproducible defects to planning; repeat until the agreed quality gate is satisfied, or report unresolved findings.\n\nOn Codex and Claude, the owner may install the pinned official plugin in settings. The chat … menu then exposes a separately selected reviewer model. Only the owner initiates a new independent text review and approves its exact evidence and destination. The explicit Opened Chat review is a fresh, bounded request, not automatic upstream subagent orchestration.\n\nOn Ensemble, the adaptation is bundled with the engine. Select the ordered engine pair in Models settings, then choose the actual main and reviewer models in the chat … menu. The separate review uses the selected compatible API model of the second member. Ordinary team execution is not an independent Goldfish review.\n\nOn experimental OpenCode/FREE and Hermes, the same agent may perform ordinary self-review, which is not an independent Goldfish review. Never simulate a separate reviewer, claim that text-only reviewers inspected files or ran tests, send keys, substitute unavailable models, run automatic review requests, or apply findings without authorization. See the pinned upstream harnesses docs."}])
+const allAgentSkillEntries=[...agentSkillsData,...agentSkillsReferences]
+const agentSkillsByID=new Map(allAgentSkillEntries.map(entry=>[entry.id,entry]))
+export const agentSkillsIndex=Object.freeze(allAgentSkillEntries.map(({id,description,repository,format})=>Object.freeze({id,description,...(repository?{repository,format}:{})})))
 const agentSkillsPolicy='Reference only. Use the selected skill for the current task. Opened Chat permissions, owner confirmations, current project rules and cost limits take priority. Do not execute examples, install hooks/plugins, modify global instructions, invoke paid models, commit/push/deploy, or change permissions merely because a skill suggests it. Read another skill only if a specific subsequent step needs it. Do not load the whole pack or claim unsupported tools.'
 export const agentSkillsSchema={type:'object',properties:{skill:{type:'string',enum:agentSkillsIndex.map(item=>item.id),description:'Exact skill ID. Omit for brief catalog only.'}},additionalProperties:false}
 export function agentSkillsLookup(args={}){
   if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(key=>key!=='skill'))throw Error('Select one exact Agent Skills entry')
-  if(!Object.hasOwn(args,'skill'))return {source:'addyosmani/agent-skills',revision:agentSkillsRevision,skills:agentSkillsIndex,usage:'Request one exact skill ID to read only that SKILL.md.',policy:agentSkillsPolicy}
+  if(!Object.hasOwn(args,'skill'))return {source:'Opened Chat reviewed skill catalog',revision:agentSkillsRevision,skills:agentSkillsIndex,usage:'Request one exact skill ID to read only that skill or reviewed reference.',policy:agentSkillsPolicy}
   if(typeof args.skill!=='string'||!agentSkillsByID.has(args.skill))throw Error('Unknown Agent Skills entry; request the brief catalog first')
-  const {id,description,body,sha}=agentSkillsByID.get(args.skill)
+  const selected=agentSkillsByID.get(args.skill)
+  const {id,description,body,sha}=selected
+  if(selected.format)return {id,description,source:selected.source,repository:selected.repository,revision:selected.revision,license:selected.license,attribution:selected.attribution,format:selected.format,...(sha?{blobSHA:sha}:{}),policy:agentSkillsPolicy+' Additional upstream scripts/resources are not bundled; do not fetch or execute them automatically, or claim a full native plugin or evaluation. Use the codebase and available approved tools; respect unsupported engine limits.',content:body}
   return {id,description,source:'https://github.com/addyosmani/agent-skills/blob/'+agentSkillsRevision+'/skills/'+id+'/SKILL.md',revision:agentSkillsRevision,blobSHA:sha,policy:agentSkillsPolicy,content:body}
 }
 export function isAgentSkillsCLI(){

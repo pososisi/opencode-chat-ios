@@ -20,9 +20,9 @@ struct OpenCodeInlineModelMenu: View {
         let names = Dictionary(providers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         return Dictionary(grouping: models, by: \.providerID).map { id, entries in
             Group(id: id, title: names[id] ?? id, models: entries.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                menuNameOrder($0.name, $0.uniqueKey, $1.name, $1.uniqueKey)
             })
-        }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }.sorted { menuNameOrder($0.title, $0.id, $1.title, $1.id) }
     }
 
     var body: some View {

@@ -60,7 +60,9 @@ menu = (root / "Sources/Views/BuildCenter.swift").read_text().split("final class
 assert "if next != self.snapshot { self.snapshot = next }" in menu
 assert "codemagic.connections.mapValues" in menu and "github.repos.map" in menu
 assert "runCache" not in menu and "buildInfos" not in menu
-assert "@ObservedObject private var menuState = ProjectIntegrationMenuState.shared" in menu
+assert "let snapshot: ProjectIntegrationMenuState.Snapshot" in menu
+assert "@ObservedObject private var menuState" not in menu
+assert "func menuContent(for project: Project?)" in menu
 chats = (root / "Sources/Views/ChatsView.swift").read_text()
 assert "@ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared" in chats
 assert "@ObservedObject private var codemagic" not in chats and "@ObservedObject private var github" not in chats

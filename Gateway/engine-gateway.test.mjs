@@ -92,8 +92,12 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
   assert.equal(thread.cwd,join(workspace,'new-project'))
-  await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
-  assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hi')
+  const receipt=await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
+  assert.equal(receipt.turn.openedRequestedModel,model)
+  const completed=(await finish(call,thread.id)).turns[0]
+  assert.equal(completed.openedRequestedModel,model)
+  assert.equal(completed.openedActualModel,'claude-sonnet-5-6')
+  assert.equal(completed.items.find(x=>x.type==='agentMessage').text,'hi')
   assert.ok(Array.isArray((await call('workspace/list',{path:workspace})).entries))
   assert.equal((await call('custom/list')).mcpAlwaysAsk,false)
   await assert.rejects(call('custom/mcp/policy',{enabled:true}),/Confirm/)
@@ -144,11 +148,11 @@ test('paired Claude API sign-in works before CLI account login, rejects invalid 
   assert.deepEqual((await call('backup/credentials',{confirmed:true})).providers,[])
 })
 test('signed Hermes gateway gates native execution and returns actual model and turn',async t=>{
-  let runs=0
+  let runs=0,capabilityChecks=0
   const mock=createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer test-hermes-key')
     let out
-    if(req.url==='/v1/capabilities')out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}
+    if(req.url==='/v1/capabilities'){capabilityChecks++;out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}}
     else if(req.url==='/api/model/options')out={providers:[{slug:'test-provider',models:['test-model']}]}
     else if(req.url==='/v1/runs'){
       let body='';for await(const chunk of req)body+=chunk
@@ -163,26 +167,55 @@ test('signed Hermes gateway gates native execution and returns actual model and 
       assert.doesNotMatch(context,/not trusted/)
       out={run_id:'actual-run'}
     }
-    else if(req.url==='/v1/runs/actual-run')out={status:'completed',output:'hermes reply'}
+    else if(req.url==='/v1/runs/actual-run')out=runs===3?
+      {status:'failed',error:{status_code:500,code:'model_temporarily_unavailable',message:'private test-error gsk_dont-export-1234567890'},output:'private answer'}:
+      {status:'completed',output:'hermes reply',runtime:{provider:'actual-provider',model:'served-model'}}
     else {res.statusCode=404;out={}}
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
   })
   await new Promise(ok=>mock.listen(0,'127.0.0.1',ok));t.after(()=>mock.close())
   const {call,workspace}=await fixture(t,'hermes',{OPENED_HERMES_API_URL:'http://127.0.0.1:'+mock.address().port,OPENED_HERMES_API_KEY:'test-hermes-key',OPENED_HERMES_ALLOW_NATIVE_TOOLS:'1'},18791)
   const status=await call('status');assert.equal(status.engine,'hermes');assert.equal(status.nativeAccessRequired,true);assert.equal(status.nativeTools,true);assert.equal(status.advisoryPlan,true)
+  await assert.rejects(call('egm/options',{cwd:workspace}),/Select a project/)
+  const reviewProject=join(workspace,'new-project')
+  const beforeReview=capabilityChecks
+  const reviewOptions=await call('egm/options',{cwd:reviewProject})
+  await assert.rejects(call('egm/status',{cwd:reviewProject,id:randomUUID()}),/Review not found/)
+  assert.equal(capabilityChecks,beforeReview) // recovery/status never pings the native engine
+  assert.deepEqual(reviewOptions.routes,[]) // unmanaged Hermes must not fall back to unrestricted /v1/runs
+  await assert.rejects(call('egm/start',{cwd:reviewProject,reviewerId:'unmanaged',evidence:'plan',requestId:randomUUID(),confirmed:false}),/Confirm/)
+  assert.equal(runs,0)
+
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
   assert.equal(thread.cwd,join(workspace,'new-project'))
   const params={threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true}
   await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'workspaceWrite'}}),/explicit native/)
-  await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
-  assert.equal((await finish(call,thread.id)).turns[0].items.find(x=>x.type==='agentMessage').text,'hermes reply')
+  const receipt=await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
+  assert.equal(receipt.turn.openedRequestedModel,'test-model')
+  const completed=(await finish(call,thread.id)).turns[0]
+  assert.equal(completed.openedRequestedModel,'test-model')
+  assert.equal(completed.openedActualModel,'served-model')
+  assert.equal(completed.items.find(x=>x.type==='agentMessage').text,'hermes reply')
   await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'openedBlocked'}}),/explicit native/)
   assert.equal(runs,1)
   await call('turn/start',{...params,sandboxPolicy:{type:'openedAdvisoryPlan'}})
   assert.equal((await finish(call,thread.id)).turns[1].items.find(x=>x.type==='agentMessage').text,'hermes reply')
   assert.equal(runs,2)
-  assert((await call('diagnostics/logs')).entries.some(e=>e.operation==='turn/start'&&e.status===400&&e.engine==='hermes'))
+  await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
+  const failed=(await call('thread/read',{threadId:thread.id,includeTurns:true})).thread.turns.at(-1)
+  assert.equal(failed.status,'failed');assert.match(failed.error.message,/HTTP 500/)
+  assert.equal(failed.openedRequestedModel,'test-model');assert.equal(failed.openedActualModel,undefined)
+  const {entries}=await call('diagnostics/logs')
+  assert(entries.some(e=>e.operation==='turn/start'&&e.status===200))
+  assert(entries.some(e=>e.operation==='turn/start'&&e.status===400&&e.engine==='hermes'))
+  const receipts=entries.filter(e=>e.operation==='turn/result')
+  assert.equal(receipts.length,3)
+  assert(receipts.every(e=>!('status' in e)&&!('id' in e)&&e.selectedProvider==='test-provider'&&e.selectedModel==='test-model'))
+  const failure=receipts.find(e=>e.runState==='failed')
+  assert.deepEqual(failure.evidence,{reason:'model_temporarily_unavailable',source:'api_poll',providerStatus:500})
+  assert(receipts.some(e=>e.runState==='completed'&&e.runtimeProvider==='actual-provider'&&e.runtimeModel==='served-model'))
+  assert.doesNotMatch(JSON.stringify(entries),/private test-error|gsk_|private answer|actual-run|test-hermes-key/)
 })
 
 test('presence confirms the gateway without waking a stopped Codex worker',async t=>{
@@ -259,8 +292,13 @@ test('Hermes signed media upload and native input stays text-only',async t=>{
 })
 test('Claude signed media routes both file reference and native photo',async t=>{
  const {call,workspace}=await fixture(t,'claude',{},18890)
+ await assert.rejects(call('egm/options',{cwd:workspace}),/Select a project/)
+ const egm=await call('egm/options',{cwd:join(workspace,'new-project'),chat:'fixture-chat'})
+ assert.deepEqual(egm.routes,[])
+ await assert.rejects(call('egm/pluginInstall',{confirmed:false}),/Confirm/)
+ await assert.rejects(call('egm/start',{cwd:join(workspace,'new-project'),chat:'fixture-chat',reviewerId:'absent',evidence:'plan',requestId:randomUUID(),confirmed:false}),/Confirm/)
  const status=await call('status')
- assert.equal(status.images,true);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true)
+ assert.equal(status.images,true);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true);assert.equal(status.egmNativePlugin,true)
  const model=(await call('model/list')).data[0].model
  const {thread}=await call('thread/start',{cwd:workspace,model})
  const path=await attach(call,thread.cwd)
@@ -277,13 +315,26 @@ test('Ensemble signed media passes project attachment to native team, not inline
  let out
  if(req.url==='/api/v1/health')out={status:'healthy'}
  else if(req.url==='/api/ensemble/teams'){let body='';for await(const c of req)body+=c;seen=JSON.parse(body);out={team:{id:'team1'}}}
- else if(req.url==='/api/ensemble/teams/team1')out={team:{id:'team1',status:'completed',result:{summary:'reply'}},messages:[]}
+ else if(req.url==='/api/ensemble/teams/team1')out={team:{id:'team1',status:'completed',result:{summary:'reply'}},messages:[{id:'member-one',from:'codex',content:'member reply'},{id:'member-two',from:'claude',content:'actual',model:'claude-model'}]}
  else {res.statusCode=404;out={}}
  res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
  })
  try{await new Promise((ok,fail)=>{mock.once('error',fail);mock.listen(23000,'127.0.0.1',ok)})}catch(e){t.skip('Ensemble mock port unavailable');return}
  t.after(()=>mock.close())
  const {call,workspace}=await fixture(t,'ensemble',{OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:'1'},18892)
+ await assert.rejects(call('egm/options',{cwd:workspace,team:'codex+claude'}),/Select a project/)
+ assert.equal((await call('status')).egmBundled,true)
+ assert.equal((await call('status')).ensembleRoleModels,false)
+ assert.deepEqual(await call('ensemble/roleModels',{team:'codex+claude'}),{team:'codex+claude',available:false,roles:[]})
+ assert.deepEqual(await call('ensemble/roleModels',{team:'codex+claude',role:'main'}),{team:'codex+claude',available:false,roles:[]})
+ await assert.rejects(call('ensemble/roleModels',{team:'codex+claude',role:'worker'}),/Invalid/)
+ await assert.rejects(call('ensemble/roleModels',{team:'codex+codex'}),/team/)
+ await assert.rejects(call('egm/pluginStatus'),/unavailable/)
+ const egm=await call('egm/options',{cwd:join(workspace,'new-project'),team:'codex+claude'})
+ assert.deepEqual(egm.routes,[]) // unmanaged member credentials unavailable
+ await assert.rejects(call('egm/start',{cwd:join(workspace,'new-project'),team:'codex+claude',reviewerId:'unmanaged',evidence:'plan',requestId:randomUUID(),confirmed:false}),/Confirm/)
+ assert.equal(seen,undefined)
+
  const status=await call('status')
  assert.equal(status.images,false);assert.equal(status.fileAttachments,true);assert.equal(status.mediaAttachments,true)
  const model=(await call('model/list')).data[0].model
@@ -295,5 +346,9 @@ test('Ensemble signed media passes project attachment to native team, not inline
  await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
  const result=await finish(call,thread.id)
  assert.equal(result.turns.at(-1).status,'completed')
+ assert.ok(result.turns.at(-1).openedTeam)
+ assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-one').openedMember,'codex')
+ assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-one').model,undefined)
+ assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-two').openedActualModel,'claude-model')
  assert.equal(seen.workingDirectory,thread.cwd);assert(seen.description.includes(path));assert(seen.description.includes(video));assert.match(seen.description,/agent-skills\.mjs/);assert.match(seen.description,/--skill <exact-id>/)
 })

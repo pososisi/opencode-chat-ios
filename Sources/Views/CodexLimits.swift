@@ -77,7 +77,7 @@ struct CodexLimitsView: View {
                     else if api.supportsLimits {
                         Button { Task { await api.loadLimits(force: true) } } label: {
                             Image(systemName: "arrow.clockwise").frame(width: 40, height: 40)
-                                .background(ChromeCircleBackground(diameter: 40))
+                                .background(ChromeCircleBackground(diameter: 40, floatsOverContent: true))
                         }.accessibilityLabel("Обновить")
                     }
                 }

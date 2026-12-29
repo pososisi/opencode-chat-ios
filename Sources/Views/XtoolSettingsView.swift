@@ -20,7 +20,12 @@ struct XtoolSettingsView: View {
     @State private var issue: String?
     @State private var sdkMissing = false
     @State private var sdkReady = false
-    @State private var importing = false
+    @ObservedObject private var imports = XtoolImportCoordinator.shared
+    private var importSnapshot: XtoolImportCoordinator.Snapshot? { imports.snapshot(for: imports.scope(host: host, store: store)) }
+    private var importing: Bool {
+        guard let snapshot = importSnapshot else { return false }
+        return snapshot.isBusy || snapshot.phase == .paused || (snapshot.phase == .failed && snapshot.canResume)
+    }
     @State private var percentage: Int?
     @State private var lostJob = false
 
@@ -56,13 +61,14 @@ struct XtoolSettingsView: View {
                     Text(verbatim: L10n.diagnostic(issue))
                         .font(.footnote).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled)
                 }
-                if !sdkReady {
+                if !sdkReady || importing {
                     Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
                         .font(.footnote).foregroundStyle(.secondary)
                     XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
+                        guard !sdkReady, !working, !installing, !checking else { return }
                         status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
                         issue = nil
-                    }, onBusyChanged: { importing = $0 })
+                    })
                 }
                 Button { confirmation = .install } label: {
                     IntegrationCredentialActionLabel(title: L10n.text("Установить / проверить xtool"), busy: busy)
@@ -194,6 +200,7 @@ struct XtoolSettingsView: View {
     }
 
     @MainActor private func observe() async {
+        guard !importing else { return }
         guard availability else { status = L10n.text("Не удалось проверить состояние"); return }
         checking = true; issue = nil; percentage = nil; lostJob = false
         defer { if !Task.isCancelled { checking = false; installing = false } }

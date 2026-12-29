@@ -9,6 +9,7 @@ enum CloudBackupPrivacy {
     // are deliberately outside the portable source-project backup.
     static func excluded(_ name: String) -> Bool {
         let n = name.lowercased()
+        if n == ".reverse-api" || n.hasSuffix(".har") || n.hasSuffix(".har.gz") || n.hasSuffix(".har.zip") { return true }
         if n == ".env.example" || n == ".env.sample" || n == ".env.template" { return false }
         if TelegramSessionAttachment.sensitiveName(n) || n.hasSuffix(".session") ||
             n.hasSuffix(".session-journal") || n.hasSuffix(".session-wal") || n.hasSuffix(".session-shm") ||
@@ -114,7 +115,7 @@ enum CloudBackupPrivacy {
         let lower = path.lowercased()
         // ZIP archives store names in plaintext even when payloads are compressed.
         // Reject Telegram login-folder names in these streaming archive windows.
-        if lower.hasSuffix(".zip"), text.range(of: #"(?i)(?:tdata[/\\]|key_data[01s]?|gotd\.session\.|gotd\.cli\.yaml|\.session(?:-journal|-wal|-shm)?(?:[^a-z0-9]|$))"#,
+        if lower.hasSuffix(".zip"), text.range(of: #"(?i)(?:\.reverse-api[/\\]|\.har(?:\.gz|\.zip)?(?:[^a-z0-9]|$)|tdata[/\\]|key_data[01s]?|gotd\.session\.|gotd\.cli\.yaml|\.session(?:-journal|-wal|-shm)?(?:[^a-z0-9]|$))"#,
                                                 options: .regularExpression) != nil { return false }
         return redact(text) == text && !knownSecrets.contains(where: { !$0.isEmpty && data.range(of: Data($0.utf8)) != nil })
     }

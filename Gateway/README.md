@@ -128,7 +128,7 @@ npm test проверяет маршруты с имитацией Apple и Code
 Нужен HTTPS с доверенным сертификатом. Прокси должен пропускать GET и HEAD к /feather/*.ipa без записи временных ссылок в журнал. Ссылка даёт доступ только к одному IPA на 2 минуты, до первого GET или выпуска новой ссылки. При прямом подключении с самоподписанным сертификатом скачайте IPA и импортируйте файл вручную.
 
 
-### CLI-Hub (CLI-Anything)
+### CLI (CLI-Anything and reviewed standalone tools)
 
 Opened Chat 83 includes a separate searchable CLI tool registry. Initial data
 is the pinned HKUDS/CLI-Anything registry (Apache-2.0); supported Python harnesses
@@ -148,6 +148,18 @@ Agent requests for known slugs create a settings card, not an install command.
 The owner selects and confirms the install, and the receipt identifies the
 exact tool without exposing secrets. Agent use remains within its normal
 permissions; no automatic dependency installation or sandbox escalation.
+
+Reverse API Engineer is a separate reviewed catalog entry, pinned to the
+official PyPI 0.20.0 wheel with a SHA-256 checksum. Installation checks Python
+3.11+ with venv; no browser, account, capture, Node.js or optional SDK is launched
+or installed automatically. Node.js 20.19+ and a supported SDK/browser require
+separate setup for agent mode. Capture only authorized test sites using a fresh
+isolated browser with no real login sessions. The default `.reverse-api`
+directory and known server-configured RAE_HOME are excluded from the phone file
+browser where its private-path policy applies; known HAR files are omitted
+from backup. Keep captures outside projects. Raw captures can include secrets,
+and neither a same-UID shell nor unknown filenames are isolated by these checks.
+[Documentation](https://reverseapi.dev/) · [PyPI](https://pypi.org/project/reverse-api-engineer/0.20.0/).
 
 Local checks: `node --test Gateway/agent-instructions.test.mjs` and
 `python3 Gateway/cli-hub.test.py` (isolated fake installer, no downloads).
@@ -204,4 +216,99 @@ used. The fixture does not prove Telegram accepts a login from a specific VPS.
 - Claude Code: отдельный read-only MCP `opened_development_skill` с необязательным полем `skill`; доступен и в режиме планирования.
 - Hermes и Ensemble: локальная команда каталога из инструкции агента (`--list` или `--skill <id>`), если собственные разрешения движка позволяют использовать терминал.
 
-Навыки предоставляются как справочный текст, без автоматического запуска кода, хуков, установки плагинов, изменения AGENTS.md, пуша или деплоя. Их советы не отменяют разрешения и подтверждения пользователя. Для OpenCode требуется каталог ревизии 9, остальным движкам — обновленный gateway.
+Навыки предоставляются как справочный текст, без автоматического запуска кода, хуков, установки плагинов, изменения AGENTS.md, пуша или деплоя. Их советы не отменяют разрешения и подтверждения пользователя. Для OpenCode требуется каталог ревизии 11, остальным движкам — обновленный gateway.
+
+Дополнение Build 88: каталог содержит 29 записей — 26 Agent Skills, полные
+закреплённые Markdown-файлы Unslop и Skill Creator, адаптированную EGM-методику.
+Unslop: CC BY 4.0, автор Damir Sokolovsky; Skill Creator: Apache 2.0. Лицензии
+и исходные ревизии включены в каталог. Дополнительные нативные плагины,
+скрипты и ресурсы не установлены. Встроенная методика EGM не является полным
+нативным Elephant-Goldfish: независимое ревью требует реально доступных
+субагентов с отдельным контекстом. При отсутствии возможности агент сообщает
+ограничение, а не имитирует независимый результат.
+
+### Development — Context7, Playwright CLI, Chrome DevTools
+
+Для всех шести профилей доступны общие настройки. Context7 — точный remote
+MCP endpoint `https://mcp.context7.com/mcp`, ключ опционален. Сохранение требует
+подтверждения владельца, не заменяет чужую настройку/ключ и не делает запрос
+документации автоматически. Настроено ≠ проверено; реальный MCP-вызов
+использует существующие инструменты движка, либо подтверждаемую карточку,
+где она поддерживается. Учитывайте квоты и не отправляйте секреты/код проекта.
+
+Playwright CLI `@playwright/cli@0.1.27` и Chrome DevTools
+`chrome-devtools-mcp@1.17.0` устанавливаются отдельно в выделенную папку
+с проверкой SHA-512 официального архива, только после явного подтверждения.
+Нужны поддерживаемые Node.js, npm, curl и Linux. Установщик не запускает
+npm lifecycle-скрипты, CLI, Chrome или загрузку браузеров. Проверяется
+пакет и путь исполняемого файла, а не возможность запуска браузера.
+Для тестирования используйте отдельный разрешённый браузер/проект без
+личных сессий, с отдельным разрешением владельца и отключением телеметрии
+Chrome. Полная нативная поддержка субагентов и запуск браузера зависят от
+движка и его разрешений. Не считать успешными непроверенные возможности.
+
+### Elephant Goldfish — chat reviewer choice
+
+Codex and Claude Code are officially supported by upstream EGM. The optional
+official package can be installed from Agent Skills → Elephant Goldfish by a
+confirmed owner action. The gateway downloads the immutable upstream v0.2.0
+archive at commit 95a088f4348798a1e0053d026d27d9b4b81ec613, checks archive
+and tree SHA-256, and verifies actual native installation/activation and
+marketplace provenance. It does not override a conflicting installation.
+Native CLI package status/installation does not issue model requests.
+
+Only after verified installation, the chat … menu exposes a Reviewer model
+selector using the same provider/model catalog as the main agent. The
+separate selection is chat/account scoped and never changes the main model.
+The owner must explicitly open the review, supply the exact plan/evidence
+and confirm the chosen model/destination. Native Codex requests use a fresh
+ephemeral CLI execution in an isolated empty directory, read-only sandbox,
+no normal user configuration or external apps/tools; native Claude uses a
+fresh restricted, tool-disabled, nonpersistent CLI session. These CLI
+sessions are not the upstream automatic Goldfish persona loop and do not
+inherit the planner’s conversation. Some native global instructions can
+still apply; do not claim code inspection or executed tests from this screen.
+A configured Codex custom Responses API reviewer uses a direct text-only
+provider call instead of the main provider's worker.
+
+Ensemble ships the portable EGM adaptation with the engine. Models settings
+has two segmented role tabs, each with one current engine card that opens
+the compatible engine picker, and the existing per-member connection/API
+key editor. Selecting an engine preserves the other member; an explicit swap
+action can reverse the two roles if that ordered pair exists. The tabs
+separately manage each role's model visibility; the catalogue queries only
+the active role. Server credentials remain per member, not duplicated per
+tab. Hidden models are removed from that role's chat menu; an already saved
+hidden choice requires explicit re-selection or clear before sending.
+The chat … menu selects the **main model** and **reviewer model** from the
+actual configured members. Choices are stored
+per chat/profile/pair; choosing either model never mutates a member's global
+model/provider configuration. A new native team launch validates the exact
+member catalog, preserves the canonical pair, and registers a unique
+immutable launcher alias with an explicit model flag. The pinned managed
+runtime patches only its verified alias-resolution source to reject missing
+reserved aliases rather than falling back by substring. Aliases remain until
+a terminal receipt; uncertain launches are not silently retried or replaced.
+Old/unmanaged runtimes do not advertise per-run models. Codex custom mode
+offers only the single configured Responses model; Codex ChatGPT and Claude
+managed API keys use real read-only model catalogs. Claude OAuth offers only
+an actual explicit configured model when authenticated; OpenCode offers
+configured provider models and a configured current model. A native default
+is not presented as an exact chosen model. Independent review uses only the
+selected second participant's compatible API model and exact route, not a
+native worker transcript. Ordinary team execution is not independent review.
+
+OpenCode/FREE and Hermes show the Experimental badge and the bundled
+ordinary self-review guidance, not a separate reviewer picker. Self-review
+is not independent Goldfish review; the prior Hermes RPC is retained only
+for backwards compatibility.
+
+Reviews are bounded, scoped to the project/chat and exact route, never
+automatically started, with no silent replacement, replay or model fallback.
+Cancellation stops local waiting/transport; a provider may already charge
+for a submitted request. Results are in memory, not included in backups;
+the owner can explicitly share the returned checklist with the planner.
+
+Independent verification: `node --test Gateway/egm-review.test.mjs
+Gateway/hermes-engine.test.mjs Gateway/ensemble-members.test.mjs`.
+The fixtures use synthetic credentials and model replies, not paid inference.

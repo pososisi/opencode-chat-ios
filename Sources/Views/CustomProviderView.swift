@@ -66,7 +66,7 @@ struct CustomProviderView: View {
                 }.listRowBackground(AppTheme.cardBackground)
 
                 Section {
-                    TextField("https://api.example.com/v1", text: $baseURL)
+                    TextField(CatalogLanguage.text("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API"), text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -104,6 +104,7 @@ struct CustomProviderView: View {
                     .lineLimit(2...6)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    ProviderModelSuggestions(baseURL: baseURL, key: apiKey, mode: .openAI, models: $models)
                 } header: {
                     Text("Модели")
                 } footer: {
@@ -158,10 +159,7 @@ struct CustomProviderView: View {
     }
 
     private var modelList: [String] {
-        models
-            .split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "\n" || $0 == " " })
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        ProviderModelDiscovery.ids(in: models)
     }
 
     private func save() {

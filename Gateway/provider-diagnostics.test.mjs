@@ -129,7 +129,7 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
       if(method==='model/list')return reply(id,{data:[{model:'gpt-fixture'}]})
       if(method==='thread/start'){
         if(params.openedProvider!==undefined)process.exit(18)
-        const thread={id:crypto.randomUUID(),name: custom?'custom':'subscribed',cwd:params.cwd}
+        const thread={id:crypto.randomUUID(),name: custom?'custom':'subscribed',cwd:params.cwd,turns:[{id:'old-turn',status:'completed'}]}
         threads.push(thread);fs.writeFileSync(file,JSON.stringify(threads))
         return reply(id,{thread})
       }
@@ -142,7 +142,10 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
       if(method==='turn/start'){
         if(!threads.some(x=>x.id===params.threadId))return fail(id)
         if(custom&&params.model!=='same-model')process.exit(17)
-        return reply(id,{turn:{id:crypto.randomUUID(),status:'completed'}})
+        const turn={id:crypto.randomUUID(),status:'completed'}
+        threads.find(x=>x.id===params.threadId).turns.push(turn);fs.writeFileSync(file,JSON.stringify(threads))
+        if(!custom)console.log(JSON.stringify({method:'model/rerouted',params:{threadId:params.threadId,turnId:turn.id,fromModel:params.model,toModel:'gpt-served'}}))
+        return reply(id,{turn})
       }
       if(id)reply(id,{})
     })`,{mode:0o700})
@@ -185,6 +188,11 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
     assert.equal((await call('thread/read',{openedProvider:provider==='custom'?second:'custom',threadId:id})).status,400)
     const reply=await json('turn/start',{openedProvider:provider,threadId:id,model:'bogus-model',cwd:workspace,input:[]})
     assert.equal(reply.turn.status,'completed')
+    assert.equal(reply.turn.openedRequestedModel,provider==='chatgpt'?'bogus-model':'same-model')
+    const history=(await json('thread/read',{openedProvider:provider,threadId:id,includeTurns:true})).thread.turns
+    assert.equal(history[0].openedRequestedModel,undefined)
+    assert.equal(history[1].openedRequestedModel,reply.turn.openedRequestedModel)
+    assert.equal(history[1].openedActualModel,provider==='chatgpt'?'gpt-served':undefined)
   }
   // Editing another profile never changes the existing route/credential.
   const changed=await json('provider/save',{...configuration,id:second,name:'Renamed',key:''})
@@ -202,6 +210,11 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
   const restored=await json('provider/status')
   assert.deepEqual(restored.providers.map(x=>x.id).sort(),['custom',second].sort())
   assert.equal((await json('thread/list',{openedProvider:'all'})).data.length,3)
+  for(const {provider,id} of entries){
+    const turn=(await json('thread/read',{openedProvider:provider,threadId:id,includeTurns:true})).thread.turns[1]
+    assert.equal(turn.openedRequestedModel,provider==='chatgpt'?'bogus-model':'same-model')
+    assert.equal(turn.openedActualModel,provider==='chatgpt'?'gpt-served':undefined)
+  }
   assert.equal((await json('turn/start',{openedProvider:second,threadId:entries[2].id,cwd:workspace,model:'bogus-model',input:[]})).turn.status,'completed')
   await json('provider/delete',{id:second})
   assert.equal((await call('thread/read',{openedProvider:second,threadId:entries[2].id})).status,400)

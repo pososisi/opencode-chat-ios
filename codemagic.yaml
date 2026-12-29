@@ -27,7 +27,7 @@ workflows:
           mkdir -p build
           xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Support/opened-menu-parser.test.swift -o build/opened-menu-test
           build/opened-menu-test
-          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/BrowserDevelopmentCLI.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
           build/opened-menu-receipt-test
           xcrun swiftc Sources/Models/TelegramAccount.swift Sources/Models/TelegramPhoneLogin.swift Support/telegram-phone-login.test.swift -o build/telegram-phone-login-test
           build/telegram-phone-login-test
@@ -65,6 +65,10 @@ workflows:
           build/markdown-table-test
           xcrun swiftc Sources/Models/ServerWorkspaceAccess.swift Support/server-workspace-access.test.swift -o build/server-workspace-access-test
           build/server-workspace-access-test
+          xcrun swiftc Sources/Models/ProviderModelDiscovery.swift Support/provider-model-discovery.test.swift -o build/provider-model-discovery-test
+          build/provider-model-discovery-test
+          xcrun swiftc Sources/Network/GitHubDeviceOAuth.swift Support/github-device-oauth.test.swift -o build/github-device-oauth-test
+          build/github-device-oauth-test
 
       - name: Generate Xcode project
         script: |

@@ -132,6 +132,11 @@ struct CodexSettings: View {
                 }
                 if !api.email.isEmpty { LabeledContent(api.email, value: api.plan) }
                 if api.engineID == "claude" {
+                    if api.claudeAccountLoginSupported {
+                        Button(CatalogLanguage.text("Войти через аккаунт Claude", "Sign in with Claude account", "Увійти через акаунт Claude")) {
+                            api.presentClaudeAccountLogin()
+                        }.disabled(api.busy)
+                    }
                     if api.claudeAPIKeyConfigured {
                         Label("Anthropic API", systemImage: "checkmark.circle.fill").foregroundStyle(AppTheme.accent)
                     }

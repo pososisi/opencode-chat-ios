@@ -34,11 +34,13 @@ enum KeychainStore {
                         "GROQ_API_KEY=process.env.GROQ_API_KEY", "PORT=8080", "token == other", "password: String", "hello, world"] {
             precondition(CloudBackupPrivacy.safeChunk(bytes(fixture)), "Unexpectedly rejected placeholder or source declaration")
         }
-        for name in ["telegram.session", "foo.session-wal", "gotd.session.default.user.demo.json", "tdata", ".git-credentials", ".env"] {
+        for name in ["telegram.session", "foo.session-wal", "gotd.session.default.user.demo.json", "tdata", ".git-credentials", ".env", ".reverse-api", "capture.HAR", "test.har.gz", "foo.har.zip"] {
             precondition(CloudBackupPrivacy.excluded(name))
         }
         precondition(!CloudBackupPrivacy.excluded(".env.example"))
         precondition(!CloudBackupPrivacy.safeChunk(bytes("PK\u{0}tdata/key_data"), path: "archive.zip"))
+        precondition(!CloudBackupPrivacy.safeChunk(bytes("PK\u{0}.reverse-api/runs/config.json"), path: "archive.zip"))
+        precondition(!CloudBackupPrivacy.safeChunk(bytes("PK\u{0}capture.har"), path: "archive.zip"))
         precondition(CloudBackupPrivacy.safeChunk(bytes("PK\u{0}assets/logo.png"), path: "archive.zip"))
         let metadata = CloudBackupPrivacy.metadata(["CUSTOM_API_KEY": "fixture", "name": "test"])
         precondition(metadata["CUSTOM_API_KEY"] == nil && metadata["name"] as? String == "test")

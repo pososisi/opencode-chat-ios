@@ -41,7 +41,12 @@ struct XtoolChatCard: View {
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
-    @State private var importing = false
+    @ObservedObject private var imports = XtoolImportCoordinator.shared
+    private var importSnapshot: XtoolImportCoordinator.Snapshot? { imports.snapshot(for: imports.scope(host: host, store: store)) }
+    private var importing: Bool {
+        guard let snapshot = importSnapshot else { return false }
+        return snapshot.isBusy || snapshot.phase == .paused || (snapshot.phase == .failed && snapshot.canResume)
+    }
     @State private var artifactPath = ""
     @State private var localURL: URL?
     @State private var watch = UUID()
@@ -83,16 +88,17 @@ struct XtoolChatCard: View {
                 }
             }
             if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled) }
-            if sdkMissing || terminalState == "setupFailed" || (request == .setup && terminalState != "ready" && artifactPath.isEmpty) {
+            if importing || sdkMissing || terminalState == "setupFailed" || (request == .setup && terminalState != "ready" && artifactPath.isEmpty) {
                 VStack(alignment: .leading, spacing: 6) {
                     ChatWordText(CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."), field: "xtool.sdk.description")
                         .font(.caption).foregroundStyle(.secondary)
                     XtoolImportControl(host: host, disabled: working || running || directory.isEmpty, onImported: {
+                        guard !working, !running, terminalState != "ready", terminalState != "built", artifactPath.isEmpty else { return }
                         status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
                         issue = nil
                         sdkMissing = true
                         rememberTerminal("imported")
-                    }, onBusyChanged: { importing = $0 })
+                    })
                 }
             }
             if !output.isEmpty {

@@ -15,16 +15,25 @@ private extension CLIHubTool {
         }
     }
     var localizedDetail: String {
+        if isReverseAPIEngineer {
+            return cliText("Создание API-клиентов из сетевых запросов разрешённого тестового сайта.", "Generate API clients from traffic of authorized test sites.", "Створення API-клієнтів із запитів дозволеного тестового сайту.")
+        }
         if id == "browser" {
             return cliText("Управление Chrome через DOMShell MCP: страницы, элементы и действия браузера.", "Control Chrome through DOMShell MCP: pages, elements and browser actions.", "Керування Chrome через DOMShell MCP: сторінки, елементи й дії браузера.")
         }
         return detail
     }
     var localizedRequirements: String {
+        if isReverseAPIEngineer {
+            return cliText("Python 3.11+ с venv. Для агентского режима: Node.js 20.19+, npm/npx, поддерживаемый SDK и отдельный тестовый браузер.", "Python 3.11+ with venv. Agent mode: Node.js 20.19+, npm/npx, supported SDK and a separate test browser.", "Python 3.11+ з venv. Для агентського режиму: Node.js 20.19+, npm/npx, підтримуваний SDK та окремий тестовий браузер.")
+        }
         if id == "browser" {
             return cliText("Node.js, npx и Chrome с расширением DOMShell.", "Node.js, npx and Chrome with the DOMShell extension.", "Node.js, npx і Chrome з розширенням DOMShell.")
         }
         return requirements
+    }
+    var privacyNotice: String {
+        cliText("Устанавливается только CLI. Используйте лишь разрешённые тестовые сайты и новый изолированный браузер без настоящих сессий. HAR и настройки могут содержать cookies, ключи и персональные данные: маскирование неполное, в некоторых режимах отключено. Храните записи вне проектов, не выводите и не отправляйте их агенту, в чат или резервную копию. Не запускайте захват без отдельного согласия владельца. Нативный терминал с тем же UNIX-пользователем не изолирован.", "Only the CLI is installed. Use authorized test sites and a fresh isolated browser with no real login sessions. HAR and configuration may contain cookies, keys and personal data: masking is incomplete and disabled in some modes. Keep captures outside projects; never expose or send them to the agent, chat or backup. Do not capture without separate owner approval. A native terminal running as the same Unix user is not isolated.", "Встановлюється лише CLI. Використовуйте дозволені тестові сайти й новий ізольований браузер без справжніх сесій. HAR і налаштування можуть містити cookies, ключі та персональні дані: маскування неповне, у деяких режимах вимкнене. Зберігайте записи поза проєктами, не виводьте й не надсилайте їх агенту, у чат або резервну копію. Не запускайте захоплення без окремої згоди власника. Нативний термінал з тим самим UNIX-користувачем не ізольований.")
     }
     var symbol: String {
         switch category {
@@ -75,12 +84,12 @@ struct CLIHubSettings: View {
             } else {
                 Text(cliText("Инструмент не найден в проверенном каталоге.", "Tool not found in the reviewed catalog.", "Інструмент не знайдено в перевіреному каталозі."))
                     .foregroundStyle(.secondary)
-                    .navigationTitle("CLI-Hub")
+                    .navigationTitle("CLI")
             }
         } else {
             List {
                 Section {
-                    IntegrationDetailHeader(title: "CLI-Hub", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]), embeddedInSection: true)
+                    IntegrationDetailHeader(title: "CLI", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]), embeddedInSection: true)
                     IntegrationDocumentationLink(title: cliText("Открыть каталог CLI-Hub", "Open CLI-Hub catalog", "Відкрити каталог CLI-Hub"), destination: URL(string: "https://clianything.cc/")!)
                 }.listRowBackground(AppTheme.cardBackground)
                 Section {
@@ -116,12 +125,12 @@ struct CLIHubSettings: View {
                 } header: {
                     Text(verbatim: cliText("Каталог", "Catalog", "Каталог") + " · " + String(visible.count))
                 } footer: {
-                    Text(verbatim: cliText("Снимок официального каталога: ", "Official registry snapshot: ", "Знімок офіційного каталогу: ") + CLIHubCatalog.registryDate)
+                    Text(verbatim: cliText("Снимок CLI-Anything + проверенные инструменты: ", "CLI-Anything registry snapshot + reviewed tools: ", "Знімок CLI-Anything + перевірені інструменти: ") + CLIHubCatalog.registryDate)
                 }
             }
             .settingsSurface()
             .tint(AppTheme.accent)
-            .navigationTitle(cliText("CLI-инструменты", "CLI tools", "CLI-інструменти"))
+            .navigationTitle("CLI")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .task(id: scope) {
@@ -196,6 +205,7 @@ private struct CLIHubProbe {
     let missing: [String]
     let installed: Bool
     let browserFound: Bool?
+    let raeNodeReady: Bool?
 
     init?(_ output: String) {
         let lines = output.components(separatedBy: .newlines)
@@ -211,6 +221,7 @@ private struct CLIHubProbe {
         apt = value("OPENED_CLI_APT") == "1"
         installed = value("OPENED_CLI_INSTALLED") == "1"
         browserFound = value("OPENED_CLI_BROWSER").map { $0 == "1" }
+        raeNodeReady = value("OPENED_CLI_RAE_NODE").map { $0 == "1" }
         missing = lines.filter { $0.hasPrefix("OPENED_CLI_MISSING=") }.map { String($0.dropFirst("OPENED_CLI_MISSING=".count)) }
     }
 }
@@ -253,7 +264,7 @@ private struct CLIHubDetail: View {
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: tool.name, detail: tool.localizedDetail, symbol: tool.symbol, metadata: .init(address: "clianything.cc", hashtags: ["#" + tool.category, "#cli"]), embeddedInSection: true)
+                IntegrationDetailHeader(title: tool.name, detail: tool.localizedDetail, symbol: tool.symbol, metadata: .init(address: tool.isReverseAPIEngineer ? "reverseapi.dev" : "clianything.cc", hashtags: ["#" + tool.category, "#cli"]), embeddedInSection: true)
                 Label(tool.badge, systemImage: "cpu")
                 if !tool.localizedRequirements.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
@@ -261,6 +272,9 @@ private struct CLIHubDetail: View {
                             .font(.subheadline.weight(.semibold))
                         Text(verbatim: tool.localizedRequirements).font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                if tool.isReverseAPIEngineer {
+                    Text(verbatim: tool.privacyNotice).font(.footnote).foregroundStyle(AppTheme.warning)
                 }
                 Text(verbatim: "CLI " + tool.version)
                     .font(.caption).foregroundStyle(.secondary)
@@ -317,8 +331,13 @@ private struct CLIHubDetail: View {
                 Text(cliText("Выбранный сервер", "Selected server", "Вибраний сервер"))
             }.listRowBackground(AppTheme.cardBackground)
             Section {
-                IntegrationDocumentationLink(title: "GitHub · CLI-Anything", destination: URL(string: "https://github.com/HKUDS/CLI-Anything")!)
-                IntegrationDocumentationLink(title: "CLI-Hub", destination: URL(string: "https://clianything.cc/")!)
+                if tool.isReverseAPIEngineer {
+                    IntegrationDocumentationLink(title: "Reverse API Engineer", destination: URL(string: "https://reverseapi.dev/")!)
+                    IntegrationDocumentationLink(title: "PyPI · 0.20.0", destination: URL(string: "https://pypi.org/project/reverse-api-engineer/0.20.0/")!)
+                } else {
+                    IntegrationDocumentationLink(title: "GitHub · CLI-Anything", destination: URL(string: "https://github.com/HKUDS/CLI-Anything")!)
+                    IntegrationDocumentationLink(title: "CLI-Hub", destination: URL(string: "https://clianything.cc/")!)
+                }
                 Text(cliText("Установка в отдельное окружение Python. Дополнительная программа, API или GPU могут понадобиться отдельно. Установки не синхронизируются между серверами.", "Installs in an isolated Python environment. The underlying application, API or GPU may be needed separately. Installations are not synced between servers.", "Встановлюється в окреме Python-оточення. Додаткова програма, API або GPU можуть знадобитися окремо. Встановлення не синхронізуються між серверами."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -343,8 +362,9 @@ private struct CLIHubDetail: View {
                 Section {
                     Label(tool.name + " · CLI " + tool.version, systemImage: tool.symbol)
                         .font(.headline)
-                    Text(verbatim: cliText("Код CLI-Anything и Python-пакеты будут установлены в отдельное окружение.", "CLI-Anything and Python packages will be installed in an isolated environment.", "CLI-Anything і пакети Python буде встановлено в окреме середовище."))
+                    Text(verbatim: tool.isReverseAPIEngineer ? cliText("Reverse API Engineer 0.20.0 (PyPI, SHA-256) и Python-зависимости без дополнительных SDK будут установлены в отдельное окружение. При повторной установке управляемое окружение будет пересоздано. Браузер не запускается.", "Reverse API Engineer 0.20.0 (PyPI, SHA-256) and Python dependencies, without extra SDKs, will be installed in a separate environment. Reinstall rebuilds the managed environment. No browser will launch.", "Reverse API Engineer 0.20.0 (PyPI, SHA-256) та Python-залежності без додаткових SDK буде встановлено в окреме середовище. Повторне встановлення відтворює кероване середовище. Браузер не запускається.") : cliText("Код CLI-Anything и Python-пакеты будут установлены в отдельное окружение.", "CLI-Anything and Python packages will be installed in an isolated environment.", "CLI-Anything і пакети Python буде встановлено в окреме середовище."))
                         .font(.footnote).foregroundStyle(.secondary)
+                    if tool.isReverseAPIEngineer { Text(verbatim: tool.privacyNotice).font(.footnote).foregroundStyle(AppTheme.warning) }
                 } header: { Text(cliText("Будет установлено", "Will be installed", "Буде встановлено")) }
                 if !preview.requestedPackages.isEmpty {
                     Section {
@@ -395,8 +415,13 @@ private struct CLIHubDetail: View {
 
     @ViewBuilder private func dependencyRows(_ probe: CLIHubProbe) -> some View {
         if tool.canInstall {
-            dependencyRow("Python 3 + venv", found: probe.python)
-            dependencyRow("Git", found: probe.git)
+            if tool.isReverseAPIEngineer {
+                dependencyRow("Python 3.11+ + venv", found: probe.python)
+                dependencyRow("Node.js 20.19+", found: probe.raeNodeReady == true)
+            } else {
+                dependencyRow("Python 3 + venv", found: probe.python)
+                dependencyRow("Git", found: probe.git)
+            }
         }
         ForEach(tool.dependencies, id: \.self) { dependency in
             let name = dependency == "node" ? "Node.js" : dependency
@@ -511,16 +536,25 @@ private struct CLIHubDetail: View {
         await check()
         guard scope == original, !Task.isCancelled, let probe, !probe.installed else { return }
         guard probe.os == "Linux" else { status = cliText("Нужен Linux-сервер.", "Linux server required.", "Потрібен Linux-сервер."); return }
+        if tool.isReverseAPIEngineer && !probe.python {
+            status = cliText("Нужен Python 3.11+ с venv. Установите отдельно и повторите.", "Python 3.11+ with venv is required. Install it separately and retry.", "Потрібен Python 3.11+ з venv. Встановіть окремо й повторіть.")
+            return
+        }
         var packages: [String] = []
-        if !probe.python { packages += ["python3", "python3-venv"] }
-        if !probe.git { packages.append("git") }
+        if !tool.isReverseAPIEngineer {
+            if !probe.python { packages += ["python3", "python3-venv"] }
+            if !probe.git { packages.append("git") }
+        }
         var manual = probe.missing
         if !probe.missing.isEmpty && !tool.packages.isEmpty && probe.apt {
             packages += tool.packages
             // The reviewed package list provides the corresponding external commands.
             manual = []
         }
-        if tool.id == "browser" {
+        if tool.isReverseAPIEngineer {
+            if probe.raeNodeReady != true { manual.append("Node.js 20.19+") }
+            manual.append(tool.localizedRequirements)
+        } else if tool.id == "browser" {
             if probe.browserFound != true { manual.append("Chrome / Chromium") }
             manual.append("DOMShell extension")
         } else if !tool.localizedRequirements.isEmpty && (tool.compatibility == .service || tool.compatibility == .manual || tool.dependencies.isEmpty) {

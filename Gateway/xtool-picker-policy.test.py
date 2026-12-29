@@ -23,3 +23,18 @@ assert '32 * 1024 * 1024 * 1024' in reader
 assert 'read(upToCount: 4)' in reader and '0x78, 0x61, 0x72, 0x21' in reader
 assert 'hash.update(data: bytes)' in reader and 'hash.finalize()' in reader
 print('XIP: working shared copy picker, one XIP accepted, local XIP fallback, cancellable coordinated stream')
+settings=(root/'Sources/Views/XtoolSettingsView.swift').read_text()
+card=(root/'Sources/Views/XtoolChatCard.swift').read_text()
+assert 'XtoolImportCoordinator.shared' in view
+assert 'coordinator.start(host: host, store: store, url: candidate, alreadyAccessing: access)' in view
+assert 'coordinator.cancel(scope: importScope)' in view
+assert 'coordinator.resume(scope: importScope, host: host, store: store)' in view
+assert 'task?.cancel()' not in view and 'Keep this card open' not in view
+assert 'candidateScope == importScope' in view and 'pickerScope == importScope' in view
+assert 'snapshot.revision.uuidString' in view and '.onChange(of: completionKey)' in view
+assert 'if access { candidate.stopAccessingSecurityScopedResource() }' in view
+for surface in (settings,card):
+    assert 'XtoolImportCoordinator.shared' in surface and 'snapshot.isBusy' in surface
+    assert 'onBusyChanged' not in surface and '@State private var importing' not in surface
+assert 'if !sdkReady || importing' in settings and 'if importing || sdkMissing' in card
+print('XIP UI: shared scope/revision receipts, explicit resume/cancel, app-owned active transfer across screen recreation')

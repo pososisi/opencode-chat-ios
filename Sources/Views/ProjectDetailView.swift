@@ -58,6 +58,8 @@ struct ProjectDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
+                StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope,
+                    currentProject.scopedID, currentProject.displayName, AppLanguage.current.code)) {
                 Menu {
                     Button {
                         newName = currentProject.displayName
@@ -74,6 +76,7 @@ struct ProjectDetailView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                }.equatable()
             }
         }
         .alert("Название проекта", isPresented: $isRenaming) {

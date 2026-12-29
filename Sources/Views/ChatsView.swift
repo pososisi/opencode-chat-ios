@@ -267,11 +267,15 @@ struct ChatsView: View {
     }
 
     private var mainMenu: some View {
+        StableMenuContent(snapshot: MenuContentSnapshot(
+            integrationMenuState.snapshot.menuContent(for: selectedProject).values,
+            selectedProject?.displayName, chatSort.rawValue, pinnedOnly, AppLanguage.current.code
+        )) {
         Menu {
             WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
             Divider()
             ProjectIntegrationMenu(project: selectedProject, bindRepo: bindRepo,
-                                   present: { projectIntegration = $0 })
+                                   present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot)
             Divider()
 
             Button {
@@ -292,6 +296,7 @@ struct ChatsView: View {
                 .font(.system(size: 18, weight: .semibold))
         }
         .accessibilityLabel("Ещё")
+        }.equatable()
     }
 
     private var header: some View {

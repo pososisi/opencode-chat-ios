@@ -5,7 +5,7 @@
 <h1 align="center">Opened Chat</h1>
 <p align="center"><strong>Open vibe coding on iPhone</strong></p>
 <p align="center"><strong>English</strong> · <a href="./README.ru.md">Русский</a> · <a href="./README.uk.md">Українська</a></p>
-<p align="center"><code>0.9.76 · build 87 · Beta</code> · Native iOS · Self-hosted · SwiftUI · 3 languages</p>
+<p align="center"><code>0.9.77 · build 88 · Beta</code> · Native iOS · Self-hosted · SwiftUI · 3 languages</p>
 
 **Your iPhone is the workspace. Your Linux server runs the agents.**
 
@@ -34,7 +34,7 @@ A native SwiftUI client for AI agents on your own server: chats, projects, files
 - **Cloud memory** · iCloud Keychain recovery for configured credentials and server profiles; encrypted MEGA backup and restore of supported workspace data and chat history.
 - **Native interface** · SwiftUI, Chats / Workspace / Settings, themes, accents, app icons, English, Russian and Ukrainian.
 - **Diagnostics** · Engine-specific HTTP status, request durations and shareable logs without credential values.
-- **CLI-Hub** · 79 catalog entries; 40 reviewed installable CLI-Anything tools. Installation requires owner confirmation and suitable dependencies.
+- **CLI** · 80 catalog entries; 40 installable CLI-Anything tools and Reverse API Engineer. Installation requires owner confirmation and suitable dependencies.
 - **Accounts** · Telegram CLI with separate engine-local sessions and encrypted phone/code/2FA sign-in. Live account login still requires device/server verification.
 
 ## Run your own server

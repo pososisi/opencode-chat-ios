@@ -8,10 +8,10 @@ root = pathlib.Path(__file__).resolve().parents[1]
 swift = (root / "Sources/Models/CLIHubCatalog.swift").read_text()
 revision = re.search(r'static let revision = "([a-f0-9]{40})"', swift)[1]
 rows = re.findall(r'CLIHubTool\(id: "([^"]+)"[^\n]+?executable: "([^"]+)", sourcePath: "([^"]*)"', swift)
-assert len(rows) == 79 and len({x[0] for x in rows}) == len(rows)
+assert len(rows) == 80 and len({x[0] for x in rows}) == len(rows)
 assert all(re.fullmatch(r"[a-zA-Z0-9_-]+", x) for row in rows for x in row[:2])
-installable = [(slug, exe, source) for slug, exe, source in rows if source]
-assert all(re.fullmatch(r"[A-Za-z0-9_-]+/agent-harness", source) for _, _, source in installable)
+installable = [(slug, exe, source) for slug, exe, source in rows if source or slug == "reverse-api-engineer"]
+assert all(re.fullmatch(r"[A-Za-z0-9_-]+/agent-harness", source) for _, _, source in installable if source)
 gateway = (root / "Gateway/agent-instructions.mjs").read_text()
 import json
 entries = json.loads(re.search(r'const cliHubTools = Object.freeze\((.+)\)\n', gateway)[1])
@@ -34,8 +34,8 @@ replacements = {
     r'\(quote(revision))': shlex.quote(revision),
     r'\(quote(source))': shlex.quote("git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + source),
 }
-def render(template):
-    for token, value in replacements.items():
+def render(template, overrides=None):
+    for token, value in {**replacements, **(overrides or {})}.items():
         template = template.replace(token, value)
     assert r'\(' not in template
     return template.replace(r'\\n', r'\n')
@@ -56,18 +56,34 @@ with tempfile.TemporaryDirectory() as tmp:
     fake.write_text("""#!/bin/sh
 set -eu
 if [ "$1" = "-c" ]; then exit 0; fi
+if [ "$1" = "-I" ]; then
+  shift
+  if [ "$1" = "-c" ]; then [ "${FIXTURE_OLD_PYTHON:-0}" != 1 ]; exit; fi
+fi
 [ "$1" = "-m" ] && [ "$2" = "venv" ]
-mkdir -p "$3/bin"
-cat > "$3/bin/python" <<'PYTHON'
+shift 2
+if [ "$1" = "--clear" ]; then shift; fi
+mkdir -p "$1/bin"
+cat > "$1/bin/python" <<'PYTHON'
 #!/bin/sh
 set -eu
-[ "$1" = "-m" ] && [ "$2" = "pip" ]
-case "$*" in *'git+https://github.com/HKUDS/CLI-Anything.git@'*) ;; *) exit 2 ;; esac
 bin="$(dirname "$0")"
-printf '#!/bin/sh\\n[ "$1" = "--help" ]\\n' > "$bin/cli-anything-shotcut"
-chmod +x "$bin/cli-anything-shotcut"
+if [ "$1" = "-I" ]; then
+  shift
+  if [ "$1" = "-c" ]; then [ "$(cat "$bin/rae-version" 2>/dev/null)" = "0.20.0" ]; exit; fi
+fi
+[ "$1" = "-m" ] && [ "$2" = "pip" ]
+case "$*" in
+ *'git+https://github.com/HKUDS/CLI-Anything.git@'*)
+  printf '#!/bin/sh\\n[ "$1" = "--help" ]\\n' > "$bin/cli-anything-shotcut"; chmod +x "$bin/cli-anything-shotcut" ;;
+ *'https://files.pythonhosted.org/'*'reverse_api_engineer-0.20.0-py3-none-any.whl#sha256=be3438ec3e0f8fe1f57ce4df9a1f3fc3e21da1a1b32761685f45a0ffbfdbd8bd'*)
+  case "$*" in *'--only-binary=:all:'*) ;; *) exit 33;; esac
+  printf '#!/bin/sh\\nexit 71\\n' > "$bin/reverse-api-engineer"; chmod +x "$bin/reverse-api-engineer"
+  echo '0.20.0' > "$bin/rae-version" ;;
+ *) exit 2 ;;
+esac
 PYTHON
-chmod +x "$3/bin/python"
+chmod +x "$1/bin/python"
 """)
     fake.chmod(0o755)
     env = dict(os.environ, HOME=str(tmp), PATH=str(binpath) + ":/usr/bin:/bin")
@@ -82,6 +98,40 @@ chmod +x "$3/bin/python"
     assert "OPENED_CLI_FOUND=shotcut" in run(inventory)
     marker = tmp / ".local/share/openedchat/cli-hub/shotcut/.opened-ready"
     assert marker.read_text().strip() == revision
+    # Separate RAE wheel installer; if the real entrypoint is launched the fake exits 71.
+    rae_wheel = re.search(r'return "(https://files.pythonhosted.org/[^"\n]+reverse_api_engineer-0\.20\.0-py3-none-any\.whl#sha256=[a-f0-9]{64})"', swift)[1]
+    rae_slug = "reverse-api-engineer"
+    rae_args = {
+        r'\(quote(source))': shlex.quote(rae_wheel),
+        r'\(tool.id)': rae_slug,
+        r'\(quote(tool.id))': shlex.quote(rae_slug),
+        r'\(tool.executable)': rae_slug,
+        r'\(tool.relativeExecutable)': ".local/share/openedchat/cli-hub/" + rae_slug + "/bin/" + rae_slug,
+        r"""\(deps.isEmpty ? "''" : deps)""": "'npm' 'npx'",
+    }
+    rae_install = render(install, rae_args)
+    rae_check = render(check, rae_args)
+    subprocess.run(["sh", "-n", "-c", rae_install], check=True, env=env)
+    old_python = subprocess.run(["sh", "-c", rae_install], env={**env,"FIXTURE_OLD_PYTHON":"1"}, text=True, capture_output=True)
+    assert old_python.returncode != 0 and 'Python 3.11+' in old_python.stdout
+    assert "OPENED_CLI_INSTALLED=1" not in subprocess.check_output(["sh","-c",rae_check], env=env, text=True)
+    rae_target = tmp / ".local/share/openedchat/cli-hub/reverse-api-engineer"
+    rae_target.mkdir()
+    (rae_target / "user-file").write_text("preserve")
+    unmanaged = subprocess.run(["sh", "-c", rae_install], env=env, text=True, capture_output=True)
+    assert unmanaged.returncode != 0 and 'unmanaged CLI folder' in unmanaged.stdout
+    assert (rae_target / "user-file").read_text() == "preserve"
+    (rae_target / "user-file").unlink()
+    rae_target.rmdir()
+    result = subprocess.check_output(["sh", "-c", rae_install], env=env, text=True)
+    assert "OPENED_CLI_INSTALL_OK" in result
+    assert (rae_target / ".opened-managed").read_text().strip() == "reverse-api-engineer-0.20.0"
+    assert "OPENED_CLI_INSTALL_OK" in subprocess.check_output(["sh", "-c", rae_install], env=env, text=True)
+    assert "OPENED_CLI_INSTALLED=1" in subprocess.check_output(["sh","-c",rae_check], env=env, text=True)
+    assert "OPENED_CLI_FOUND=reverse-api-engineer" in run(inventory)
+    (tmp / ".local/share/openedchat/cli-hub/reverse-api-engineer/bin/rae-version").write_text("0.19.0")
+    assert "OPENED_CLI_INSTALLED=1" not in subprocess.check_output(["sh","-c",rae_check], env=env, text=True)
+    assert "OPENED_CLI_FOUND=reverse-api-engineer" not in run(inventory)
     marker.write_text("wrong revision")
     assert "OPENED_CLI_INSTALLED=1" not in run(check)
     assert "OPENED_CLI_FOUND=shotcut" not in run(inventory)

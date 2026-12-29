@@ -162,3 +162,67 @@ test('OpenCode shared owner record fences commands and restoration requires fres
   await restored.run('opencode','key',{action:'click',sessionId:id,target:'e4'})
   assert.equal(calls,3)
 })
+
+test('missing initial viewer is recovered from documented live details without opening another browser', async()=>{
+  const requests=[]
+  const records=[]
+  let attempt=0
+  const fetcher=async (url,options)=>{
+    requests.push(url)
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live'})
+    if(url.endsWith('/live-details')){
+      attempt++
+      return Response.json(attempt===1
+        ? {sessionViewerUrl:'https://example.com/untrusted',wsUrl:control}
+        : {sessionViewerUrl:debug,wsUrl:control})
+    }
+    if(url.endsWith('/commands'))return Response.json({state:'completed',results:[{ok:true}],page:{url:'https://example.com'}})
+    if(url.endsWith('/'+id))return Response.json({id,status:'live'})
+    throw Error('Unexpected request')
+  }
+  const browser=new SteelBrowser({fetcher,onRecord:(record,url,progress)=>records.push({record,url,progress})})
+  const created=await browser.run('chat','key',{action:'start'})
+  assert.equal(created.status,'live')
+  assert.equal(records[0].url,'')
+  assert.equal(records[0].record.status,'live')
+  assert(!JSON.stringify(created).includes('session-only-token'))
+  assert.equal((await browser.run('chat','key',{action:'snapshot',sessionId:id})).ok,true)
+  assert.equal((await browser.view('chat',id,'key')).debugUrl,debug)
+  assert.equal(records.at(-1).progress.controlURL,control)
+  assert.equal(requests.filter(url=>url.endsWith('/sessions')).length,1)
+})
+
+test('concurrent view requests wait for one shared recovery and never launch a replacement session', async()=>{
+  let detailCalls=0, starts=0, resolveDetails, enteredDetails
+  const gate=new Promise(r=>{resolveDetails=r})
+  const entered=new Promise(r=>{enteredDetails=r})
+  const b=new SteelBrowser({fetcher:async url=>{
+    if(url.endsWith('/sessions')){starts++;return Response.json({id,status:'live'})}
+    if(url.endsWith('/live-details')){
+      detailCalls++
+      if(detailCalls<=2)return Response.json({})
+      enteredDetails()
+      await gate
+      return Response.json({sessionViewerUrl:debug,wsUrl:control})
+    }
+    if(url.endsWith('/'+id))return Response.json({id,status:'live'})
+    throw Error('Unexpected request')
+  }})
+  const started=await b.run('chat','key',{action:'start'})
+  assert.equal(detailCalls,2)
+  assert.equal(started.status,'live')
+  const first=b.view('chat',id,'key')
+  await entered
+  const second=b.view('chat',id,'key')
+  // Allow both callers to reach the same in-flight details request.
+  await new Promise(r=>setImmediate(r))
+  assert.equal(detailCalls,3)
+  resolveDetails()
+  const results=await Promise.all([first,second])
+  for(const result of results){
+    assert.equal(result.debugUrl,debug)
+    assert.equal(result.canControl,true)
+    assert(!JSON.stringify(result).includes('session-only-token'))
+  }
+  assert.equal(starts,1)
+})

@@ -27,6 +27,24 @@ export function ownerChange(current,method,params){
   if(method==='mcp/policy'){
     if(typeof params.enabled!=='boolean'||!exact(params,['confirmed','enabled']))throw Error('Invalid MCP confirmation preference')
     state.mcpAlwaysAsk=params.enabled
+  }else if(method==='context7/save'){
+    if(!exact(params,['confirmed','key','useExisting'])||typeof params.useExisting!=='boolean'||(params.key!==undefined&&params.useExisting))throw Error('Invalid Context7 settings')
+    const name='context7',host='mcp.context7.com',url='https://mcp.context7.com/mcp',description='Context7 public library documentation'
+    const prior=state.mcp[name],oldKey=state.keys[name]
+    if(prior&&(prior.url!==url||(prior.service!==undefined&&prior.service!==name)))throw Error('Existing Context7 name conflicts with another MCP; manage it separately')
+    const compatible=oldKey&&oldKey.host===host&&typeof oldKey.header==='string'&&oldKey.header.toLowerCase()==='authorization'&&oldKey.scheme==='bearer'&&typeof oldKey.key==='string'&&oldKey.key.length>=4
+    let bound=prior?.service===name
+    if(bound&&!compatible)throw Error('Existing Context7 credential conflicts; manage it separately')
+    if(params.useExisting){if(!compatible)throw Error('No compatible saved Context7 credential');bound=true}
+    if(params.key!==undefined){
+      if(typeof params.key!=='string'||params.key.length<4||params.key.length>4096||/[\x00-\x20\x7f-\uffff]/.test(params.key))throw Error('Invalid Context7 key')
+      if(oldKey&&(!compatible||oldKey.key!==params.key))throw Error('Existing Context7 key is not replaced; remove or manage it separately')
+      if(!oldKey&&Object.keys(state.keys).length>=32)throw Error('Credential limit reached')
+      if(!oldKey)state.keys[name]={host,header:'Authorization',scheme:'bearer',description:'Context7 API key',key:params.key}
+      bound=true
+    }
+    if(!prior&&Object.keys(state.mcp).length>=24)throw Error('MCP limit reached')
+    state.mcp[name]={name,url,description,...(bound?{service:name}:{})}
   }else if(method==='key/save'){
     const {id,host,header,scheme,description,key}=params
     if(!validID(id)||!hostOK(host)||typeof header!=='string'||!headerNames.has(header.toLowerCase())||!['bearer','raw'].includes(scheme)||
