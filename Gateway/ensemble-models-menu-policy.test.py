@@ -11,7 +11,8 @@ assert 'ForEach(members' not in section and 'ForEach(teams)' not in section
 assert 'CatalogQuery(ensembleSearchBinding.wrappedValue)' in section
 assert 'query.matches([model, provider, selectedProgramTitle])' in section
 assert 'ensembleRoleTab == .main ? $ensembleMainSearch : $ensembleReviewerSearch' in section
-assert 'ModelCatalogSurface(search: api.engineID == "ensemble" ? ensembleSearchBinding : $search, refresh: refreshModels)' in view
+assert 'let searchBinding: Binding<String> = api.engineID == "ensemble" ? ensembleSearchBinding : $search' in view
+assert 'ModelCatalogSurface(search: searchBinding, refresh: refreshModels)' in view
 surface = (root / 'Sources/Views/ModelsView.swift').read_text()
 assert 'var showsSearch = true' in surface and 'if showsSearch {' in surface
 assert 'ModelCatalogSurface(search: $search, refresh:' in surface
@@ -42,9 +43,10 @@ assert '.sheet(item: $ensembleMemberConnection' in view and 'ensembleRoleScope =
 assert 'ensembleScope + "|" + String(scenePhase == .active)' in view
 assert 'selection: $ensembleRoleTab' in view and '.pickerStyle(.segmented)' in view
 assert '.tag(EnsembleRoleTab.main)' in view and '.tag(EnsembleRoleTab.reviewer)' in view
-body = view.split('    var body: some View {',1)[1].split('        }.equatable()',1)[0]
-assert 'if api.engineID == "ensemble" {\n                ensembleCatalogContent\n            } else {' in body
-assert 'providerSection(group)' in body
+surface_body = view.split('private var catalogSurface:',1)[1].split('private var catalogToolbar:',1)[0]
+assert 'if api.engineID == "ensemble" {\n                    ensembleCatalogContent\n                } else {\n                    regularCatalogContent(groups)' in surface_body
+regular_body = view.split('private func regularCatalogContent(',1)[1].split('private var catalogSurface:',1)[0]
+assert 'providerSection(group)' in regular_body
 snapshot = view.split('private func catalogSnapshot(',1)[1].split('    var body:',1)[0]
 assert 'api.profileScope' in snapshot and 'scopedEnsembleStates.sorted' in snapshot
 assert 'ensembleRoleTab.rawValue' in snapshot and 'api.ensembleRoleVisibilityRevision' in snapshot
@@ -66,10 +68,10 @@ print('Ensemble Settings: two scoped role tabs, one current-engine card selector
 # Chat controls select models of existing roles, never the engine pair.
 
 chat=view.split('struct CodexModelMenu: View',1)[1]
-role_menu=chat.split('private func roleMenu(_ role: String)',1)[1].split('private var menuSnapshot:',1)[0]
+role_menu=chat.split('private func visibleRoleChoices(_ role: String)',1)[1].split('private var menuSnapshot:',1)[0]
 assert 'roleMenu("main")' in role_menu and 'roleMenu("reviewer")' in role_menu
 assert 'chooseRoleModel(choice)' in role_menu and 'api.select(' not in role_menu
-assert 'currentRoleOptions.filter { $0.role == role && api.ensembleRoleModelVisible' in role_menu
+assert 'currentRoleOptions.filter { option in' in role_menu and 'option.role == role && api.ensembleRoleModelVisible' in role_menu
 assert 'roleChoices[role]' in chat.split('private func roleSelected(_ role: String)',1)[1].split('private func chooseRoleModel',1)[0]
 assert 'api.setEnsembleRoleSelection(chat: reviewChat, team: api.model, role: option.role, model: option.id)' in chat
 assert 'api.call("ensemble/roleModels", ["team": team], allowWakeRetry: false)' in chat
@@ -89,7 +91,7 @@ print('Ensemble chat role models: scope-bound actual member catalog, separate se
 assert '"opened.ensemble.hidden." + nativeAuthScope + "." + role + "." + program' in gate
 assert 'hidden.subtract(models)' in gate and 'hidden.formUnion(models)' in gate
 assert 'guard hidden != previous else { return }' in gate
-assert 'api.ensembleRoleModelVisible($0.id, role: role, program: $0.program)' in role_menu
+assert 'api.ensembleRoleModelVisible(option.id, role: role, program: option.program)' in role_menu
 assert 'api.ensembleRoleModelVisible(option.id, role: option.role, program: option.program)' in chat
 assert 'api.ensembleRoleModelVisible($0.id, role: "reviewer", program: $0.program)' in chat
 assert 'selectedEnsembleRoles.allSatisfy' in desk and 'api.ensembleRoleModelVisible(selected, role: role, program:' in desk

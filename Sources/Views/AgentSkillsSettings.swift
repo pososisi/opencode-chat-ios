@@ -300,7 +300,7 @@ struct EGMReviewSettings: View {
                     apply(response)
                 } catch {
                     guard scope == original, generation == pollGeneration, !Task.isCancelled else { return }
-                    error = t("Статус не получен. Обновите экран после восстановления соединения.", "Status unavailable. Refresh after reconnecting.", "Статус недоступний. Оновіть екран після відновлення з’єднання.")
+                    self.error = t("Статус не получен. Обновите экран после восстановления соединения.", "Status unavailable. Refresh after reconnecting.", "Статус недоступний. Оновіть екран після відновлення з’єднання.")
                     return
                 }
             }
@@ -369,7 +369,7 @@ struct EGMReviewSettings: View {
         } catch {
             guard scope == original, busyID == operation, !Task.isCancelled else { return }
             routes = []
-            error = t("Ревью недоступно. Проверьте настройку и версию сервера.", "Review unavailable. Check configuration and server version.", "Рев’ю недоступне. Перевірте налаштування та версію сервера.")
+            self.error = t("Ревью недоступно. Проверьте настройку и версию сервера.", "Review unavailable. Check configuration and server version.", "Рев’ю недоступне. Перевірте налаштування та версію сервера.")
         }
     }
     private func refreshStatus(_ id: String) async {
@@ -389,10 +389,10 @@ struct EGMReviewSettings: View {
                 let options = try await api.call("egm/options", params, allowWakeRetry: false)
                 guard scope == original, busyID == operation, !Task.isCancelled else { return }
                 applyOptions(options)
-                if jobID == nil { error = t("Предыдущий запуск больше не найден на сервере.", "Previous review no longer exists on the server.", "Попередній запуск більше не знайдено на сервері.") }
+                if jobID == nil { self.error = t("Предыдущий запуск больше не найден на сервере.", "Previous review no longer exists on the server.", "Попередній запуск більше не знайдено на сервері.") }
             } catch {
                 guard scope == original, busyID == operation, !Task.isCancelled else { return }
-                error = t("Статус не получен.", "Status unavailable.", "Статус недоступний.")
+                self.error = t("Статус не получен.", "Status unavailable.", "Статус недоступний.")
             }
         }
     }
@@ -408,7 +408,7 @@ struct EGMReviewSettings: View {
             apply(response); pollGeneration = UUID()
         } catch {
             guard scope == expectedScope, busyID == operation, !Task.isCancelled else { return }
-            error = t("Не удалось подтвердить запуск. Обновите статус перед повтором.", "Start not confirmed. Refresh status before retrying.", "Не вдалося підтвердити запуск. Оновіть статус перед повтором.")
+            self.error = t("Не удалось подтвердить запуск. Обновите статус перед повтором.", "Start not confirmed. Refresh status before retrying.", "Не вдалося підтвердити запуск. Оновіть статус перед повтором.")
             remoteBusy = true
         }
     }
@@ -422,7 +422,7 @@ struct EGMReviewSettings: View {
             guard scope == original, busyID == operation, jobID == id, !Task.isCancelled else { return }
             apply(response); pollGeneration = UUID()
         } catch {
-            if scope == original && busyID == operation && !Task.isCancelled { error = t("Отмена не подтверждена.", "Cancellation not confirmed.", "Скасування не підтверджено.") }
+            if scope == original && busyID == operation && !Task.isCancelled { self.error = t("Отмена не подтверждена.", "Cancellation not confirmed.", "Скасування не підтверджено.") }
         }
     }
 }

@@ -383,65 +383,74 @@ struct CodexModelsView: View {
             AppLanguage.current.code, paletteRevision)
     }
 
-    var body: some View {
-        let groups = filteredGroups
-        StableMenuContent(snapshot: catalogSnapshot(groups)) {
-        ModelCatalogSurface(search: api.engineID == "ensemble" ? ensembleSearchBinding : $search, refresh: refreshModels) {
-            if api.engineID == "ensemble" {
-                ensembleCatalogContent
-            } else {
-            if api.engineID == "hermes" {
-                if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(AppTheme.danger) }
-                if !api.hermesProvidersSupported {
-                    Text(verbatim: CatalogLanguage.text("Для управления провайдерами обновите сервер Hermes.", "Update the Hermes server to manage providers.", "Для керування провайдерами оновіть сервер Hermes."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-
-            if api.busy && modelIDs.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Загружаем модели…").foregroundStyle(.secondary)
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-            if groups.isEmpty && api.engineID == "hermes" && modelIDs.isEmpty {
-                if api.hermesProvidersSupported {
-                    Button { openEditor(nil) } label: {
-                        Label("Добавить провайдера", systemImage: "plus.circle")
-                    }.disabled(api.busy).listRowBackground(AppTheme.cardBackground)
-                }
-                Text(verbatim: CatalogLanguage.text("Подключите провайдера для выбора модели.", "Connect a provider to choose a model.", "Підключіть провайдера для вибору моделі."))
-                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
-            } else if groups.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.largeTitle).foregroundStyle(.secondary)
-                    Text("Ничего не найдено").font(.headline)
-                    Text("Попробуйте другое название модели или провайдера.")
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 40)
-                .listRowBackground(Color.clear)
-            } else {
-                ForEach(groups) { group in
-                    providerSection(group)
-                }
-                Section {
-                    Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if api.providerIDs.allSatisfy({ api.IDs(for: $0, visibleOnly: true).isEmpty }) {
-                        Text("Включите модель для отправки запросов.").foregroundStyle(.secondary)
-                    }
-                    if api.engineID == "codex" && api.providersSupported {
-                        Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
-            }
+    @ViewBuilder
+    private func regularCatalogContent(_ groups: [ProviderGroup]) -> some View {
+        if api.engineID == "hermes" {
+            if let hermesError { Text(verbatim: hermesError).font(.footnote).foregroundStyle(AppTheme.danger) }
+            if !api.hermesProvidersSupported {
+                Text(verbatim: CatalogLanguage.text("Для управления провайдерами обновите сервер Hermes.", "Update the Hermes server to manage providers.", "Для керування провайдерами оновіть сервер Hermes."))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
+
+        if api.busy && modelIDs.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Загружаем модели…").foregroundStyle(.secondary)
+            }.listRowBackground(AppTheme.cardBackground)
+        }
+        if groups.isEmpty && api.engineID == "hermes" && modelIDs.isEmpty {
+            if api.hermesProvidersSupported {
+                Button { openEditor(nil) } label: {
+                    Label("Добавить провайдера", systemImage: "plus.circle")
+                }.disabled(api.busy).listRowBackground(AppTheme.cardBackground)
+            }
+            Text(verbatim: CatalogLanguage.text("Подключите провайдера для выбора модели.", "Connect a provider to choose a model.", "Підключіть провайдера для вибору моделі."))
+                .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+        } else if groups.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.largeTitle).foregroundStyle(.secondary)
+                Text("Ничего не найдено").font(.headline)
+                Text("Попробуйте другое название модели или провайдера.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 40)
+            .listRowBackground(Color.clear)
+        } else {
+            ForEach(groups) { group in
+                providerSection(group)
+            }
+            Section {
+                Text("Отмеченные модели доступны в меню чата. Скрытые здесь можно включить обратно.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if api.providerIDs.allSatisfy({ api.IDs(for: $0, visibleOnly: true).isEmpty }) {
+                    Text("Включите модель для отправки запросов.").foregroundStyle(.secondary)
+                }
+                if api.engineID == "codex" && api.providersSupported {
+                    Text("Для собственного API нужна поддержка Responses API. Оплата происходит отдельно от подписки ChatGPT. Истории провайдеров разделены.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+        }
+    }
+
+    private var catalogSurface: some View {
+        let groups: [ProviderGroup] = filteredGroups
+        let searchBinding: Binding<String> = api.engineID == "ensemble" ? ensembleSearchBinding : $search
+        return StableMenuContent(snapshot: catalogSnapshot(groups)) {
+            ModelCatalogSurface(search: searchBinding, refresh: refreshModels) {
+                if api.engineID == "ensemble" {
+                    ensembleCatalogContent
+                } else {
+                    regularCatalogContent(groups)
+                }
+            }
         }.equatable()
-        .toolbar {
+    }
+
+    @ToolbarContentBuilder
+    private var catalogToolbar: some ToolbarContent {
             if api.engineID == "ensemble" {
                 ToolbarItem(placement: .principal) {
                     Picker(CatalogLanguage.text("Роль", "Role", "Роль"), selection: $ensembleRoleTab) {
@@ -467,7 +476,11 @@ struct CodexModelsView: View {
                     .accessibilityLabel("Добавить провайдера")
                 }
             }
-        }
+    }
+
+    private var catalogLifecycle: some View {
+        catalogSurface
+        .toolbar { catalogToolbar }
         .task(id: api.engineID == "ensemble" ? ensembleScope + "|" + String(scenePhase == .active) + "|" + String(api.isNetworkActive) : "") {
             if api.engineID == "ensemble", scenePhase == .active {
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -484,6 +497,10 @@ struct CodexModelsView: View {
                 catch { hermesError = L10n.error(error) }
             }
         }
+    }
+
+    private var catalogSheets: some View {
+        catalogLifecycle
         .sheet(item: $ensembleMemberConnection, onDismiss: {
             let scope = ensembleConnectionScope
             ensembleConnectionScope = ""
@@ -496,6 +513,10 @@ struct CodexModelsView: View {
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
+    }
+
+    var body: some View {
+        catalogSheets
         .alert("Удалить провайдера?", isPresented: $confirmDelete) {
             Button("Удалить", role: .destructive) {
                 api.run {
@@ -1079,45 +1100,81 @@ struct CodexModelMenu: View {
             team: api.engineID == "ensemble" ? api.model : nil, ensembleModel: ensembleOption?.id,
             scope: reviewerScope)
     }
-    @ViewBuilder private func roleMenu(_ role: String) -> some View {
-        let isReviewer = role == "reviewer"
-        let choices = currentRoleOptions.filter { $0.role == role && api.ensembleRoleModelVisible($0.id, role: role, program: $0.program) }.sorted { menuNameOrder($0.id, $0.id, $1.id, $1.id) }
-        let member = isReviewer ? selectedTeam?.reviewer : selectedTeam?.lead
-        let hiddenSelection = roleChoices[role].map { id in
-            member.map { !api.ensembleRoleModelVisible(id, role: role, program: $0) } ?? false
-        } ?? false
-        Menu {
-            if let member { Text(verbatim: memberTitle(member)) }
-            if choices.isEmpty {
-                Text(verbatim: roleCatalogueAvailable
-                     ? tr("Нет доступных моделей", "No available models", "Немає доступних моделей")
-                     : tr("Настройте участников или обновите сервер", "Configure members or update server", "Налаштуйте учасників або оновіть сервер"))
+    private func visibleRoleChoices(_ role: String) -> [RoleOption] {
+        let visible: [RoleOption] = currentRoleOptions.filter { option in
+            option.role == role && api.ensembleRoleModelVisible(option.id, role: role, program: option.program)
+        }
+        return visible.sorted { left, right in
+            menuNameOrder(left.id, left.id, right.id, right.id)
+        }
+    }
+    private func roleSelectionHidden(_ role: String, member: String?) -> Bool {
+        guard let id = roleChoices[role], let member else { return false }
+        return !api.ensembleRoleModelVisible(id, role: role, program: member)
+    }
+    private func roleMenuTitle(_ role: String, hiddenSelection: Bool) -> String {
+        let title: String = role == "reviewer" ? reviewerRole : mainRole
+        let selection: String = roleSelected(role) ?? tr("По умолчанию", "Default", "Типово")
+        let suffix: String = hiddenSelection ? " · " + tr("Скрыта", "Hidden", "Приховано") : ""
+        return title + " · " + selection + suffix
+    }
+    @ViewBuilder
+    private func roleModelChoices(_ role: String, choices: [RoleOption], member: String?) -> some View {
+        if let member { Text(verbatim: memberTitle(member)) }
+        if choices.isEmpty {
+            Text(verbatim: roleCatalogueAvailable
+                 ? tr("Нет доступных моделей", "No available models", "Немає доступних моделей")
+                 : tr("Настройте участников или обновите сервер", "Configure members or update server", "Налаштуйте учасників або оновіть сервер"))
+        }
+        ForEach(choices, id: \.id) { choice in
+            Button { chooseRoleModel(choice) } label: {
+                if roleSelected(role) == choice.id { Label(choice.id, systemImage: "checkmark") }
+                else { Text(verbatim: choice.id) }
             }
-            ForEach(choices, id: \.id) { choice in
-                Button { chooseRoleModel(choice) } label: {
-                    if roleSelected(role) == choice.id { Label(choice.id, systemImage: "checkmark") }
-                    else { Text(verbatim: choice.id) }
-                }
+        }
+    }
+    @ViewBuilder
+    private func roleSelectionActions(_ role: String, hiddenSelection: Bool) -> some View {
+        if hiddenSelection {
+            Text(verbatim: tr("Выбранная модель скрыта. Выберите другую или сбросьте выбор.", "Selected model is hidden. Choose another or clear selection.", "Вибрану модель приховано. Оберіть іншу або скиньте вибір."))
+        }
+        if roleChoices[role] != nil {
+            Button { clearRoleModel(role) } label: {
+                Label(tr("Сбросить выбор", "Clear selection", "Скинути вибір"), systemImage: "arrow.uturn.backward")
             }
-            if hiddenSelection {
-                Text(verbatim: tr("Выбранная модель скрыта. Выберите другую или сбросьте выбор.", "Selected model is hidden. Choose another or clear selection.", "Вибрану модель приховано. Оберіть іншу або скиньте вибір."))
-            }
-            if roleChoices[role] != nil {
-                Button { clearRoleModel(role) } label: { Label(tr("Сбросить выбор", "Clear selection", "Скинути вибір"), systemImage: "arrow.uturn.backward") }
-            }
+        }
+    }
+    @ViewBuilder
+    private func roleIndependentReviewActions(hiddenSelection: Bool) -> some View {
+        Divider()
+        Button { launchReview(ensembleOption: selectedEnsembleReviewer) } label: {
+            Label(tr("Начать независимое ревью", "Start independent review", "Почати незалежне рев’ю"), systemImage: "checklist")
+        }.disabled(selectedEnsembleReviewer == nil)
+        if roleSelected("reviewer") != nil && selectedEnsembleReviewer == nil && !hiddenSelection {
+            Text(verbatim: tr("Для независимого ревью нужен совместимый API участника", "Independent review requires a compatible member API", "Для незалежного рев’ю потрібен сумісний API учасника"))
+        }
+    }
+
+    private func roleMenu(_ role: String) -> some View {
+        let isReviewer: Bool = role == "reviewer"
+        let choices: [RoleOption] = visibleRoleChoices(role)
+        let member: String? = isReviewer ? selectedTeam?.reviewer : selectedTeam?.lead
+        let hiddenSelection: Bool = roleSelectionHidden(role, member: member)
+        let title: String = roleMenuTitle(role, hiddenSelection: hiddenSelection)
+        let symbol: String = isReviewer ? "checkmark.shield" : "cpu"
+        let unavailable: Bool = locked || selectedTeam == nil
+        return Menu {
+            roleModelChoices(role, choices: choices, member: member)
+            roleSelectionActions(role, hiddenSelection: hiddenSelection)
             if isReviewer && api.egmBundled {
-                Divider()
-                Button { launchReview(ensembleOption: selectedEnsembleReviewer) } label: {
-                    Label(tr("Начать независимое ревью", "Start independent review", "Почати незалежне рев’ю"), systemImage: "checklist")
-                }.disabled(selectedEnsembleReviewer == nil)
-                if roleSelected("reviewer") != nil && selectedEnsembleReviewer == nil && !hiddenSelection {
-                    Text(verbatim: tr("Для независимого ревью нужен совместимый API участника", "Independent review requires a compatible member API", "Для незалежного рев’ю потрібен сумісний API учасника"))
-                }
+                roleIndependentReviewActions(hiddenSelection: hiddenSelection)
             }
-            Button { Task { await loadReviewers() } } label: { Label(tr("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise") }
+            Button { Task { await loadReviewers() } } label: {
+                Label(tr("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise")
+            }
         } label: {
-            Label((isReviewer ? reviewerRole : mainRole) + (roleSelected(role).map { " · " + $0 } ?? " · " + tr("По умолчанию", "Default", "Типово")) + (hiddenSelection ? " · " + tr("Скрыта", "Hidden", "Приховано") : ""), systemImage: isReviewer ? "checkmark.shield" : "cpu")
-        }.disabled(locked || selectedTeam == nil)
+            Label(title, systemImage: symbol)
+        }.disabled(unavailable)
     }
     @ViewBuilder private var ensembleRoles: some View {
         roleMenu("main")
