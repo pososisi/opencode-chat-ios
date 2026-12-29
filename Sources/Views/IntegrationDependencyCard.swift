@@ -203,20 +203,20 @@ private struct IntegrationDependencyCard: ViewModifier {
                         Button { gate.retryCheck() } label: {
                             Label(CatalogLanguage.text("Повторить проверку", "Check again", "Повторити перевірку"), systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity, minHeight: 42)
-                        }.buttonStyle(.bordered).tint(AppTheme.accent)
+                        }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent)
                     }
                     if gate.installedVersion != nil && !gate.busy {
                         Button { gate.connectInstalled() } label: {
                             IntegrationCredentialActionLabel(title: CatalogLanguage.text("Оставить старый", "Keep existing", "Залишити старий"), busy: false)
-                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                        }.nativeStretchActionButton().tint(AppTheme.accent)
                         Button { gate.install(forceReinstall: true) } label: {
                             IntegrationCredentialActionLabel(title: CatalogLanguage.text("Переустановить", "Reinstall", "Перевстановити"), busy: false)
-                        }.buttonStyle(.bordered).tint(AppTheme.accent)
+                        }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent)
                     }
                     if gate.canInstall {
                         Button { gate.install() } label: {
                             IntegrationCredentialActionLabel(title: CatalogLanguage.text("Установить и подключить", "Install and connect", "Встановити й підключити"), busy: gate.installing)
-                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                        }.nativeStretchActionButton().tint(AppTheme.accent)
                     }
                     if !gate.installing && (!gate.installationApproved || !gate.busy) {
                         Button { gate.cancel() } label: {
@@ -224,7 +224,7 @@ private struct IntegrationDependencyCard: ViewModifier {
                                  ? CatalogLanguage.text("Закрыть", "Close", "Закрити")
                                  : CatalogLanguage.text("Отмена", "Cancel", "Скасувати"))
                                 .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 42)
-                        }.buttonStyle(.bordered).tint(AppTheme.primaryInk)
+                        }.nativeStretchActionButton(prominent: false).tint(AppTheme.primaryInk)
                     }
                 }.padding(20)
             }.background(AppBackdrop())

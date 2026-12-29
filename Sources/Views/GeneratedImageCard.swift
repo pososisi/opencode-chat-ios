@@ -198,7 +198,7 @@ struct GeneratedImageCard: View {
                     .font(.caption.weight(.semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .accentActionForeground(minimumContrast: 4.5)
             .disabled(isGenerating)
 
             Spacer(minLength: 0)

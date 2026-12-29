@@ -300,7 +300,7 @@ private struct CLIHubDetail: View {
                     if probe?.installed != true {
                         Button { Task { await prepareInstall() } } label: {
                             IntegrationCredentialActionLabel(title: cliText("Установить", "Install", "Встановити"), busy: busy)
-                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!mayPrepare)
+                        }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!mayPrepare)
                     }
                 } else {
                     Text(cliText("Автоматическая установка этого инструмента пока недоступна. Требования указаны выше.", "Automatic installation is not available for this entry. See the requirements above.", "Автоматичне встановлення цього інструмента поки недоступне. Вимоги наведено вище."))
@@ -401,7 +401,7 @@ private struct CLIHubDetail: View {
                         Task { await install(preview) }
                     } label: {
                         IntegrationCredentialActionLabel(title: cliText("Установить", "Install", "Встановити"), busy: false)
-                    }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                    }.nativeStretchActionButton().tint(AppTheme.accent)
                     Button(cliText("Отмена", "Cancel", "Скасувати"), role: .cancel) {
                         installPreview = nil
                         onObserved?(.canceled)

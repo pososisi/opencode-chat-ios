@@ -80,7 +80,7 @@ struct CodemagicSettingsView: View {
             } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: codemagic.isConnected, token: true), busy: codemagic.isBusy)
             }
-            .buttonStyle(.borderedProminent)
+            .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(
                 codemagic.isBusy

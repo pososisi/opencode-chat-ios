@@ -80,7 +80,7 @@ struct GitHubSettingsView: View {
             Button { showOAuth = true } label: {
                 Label(CatalogLanguage.text("Войти через GitHub", "Sign in with GitHub", "Увійти через GitHub"), systemImage: "person.crop.circle")
                     .frame(maxWidth: .infinity)
-            }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(github.isBusy)
+            }.nativeStretchActionButton().tint(AppTheme.accent).disabled(github.isBusy)
         } header: { Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення")) }
         footer: { Text(verbatim: CatalogLanguage.text("Вход по коду на официальном сайте GitHub.", "Sign in with a code on the official GitHub website.", "Вхід за кодом на офіційному сайті GitHub.")) }
     }
@@ -98,7 +98,7 @@ struct GitHubSettingsView: View {
                     }
                 } label: {
                     IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: github.isConnected, token: true), busy: github.isBusy)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(github.isBusy || tokenField.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Fine-grained: Contents, Pull requests и Metadata — read; Actions — read/write для сборки. Classic: repo, workflow, project.", "Fine-grained: Contents, Pull requests and Metadata — read; Actions — read/write for builds. Classic: repo, workflow, project.", "Fine-grained: Contents, Pull requests і Metadata — read; Actions — read/write для збірки. Classic: repo, workflow, project."))
                 Link(destination: fineGrainedURL) { Label(CatalogLanguage.text("Создать fine-grained token", "Create fine-grained token", "Створити fine-grained token"), systemImage: "arrow.up.right.square") }

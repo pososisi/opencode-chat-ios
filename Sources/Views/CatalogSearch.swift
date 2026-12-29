@@ -64,7 +64,7 @@ struct CatalogSearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .accentActionForeground()
                         .frame(width: 30, height: 44)
                 }
                 .buttonStyle(.plain)

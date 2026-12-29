@@ -6,7 +6,11 @@ assert 'let receipt = readReceipt' in read and 'let scope = readScope' in read
 assert 'receipt == readReceipt, sentActive == active' in read
 assert 'receipt == readReceipt, sentActive == active else' in read.split('await ProcessHistory.codexQueued',1)[1]
 assert 'elapsed < 45 && settlingReads < 65 && (finalPending || settlingAnswerHits < 2)' in read
-assert read.index('active = latestID') < read.index('active = running ? latestID : ""')
+assert read.index('if active != latestID { active = latestID }') < read.index('let nextActive = running ? latestID : ""')
+assert 'if active != nextActive { active = nextActive }' in read
+assert '@State private var readInternals = DeskReadInternals()' in s
+assert 'nonmutating set { readInternals.receipt = newValue }' in s
+assert '@State private var readReceipt = UUID()' not in s
 assert 'finalResponseMissing' in read and 'if success && !answer.isEmpty' in read
 assert 'awaitingFinalResponse' in s and 'Receiving response…' in s
 assert 'canInterrupt: !active.isEmpty && !api.busy && !awaitingFinalResponse' in s

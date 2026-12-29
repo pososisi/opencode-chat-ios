@@ -172,7 +172,7 @@ struct CodexFiles: View {
                     Button { directoryInput = root; askDirectory = true } label: {
                         Label("Абсолютный путь", systemImage: "folder.badge.questionmark")
                     }.disabled(checkingAccess)
-                } label: { Image(systemName: "folder.badge.gearshape") }
+                } label: { Image(systemName: "folder.badge.gearshape").accentActionForeground() }
                 .accessibilityLabel("Выбрать папку")
             }
         }

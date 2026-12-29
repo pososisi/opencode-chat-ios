@@ -41,7 +41,7 @@ struct GitHubDeviceLoginView: View {
                             } label: {
                                 Label(t("Скопировать код и открыть GitHub", "Copy code and open GitHub", "Скопіювати код і відкрити GitHub"), systemImage: "arrow.up.right.square")
                                     .frame(maxWidth: .infinity)
-                            }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                            }.nativeStretchActionButton().tint(AppTheme.accent)
                             Text(verbatim: t("Проверьте, что на сайте указано Opened Chat. Разрешите доступ и вернитесь в приложение. Не передавайте код другим.", "Confirm that the site shows Opened Chat. Approve access and return to this app. Never share the code.", "Перевірте, що на сайті вказано Opened Chat. Дозвольте доступ і поверніться до застосунку. Не передавайте код іншим."))
                                 .font(.footnote).foregroundStyle(.secondary)
                             if copied { Text(verbatim: t("Код скопирован", "Code copied", "Код скопійовано")).font(.caption).foregroundStyle(.secondary) }
@@ -77,7 +77,7 @@ struct GitHubDeviceLoginView: View {
             .settingsSurface()
             .navigationTitle("GitHub")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(t("Закрыть", "Close", "Закрити")) { stop(); dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button { stop(); dismiss() } label: { Text(t("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) } } }
         }
         .interactiveDismissDisabled(running)
         .onAppear {

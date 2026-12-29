@@ -67,7 +67,7 @@ struct JuiceSettingsView: View {
             } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
-            .buttonStyle(.borderedProminent)
+            .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(
                 isSaving || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

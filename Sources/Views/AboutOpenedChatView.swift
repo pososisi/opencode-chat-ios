@@ -242,16 +242,15 @@ struct AboutOpenedChatView: View {
                 Link(destination: repository) {
                     Label("GitHub", systemImage: "arrow.up.right.square")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.actionInk)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(AppTheme.actionGradient, in: Capsule())
+                        .modifier(AccentGradientPillSurface())
                 }
                 ShareLink(item: repository) {
                     Label(t("Поделиться", "Share", "Поділитися"), systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.primaryInk)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(GlassPillBackground())
+                        .modifier(InteractiveGlassPillSurface())
                 }
             }
             Text(verbatim: t("Открытый проект · сторонние API могут быть платными.",

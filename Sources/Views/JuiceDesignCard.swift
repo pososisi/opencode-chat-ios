@@ -283,7 +283,7 @@ private struct JuicePreviewSheet: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Готово") {
                             dismiss()
-                        }
+                        }.tint(AppTheme.accent)
                     }
                 }
         }

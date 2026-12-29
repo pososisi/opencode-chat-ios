@@ -14,7 +14,19 @@ const identifier=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v
 const stamp=()=>Math.floor(Date.now()/1000)
 const modelLabel=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,159}$/.test(value)&&!/(?:^|\/)(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(value)?value:undefined
 
-const memberMethods=new Set(['ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave'])
+const memberMethods=new Set(['ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave','ensemble/opencode/providerDetails','ensemble/opencode/providerUpdate'])
+// API-key presets only, not authenticated accounts or an inferred model list.
+// Endpoints from the providers' own OpenAI Chat Completions documentation.
+const opencodeProviderPresets=[
+  {id:'cerebras',name:'Cerebras',baseURL:'https://api.cerebras.ai/v1'},
+  {id:'deepseek',name:'DeepSeek',baseURL:'https://api.deepseek.com/v1'},
+  {id:'fireworks-ai',name:'Fireworks AI',baseURL:'https://api.fireworks.ai/inference/v1'},
+  {id:'groq',name:'Groq',baseURL:'https://api.groq.com/openai/v1'},
+  {id:'mistral',name:'Mistral AI',baseURL:'https://api.mistral.ai/v1'},
+  {id:'openrouter',name:'OpenRouter',baseURL:'https://openrouter.ai/api/v1'},
+  {id:'togetherai',name:'Together AI',baseURL:'https://api.together.ai/v1'},
+  {id:'xai',name:'xAI',baseURL:'https://api.x.ai/v1'}
+]
 const exactParams=(p,keys)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>keys.includes(k))
 const shellArg=s=>"'"+String(s).replaceAll("'","'\\''")+"'"
 const cleanID=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,159}$/.test(x)&&!/(?:^|[/:])(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(x)
@@ -94,9 +106,9 @@ function codexMemberProxy(){
     for(const sig of ['SIGINT','SIGTERM','SIGHUP'])process.on(sig,()=>{try{child.kill(sig)}catch{}})
   })
 }
-function captureMember(bin,args,options,timeout=12000){return new Promise((ok,fail)=>{
+function captureMember(bin,args,options,timeout=12000,acceptExit1=false){return new Promise((ok,fail)=>{
   execFile(bin,args,{...options,timeout,maxBuffer:1024*1024,encoding:'utf8'},(error,output)=>{
-    if(error)return fail(Error('Native member CLI request failed'))
+    if(error&&!(acceptExit1&&error.code===1&&!error.killed&&!error.signal))return fail(Error('Native member CLI request failed'))
     ok(output)
   })
 })}
@@ -287,28 +299,75 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     return {configured:!!readClaudeAPIKey(p)}
   })}
   function opencodeFiles(p){return{config:resolve(p,'config','opencode','opencode.json'),auth:resolve(p,'data','opencode','auth.json')}}
+  function opencodeAPIConfigured(){
+    try{
+      const p=paths('opencode'),credentials=readPrivate(opencodeFiles(p).auth,{})
+      return Object.values(credentials).some(credential=>credential?.type==='api'&&privateKeyValid(credential.key))
+    }catch{return false}
+  }
   async function opencodeVersion(p){
     const bin=executable('opencode')
     return (await captureMember(bin,['--version'],{cwd:p,env:memberEnv('opencode',p)},7000)).trim()
   }
+  const validOpenCodeProviderID=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(id)&&!['__proto__','constructor','prototype','opencode','openai','chatgpt'].includes(id.toLowerCase())
+  const opencodeSecrets=(config,auth)=>Object.values(auth).flatMap(c=>[c?.key,c?.access,c?.refresh]).concat(Object.values(config.provider??{}).map(c=>c?.options?.apiKey)).filter(x=>typeof x==='string'&&x)
+  function checkedOpenCodeProviderFields({providerID,name,baseURL,models,key}={}){
+    if(!validOpenCodeProviderID(providerID)||typeof name!=='string'||name.trim().length<1||name.length>100||/[\x00-\x1f\x7f]/.test(name)||
+       typeof baseURL!=='string'||!privateKeyValid(key)||!Array.isArray(models)||!models.length||models.length>32||models.some(x=>!cleanID(x)||!cleanID(providerID+'/'+x)||x.includes(key)||['__proto__','constructor','prototype'].includes(x))||[providerID,name,baseURL].some(x=>x.includes(key)))throw Error('Invalid OpenCode provider fields')
+    let url;try{url=new URL(baseURL)}catch{throw Error('Invalid OpenCode HTTPS URL')}
+    if(url.protocol!=='https:'||!url.hostname||url.username||url.password||url.search||url.hash||url.href.length>2048||url.href.includes(key))throw Error('Enter a trusted HTTPS endpoint')
+    return {providerID,name:name.trim(),baseURL:url.href.replace(/\/+$/,''),models:[...new Set(models)],key}
+  }
+  function storedOpenCodeProvider(config,auth,providerID){
+    // Limit editing to the exact managed convention written by providerSave;
+    // do not reinterpret stock, OAuth, or owner-managed advanced configs.
+    if(!validOpenCodeProviderID(providerID)||!config?.provider||typeof config.provider!=='object'||Array.isArray(config.provider)||!auth||typeof auth!=='object'||Array.isArray(auth)||!Object.hasOwn(config.provider,providerID)||!Object.hasOwn(auth,providerID))throw Error('OpenCode provider editing is unavailable')
+    const entry=config.provider[providerID],credential=auth[providerID]
+    if(!exactParams(entry,['name','npm','options','models'])||entry.npm!=='@ai-sdk/openai-compatible'||!exactParams(entry.options,['baseURL'])||
+       !entry.models||typeof entry.models!=='object'||Array.isArray(entry.models)||!exactParams(credential,['type','key'])||credential.type!=='api'||!privateKeyValid(credential.key))throw Error('OpenCode provider editing is unavailable')
+    const models=Object.keys(entry.models)
+    if(models.some(id=>!exactParams(entry.models[id],['name'])||entry.models[id].name!==id))throw Error('OpenCode provider editing is unavailable')
+    const checked=checkedOpenCodeProviderFields({providerID,name:entry.name,baseURL:entry.options.baseURL,models,key:credential.key})
+    if(checked.name!==entry.name||checked.baseURL!==entry.options.baseURL||[checked.providerID,checked.name,checked.baseURL,...checked.models].some(value=>opencodeSecrets(config,auth).some(secret=>value.includes(secret))))throw Error('OpenCode provider editing is unavailable')
+    return checked
+  }
+  function publicOpenCodeProvider({providerID,name,baseURL,models}){return {providerID,name,baseURL,models,configured:true}}
+  function opencodeProviderEntry({name,baseURL,models}){return {name,npm:'@ai-sdk/openai-compatible',options:{baseURL},models:Object.fromEntries(models.map(id=>[id,{name:id}]))}}
+  async function requireOpenCodeProviderVersion(p){if(!/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(p)))throw Error('OpenCode provider editing is unavailable for this CLI version')}
+  function opencodeProviderEditable(config,auth,providerID){try{storedOpenCodeProvider(config,auth,providerID);return !!statusOptions('opencode')}catch{return false}}
   async function opencodeCatalog(){
     const p=paths('opencode'),{config,auth}=opencodeFiles(p),conf=readPrivate(config,{}),credentials=readPrivate(auth,{})
     const bin=executable('opencode')
     const data=await captureMember(bin,['models'],{cwd:p,env:memberEnv('opencode',p)},20000)
+    const secrets=opencodeSecrets(conf,credentials)
+    const containsSecret=value=>secrets.some(key=>value.includes(key))
     const found=new Map()
     for(const line of data.split(/\r?\n/)){
       const id=line.trim()
       if(!cleanID(id)||!id.includes('/')||id.length>160)continue
       const provider=id.slice(0,id.indexOf('/'));if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(provider))continue
-      if(Object.values(credentials).some(c=>typeof c?.key==='string'&&c.key&&(id.includes(c.key))))continue
-      if(!found.has(provider))found.set(provider,{id:provider,name:provider,configured:Object.hasOwn(credentials,provider),models:[]})
+      if(containsSecret(id))continue
+      const configEntry=Object.hasOwn(conf.provider??{},provider)?conf.provider[provider]:null
+      // OpenCode may merge its stock registry into an explicitly configured
+      // OpenAI-compatible provider. Only expose the exact model IDs the member
+      // saved, intersected with the native CLI's real catalogue. Never expand
+      // such a provider with the registry's other models.
+      const modelID=id.slice(provider.length+1)
+      if(configEntry?.npm==='@ai-sdk/openai-compatible'&&!Object.hasOwn(configEntry.models??{},modelID))continue
+      const name=typeof configEntry?.name==='string'&&configEntry.name.trim().length>0&&configEntry.name.length<=100&&!/[\x00-\x1f\x7f]/.test(configEntry.name)&&!containsSecret(configEntry.name)?configEntry.name:opencodeProviderPresets.find(x=>x.id===provider)?.name??provider
+      const credential=Object.hasOwn(credentials,provider)?credentials[provider]:null
+      const configured=credential?.type==='api'?privateKeyValid(credential.key):credential?.type==='oauth'&&(typeof credential.access==='string'&&!!credential.access||typeof credential.refresh==='string'&&!!credential.refresh)
+      if(!found.has(provider))found.set(provider,{id:provider,name,configured:!!configured,editable:opencodeProviderEditable(conf,credentials,provider),models:[]})
       const group=found.get(provider)
-      if(!group.models.some(m=>m.id===id))group.models.push({id,name:id.slice(provider.length+1)})
+      if(!group.models.some(m=>m.id===id))group.models.push({id,name:modelID})
     }
     const providers=[...found.values()].sort((a,b)=>a.id.localeCompare(b.id))
     if(providers.reduce((n,x)=>n+x.models.length,0)>10000)throw Error('OpenCode model catalogue too large')
+    // File shape alone cannot advertise edit support on an incompatible CLI.
+    if(providers.some(x=>x.editable))try{await requireOpenCodeProviderVersion(p)}catch{for(const group of providers)group.editable=false}
     const selectedModel=cleanID(conf.model)&&providers.some(x=>x.models.some(m=>m.id===conf.model))?conf.model:undefined
-    return {providers,...(selectedModel?{selectedModel}:{})}
+    const availableProviders=opencodeProviderPresets.filter(x=>!Object.hasOwn(conf.provider??{},x.id)&&!Object.hasOwn(credentials,x.id))
+    return {providers,availableProviders,...(selectedModel?{selectedModel}:{})}
   }
   async function opencodeSelect(model){return change(async()=>{
     if(!cleanID(model))throw Error('Invalid OpenCode model')
@@ -320,32 +379,67 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     return {selectedModel:model}
   })}
   async function opencodeSave(params){return change(async()=>{
-    const {providerID,name,baseURL,models,key}=params
-    if(typeof providerID!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(providerID)||['__proto__','constructor','prototype','opencode','openai','chatgpt'].includes(providerID.toLowerCase())||
-       typeof name!=='string'||name.trim().length<1||name.length>100||/[\x00-\x1f]/.test(name)||!privateKeyValid(key)||!Array.isArray(models)||!models.length||models.length>32||models.some(x=>!cleanID(x)||x.includes(key)||['__proto__','constructor','prototype'].includes(x))||[providerID,name,baseURL].some(x=>typeof x==='string'&&x.includes(key)))throw Error('Invalid OpenCode provider fields')
-    let url;try{url=new URL(baseURL)}catch{throw Error('Invalid OpenCode HTTPS URL')}
-    if(url.protocol!=='https:'||!url.hostname||url.username||url.password||url.search||url.hash||url.href.length>2048)throw Error('Enter a trusted HTTPS endpoint')
+    const checked=checkedOpenCodeProviderFields(params),{providerID,key}=checked
     const p=paths('opencode')
-    if(!/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(p)))throw Error('OpenCode provider editing is unavailable for this CLI version')
+    await requireOpenCodeProviderVersion(p)
     const files=opencodeFiles(p),config=readPrivate(files.config,{}),auth=readPrivate(files.auth,{})
     if(Object.hasOwn(config.provider??{},providerID)||Object.hasOwn(auth,providerID))throw Error('Provider already exists; use a distinct ID')
-    const entry={name:name.trim(),npm:'@ai-sdk/openai-compatible',options:{baseURL:url.href.replace(/\/+$/,'')},models:Object.fromEntries([...new Set(models)].map(id=>[id,{name:id}]))}
-    const next={...config,provider:{...(config.provider??{}),[providerID]:entry}},nextAuth={...auth,[providerID]:{type:'api',key}}
+    const next={...config,provider:{...(config.provider??{}),[providerID]:opencodeProviderEntry(checked)}},nextAuth={...auth,[providerID]:{type:'api',key}}
     launcher('opencode',p)
+    return commitOpenCodeProvider(files,config,auth,next,nextAuth,checked)
+  })}
+  async function commitOpenCodeProvider(files,config,auth,next,nextAuth,checked){
+    const {providerID,models}=checked
+    // A rotation must not copy the old secret into public configuration, even
+    // though that secret is absent from the replacement credential map.
+    const secrets=[...opencodeSecrets(config,auth),...opencodeSecrets(next,nextAuth)]
+    if([checked.providerID,checked.name,checked.baseURL,...models].some(value=>secrets.some(secret=>value.includes(secret))))throw Error('Invalid OpenCode provider fields')
+    // A managed mutation never overlaps another managed member run. Both
+    // account/config files are individually atomically replaced; restore both
+    // previous values if readback or native model discovery fails.
     try{
       writePrivate(files.auth,nextAuth);writePrivate(files.config,next)
       const catalog=await opencodeCatalog(),group=catalog.providers.find(x=>x.id===providerID)
-      if(!group||!models.every(id=>group.models.some(m=>m.id===providerID+'/'+id)))throw Error('OpenCode did not load the configured models')
-      return {configured:true,providerID,baseURL:entry.options.baseURL,models:[...new Set(models)]}
-    }catch{writePrivate(files.auth,auth);writePrivate(files.config,config);throw Error('OpenCode could not load this provider configuration')}
+      if(!group?.configured||group.models.length!==models.length||!models.every(id=>group.models.some(m=>m.id===providerID+'/'+id)))throw Error('OpenCode did not load the configured models')
+      const readback=storedOpenCodeProvider(readPrivate(files.config,{}),readPrivate(files.auth,{}),providerID)
+      if(readback.providerID!==providerID||readback.name!==checked.name||readback.baseURL!==checked.baseURL||readback.key!==checked.key||readback.models.length!==models.length||!models.every(id=>readback.models.includes(id)))throw Error('OpenCode provider readback did not match')
+      return publicOpenCodeProvider(checked)
+    }catch{
+      let restored=true
+      try{writePrivate(files.auth,auth)}catch{restored=false}
+      try{writePrivate(files.config,config)}catch{restored=false}
+      throw Error(restored?'OpenCode could not load this provider configuration':'OpenCode could not restore the previous provider configuration; check the member files')
+    }
+  }
+  async function opencodeProviderDetails(providerID){
+    if(mutation||!statusOptions('opencode'))throw Error('OpenCode provider editing is unavailable')
+    const p=paths('opencode');await requireOpenCodeProviderVersion(p)
+    if(mutation||closed)throw Error('Wait for member configuration to finish')
+    const files=opencodeFiles(p)
+    return publicOpenCodeProvider(storedOpenCodeProvider(readPrivate(files.config,{}),readPrivate(files.auth,{}),providerID))
+  }
+  async function opencodeProviderUpdate(params){return change(async()=>{
+    if(!statusOptions('opencode')||typeof params.key!=='string')throw Error('OpenCode provider editing is unavailable')
+    const p=paths('opencode');await requireOpenCodeProviderVersion(p)
+    const files=opencodeFiles(p),config=readPrivate(files.config,{}),auth=readPrivate(files.auth,{})
+    const previous=storedOpenCodeProvider(config,auth,params.providerID)
+    const checked=checkedOpenCodeProviderFields({...params,key:params.key===''?previous.key:params.key})
+    // A blank key may retain the scoped credential only at the exact prior
+    // normalized endpoint (including path). Changing it requires a new entry.
+    if(params.key===''&&checked.baseURL!==previous.baseURL)throw Error('Enter an API key for the changed endpoint')
+    const {providerID,key,models}=checked
+    const next={...config,provider:{...config.provider,[providerID]:opencodeProviderEntry(checked)}}
+    if(typeof next.model==='string'&&next.model.startsWith(providerID+'/')&&!models.includes(next.model.slice(providerID.length+1)))delete next.model
+    const nextAuth={...auth,[providerID]:{type:'api',key}}
+    return commitOpenCodeProvider(files,config,auth,next,nextAuth,checked)
   })}
   async function capabilities(){
     return {managed,members:await Promise.all(programs.map(async program=>{
       const ready=capability(program),entry={program}
       if(program==='codex'){entry.deviceAuth=ready;entry.customProvider=ready&&await codexCustomCompatible(paths('codex'))}
       if(program==='claude'){entry.apiKey=ready;entry.accountLogin=ready&&(await claudeLogin.capabilities()).accountLogin}
-      if(program==='opencode'){entry.catalog=ready;entry.modelSelect=ready;entry.providerSave=false
-        if(ready)try{entry.providerSave=/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(paths('opencode')))}catch{}
+      if(program==='opencode'){entry.catalog=ready;entry.modelSelect=ready;entry.providerSave=false;entry.providerEdit=false
+        if(ready)try{await requireOpenCodeProviderVersion(paths('opencode'));entry.providerSave=true;entry.providerEdit=true}catch{}
       }
       return entry
     }))}
@@ -372,25 +466,37 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
       case 'ensemble/opencode/catalog':if(!exactParams(params,[])||mutation)throw Error('Wait for member configuration to finish');return opencodeCatalog()
       case 'ensemble/opencode/modelSelect':confirm(['model']);return opencodeSelect(params.model)
       case 'ensemble/opencode/providerSave':confirm(['providerID','name','baseURL','models','key']);return opencodeSave(params)
+      case 'ensemble/opencode/providerDetails':if(!exactParams(params,['providerID']))throw Error('Invalid provider details request');return opencodeProviderDetails(params.providerID)
+      case 'ensemble/opencode/providerUpdate':confirm(['providerID','name','baseURL','models','key']);return opencodeProviderUpdate(params)
     }
   }
   async function roleCatalog(program){
     const empty={program,models:[]}
-    if(!launchConfigured(program)||mutation||closed)return empty
+    // A configured launcher is sufficient for discovery. OpenCode provider
+    // setup deliberately does not pick a default model. Explicit role model
+    // selection must therefore be possible before any default is selected.
+    if(mutation||closed)throw Error('Wait for Ensemble member configuration to finish')
+    if(!statusOptions(program))return empty
     try{
       const p=paths(program)
       if(program==='codex'){
         const state=codexCustomStatus(p)
-        if(state.mode==='custom')return {program,models:[{id:state.model}],defaultModel:state.model}
+        if(state.mode==='custom')return {program,models:[{id:state.model,name:state.model,providerID:'custom-api',providerName:'Custom API'}],defaultModel:state.model}
         const worker=codexAuthWorker(executable('codex'),{cwd:p,env:memberEnv('codex',p)})
         try{
           await worker.initialize()
-          if((await worker.rpc('account/read',{refreshToken:false}))?.account?.type!=='chatgpt')return empty
+          const status=await worker.rpc('account/read',{refreshToken:false})
+          if(!status||!Object.hasOwn(status,'account'))throw Error('Invalid account status')
+          if(status.account===null||status.account?.type==='apiKey')return empty
+          if(status.account?.type!=='chatgpt')throw Error('Invalid account status')
           let cursor,defaultModel;const models=[],seen=new Set()
           for(let i=0;i<5;i++){
             const result=await worker.rpc('model/list',{limit:100,...(cursor?{cursor}:{})})
-            for(const row of result?.data??[]){const id=row?.model;if(!cleanID(id)||seen.has(id))continue;seen.add(id);models.push({id});if(row.isDefault===true)defaultModel=id}
-            cursor=result?.nextCursor;if(!cursor)break
+            if(!Array.isArray(result?.data))throw Error('Invalid Codex model list')
+            for(const row of result.data){const id=row?.model;if(!cleanID(id)||seen.has(id))continue;seen.add(id);models.push({id,name:id,providerID:'chatgpt',providerName:'ChatGPT'});if(row.isDefault===true)defaultModel=id}
+            const next=result.nextCursor;if(next==null||next==='')break
+            if(typeof next!=='string'||next.length>2048||next===cursor)throw Error('Invalid Codex model cursor')
+            cursor=next
           }
           return {program,models,...(defaultModel?{defaultModel}:{})}
         }finally{worker.stop()}
@@ -398,19 +504,20 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
       if(program==='claude'){
         const key=readClaudeAPIKey(p),configured=readPrivate(resolve(p,'settings.json'),{})?.model
         if(key){
-          const models=[...new Set((await listClaudeModels(key)).filter(x=>cleanID(x)&&/^claude-[A-Za-z0-9._-]{1,100}$/.test(x)&&!x.includes(key)))].slice(0,500).map(id=>({id}))
+          const models=[...new Set((await listClaudeModels(key)).filter(x=>cleanID(x)&&/^claude-[A-Za-z0-9._-]{1,100}$/.test(x)&&!x.includes(key)))].slice(0,500).map(id=>({id,name:id,providerID:'anthropic',providerName:'Anthropic API'}))
           return {program,models,...(models.some(x=>x.id===configured)?{defaultModel:configured}:{})}
         }
         // Native OAuth CLI provides no account-scoped complete catalogue.
         // Expose only an actual explicit configured model after authentication.
-        const scoped=statusOptions(program),raw=await captureMember(scoped.bin,['auth','status'],scoped.options,7000),account=JSON.parse(raw)
+        const scoped=statusOptions(program),raw=await captureMember(scoped.bin,['auth','status'],scoped.options,7000,true),account=JSON.parse(raw)
+        if(typeof account?.loggedIn!=='boolean')throw Error('Invalid Claude account status')
         if(account.loggedIn!==true||account.authMethod!=='claude.ai'||account.configDirectory!==p||!cleanID(configured))return empty
-        return {program,models:[{id:configured}],defaultModel:configured}
+        return {program,models:[{id:configured,name:configured,providerID:'claude-account',providerName:'Claude.ai'}],defaultModel:configured}
       }
       const catalog=await opencodeCatalog(),selected=catalog.selectedModel
-      const models=catalog.providers.flatMap(group=>group.models.filter(x=>group.configured||x.id===selected).map(x=>({id:x.id}))).slice(0,500)
+      const models=catalog.providers.flatMap(group=>group.models.filter(x=>group.configured||x.id===selected).map(x=>({id:x.id,name:x.name,providerID:group.id,providerName:group.name,providerEditable:group.editable}))).slice(0,500)
       return {program,models,...(models.some(x=>x.id===selected)?{defaultModel:selected}:{})}
-    }catch{return empty}
+    }catch{throw Error('Could not refresh '+titles[program]+' model catalogue')}
   }
   function roleLaunch(program,model,turnId){
     const alias=program+'-opened-role-'+turnId.replaceAll('-','')
@@ -431,7 +538,7 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
   // Only use an explicitly configured API model. No native CLI process,
   // OAuth token extraction, shared team transcript or implicit default.
   function reviewRoute(program,requested){
-    if(!['codex','claude','opencode'].includes(program)||!launchConfigured(program))return null
+    if(!['codex','claude','opencode'].includes(program)||!launchConfigured(program,requested))return null
     try{
       const p=paths(program)
       if(program==='codex'){
@@ -463,8 +570,8 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     try{if(capability(program)&&readPrivate(extraPath,{})[program]?.command===launch){privateDir(membersRoot);privateDir(p);const st=lstatSync(launch);if(st.isFile()&&!st.isSymbolicLink()&&st.uid===uid&&st.nlink===1&&(st.mode&0o777)===0o700&&realpathSync(launch)===launch)return {bin:launch,options:{cwd:p,env:memberEnv(program,p)}}}}catch{}
     return null
   }
-  function launchConfigured(program){if(!statusOptions(program))return false;if(program!=='opencode')return true;try{return cleanID(readPrivate(opencodeFiles(paths(program)).config,{}).model)}catch{return false}}
-  return{rpc,statusOptions,launchConfigured,reviewRoute,roleCatalog,roleLaunch,removeRoleLaunch,codexMode:()=>{try{return statusOptions('codex')?codexCustomStatus(paths('codex')).mode:'invalid'}catch{return 'invalid'}},busy:()=>mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy(),close(){closed=true;clearAttempt('cancelled');claudeLogin.close()}}
+  function launchConfigured(program,requested){if(!statusOptions(program))return false;if(program!=='opencode')return true;try{return cleanID(requested)||cleanID(readPrivate(opencodeFiles(paths(program)).config,{}).model)}catch{return false}}
+  return{rpc,statusOptions,launchConfigured,reviewRoute,roleCatalog,roleLaunch,removeRoleLaunch,opencodeAPIConfigured,codexMode:()=>{try{return statusOptions('codex')?codexCustomStatus(paths('codex')).mode:'invalid'}catch{return 'invalid'}},busy:()=>mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy(),close(){closed=true;clearAttempt('cancelled');claudeLogin.close()}}
 }
 
 async function fetchClaudeModels(key){
@@ -553,7 +660,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     if(!executable(program))return {program,state:'missingCLI'}
     if(!scoped)return {program,state:program==='opencode'?'unverified':'loginRequired'}
     const bin=scoped.bin
-    if(program==='opencode')return {program,state:'unverified'}
+    if(program==='opencode')return {program,state:'unverified',apiConfigured:members.opencodeAPIConfigured()}
     if(program==='codex'){const mode=members.codexMode();if(mode==='custom')return {program,state:'unverified',apiConfigured:true};if(mode==='invalid')return {program,state:'unverified',apiConfigured:false}}
     const args=program==='codex'?['login','status']:['auth','status']
     const clean=Object.fromEntries(Object.entries(env).filter(([k])=>['HOME','PATH','USER','LOGNAME','LANG','LC_ALL','CODEX_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME','CLAUDE_CONFIG_DIR','ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN'].includes(k)))
@@ -681,14 +788,15 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const prior=t.turns.at(-1)
         if(prior?.status==='inProgress'||prior?.uncertain)throw Error('Check the previous Ensemble run before starting another')
         const model=validModel(params.model||t.model);if(!model)throw Error('Select a configured Ensemble team')
-        if(managed){
-          const blocked=(await Promise.all(model.openedEnsembleMembers.map(memberStatus))).find(x=>!members.launchConfigured(x.program)||(x.program!=='opencode'&&x.state!=='authenticated'&&!(['claude','codex'].includes(x.program)&&x.apiConfigured===true))||x.state==='missingCLI')
-          if(blocked)throw Error(titles[blocked.program]+(blocked.state==='missingCLI'?': install the CLI on the Ensemble server.':': configure this Ensemble member before launching this team.'))
-        }
-        const requestedRoleModels=params.openedRoleModels
+        const requestedRoleModels=params.openedRoleModels,roles=['main','reviewer']
         if(requestedRoleModels!==undefined){
           if(!roleModelsAvailable||!exactParams(requestedRoleModels,['main','reviewer'])||Object.keys(requestedRoleModels).some(key=>!cleanID(requestedRoleModels[key])))throw Error('Invalid or unavailable Ensemble role model selection')
-          const roles=['main','reviewer']
+        }
+        if(managed){
+          const blocked=(await Promise.all(model.openedEnsembleMembers.map(memberStatus))).find((x,i)=>!members.launchConfigured(x.program,requestedRoleModels?.[roles[i]])||(x.program!=='opencode'&&x.state!=='authenticated'&&!(['claude','codex'].includes(x.program)&&x.apiConfigured===true))||x.state==='missingCLI')
+          if(blocked)throw Error(titles[blocked.program]+(blocked.state==='missingCLI'?': install the CLI on the Ensemble server.':': configure this Ensemble member before launching this team.'))
+        }
+        if(requestedRoleModels!==undefined){
           for(let i=0;i<2;i++)if(requestedRoleModels[roles[i]]!==undefined){
             const catalog=await members.roleCatalog(model.openedEnsembleMembers[i])
             if(!catalog.models.some(x=>x.id===requestedRoleModels[roles[i]]))throw Error('Selected Ensemble member model is no longer available')
@@ -704,7 +812,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const description=[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
           params.openedClientReceiptContext||'',
           'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Send final findings to the team feed.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
-        const roles=['main','reviewer'],launches=[]
+        const launches=[]
         if(requestedRoleModels&&Object.keys(requestedRoleModels).length){
           try{
             for(let i=0;i<2;i++)if(requestedRoleModels[roles[i]]!==undefined)launches.push(members.roleLaunch(model.openedEnsembleMembers[i],requestedRoleModels[roles[i]],turn.id))

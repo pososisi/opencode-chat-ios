@@ -109,7 +109,7 @@ struct GroqSettingsView: View {
             } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
-            .buttonStyle(.borderedProminent)
+            .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(isSaving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 

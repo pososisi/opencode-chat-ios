@@ -122,12 +122,12 @@ struct XtoolChatCard: View {
                 Button { confirmation = request } label: {
                     Label("Собрать IPA", systemImage: "hammer")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).disabled(busy || directory.isEmpty || sdkMissing)
+                }.nativeStretchActionButton().disabled(busy || directory.isEmpty || sdkMissing)
             }
             Button { confirmation = .setup } label: {
                 Label("Установить / проверить xtool", systemImage: "arrow.down.circle")
                     .frame(maxWidth: .infinity)
-            }.buttonStyle(.bordered).disabled(busy || directory.isEmpty)
+            }.nativeStretchActionButton(prominent: false).disabled(busy || directory.isEmpty)
             if !artifactPath.isEmpty {
                 if case .codex(let api) = host, api.featherAvailable {
                     Button { openFeather(api) } label: {

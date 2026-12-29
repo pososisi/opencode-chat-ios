@@ -62,7 +62,7 @@ struct ContextModeSettings: View {
                 }
                 Button { Task { await prepareInstallation() } } label: {
                     IntegrationCredentialActionLabel(title: installedPreviously ? t("Повторить установку", "Install again", "Повторити встановлення") : t("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!supported || busy || jobID != nil)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!supported || busy || jobID != nil)
                 if jobID != nil && !busy {
                     Button { observation = UUID() } label: {
                         Label(t("Проверить установку", "Check installation", "Перевірити встановлення"), systemImage: "arrow.clockwise")

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Uses the same immediate, native model submenu as the Codex header. Choices
 /// are scoped to the current OpenCode session directory, not the global catalog.
-struct OpenCodeInlineModelMenu: View {
+struct OpenCodeInlineModelMenu {
     let models: [ModelInfo]
     let providers: [ProviderInfo]
     let current: ModelRef?
@@ -25,33 +25,21 @@ struct OpenCodeInlineModelMenu: View {
         }.sorted { menuNameOrder($0.title, $0.id, $1.title, $1.id) }
     }
 
-    var body: some View {
-        Menu {
+    func append(to tree: inout NativeMenuTree, enabled: Bool) {
+        tree.submenu(title, symbol: "cpu", enabled: enabled) { menu in
             if groups.isEmpty {
-                Text("Моделей пока нет")
-                Button(action: refresh) {
-                    Label("Обновить модели", systemImage: "arrow.clockwise")
-                }
+                menu.text(L10n.text("Моделей пока нет"))
+                menu.item("model.refresh", L10n.text("Обновить модели"), symbol: "arrow.clockwise", action: refresh)
             } else {
-                ForEach(groups) { group in
-                    Section(group.title) {
-                        ForEach(group.models, id: \.uniqueKey) { model in
-                            Button {
-                                onPick(model)
-                            } label: {
-                                if current?.providerID == model.providerID && current?.id == model.id {
-                                    Label(model.name, systemImage: "checkmark")
-                                } else {
-                                    Text(model.name)
-                                }
-                            }
+                for group in groups {
+                    menu.section(group.title) { section in
+                        for model in group.models {
+                            section.item("model." + model.uniqueKey, model.name,
+                                checked: current?.providerID == model.providerID && current?.id == model.id) { onPick(model) }
                         }
                     }
                 }
             }
-        } label: {
-            Label(title, systemImage: "cpu")
         }
-        .accessibilityLabel("Модель чата")
     }
 }

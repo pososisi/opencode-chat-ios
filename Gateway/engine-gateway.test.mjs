@@ -10,7 +10,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const secret='d'.repeat(64)
 async function fixture(t,engine,extras,port,managedAPI=false){
   const home=mkdtempSync(join(tmpdir(),'opened-engine-http-')), workspace=join(home,'work'), state=join(home,'state')
-  mkdirSync(workspace);mkdirSync(state)
+  mkdirSync(workspace);mkdirSync(state,{mode:0o700})
   const mock=join(home,'claude-mock')
   if(engine==='claude'){
     writeFileSync(mock,`#!/usr/bin/env node
@@ -48,6 +48,17 @@ https.request=(url,options,callback)=>{
   return req
 }
 `)
+  if(engine==='ensemble'&&extras.OPENED_ENSEMBLE_MANAGED==='1'){
+    const bins=join(home,'bin');mkdirSync(bins,{mode:0o700})
+    mkdirSync(join(state,'ensemble-data'),{mode:0o700});mkdirSync(join(state,'ensemble-runtime'),{mode:0o700})
+    writeFileSync(join(state,'ensemble-runtime','agents.json'),JSON.stringify({opencode:{command:'opencode',flags:[]}}),{mode:0o600})
+    writeFileSync(join(bins,'opencode'),`#!/usr/bin/env node
+const fs=require('node:fs');if(process.argv[2]==='--version'){console.log('1.19.6');process.exit(0)}
+if(process.argv[2]==='models'){const c=JSON.parse(fs.readFileSync(process.env.XDG_CONFIG_HOME+'/opencode/opencode.json','utf8'));for(const [id,p] of Object.entries(c.provider??{}))for(const model of Object.keys(p.models))console.log(id+'/'+model);process.exit(0)}
+process.exit(2)
+`,{mode:0o700})
+    extras={...extras,PATH:bins+':'+process.env.PATH}
+  }
   const child=spawn(process.execPath,[...(managedAPI?['--import',preload]:[]),new URL('./server.mjs',import.meta.url).pathname],{env:{
     PATH:process.env.PATH,HOME:home,OPENED_MODE:'personal',OPENED_ENGINE:engine,PAIR_SECRET:secret,
     WORKSPACE:workspace,DEVICE_FILE:join(state,'device.json'),GATEWAY_PORT:String(port),
@@ -86,6 +97,9 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert.equal(status.engine,'claude');assert.equal(status.loggedIn,true);assert.equal(status.quotas,false)
   assert.equal(status.claudeAPIKeyAuth,true);assert.equal(status.claudeAPIKeyConfigured,false)
   assert.deepEqual(await call('claude/auth/status'),{configured:false})
+  // A signed request cannot make another engine's member configuration accessible.
+  await assert.rejects(call('ensemble/opencode/providerDetails',{providerID:'fixture'}))
+  await assert.rejects(call('ensemble/opencode/providerUpdate',{providerID:'fixture',name:'Fixture',baseURL:'https://example.com/v1',models:['model-a'],key:'fixture-key',confirmed:true}))
   await assert.rejects(call('claude/auth/apiKey',{key:'bad'}),/Confirm/)
   await assert.rejects(call('claude/auth/apiKey',{key:'bad',confirmed:true}),/Enter/)
   assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true);assert.equal(status.voiceConversationContext,true)
@@ -309,7 +323,7 @@ test('Claude signed media routes both file reference and native photo',async t=>
  const user=result.turns.at(-1).items.find(i=>i.type==='userMessage')
  assert(user.content.some(c=>c.type==='image'));assert(user.content.some(c=>c.text?.includes(path)));assert(user.content.some(c=>c.text?.includes(video)))
 })
-test('Ensemble signed media passes project attachment to native team, not inline image',async t=>{
+test('Ensemble signed media and managed provider RPCs remain scoped to the selected engine',async t=>{
  let seen
  const mock=createServer(async(req,res)=>{
  let out
@@ -327,6 +341,8 @@ test('Ensemble signed media passes project attachment to native team, not inline
  assert.equal((await call('status')).ensembleRoleModels,false)
  assert.deepEqual(await call('ensemble/roleModels',{team:'codex+claude'}),{team:'codex+claude',available:false,roles:[]})
  assert.deepEqual(await call('ensemble/roleModels',{team:'codex+claude',role:'main'}),{team:'codex+claude',available:false,roles:[]})
+ await assert.rejects(call('ensemble/opencode/providerDetails',{providerID:'fixture'}),/unavailable/)
+ await assert.rejects(call('ensemble/opencode/providerUpdate',{providerID:'fixture',name:'Fixture',baseURL:'https://example.com/v1',models:['model-a'],key:'fixture-key',confirmed:true}),/unavailable/)
  await assert.rejects(call('ensemble/roleModels',{team:'codex+claude',role:'worker'}),/Invalid/)
  await assert.rejects(call('ensemble/roleModels',{team:'codex+codex'}),/team/)
  await assert.rejects(call('egm/pluginStatus'),/unavailable/)
@@ -351,4 +367,21 @@ test('Ensemble signed media passes project attachment to native team, not inline
  assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-one').model,undefined)
  assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-two').openedActualModel,'claude-model')
  assert.equal(seen.workingDirectory,thread.cwd);assert(seen.description.includes(path));assert(seen.description.includes(video));assert.match(seen.description,/agent-skills\.mjs/);assert.match(seen.description,/--skill <exact-id>/)
+ const managed=await fixture(t,'ensemble',{OPENED_ENSEMBLE_MANAGED:'1',OPENED_ENSEMBLE_PROGRAMS:'codex,opencode'},18893)
+ const first={providerID:'fixture',name:'Fixture',baseURL:'https://example.com/v1',models:['model-a'],key:'fixture-old-key-123',confirmed:true}
+ await managed.call('ensemble/opencode/providerSave',first)
+ const read=await managed.call('ensemble/opencode/providerDetails',{providerID:first.providerID})
+ assert.deepEqual(read,{providerID:first.providerID,name:first.name,baseURL:first.baseURL,models:first.models,configured:true})
+ const update={...first,models:['model-b'],key:'',confirmed:true}
+ await assert.rejects(managed.call('ensemble/opencode/providerUpdate',{...update,confirmed:false}),/Confirm/)
+ const invalidProof=await managed.post('rpc',{keyId:managed.keyId,challenge:await managed.challenge(),method:'ensemble/opencode/providerUpdate',params:update},'not-a-signature')
+ assert(invalidProof.status>=400)
+ assert.deepEqual(await managed.call('ensemble/opencode/providerDetails',{providerID:first.providerID}),read)
+ const changed=await managed.call('ensemble/opencode/providerUpdate',update)
+ assert.deepEqual(changed,{...read,models:update.models})
+ assert.deepEqual(await managed.call('ensemble/opencode/providerDetails',{providerID:first.providerID}),changed)
+ const diagnostics=(await managed.call('diagnostics/logs')).entries
+ assert(diagnostics.some(x=>x.operation==='ensemble/opencode/providerDetails'))
+ assert(diagnostics.some(x=>x.operation==='ensemble/opencode/providerUpdate'))
+ assert(!JSON.stringify(diagnostics).includes(first.key));assert(!JSON.stringify(read).includes(first.key));assert(!JSON.stringify(changed).includes(first.key))
 })

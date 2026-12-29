@@ -229,7 +229,7 @@ struct CodemagicBuildBubble: View {
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .accentActionForeground(minimumContrast: 4.5)
             }
         }
         .padding(.horizontal, 14)
@@ -486,7 +486,7 @@ struct GitHubRunBubble: View {
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .accentActionForeground(minimumContrast: 4.5)
             }
         }
         .padding(.horizontal, 14)

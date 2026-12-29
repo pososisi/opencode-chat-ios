@@ -116,7 +116,7 @@ struct TerminalTabView: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "clock.arrow.circlepath")
+                        Image(systemName: "clock.arrow.circlepath").accentActionForeground()
                     }
                     .disabled(history.isEmpty)
                     .accessibilityLabel("История команд")

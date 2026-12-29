@@ -30,7 +30,11 @@ assert "sessions[index].withAgent(confirmed.agent)" in store
 assert "EnginePermissionsSettings" not in settings
 assert "Plan для новых чатов" in view
 assert "OpenCodeAgentMode.defaultPlanKey" in view
-assert "ForEach(OpenCodeAgentMode.allCases)" in view
+assert "for mode in OpenCodeAgentMode.allCases" in view
+access = view.split('access.submenu(CatalogLanguage.text("Доступ агента"', 1)[1].split('tree.section { management', 1)[0]
+assert "enabled: !isBusy && !isPreparingSession && !switchingAccess" in access
+assert "checked: currentSession.agent == mode.rawValue" in access and "selectOpenCodeAgent(mode)" in access
+assert "checked: value" in access and "planByDefault = !value" in access
 assert "agent: pending.agent.flatMap" in view and "agent: session.agent.flatMap" in view
 assert "switchOpenCodeAgent(sessionID: expected, to: mode)" in view
 assert "&& !switchingAccess" in view

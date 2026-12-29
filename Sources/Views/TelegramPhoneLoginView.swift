@@ -161,9 +161,9 @@ struct TelegramPhoneLoginView: View {
             .navigationTitle("Telegram").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(terminal ? loginText("Закрыть", "Close", "Закрити") : loginText("Отмена", "Cancel", "Скасувати")) {
+                    Button {
                         Task { await close() }
-                    }.disabled(closing)
+                    } label: { Text(terminal ? loginText("Закрыть", "Close", "Закрити") : loginText("Отмена", "Cancel", "Скасувати")).accentActionForeground(minimumContrast: 4.5) }.disabled(closing)
                 }
             }
         }

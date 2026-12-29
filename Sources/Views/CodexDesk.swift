@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import PhotosUI
 import CryptoKit
 
-private struct DeskEntry: Codable, Identifiable {
+private struct DeskEntry: Codable, Identifiable, Equatable {
     let id: String
     var title: String
     var folder: String
@@ -141,6 +141,17 @@ private final class DeskFinalReplyCache {
 }
 
 
+/// Poll identity and final-answer bookkeeping are not view data. Mutating a
+/// reference held by State (not an ObservableObject) does not invalidate the
+/// parent every time a read begins or checks the same finishing turn.
+private final class DeskReadInternals {
+    var receipt = UUID()
+    var settlingReads = 0
+    var settlingStarted: Date?
+    var settlingAnswerSignature: String?
+    var settlingAnswerHits = 0
+}
+
 struct CodexDesk: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -242,13 +253,29 @@ struct CodexDesk: View {
     @State private var initial = true
     @State private var retry = false
     @State private var poll = UUID()
-    @State private var readReceipt = UUID()
+    @State private var readInternals = DeskReadInternals()
+    private var readReceipt: UUID {
+        get { readInternals.receipt }
+        nonmutating set { readInternals.receipt = newValue }
+    }
     @State private var finalReplyCache = DeskFinalReplyCache()
     @State private var settlingTurn: String?
-    @State private var settlingReads = 0
-    @State private var settlingStarted: Date?
-    @State private var settlingAnswerSignature: String?
-    @State private var settlingAnswerHits = 0
+    private var settlingReads: Int {
+        get { readInternals.settlingReads }
+        nonmutating set { readInternals.settlingReads = newValue }
+    }
+    private var settlingStarted: Date? {
+        get { readInternals.settlingStarted }
+        nonmutating set { readInternals.settlingStarted = newValue }
+    }
+    private var settlingAnswerSignature: String? {
+        get { readInternals.settlingAnswerSignature }
+        nonmutating set { readInternals.settlingAnswerSignature = newValue }
+    }
+    private var settlingAnswerHits: Int {
+        get { readInternals.settlingAnswerHits }
+        nonmutating set { readInternals.settlingAnswerHits = newValue }
+    }
     @State private var finalResponseMissing = false
     private var awaitingFinalResponse: Bool { !active.isEmpty && settlingTurn == active }
     private var readScope: String { api.nativeAuthScope + "|" + api.providerID }
@@ -309,14 +336,14 @@ struct CodexDesk: View {
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarLeading) {
                     Button { open(nil, at: currentFolder) } label: {
-                        Image(systemName: "plus.bubble")
+                        Image(systemName: "plus.bubble").accentActionForeground()
                     }.disabled(api.busy || !projects.contains(currentFolder)).accessibilityLabel("Новый чат")
                 }
                 ToolbarItem(placement: .principal) {
                     WorkspaceBrandHeader(showsBeta: true)
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button { showModels = true } label: { Image(systemName: "cpu") }
+                    Button { showModels = true } label: { Image(systemName: "cpu").accentActionForeground() }
                         .accessibilityLabel("Модели")
                     mainMenu
                 }
@@ -405,7 +432,7 @@ struct CodexDesk: View {
             NavigationStack {
                 CodexModelsView().toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Закрыть") { showModels = false }
+                        Button { showModels = false } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                     }
                 }
             }
@@ -529,7 +556,7 @@ struct CodexDesk: View {
                 GitHubStore.shared.bind(project: project, repo: repo)
             }, present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot)
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
+            Image(systemName: "ellipsis").accentActionForeground().font(.system(size: 18, weight: .semibold))
         }.accessibilityLabel("Ещё")
         }.equatable()
     }
@@ -607,7 +634,7 @@ struct CodexDesk: View {
                             .foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button { open(nil, at: currentFolder) } label: {
                             Label("Новый чат", systemImage: "plus.bubble")
-                        }.buttonStyle(.bordered).tint(AppTheme.accent)
+                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(AppTheme.accent)
                     }.frame(maxWidth: .infinity).padding(.vertical, 32).listRowBackground(Color.clear)
                 } else if !chatPrint.displaysRows(reduceMotion: reduceMotion) {
                     ForEach(filtered) { entry in
@@ -749,7 +776,9 @@ struct CodexDesk: View {
     }
 
     private var header: some View {
-        ChatHeaderChrome(
+        let menuChat = id, menuOpening = selection, menuFolder = currentFolder
+        let menuServer = api.nativeAuthScope
+        return ChatHeaderChrome(
             title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle,
             subtitle: [api.modelTitle(api.model), codexReasoningTitle(api.effort)].filter { !$0.isEmpty }.joined(separator: " · "),
             connected: api.reachable,
@@ -763,6 +792,9 @@ struct CodexDesk: View {
                            readOnly: $readOnly, nativeMode: nativeModeBinding,
                            accessLocked: loading || retry || confirmNativeTurn || showVoiceMode,
                            chatScope: id + "|" + currentFolder,
+                           actionScopeIsCurrent: {
+                               id == menuChat && selection == menuOpening && currentFolder == menuFolder && api.nativeAuthScope == menuServer
+                           },
                            onRename: { if checkChatManagement() { renameDraft = threadTitle; showRenameChat = true } },
                            onRemove: { if checkChatManagement() { showRemoveChat = true } })
         }
@@ -897,7 +929,7 @@ struct CodexDesk: View {
                                         }
                                     }
                                 } label: { Label("Открыть в Feather", systemImage: "arrow.up.forward.app") }
-                                .buttonStyle(.borderedProminent).disabled(api.busy)
+                                .nativeStretchActionButton().disabled(api.busy)
                             }.padding(14).background(JuiceCardBackground(cornerRadius: 18))
                         }
                     }
@@ -1229,7 +1261,7 @@ struct CodexDesk: View {
         case .terminal:
             NavigationStack {
                 TerminalTabView(codex: api, projectDirectory: directory, embedsNavigation: false)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { composerTool = nil } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button { composerTool = nil } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } } }
             }
         }
     }
@@ -1553,7 +1585,7 @@ struct CodexDesk: View {
         let index = titleKey(key)
         var titles = library.contextualTitles ?? [:]
         if let current = titles[index], !current.isEmpty {
-            threadTitle = current
+            if threadTitle != current { threadTitle = current }
             return
         }
         var openingQuestion: String?
@@ -1589,7 +1621,8 @@ struct CodexDesk: View {
             }
         }
         guard let title = resolvedTitle else {
-            threadTitle = displayTitle(for: key, serverName: nativeName ?? "", preview: nativePreview ?? "")
+            let next = displayTitle(for: key, serverName: nativeName ?? "", preview: nativePreview ?? "")
+            if threadTitle != next { threadTitle = next }
             return
         }
         titles[index] = title
@@ -1632,11 +1665,13 @@ struct CodexDesk: View {
             }
             guard !Task.isCancelled, (api.multiProviderSupported || provider == api.providerID), listRefreshID == request else { return }
             if api.multiProviderSupported, let unavailable = result["unavailableProviders"] as? [String], !unavailable.isEmpty {
-                recent = newRecent + recent.filter { entry in
+                let next = newRecent + recent.filter { entry in
                     entry.provider.map { unavailable.contains($0) } ?? false
                 }
-            } else { recent = newRecent }
-            folders = ProjectLayout.ordered(nextFolders, root: home)
+                if recent != next { recent = next }
+            } else if recent != newRecent { recent = newRecent }
+            let orderedFolders = ProjectLayout.ordered(nextFolders, root: home)
+            if folders != orderedFolders { folders = orderedFolders }
             if !folders.contains(folder) { folder = folders.first ?? "" }
         } catch { if !Task.isCancelled, listRefreshID == request { api.error = L10n.error(error) } }
     }
@@ -1650,14 +1685,14 @@ struct CodexDesk: View {
         func current() -> Bool { !Task.isCancelled && key == id && opening == selection && scope == readScope && receipt == readReceipt }
         do {
             try await read()
-            if current() { retry = false }
+            if current(), retry { retry = false }
         } catch {
             if current() {
-                retry = true
+                if !retry { retry = true }
                 if !quiet { api.error = L10n.error(error) }
             }
         }
-        if current() { loading = false }
+        if current(), loading { loading = false }
     }
 
     private func send(confirmedNative: Bool = false) {
@@ -1884,7 +1919,8 @@ struct CodexDesk: View {
         if !sentActive.isEmpty && rawTurns.last?["id"] as? String != sentActive { return }
         let cacheScope = scope + "|" + expected
         let turns = finalReplyCache.reconciled(rawTurns, scope: cacheScope)
-        restoredCanChooseProvider = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
+        let restoredCanChoose = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
+        if restoredCanChooseProvider != restoredCanChoose { restoredCanChooseProvider = restoredCanChoose }
         updateContextualTitle(for: expected, turns: turns, thread: thread)
         var history: [DeskMessage] = []
         let browsers = (result["openedBrowsers"] as? [CodexJSON] ?? []).compactMap { SteelBrowserSession($0) }
@@ -2025,7 +2061,8 @@ struct CodexDesk: View {
         guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
               receipt == readReceipt, sentActive == active else { return }
         finalReplyCache.remember(turns, scope: cacheScope)
-        retry = false; loading = false
+        if retry { retry = false }
+        if loading { loading = false }
         let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
         if merged != processHistory {
             processHistory = merged
@@ -2059,9 +2096,10 @@ struct CodexDesk: View {
         if api.engineID == "hermes", let latest = turns.last,
            latest["status"] as? String == "inProgress", let turn = latest["id"] as? String,
            let approval = latest["openedApproval"] as? CodexJSON, let message = approval["message"] as? String {
-            pendingHermesApproval = HermesPendingApproval(turnID: turn, requestID: approval["requestID"] as? String ?? "",
+            let next = HermesPendingApproval(turnID: turn, requestID: approval["requestID"] as? String ?? "",
                 message: message, canApprove: approval["canApprove"] as? Bool == true, canDeny: approval["canDeny"] as? Bool == true)
-        } else { pendingHermesApproval = nil }
+            if pendingHermesApproval != next { pendingHermesApproval = next }
+        } else if pendingHermesApproval != nil { pendingHermesApproval = nil }
         // Do not stop polling just because terminal status arrived ahead of
         // the visible assistant result. Confirm two more snapshots if present;
         // allow delayed output a bounded window without replaying the prompt.
@@ -2080,14 +2118,17 @@ struct CodexDesk: View {
             }
             let elapsed = Date().timeIntervalSince(settlingStarted ?? Date())
             if elapsed < 45 && settlingReads < 65 && (finalPending || settlingAnswerHits < 2) {
-                active = latestID
-                finalResponseMissing = false
+                if active != latestID { active = latestID }
+                if finalResponseMissing { finalResponseMissing = false }
                 return
             }
         }
-        finalResponseMissing = success && answer.isEmpty && (!latestID.isEmpty && (hasUser || wasRunning || finalResponseMissing))
-        settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0
-        active = running ? latestID : ""
+        let missing = success && answer.isEmpty && (!latestID.isEmpty && (hasUser || wasRunning || finalResponseMissing))
+        if finalResponseMissing != missing { finalResponseMissing = missing }
+        if settlingTurn != nil { settlingTurn = nil }
+        settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0
+        let nextActive = running ? latestID : ""
+        if active != nextActive { active = nextActive }
         if wasRunning && active.isEmpty {
             Task { await api.loadLimits(force: true) }
             if speakNextReply {

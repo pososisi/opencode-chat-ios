@@ -74,7 +74,7 @@ struct ProjectDetailView: View {
                         Label("Новый чат", systemImage: "plus.bubble")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis.circle").accentActionForeground()
                 }
                 }.equatable()
             }

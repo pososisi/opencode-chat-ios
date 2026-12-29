@@ -110,6 +110,7 @@ enum DiagnosticsOperation {
         "ensemble/claude/apiStatus", "ensemble/claude/apiSave", "ensemble/claude/apiRemove", "ensemble/claude/loginStart", "ensemble/claude/loginStatus", "ensemble/claude/loginSubmit", "ensemble/claude/loginCancel",
         "claude/auth/status", "claude/auth/apiKey", "claude/auth/removeAPIKey", "claude/auth/loginCapabilities", "claude/auth/loginStart", "claude/auth/loginStatus", "claude/auth/loginSubmit", "claude/auth/loginCancel",
         "ensemble/opencode/catalog", "ensemble/opencode/modelSelect", "ensemble/opencode/providerSave",
+        "ensemble/opencode/providerDetails", "ensemble/opencode/providerUpdate",
         "workspace/list", "workspace/read", "workspace/write", "workspace/createDirectory",
         "workspace/directory", "workspace/video", "workspace/mediaStart", "workspace/mediaChunk", "workspace/mediaFinish", "workspace/mediaCancel", "workspace/mediaThumbnail", "fs/readDirectory", "fs/readFile",
         "terminal/start", "terminal/status", "terminal/write", "terminal/stop",

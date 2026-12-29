@@ -390,7 +390,7 @@ struct CodexVoicePanel: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.primary.opacity(0.66))
+                    .accentActionForeground()
                     .frame(width: 44, height: 44)
                     .background(GlassPillBackground())
                     .contentShape(Circle())

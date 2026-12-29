@@ -105,9 +105,9 @@ struct ProviderAPIsView: View {
         .toolbar {
             if showsCloseButton {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
         }
@@ -143,10 +143,10 @@ struct ProviderAPIsView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Отмена") { isRenaming = false }
+                        Button { isRenaming = false } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Сохранить") { saveRename() }
+                        Button("Сохранить") { saveRename() }.tint(AppTheme.accent)
                             .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -220,26 +220,7 @@ struct ProviderAPIsView: View {
             }
             .buttonStyle(.plain)
             .disabled(busyID != nil)
-            StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope,
-                provider.id, profile, busyID, AppLanguage.current.code, paletteRevision)) {
-            Menu {
-                Button {
-                    renameProfile = profile
-                    renameText = profile.displayLabel
-                    replacementKey = ""
-                    isRenaming = true
-                } label: { Label("Редактировать API", systemImage: "pencil") }
-                Button(role: .destructive) { deleteProfile = profile } label: {
-                    Label("Удалить", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
-                    .foregroundStyle(AppTheme.accent)
-            }
-            .buttonStyle(.borderless)
-            .disabled(busyID != nil)
-            .accessibilityLabel("Редактировать API")
-            }.equatable()
+            apiMenu(profile)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
@@ -257,6 +238,29 @@ struct ProviderAPIsView: View {
                 Label("Редактировать API", systemImage: "pencil")
             }
             .tint(AppTheme.accent)
+        }
+    }
+
+    private func apiMenu(_ profile: APIProfile) -> some View {
+        let scope = store.menuReceiptScope + "|" + provider.id + "|" + profile.id
+        func current() -> APIProfile? {
+            guard store.menuReceiptScope + "|" + provider.id + "|" + profile.id == scope, busyID == nil else { return nil }
+            return profiles.first { $0.id == profile.id && $0.source == profile.source && $0.integrationID == profile.integrationID }
+        }
+        var tree = NativeMenuTree()
+        tree.item("api.edit", L10n.text("Редактировать API"), symbol: "pencil") {
+            guard let fresh = current() else { return }
+            renameProfile = fresh
+            renameText = fresh.displayLabel
+            replacementKey = ""
+            isRenaming = true
+        }
+        tree.item("api.delete", L10n.text("Удалить"), symbol: "trash", destructive: true) {
+            if let fresh = current() { deleteProfile = fresh }
+        }
+        return PersistentNativeMenu(scope: scope, tree: tree, accessibilityTitle: L10n.text("Редактировать API"), enabled: busyID == nil) {
+            Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(AppTheme.accent)
+                .frame(minWidth: 28, minHeight: 44)
         }
     }
 
@@ -362,9 +366,9 @@ struct AddAPIKeyView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Отмена") {
+                Button {
                     dismiss()
-                }
+                } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }
                 .disabled(isSaving)
             }
         }

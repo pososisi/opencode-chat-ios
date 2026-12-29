@@ -78,18 +78,14 @@ struct WelcomePage<Content: View>: View {
 }
 
 struct WelcomeAction: View {
-    @Environment(\.paletteRevision) private var paletteRevision
-    @Environment(\.isEnabled) private var enabled
     let title: String
     let action: () -> Void
     var body: some View {
-        let _ = paletteRevision
         Button(action: action) {
-            Text(title).font(.headline).foregroundStyle(AppTheme.actionInk)
+            Text(title).font(.headline)
                 .multilineTextAlignment(.center).padding(.horizontal, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-        }.buttonStyle(.plain).opacity(enabled ? 1 : 0.45)
+        }.buttonStyle(AccentGradientPillButtonStyle())
     }
 }
 
@@ -164,7 +160,7 @@ struct ServicePicker: View {
             .toolbar {
                 if isAdding {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button { dismiss() } label: { Image(systemName: "chevron.backward") }
+                        Button { dismiss() } label: { Image(systemName: "chevron.backward").accentActionForeground() }
                             .accessibilityLabel("Назад")
                     }
                 }

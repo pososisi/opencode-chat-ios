@@ -63,9 +63,9 @@ struct MegaLoginView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
         }

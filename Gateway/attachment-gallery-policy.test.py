@@ -31,15 +31,19 @@ library=read('Sources/Views/ComposerLibraryGallery.swift')
 assert 'count: 3)' in library and 'LazyVGrid(columns: columns, spacing: 2)' in library
 assert 'ScrollView(.vertical)' in library and '.aspectRatio(1, contentMode: .fit)' in library
 assert 'items.count < maxSelectionCount' in gallery
-# Restore the compact Grok-style action pill, not an accent-colored full-width
-# button, while retaining explicit system-picker access with limited access.
+# Keep the compact Grok-style action pill while applying the user-selected
+# accent to Add; retain explicit system-picker access with limited access.
 footer=gallery.split('if library.canBrowse {\n                HStack',1)[1].split('.padding(.bottom, 10)',1)[0]
 assert 'if library.authorization == .limited' in footer and 'Button(action: onSystem)' in footer
 assert 'if items.isEmpty' in footer and 'GlassPillBackground()' in footer
 assert 'Выберите не более \\(maxSelectionCount) фото или видео' in footer
 assert '\\(items.count) выбрано' in footer and 'Text(verbatim: t("Добавить", "Add", "Додати"))' in footer
-assert 'Capsule().fill(Color.primary)' in footer and 'Color(uiColor: .systemBackground)' in footer
-assert 'Добавить (' not in footer and 'Capsule().fill(AppTheme.accent)' not in footer
+gallery_pill=gallery.split('private struct GalleryAddPillButtonStyle: ButtonStyle',1)[1].split('struct AttachmentPickerModifier',1)[0]
+assert '.buttonStyle(GalleryAddPillButtonStyle(delivered: delivered))' in footer
+assert 'let fill = delivered ? AppTheme.controlFill : AppTheme.accent' in gallery_pill
+assert gallery_pill.count('Capsule().fill(fill)') == 2
+assert '.foregroundStyle(delivered ? Color.secondary : AppTheme.actionInk)' in footer and '.disabled(delivered)' in footer
+assert 'Добавить (' not in footer and '.padding(.horizontal, 22).padding(.vertical, 12)' in footer
 assert '.frame(maxWidth: .infinity, alignment: .center)' in footer and '.frame(minHeight: 54)' in footer
 thumbnail=library.split('private struct ComposerLibraryThumbnail: View',1)[1].split('enum ComposerLibraryResource',1)[0]
 assert '.background(Color.white.opacity(0.94), in: Circle())' in thumbnail

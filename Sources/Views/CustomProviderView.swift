@@ -132,13 +132,13 @@ struct CustomProviderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { dismiss() }.disabled(isSaving)
+                    Button { dismiss() } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSaving {
                         ProgressView()
                     } else {
-                        Button("Сохранить") { save() }.disabled(!canSave)
+                        Button("Сохранить") { save() }.tint(AppTheme.accent).disabled(!canSave)
                     }
                 }
             }

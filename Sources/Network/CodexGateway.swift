@@ -343,9 +343,9 @@ final class CodexGateway: ObservableObject {
     }
     private func applyChoice(_ candidate: CodexModelChoice) {
         let value = normalize(candidate)
-        model = value.model
-        effort = value.effort
-        fast = value.fast
+        if model != value.model { model = value.model }
+        if effort != value.effort { effort = value.effort }
+        if fast != value.fast { fast = value.fast }
     }
     private func persistSelection(_ candidate: CodexModelChoice, threadID: String? = nil) {
         guard !candidate.model.isEmpty, loadedModelScope == modelScope,
@@ -446,10 +446,11 @@ final class CodexGateway: ObservableObject {
     }
     private func switchProviderLocally(_ id: String) {
         guard let available = catalogByProvider[id] else { return }
-        providerID = id
-        models = available
+        if providerID != id { providerID = id }
+        if !NSArray(array: models).isEqual(NSArray(array: available)) { models = available }
         loadedModelScope = modelScope
-        hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+        let hidden = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+        if hiddenModelIDs != hidden { hiddenModelIDs = hidden }
         lastUsedChoice = savedChoice(".lastUsed") ?? savedChoice(".defaults") ?? CodexModelChoice()
         applyChoice(threadChoice)
     }
@@ -847,7 +848,7 @@ final class CodexGateway: ObservableObject {
         }
         catch {
             guard Self.transient(error), !Task.isCancelled else { throw error }
-            reachable = false
+            if reachable { reachable = false }
             let retryable: Set<String> = ["status", "account/read", "account/rateLimits/read", "model/list",
                 "thread/list", "thread/read", "workspace/list", "workspace/read", "workspace/video", "workspace/mediaThumbnail", "workspace/directory", "workspace/backupRead", "workspace/backupList", "workspace/backupReadInfo", "workspace/backupReadChunk", "fs/readDirectory", "fs/readFile",
                 "terminal/status", "plugin/catalog", "plugin/actionStatus", "plugin/details", "integration/status", "integration/configuration", "integration/actionStatus", "provider/status", "hermes/provider/status",
@@ -1316,16 +1317,20 @@ final class CodexGateway: ObservableObject {
     }
 
     private func applyProvider(_ data: CodexJSON) {
-        multiProviderSupported = data["multiProvider"] as? Bool == true
+        let multiple = data["multiProvider"] as? Bool == true
+        if multiProviderSupported != multiple { multiProviderSupported = multiple }
         if multiProviderSupported {
-            customProviders = data["providers"] as? [CodexJSON] ?? []
+            let providers = data["providers"] as? [CodexJSON] ?? []
+            if !NSArray(array: customProviders).isEqual(NSArray(array: providers)) { customProviders = providers }
             if !providerIDs.contains(providerID) { providerID = "chatgpt"; currentThreadID = "" }
         } else {
             var custom = data["custom"] as? CodexJSON
             custom?["id"] = "custom"
-            customProviders = custom.map { [$0] } ?? []
-            catalogByProvider = [:]
-            providerID = data["active"] as? String ?? "chatgpt"
+            let providers = custom.map { [$0] } ?? []
+            if !NSArray(array: customProviders).isEqual(NSArray(array: providers)) { customProviders = providers }
+            if !catalogByProvider.isEmpty { catalogByProvider = [:] }
+            let active = data["active"] as? String ?? "chatgpt"
+            if providerID != active { providerID = active }
         }
     }
     func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String, refreshModels: Bool = true) async throws {
@@ -1376,7 +1381,7 @@ final class CodexGateway: ObservableObject {
                     catalogs[id] = [["model":model,"displayName":model,"supportedReasoningEfforts":[String]()]]
                 }
             }
-            catalogByProvider = catalogs
+            if !NSDictionary(dictionary: catalogByProvider).isEqual(NSDictionary(dictionary: catalogs)) { catalogByProvider = catalogs }
             let preferred = currentThreadID.isEmpty ? savedProviderID : oldProvider
             let target = catalogs[preferred] != nil ? preferred : "chatgpt"
             switchProviderLocally(target)
@@ -1406,18 +1411,21 @@ final class CodexGateway: ObservableObject {
                 return id.range(of: #"^(custom:)?openedchat-[0-9a-f]{32}/"#, options: .regularExpression) == nil
             }
             if !NSArray(array: models).isEqual(NSArray(array: scopedModels)) { models = scopedModels }
-        } else {
+        } else if !NSArray(array: models).isEqual(NSArray(array: fetched)) {
             models = fetched
         }
         let scope = modelScope
         if loadedModelScope != scope {
             currentThreadID = ""
             loadedModelScope = scope
-            hiddenModelIDs = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+            let hidden = Set(UserDefaults.standard.stringArray(forKey: preferenceKey + ".hidden") ?? [])
+            if hiddenModelIDs != hidden { hiddenModelIDs = hidden }
             lastUsedChoice = savedChoice(".lastUsed") ?? savedChoice(".defaults") ?? CodexModelChoice()
         }
         guard !models.isEmpty else {
-            model = ""; effort = ""; fast = false
+            if !model.isEmpty { model = "" }
+            if !effort.isEmpty { effort = "" }
+            if fast { fast = false }
             if engineID == "hermes" { return } // Provider configuration must remain reachable.
             throw GatewayError("Сервер не вернул доступных моделей")
         }

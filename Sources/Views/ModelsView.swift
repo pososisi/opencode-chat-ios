@@ -116,7 +116,7 @@ struct ModelsView: View {
             }
             .toolbar {
                 if showsCloseButton {
-                    ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     addProviderMenu
@@ -170,7 +170,7 @@ struct ModelsView: View {
                 Label("Custom key", systemImage: "key.horizontal")
             }
         } label: {
-            Image(systemName: "plus.circle")
+            Image(systemName: "plus.circle").accentActionForeground()
         }
         .accessibilityLabel("Добавить провайдера")
         }.equatable()
@@ -205,39 +205,40 @@ struct ModelsView: View {
     }
 
     private func providerActions(_ group: ProviderGroup) -> some View {
-        StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope, group.provider,
-            editingBusy, AppLanguage.current.code, paletteRevision)) {
-        Menu {
-            Button {
-                editingBusy = true
-                providerError = nil
-                Task {
-                    defer { editingBusy = false }
-                    do {
-                        if let custom = try await store.customProviderInput(group.provider.id) {
-                            editingProvider = custom
-                            showProviderEditor = true
-                        } else { apiProvider = group.provider }
-                    } catch {
-                        providerError = L10n.text("Не удалось загрузить настройки провайдера.")
-                    }
+        let scope = store.menuReceiptScope + "|" + group.provider.id
+        let id = group.provider.id
+        func current() -> ProviderInfo? {
+            guard store.menuReceiptScope + "|" + id == scope, !editingBusy else { return nil }
+            return store.providers.first(where: { $0.id == id })
+                ?? (store.models.contains(where: { $0.providerID == id }) ? group.provider : nil)
+        }
+        var tree = NativeMenuTree()
+        tree.item("provider.edit", L10n.text("Редактировать провайдера"), symbol: "pencil") {
+            guard let provider = current() else { return }
+            editingBusy = true
+            providerError = nil
+            Task {
+                defer { editingBusy = false }
+                do {
+                    let custom = try await store.customProviderInput(provider.id)
+                    guard store.menuReceiptScope + "|" + id == scope, !Task.isCancelled else { return }
+                    if let custom { editingProvider = custom; showProviderEditor = true }
+                    else { apiProvider = provider }
+                } catch {
+                    guard store.menuReceiptScope + "|" + id == scope, !Task.isCancelled else { return }
+                    providerError = L10n.text("Не удалось загрузить настройки провайдера.")
                 }
-            } label: {
-                Label("Редактировать провайдера", systemImage: "pencil")
             }
-            Button { apiProvider = group.provider } label: {
-                Label("API-ключи", systemImage: "key.horizontal")
-            }
-            Button(role: .destructive) { deleteProvider = group.provider } label: {
-                Label("Удалить провайдера", systemImage: "trash")
-            }
-        } label: {
+        }
+        tree.item("provider.keys", L10n.text("API-ключи"), symbol: "key.horizontal") {
+            if let provider = current() { apiProvider = provider }
+        }
+        tree.item("provider.delete", L10n.text("Удалить провайдера"), symbol: "trash", destructive: true) {
+            if let provider = current() { deleteProvider = provider }
+        }
+        return PersistentNativeMenu(scope: scope, tree: tree, accessibilityTitle: L10n.text("Редактировать провайдера"), enabled: !editingBusy) {
             ModelProviderMenuIcon()
         }
-        .buttonStyle(.borderless)
-        .disabled(editingBusy)
-        .accessibilityLabel("Редактировать провайдера")
-        }.equatable()
     }
 
     private var emptyState: some View {
@@ -261,14 +262,14 @@ struct ModelsView: View {
                 Button("Добавить провайдера") {
                     showAddProvider = true
                 }
-                .buttonStyle(.borderedProminent)
+                .nativeStretchActionButton()
                 .tint(AppTheme.accent)
                 .padding(.top, 4)
 
                 Button("Custom key") {
                     showCustomProvider = true
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
                 .padding(.top, 0)
             }
         }

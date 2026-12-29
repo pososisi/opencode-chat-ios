@@ -927,7 +927,7 @@ struct GitHubWorkflowSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .nativeStretchActionButton()
                         .tint(AppTheme.accent)
                         .disabled(selectedFile.isEmpty || isStarting)
                     }
@@ -943,9 +943,9 @@ struct GitHubWorkflowSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
             .task {

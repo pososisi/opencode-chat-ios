@@ -123,7 +123,7 @@ struct CloudMemorySettings: View {
                             Button("Отменить") {
                                 if autoBackup.isRunning { autoBackup.cancel() }
                                 else { operation?.cancel(); mega.cancel() }
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.plain).accentActionForeground(minimumContrast: 4.5)
                         }
                     } else {
                         if !status.isEmpty { Text(verbatim: status).foregroundStyle(.secondary) }

@@ -262,7 +262,7 @@ struct EngineWakeBanner: View {
                     .font(.subheadline.weight(.medium))
                 Spacer(minLength: 0)
                 if status == .offline {
-                    Button { engines.retryActive() } label: { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
+                    Button { engines.retryActive() } label: { Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold)).accentActionForeground() }
                         .buttonStyle(.plain).accessibilityLabel("Загрузить ещё раз")
                 }
             }

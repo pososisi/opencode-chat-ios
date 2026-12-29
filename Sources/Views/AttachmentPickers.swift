@@ -591,7 +591,7 @@ private struct ComposerMiniGallery: View {
                     if library.authorization == .notDetermined {
                         Button { library.requestAccess() } label: {
                             Text(verbatim: t("Разрешить доступ", "Allow access", "Дозволити доступ"))
-                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(AppTheme.accent)
                     }
                     Button(action: onSystem) {
                         Text(verbatim: t("Выбрать без доступа к медиатеке", "Choose without library access", "Вибрати без доступу до медіатеки"))
@@ -607,6 +607,7 @@ private struct ComposerMiniGallery: View {
                     if library.authorization == .limited {
                         Button(action: onSystem) {
                             Image(systemName: "photo.stack").font(.title3)
+                                .accentActionForeground()
                                 .frame(width: 44, height: 44)
                                 .background(GlassPillBackground())
                         }
@@ -639,11 +640,10 @@ private struct ComposerMiniGallery: View {
                                 } label: {
                                     Text(verbatim: t("Добавить", "Add", "Додати"))
                                         .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(Color(uiColor: .systemBackground))
+                                        .foregroundStyle(delivered ? Color.secondary : AppTheme.actionInk)
                                         .padding(.horizontal, 22).padding(.vertical, 12)
-                                        .background(Capsule().fill(Color.primary))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(GalleryAddPillButtonStyle(delivered: delivered))
                                 .disabled(delivered)
                             }
                             .padding(6)
@@ -678,6 +678,31 @@ private struct ComposerMiniGallery: View {
         }
         .onChange(of: library.authorization) { _ in
             if !library.canBrowse { items = [] }
+        }
+    }
+}
+
+// The gallery's solid accent and disabled fill stay as the pill's underlay.
+// Press feedback covers the full capsule without touching media gestures.
+private struct GalleryAddPillButtonStyle: ButtonStyle {
+    let delivered: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = enabled && configuration.isPressed
+        let label = configuration.label.contentShape(Capsule())
+        let fill = delivered ? AppTheme.controlFill : AppTheme.accent
+        if #available(iOS 26.0, *), enabled, !delivered, !reduceMotion, !reduceTransparency {
+            label.glassEffect(.regular.interactive(), in: Capsule())
+                .background(Capsule().fill(fill))
+        } else {
+            label.background(Capsule().fill(fill))
+                .opacity(pressed ? 0.88 : 1)
+                .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+                .animation(reduceMotion || !enabled ? nil : .spring(response: 0.24, dampingFraction: 0.82), value: configuration.isPressed)
         }
     }
 }
@@ -872,7 +897,7 @@ struct ComposerMediaTile: View {
                                 Image(systemName: "film").frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
                             HStack(spacing: 4) {
-                                Image(systemName: "play.fill")
+                                Image(systemName: "play.fill").accentActionForeground(onDarkSurface: true)
                                 if let duration { Text(verbatim: duration).monospacedDigit() }
                             }
                             .font(.system(size: 11, weight: .semibold))

@@ -38,7 +38,7 @@ struct IntegrationCredentialField: View {
             .accessibilityLabel(Text(verbatim: placeholder))
             Button { revealed.toggle() } label: {
                 Image(systemName: revealed ? "eye.slash" : "eye")
-                    .foregroundStyle(.secondary)
+                    .accentActionForeground()
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }

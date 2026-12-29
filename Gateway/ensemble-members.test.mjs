@@ -23,7 +23,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  const q=JSON.parse(line);if(q.id===undefined)return
  let result={}
  if(q.method==='account/read')result={account:fs.existsSync(flag)?{type:'chatgpt'}:null}
- if(q.method==='model/list')result={data:[{model:'native-model-a',displayName:'Native Model A'},{model:'native-model-b',displayName:'Native Model B'}],nextCursor:null}
+ if(q.method==='model/list')result=fs.existsSync(flag+'.models-fail')?{error:'fixture-secret-model-list-failure'}:{data:[{model:'native-model-a',displayName:'Native Model A'},{model:'native-model-b',displayName:'Native Model B'}],nextCursor:null}
  if(q.method==='account/login/start')result={loginId:'native-id',userCode:'ABCD-EFGH',verificationUrl:'https://auth.openai.com/codex/device'}
  if(q.method==='account/login/cancel'){if(q.params.loginId!=='native-id')process.exit(3);result={}}
  if(q.method==='account/read'&&fs.existsSync(flag+'.slow'))setTimeout(()=>console.log(JSON.stringify({id:q.id,result})),200);else console.log(JSON.stringify({id:q.id,result}))
@@ -40,11 +40,16 @@ console.log(JSON.stringify({hasKey:!!process.env.ANTHROPIC_API_KEY,base:process.
  const opencode=prefix+`
 const fs=require('node:fs')
 const conf=process.env.XDG_CONFIG_HOME+'/opencode/opencode.json'
-if(process.argv[2]==='--version'){console.log('1.19.6');process.exit(0)}
+ if(process.argv[2]==='--version'){console.log(fs.existsSync(conf+'.version-unsupported')?'2.0.0':'1.19.6');process.exit(0)}
 if(process.argv[2]==='models'){
+ if(fs.existsSync(conf+'.fail')){console.error('fixture-private-cli-error');process.exit(2)}
  let c={};try{c=JSON.parse(fs.readFileSync(conf,'utf8'))}catch{}
  console.log('free/model-one')
- for(const [provider,p] of Object.entries(c.provider??{}))for(const id of Object.keys(p.models))console.log(provider+'/'+id)
+ for(const [provider,p] of Object.entries(c.provider??{})){
+  for(const id of Object.keys(p.models))console.log(provider+'/'+id)
+  // A native registry may merge stock models into configured providers.
+  console.log(provider+'/unrequested-stock-model')
+ }
  process.exit(0)
 }
 console.log(JSON.stringify({args:process.argv.slice(2),profile:process.env.XDG_CONFIG_HOME,pair:!!process.env.PAIR_SECRET,claudeKey:!!process.env.ANTHROPIC_API_KEY}))
@@ -93,7 +98,11 @@ test('Ensemble OpenCode local catalog, V1 custom provider save and model readbac
  await assert.rejects(call('ensemble/opencode/providerSave',{...p,name:key}),/Invalid/)
  assert.equal((await call('ensemble/opencode/providerSave',p)).configured,true)
  const found=await call('ensemble/opencode/catalog')
- assert.ok(found.providers.some(p=>p.id==='custom'&&p.configured&&p.models[0].id==='custom/qwen/model'))
+ const saved=found.providers.find(p=>p.id==='custom')
+ assert.equal(saved.name,'Custom');assert.equal(saved.configured,true)
+ assert.deepEqual(saved.models.map(x=>x.id),['custom/qwen/model'])
+ assert.deepEqual((await call('ensemble/memberStatus')).members.find(x=>x.program==='opencode'),{program:'opencode',state:'unverified',apiConfigured:true})
+ await assert.rejects(call('ensemble/opencode/modelSelect',{model:'custom/unrequested-stock-model',confirmed:true}),/available/)
  assert.ok(!JSON.stringify(found).includes(key))
  assert.equal((await call('ensemble/opencode/modelSelect',{model:'custom/qwen/model',confirmed:true})).selectedModel,'custom/qwen/model')
  const launcher=resolve(state,'members','opencode','launch'),out=JSON.parse(execFileSync(launcher,[],{env,encoding:'utf8'}))
@@ -218,15 +227,20 @@ test('Ensemble chat role model catalogs use configured members, not pair IDs or 
  const team='codex+opencode',customKey='private-fixture-key-123'
  await call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:customKey,confirmed:true})
  await call('ensemble/opencode/providerSave',{providerID:'custom',name:'Fixture',baseURL:'https://example.org/v1',models:['qwen/first','qwen/second'],key:'private-opencode-key-123',confirmed:true})
- await call('ensemble/opencode/modelSelect',{model:'custom/qwen/first',confirmed:true})
+ assert.equal((await call('ensemble/opencode/catalog')).selectedModel,undefined)
  const result=await call('ensemble/roleModels',{team})
  assert.equal(result.team,team);assert.equal(result.available,true)
  const main=result.roles.find(x=>x.role==='main'),reviewer=result.roles.find(x=>x.role==='reviewer')
  assert.equal(main.program,'codex');assert.equal(reviewer.program,'opencode')
  assert.deepEqual(main.models.map(x=>x.id),['codex/custom'])
- assert(reviewer.models.some(x=>x.id==='custom/qwen/first'))
- assert(reviewer.models.some(x=>x.id==='custom/qwen/second'))
+ assert.deepEqual(reviewer.models.map(({id,name,providerID,providerName})=>({id,name,providerID,providerName})),[
+  {id:'custom/qwen/first',name:'qwen/first',providerID:'custom',providerName:'Fixture'},
+  {id:'custom/qwen/second',name:'qwen/second',providerID:'custom',providerName:'Fixture'}
+ ])
+ assert.equal(reviewer.defaultModel,undefined)
+ assert(reviewer.models.every(x=>x.reviewerId)) // explicit independent review requires no default
  assert(!JSON.stringify(result).includes(customKey));assert(!JSON.stringify(result).includes('private-opencode-key-123'))
+ await call('ensemble/opencode/modelSelect',{model:'custom/qwen/first',confirmed:true})
  assert.equal((await call('ensemble/opencode/catalog')).selectedModel,'custom/qwen/first')
  const reverse=await call('ensemble/roleModels',{team:'opencode+codex'})
  assert.equal(reverse.roles.find(x=>x.role==='main').program,'opencode')
@@ -239,6 +253,130 @@ test('Ensemble chat role model catalogs use configured members, not pair IDs or 
  const tampered=fixture(t,{roleModels:true,runtimeVerified:false})
  assert.equal(tampered.roleModelsAvailable,false)
  assert.equal((await tampered.call('ensemble/roleModels',{team})).available,false)
+})
+
+test('Ensemble offers vetted API-key presets without auto-enabling their models or replacing credentials',async t=>{
+ const {call,state}=fixture(t,{roleModels:true})
+ const before=await call('ensemble/opencode/catalog')
+ const preset=before.availableProviders.find(x=>x.id==='groq')
+ assert.deepEqual(preset,{id:'groq',name:'Groq',baseURL:'https://api.groq.com/openai/v1'})
+ assert(before.availableProviders.every(x=>Object.keys(x).sort().join(',')==='baseURL,id,name'&&x.baseURL.startsWith('https://')))
+ assert(before.providers.every(x=>x.id!=='groq'))
+ const params={providerID:preset.id,name:preset.name,baseURL:preset.baseURL,models:['selected/model'],key:'fixture-groq-key-123',confirmed:true}
+ await call('ensemble/opencode/providerSave',params)
+ await assert.rejects(call('ensemble/opencode/providerSave',params),/already exists/)
+ const after=await call('ensemble/opencode/catalog')
+ assert(after.availableProviders.every(x=>x.id!=='groq'))
+ assert.deepEqual(after.providers.find(x=>x.id==='groq').models.map(x=>x.id),['groq/selected/model'])
+ const role=(await call('ensemble/roleModels',{team:'opencode+codex',role:'main'})).roles[0]
+ assert.deepEqual(role.models,[{id:'groq/selected/model',name:'selected/model',providerID:'groq',providerName:'Groq',providerEditable:true}])
+ assert.equal(role.defaultModel,undefined)
+ assert.equal(JSON.parse(readFileSync(resolve(state,'members','opencode','config','opencode','opencode.json'),'utf8')).model,undefined)
+ assert(!JSON.stringify(after).includes(params.key));assert(!JSON.stringify(role).includes(params.key))
+})
+
+test('Ensemble edits only the selected scoped compatible provider without returning stored keys',async t=>{
+ const {call,state,root}=fixture(t,{native:true,roleModels:true,teamRequest:async()=>assert.fail('Do not launch a stale model')})
+ const details='ensemble/opencode/providerDetails',update='ensemble/opencode/providerUpdate'
+ const first={providerID:'target',name:'Target Provider',baseURL:'https://example.org/v1',models:['old/model','retained/model'],key:'fixture-target-key-123',confirmed:true}
+ const other={providerID:'other',name:'Other Provider',baseURL:'https://example.com/v1',models:['other/model'],key:'fixture-other-key-123',confirmed:true}
+ await call('ensemble/opencode/providerSave',first);await call('ensemble/opencode/providerSave',other)
+ await call('ensemble/codex/providerSave',{baseURL:'https://example.net/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ const cap=await call('ensemble/memberCapabilities')
+ assert.equal(cap.members.find(x=>x.program==='opencode').providerEdit,true)
+ const firstPublic={providerID:first.providerID,name:first.name,baseURL:first.baseURL,models:first.models,configured:true}
+ assert.deepEqual(await call(details,{providerID:first.providerID}),firstPublic)
+ assert(!JSON.stringify(await call(details,{providerID:first.providerID})).includes(first.key))
+ const configPath=resolve(state,'members','opencode','config','opencode','opencode.json'),authPath=resolve(state,'members','opencode','data','opencode','auth.json'),codexPath=resolve(state,'members','codex','custom-provider.json')
+ const read=path=>JSON.parse(readFileSync(path,'utf8'))
+ const originalOther=read(configPath).provider.other,originalOtherAuth=read(authPath).other,originalCodex=read(codexPath)
+ await assert.rejects(call(details,{providerID:'unknown'}),/unavailable/)
+ await assert.rejects(call(details,{providerID:'opencode'}),/unavailable/)
+ await assert.rejects(call(details,{providerID:first.providerID,key:'must-not-accept'}),/Invalid/)
+ await assert.rejects(call(update,{...first,providerID:'unknown'}),/unavailable/)
+ await assert.rejects(call(update,{...first,providerID:'__proto__'}),/unavailable/)
+ await assert.rejects(call(update,{...first,confirmed:false}),/Confirm/)
+ await call('ensemble/opencode/modelSelect',{model:'target/old/model',confirmed:true})
+ const updated={...first,name:'Updated Target',models:['retained/model','new/model'],key:''}
+ const result=await call(update,{...updated,baseURL:first.baseURL+'/'}) // same normalized endpoint
+ assert.deepEqual(result,{providerID:first.providerID,name:updated.name,baseURL:first.baseURL,models:updated.models,configured:true})
+ assert(!JSON.stringify(result).includes(first.key));assert.equal(read(authPath).target.key,first.key)
+ assert.equal(read(configPath).model,undefined) // removed selected model, no fallback
+ assert.deepEqual(read(configPath).provider.other,originalOther)
+ assert.deepEqual(read(authPath).other,originalOtherAuth);assert.deepEqual(read(codexPath),originalCodex)
+ assert.equal((await call('ensemble/opencode/catalog')).providers.find(x=>x.id==='target').editable,true)
+ const team='codex+opencode',catalog=await call('ensemble/roleModels',{team,role:'reviewer'})
+ assert.deepEqual(catalog.roles[0].models.filter(x=>x.providerID==='target').map(x=>x.id),['target/retained/model','target/new/model'])
+ assert(catalog.roles[0].models.filter(x=>x.providerID==='target').every(x=>x.providerEditable))
+ assert.deepEqual((await call('egm/options',{cwd:root,team,reviewerModel:'target/old/model'})).routes,[])
+ const {thread}=await call('thread/start',{cwd:root,model:team})
+ await assert.rejects(call('turn/start',{threadId:thread.id,model:team,openedRoleModels:{main:'codex/custom',reviewer:'target/old/model'},input:[{type:'text',text:'no stale launch'}],sandboxPolicy:{type:'dangerFullAccess'}}),/no longer available/)
+ await call('ensemble/opencode/modelSelect',{model:'other/other/model',confirmed:true})
+ let stableConfig=read(configPath),stableAuth=read(authPath)
+ await assert.rejects(call(update,{...updated,baseURL:'https://example.org/v2'}),/changed endpoint/)
+ assert.deepEqual(read(configPath),stableConfig);assert.deepEqual(read(authPath),stableAuth)
+ const replacement={...updated,baseURL:'https://example.net/v2',key:'fixture-new-key-123'}
+ await assert.rejects(call(update,{...replacement,name:first.key}),e=>e.message==='Invalid OpenCode provider fields'&&!e.message.includes(first.key))
+ assert.deepEqual(read(configPath),stableConfig);assert.deepEqual(read(authPath),stableAuth)
+ const changed=await call(update,replacement)
+ assert.deepEqual(changed,{providerID:first.providerID,name:updated.name,baseURL:replacement.baseURL,models:updated.models,configured:true})
+ assert(!JSON.stringify(changed).includes(replacement.key));assert.equal(read(authPath).target.key,replacement.key)
+ assert.equal(read(configPath).model,'other/other/model') // preserve unrelated default
+ assert.deepEqual(read(configPath).provider.other,originalOther);assert.deepEqual(read(authPath).other,originalOtherAuth);assert.deepEqual(read(codexPath),originalCodex)
+ stableConfig=read(configPath);stableAuth=read(authPath)
+ writeFileSync(configPath+'.fail','fail',{mode:0o600})
+ await assert.rejects(call(update,{...replacement,models:['failed/model'],key:'fixture-failed-key-123'}),/could not load/)
+ rmSync(configPath+'.fail')
+ assert.deepEqual(read(configPath),stableConfig);assert.deepEqual(read(authPath),stableAuth)
+ // Unsupported CLI or advanced owner-managed configuration cannot be edited.
+ writeFileSync(configPath+'.version-unsupported','version',{mode:0o600})
+ assert.equal((await call('ensemble/memberCapabilities')).members.find(x=>x.program==='opencode').providerEdit,false)
+ assert.equal((await call('ensemble/opencode/catalog')).providers.find(x=>x.id==='target').editable,false)
+ await assert.rejects(call(details,{providerID:'target'}),/CLI version/)
+ await assert.rejects(call(update,replacement),/CLI version/)
+ rmSync(configPath+'.version-unsupported')
+ const advanced=read(configPath);advanced.provider.target.options.extra='owner-managed-option'
+ writeFileSync(configPath,JSON.stringify(advanced),{mode:0o600})
+ assert.equal((await call('ensemble/opencode/catalog')).providers.find(x=>x.id==='target').editable,false)
+ await assert.rejects(call(details,{providerID:'target'}),/unavailable/)
+ await assert.rejects(call(update,replacement),/unavailable/)
+ assert.deepEqual(read(configPath),advanced);assert.deepEqual(read(authPath),stableAuth)
+ // A corrupted or secret-containing detail never returns the sensitive value.
+ const corrupted={...stableConfig,provider:{...stableConfig.provider,target:{...stableConfig.provider.target,name:replacement.key}}}
+ writeFileSync(configPath,JSON.stringify(corrupted),{mode:0o600})
+ await assert.rejects(call(details,{providerID:'target'}),e=>!e.message.includes(replacement.key))
+ await assert.rejects(call(update,replacement),e=>!e.message.includes(replacement.key))
+ assert.deepEqual(read(configPath),corrupted);assert.deepEqual(read(authPath),stableAuth)
+})
+
+test('Ensemble configured catalogue discovery failures do not become a successful empty model list',async t=>{
+ let claudeFails=false
+ const {call,state,root}=fixture(t,{native:true,roleModels:true,listMemberClaudeModels:async()=>{if(claudeFails)throw Error('fixture-private-api-error');return ['claude-fixture-a']},teamRequest:async()=>assert.fail('No launch after failed model discovery')})
+ const login=await call('ensemble/codex/loginStart',{confirmed:true})
+ const codexFlag=resolve(state,'members','codex','authenticated')
+ writeFileSync(codexFlag,'yes',{mode:0o600})
+ await call('ensemble/codex/loginStatus',{loginId:login.loginId})
+ await call('ensemble/claude/apiSave',{key:'sk-ant-api03-dummyabcdefghijklmnopq',confirmed:true})
+ await call('ensemble/opencode/providerSave',{providerID:'custom',name:'Fixture',baseURL:'https://example.org/v1',models:['qwen/first'],key:'fixture-key-123',confirmed:true})
+ const openCodeTeam='codex+opencode',nativeTeam='codex+claude'
+ assert.equal((await call('ensemble/roleModels',{team:openCodeTeam,role:'reviewer'})).roles[0].models.length,1)
+ assert.equal((await call('ensemble/roleModels',{team:nativeTeam,role:'main'})).roles[0].models[0].providerName,'ChatGPT')
+ assert.equal((await call('ensemble/roleModels',{team:nativeTeam,role:'reviewer'})).roles[0].models[0].providerName,'Anthropic API')
+ const failFlag=resolve(state,'members','opencode','config','opencode','opencode.json.fail')
+ writeFileSync(failFlag,'fail',{mode:0o600});writeFileSync(codexFlag+'.models-fail','fail',{mode:0o600});claudeFails=true
+ await assert.rejects(call('ensemble/roleModels',{team:openCodeTeam,role:'reviewer'}),e=>e.message==='Could not refresh OpenCode model catalogue')
+ await assert.rejects(call('ensemble/roleModels',{team:nativeTeam,role:'main'}),e=>e.message==='Could not refresh Codex model catalogue')
+ await assert.rejects(call('ensemble/roleModels',{team:nativeTeam,role:'reviewer'}),e=>e.message==='Could not refresh Claude Code model catalogue')
+ rmSync(codexFlag+'.models-fail')
+ const {thread}=await call('thread/start',{cwd:root,model:openCodeTeam})
+ await assert.rejects(call('turn/start',{threadId:thread.id,model:openCodeTeam,openedRoleModels:{main:'native-model-a',reviewer:'custom/qwen/first'},input:[{type:'text',text:'fixture'}],sandboxPolicy:{type:'dangerFullAccess'}}),/Could not refresh OpenCode model catalogue/)
+ assert.deepEqual((await call('thread/read',{threadId:thread.id})).thread.turns,[])
+ rmSync(failFlag);claudeFails=false
+ assert.deepEqual((await call('ensemble/roleModels',{team:openCodeTeam,role:'reviewer'})).roles[0].models.map(x=>x.id),['custom/qwen/first'])
+ rmSync(codexFlag) // account/read explicitly confirms logout: genuine empty
+ assert.deepEqual((await call('ensemble/roleModels',{team:nativeTeam,role:'main'})).roles[0].models,[])
+ await call('ensemble/claude/apiRemove',{confirmed:true}) // auth status exit 1 + loggedIn:false also genuine empty
+ assert.deepEqual((await call('ensemble/roleModels',{team:nativeTeam,role:'reviewer'})).roles[0].models,[])
 })
 
 test('Ensemble role-specific native launch and Goldfish reviewer honor exact chosen models, scoped to chat',async t=>{
@@ -264,10 +402,10 @@ test('Ensemble role-specific native launch and Goldfish reviewer honor exact cho
  const team='codex+opencode'
  await call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
  await call('ensemble/opencode/providerSave',{providerID:'custom',name:'Fixture',baseURL:'https://example.org/v1',models:['qwen/first','qwen/second'],key:'fixture-opencode-key-123',confirmed:true})
- await call('ensemble/opencode/modelSelect',{model:'custom/qwen/first',confirmed:true})
  const {thread:a}=await call('thread/start',{cwd:root,model:team})
  const {thread:b}=await call('thread/start',{cwd:root,model:team})
  const common={cwd:root,model:team,input:[{type:'text',text:'fixture'}],sandboxPolicy:{type:'dangerFullAccess'}}
+ await assert.rejects(call('turn/start',{...common,threadId:a.id}),/configure this Ensemble member/)
  await assert.rejects(call('turn/start',{...common,threadId:a.id,openedRoleModels:{main:'qwen/first',reviewer:'custom/qwen/second'}}),/model/i)
  assert.equal(launched.length,0)
  await call('turn/start',{...common,threadId:a.id,openedRoleModels:{main:'codex/custom',reviewer:'custom/qwen/second'}})
@@ -279,7 +417,7 @@ test('Ensemble role-specific native launch and Goldfish reviewer honor exact cho
  assert.equal(first[1].out.args[first[1].out.args.indexOf('--model')+1],'custom/qwen/second')
  assert.equal(first[1].out.pair,false);assert.equal(first[1].out.claudeKey,false)
  for(const a of first)assert.throws(()=>execFileSync(a.command,['--model','wrong-model'],{env,encoding:'utf8'}))
- assert.equal((await call('ensemble/opencode/catalog')).selectedModel,'custom/qwen/first')
+ assert.equal((await call('ensemble/opencode/catalog')).selectedModel,undefined)
  await call('thread/read',{threadId:a.id})
  for(const a of first){assert(!existsSync(a.command));assert(!Object.hasOwn(JSON.parse(readFileSync(resolve(state,'ensemble-data','agents-extra.json'),'utf8')),a.alias))}
  await call('turn/start',{...common,threadId:b.id,openedRoleModels:{main:'codex/custom',reviewer:'custom/qwen/first'}})

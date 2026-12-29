@@ -10,7 +10,10 @@ assert 'readOnly: $readOnly, nativeMode: nativeModeBinding' in desk
 assert 'Toggle(isOn: $readOnly)' not in desk
 assert 'NativeChatAccessMode.allCases' in menu
 assert 'api.engineID == "claude"' in menu
-assert '.disabled(locked || accessLocked)' in menu
+assert 'enabled: !locked && !accessLocked' in menu
+assert 'guard !locked, !accessLocked, reviewerScope == scope' in menu
+assert 'if !locked && !accessLocked && reviewerScope == scope { readOnly = true }' in menu
+assert 'if !locked && !accessLocked && reviewerScope == scope { readOnly = false }' in menu
 assert 'mode == .plan && !api.supportsAdvisoryPlan' in menu
 assert 'nativeMode != .blocked' in desk
 for method in ['openVoiceConversation()', 'submitVoiceTranscript(_ text:', 'send(confirmedNative:']:

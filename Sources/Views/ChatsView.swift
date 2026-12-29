@@ -81,7 +81,7 @@ struct WorkspaceNoPinnedChats: View {
             Text(verbatim: CatalogLanguage.text("Нет закреплённых чатов", "No pinned chats", "Немає закріплених чатів")).font(.headline)
             Button(action: clear) {
                 Label(CatalogLanguage.text("Показать все чаты", "Show all chats", "Показати всі чати"), systemImage: "bubble.left.and.bubble.right")
-            }.buttonStyle(.bordered).tint(AppTheme.accent)
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(AppTheme.accent)
         }.frame(maxWidth: .infinity).padding(.vertical, 24).listRowBackground(Color.clear)
     }
 }
@@ -192,7 +192,7 @@ struct ChatsView: View {
                     Button {
                         newChat()
                     } label: {
-                        Image(systemName: "plus.bubble")
+                        Image(systemName: "plus.bubble").accentActionForeground()
                     }
                     .disabled(selectedProject == nil)
                     .accessibilityLabel("Новый чат")
@@ -203,7 +203,7 @@ struct ChatsView: View {
                 }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button { showModels = true } label: { Image(systemName: "cpu") }
+                    Button { showModels = true } label: { Image(systemName: "cpu").accentActionForeground() }
                         .accessibilityLabel("Модели")
                     mainMenu
                 }
@@ -292,7 +292,7 @@ struct ChatsView: View {
             }
             .disabled(selectedProject == nil)
         } label: {
-            Image(systemName: "ellipsis")
+            Image(systemName: "ellipsis").accentActionForeground()
                 .font(.system(size: 18, weight: .semibold))
         }
         .accessibilityLabel("Ещё")
@@ -519,7 +519,7 @@ struct ChatsView: View {
                 Label("Новый чат", systemImage: "plus.bubble")
                     .font(.subheadline.weight(.semibold))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.bordered).buttonBorderShape(.capsule)
             .tint(AppTheme.accent)
             .disabled(selectedProject == nil)
         }

@@ -142,7 +142,7 @@ struct SteelBrowserCard: View {
                             Task { expanded = true; await show(fullScreen: true); await takeControl() }
                         } label: {
                             Text(verbatim: CatalogLanguage.text("Взять управление на себя", "Take control", "Взяти керування на себе"))
-                        }.buttonStyle(.borderedProminent).disabled(loading || controlBusy)
+                        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(loading || controlBusy)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } else if controller == "owner" {
                     Text(verbatim: CatalogLanguage.text("Управление у пользователя", "User has control", "Керує користувач"))
@@ -162,7 +162,7 @@ struct SteelBrowserCard: View {
                             .allowsHitTesting(false)
                             .overlay(alignment: .bottomTrailing) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.caption.weight(.semibold)).padding(9)
+                                    .font(.caption.weight(.semibold)).accentActionForeground().padding(9)
                                     .background(.ultraThinMaterial, in: Circle()).padding(8)
                             }
                     }
@@ -177,13 +177,13 @@ struct SteelBrowserCard: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                         }
                         .accessibilityLabel(CatalogLanguage.text("На весь экран", "Full screen", "На весь екран"))
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).accentActionForeground(minimumContrast: 4.5)
                 } else if !expanded {
                     Button {
                         Task { await show(fullScreen: true) }
                     } label: {
                         Label(CatalogLanguage.text("Смотреть браузер", "Watch browser", "Дивитися браузер"), systemImage: "play.rectangle")
-                    }.buttonStyle(.borderedProminent).disabled(loading)
+                    }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(loading)
                 }
                 if api != nil {
                     Button(role: .destructive) { Task { await stop() } } label: {
@@ -309,7 +309,7 @@ struct SteelBrowserCard: View {
                         if live {
                             Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
                                 Task { if ownerMode && attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
-                            }.buttonStyle(.borderedProminent)
+                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                         }
                     }.foregroundStyle(.white).padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
                 }
@@ -339,7 +339,7 @@ struct SteelBrowserCard: View {
                         } label: {
                             Text(verbatim: CatalogLanguage.text("Вернуть управление", "Return control", "Повернути керування"))
                                 .font(.headline).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 50)
-                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule()).disabled(controlBusy || manual.changingTab || manual.dialog != nil)
+                        }.buttonStyle(SteelControlPillButtonStyle()).disabled(controlBusy || manual.changingTab || manual.dialog != nil)
                         HStack(spacing: 14) {
                             Button { keyboardVisible.toggle() } label: { Image(systemName: "keyboard").font(.title3.weight(.semibold)) }
                                 .accessibilityLabel(CatalogLanguage.text("Клавиатура", "Keyboard", "Клавіатура"))
@@ -347,7 +347,7 @@ struct SteelBrowserCard: View {
                                 .accessibilityLabel(CatalogLanguage.text("Скопировать", "Copy", "Скопіювати"))
                             Button { manual.paste() } label: { Image(systemName: "clipboard").font(.title3.weight(.semibold)) }
                                 .accessibilityLabel(CatalogLanguage.text("Вставить", "Paste", "Вставити"))
-                        }.buttonStyle(.plain).padding(.horizontal, 14).frame(minHeight:50)
+                        }.buttonStyle(.plain).accentActionForeground().padding(.horizontal, 14).frame(minHeight:50)
                             .background(.regularMaterial, in: Capsule()).disabled(!manual.connected || manual.image == nil || controlBusy)
                     } else {
                         Button {
@@ -355,7 +355,7 @@ struct SteelBrowserCard: View {
                         } label: {
                             Text(verbatim: CatalogLanguage.text("Взять управление на себя", "Take control", "Взяти керування на себе"))
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-                        }.buttonStyle(.plain).padding(.horizontal, 12).background(.regularMaterial, in: Capsule())
+                        }.buttonStyle(SteelControlPillButtonStyle())
                             .disabled(controlBusy || loading)
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 8)
@@ -373,15 +373,15 @@ struct SteelBrowserCard: View {
     }
 
     private func circleButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.headline).frame(width: 44, height: 44)
+        Button(action: action) { Image(systemName: icon).font(.headline).accentActionForeground().frame(width: 44, height: 44)
             .background(.regularMaterial, in: Circle()) }
             .buttonStyle(.plain).accessibilityLabel(label)
     }
 
     private var manualChrome: some View {
         HStack(spacing: 12) {
-            Button { manual.back() } label: { Image(systemName: "arrow.left") }
-            Button { manual.reload() } label: { Image(systemName: "arrow.clockwise") }
+            Button { manual.back() } label: { Image(systemName: "arrow.left").accentActionForeground() }
+            Button { manual.reload() } label: { Image(systemName: "arrow.clockwise").accentActionForeground() }
             Button {
                 keyboardVisible = false; addressDraft = manual.activeURL; addressPrompt = true
             } label: {
@@ -400,7 +400,7 @@ struct SteelBrowserCard: View {
                 Button { Task { await manual.newTab() } } label: {
                     Label(CatalogLanguage.text("Новая вкладка", "New tab", "Нова вкладка"), systemImage: "plus")
                 }
-            } label: { Image(systemName: "square.on.square") }
+            } label: { Image(systemName: "square.on.square").accentActionForeground() }
         }.buttonStyle(.plain).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
             .background(.thinMaterial)
     }
@@ -557,6 +557,32 @@ struct SteelBrowserCard: View {
             manual.disconnect(); keyboardVisible = false
             viewer = nil
         } catch { if requestGeneration == generation { unavailable = true } }
+    }
+}
+
+// Keep the existing browser material, contrast ink and size; animate the
+// entire pill only during a native Button press, not during keyboard/scroll.
+private struct SteelControlPillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = enabled && configuration.isPressed
+        let label = configuration.label
+            .accentActionForeground(minimumContrast: 4.5)
+            .padding(.horizontal, 12)
+            .contentShape(Capsule())
+        if #available(iOS 26.0, *), enabled, !reduceMotion, !reduceTransparency {
+            label.glassEffect(.regular.interactive(), in: Capsule())
+                .background(.regularMaterial, in: Capsule())
+        } else {
+            label.background(.regularMaterial, in: Capsule())
+                .opacity(pressed ? 0.88 : 1)
+                .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+                .animation(reduceMotion || !enabled ? nil : .spring(response: 0.24, dampingFraction: 0.82), value: configuration.isPressed)
+        }
     }
 }
 

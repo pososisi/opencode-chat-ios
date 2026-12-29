@@ -19,7 +19,9 @@ assert 'case "egm-review": return Result(state: .unverified)' in read('Sources/V
 assert 'OPENED_CATALOG_REVISION"] = "12"' in read('Sources/Stores/AppStore.swift')
 menu=read('Sources/Views/CodexModelsView.swift')
 desk=read('Sources/Views/CodexDesk.swift')
-assert 'modelChoices(reviewer: true)' in menu and 'modelChoices()' in menu
+assert 'modelChoices(&menu, reviewer: true)' in menu and 'modelChoices(&menu)' in menu
+assert 'tree.guarding { reviewerScope == scope && actionScopeIsCurrent() }' in menu
+assert 'enabled: selectedReviewer != nil' in menu and 'enabled: selectedEnsembleReviewer != nil' in menu
 assert 'reviewerInstalled' in menu and 'showNativeReviewer' in menu
 assert '["codex", "claude"].contains(api.engineID)' in menu
 assert 'egm/pluginStatus' in menu and 'egm/options' in menu

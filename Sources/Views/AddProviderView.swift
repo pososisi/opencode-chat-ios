@@ -160,9 +160,9 @@ struct AddProviderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
             .task {
@@ -187,7 +187,7 @@ struct AddProviderView: View {
                     search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
+                        .accentActionForeground()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Очистить поиск")

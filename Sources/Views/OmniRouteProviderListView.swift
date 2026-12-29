@@ -109,7 +109,7 @@ struct OmniRouteProviderListView: View {
         .navigationTitle(t("Модели", "Models", "Моделі"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if showsCloseButton { ToolbarItem(placement: .cancellationAction) { Button(t("Закрыть", "Close", "Закрити")) { dismiss() } } }
+            if showsCloseButton { ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text(t("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) } } }
         }
         .task { await reload() }
         .onChange(of: store.omniRouteSettingUp) { working in if !working { Task { await reload() } } }
@@ -137,7 +137,7 @@ struct OmniRouteProviderListView: View {
                 .settingsSurface()
                 .navigationTitle(provider.name)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(t("Отмена", "Cancel", "Скасувати")) { selected = nil } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button { selected = nil } label: { Text(t("Отмена", "Cancel", "Скасувати")).accentActionForeground(minimumContrast: 4.5) } } }
             }
         }
         .confirmationDialog(t("Отключить аккаунт?", "Disconnect account?", "Відключити акаунт?"),

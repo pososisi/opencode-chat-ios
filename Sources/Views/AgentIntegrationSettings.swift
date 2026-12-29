@@ -37,7 +37,7 @@ struct CodexAgentIntegrationSettings: View {
                     }
                 } label: {
                     IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (name == "cloudflare" && account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if connected {
@@ -123,7 +123,7 @@ struct OpenCodeImageToolsView: View {
                     }
                 } label: {
                     IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(saving || dependency.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     Button("Отключить", role: .destructive) { configure(nil) }.disabled(saving)

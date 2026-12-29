@@ -45,7 +45,7 @@ struct GatewayComposerFilePicker: View {
             }
             .searchable(text: $query)
             .navigationTitle(CatalogLanguage.text("Файлы проекта", "Project files", "Файли проєкту"))
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } } }
             .task(id: relativeDirectory) { await load() }
         }
     }
@@ -106,7 +106,7 @@ struct GatewayComposerCommandPicker: View {
             }
             .searchable(text: $query)
             .navigationTitle(CatalogLanguage.text("Команды агента", "Agent commands", "Команди агента"))
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } } }
             .task {
                 let scope = api.profileScope
                 defer { loading = false }

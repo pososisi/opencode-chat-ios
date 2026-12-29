@@ -72,7 +72,7 @@ struct XtoolSettingsView: View {
                 }
                 Button { confirmation = .install } label: {
                     IntegrationCredentialActionLabel(title: L10n.text("Установить / проверить xtool"), busy: busy)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(busy || !availability || lostJob)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob)
                 Button { watch = UUID() } label: {
                     Label("Проверить состояние", systemImage: "arrow.clockwise")
                 }.disabled(working || importing || !availability)

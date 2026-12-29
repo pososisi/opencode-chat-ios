@@ -1,12 +1,13 @@
-"""Static regression: native menus/catalog Lists are keyed by visible content, not live telemetry.
+"""Native menu anchors update only for changed semantic data, not polling.
 
-These tests validate the actual production entrypoints; physical scrolling and
-menu behavior still require a real iPhone UI test on iOS 16/26.
+The executable Foundation NativeMenuTree test is run by Codemagic; this
+fixture verifies the actual SwiftUI/UIKit entrypoints use the same driver.
+An iPhone remains necessary to verify native touch/appearance/presentation.
 """
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-def view(file):
-    return (root / "Sources/Views" / file).read_text()
+def source(path): return (root / path).read_text()
+def view(file): return source("Sources/Views/" + file)
 
 stable = view("StableMenuContent.swift")
 assert "Content: View>: View, Equatable" in stable
@@ -16,39 +17,80 @@ assert "@ObservedObject" not in stable and "@EnvironmentObject" not in stable
 assert "leftID < rightID" in stable
 assert "UUID(" not in stable and "Date(" not in stable and "hashValue" not in stable
 
+tree = source("Sources/Models/NativeMenuTree.swift")
+driver = tree.split("final class NativeMenuRevision",1)[1]
+assert "actions = enabled ? tree.actions : [:]" in driver
+assert "nodes != tree.nodes" in driver and "self.scope != scope" in driver and "self.enabled != enabled" in driver
+assert "guard self.generation == generation else { return }" in driver
+assert "actions[id]?()" in driver and "actions.removeAll()" in driver
+assert "func guarding(" in tree and "if isCurrent() { action() }" in tree
+bridge = view("PersistentNativeMenu.swift")
+assert "UIButton(type: .custom)" in bridge and "button.showsMenuAsPrimaryAction = true" in bridge
+assert "if changed {" in bridge and "button.menu = UIMenu(" in bridge
+assert "driver.update(scope: scope, tree: tree, enabled: enabled)" in bridge
+assert "dismantleUIView" in bridge and "revision.invalidate()" in bridge
+assert ".overlay {" in bridge and "label()" in bridge
+assert "UUID(" not in bridge and "Date(" not in bridge
+assert "NativeMenuTree.swift Support/native-menu-tree.test.swift" in source("codemagic.yaml")
+
 chat = view("ChatView.swift")
-header_key = chat.split("private var chatMenuSnapshot:", 1)[1].split("private var topBar:", 1)[0]
-for field in ("store.menuReceiptScope", "activeID", "currentSession.model", "currentSession.agent",
-              "modelRows", "providerNames", "availableModelVariants", "isBusy", "planByDefault"):
-    assert field in header_key, field
-for field in ("messagesBySession", "progressBySession", ".latency", ".reachable", "windows", "UUID(", "Date("):
-    assert field not in header_key, field
-assert "StableMenuContent(snapshot: chatMenuSnapshot)" in chat
-assert "let fresh = sessionModels.first(where:" in chat
+header = chat.split("private var chatMenuScope:", 1)[1].split("private var bottomInset:", 1)[0]
+assert "store.menuReceiptScope" in header and "activeID" in header
+assert "PersistentNativeMenu(scope: chatMenuScope, tree: chatMenu," in header
+assert 'ChatHeaderButtonGlyph(symbol: "ellipsis")' in header
+assert "let fresh = scopedSessionModels.first(where:" in chat and "return tree.guarding { chatMenuScope == scope }" in chat
+refresh = chat.split("private func refreshSessionModels()",1)[1].split("    @State",1)[0]
+assert "if sessionModelScope != scope" in refresh and "if sessionModels != models" in refresh
+assert "scope == modelCatalogueScope" in refresh and "!Task.isCancelled" in refresh
 
 codex = view("CodexModelsView.swift")
-key = codex.split("private var menuSnapshot:", 1)[1].split("var body: some View", 1)[0]
-for field in ("api.menuReceiptScope", "chatScope", "api.engineID", "api.model", "hermesModels",
-              "hermesProviders", "regularModels", "api.effort", "api.fast", "readOnly",
-              "nativeMode.rawValue", "locked", "accessLocked"):
-    assert field in key, field
+live = codex.split("struct CodexModelMenu:",1)[1]
+assert "PersistentNativeMenu(scope: reviewerScope, tree: chatMenuTree," in live
+assert 'ChatHeaderButtonGlyph(symbol: "ellipsis")' in live
+assert "return tree.guarding { reviewerScope == scope && actionScopeIsCurrent() }" in live
+menu = live.split("private var chatMenuTree:",1)[1].split("var body: some View",1)[0]
+for field in ("api.engineID", "roleMenu(\"main\"", "roleMenu(\"reviewer\"", "api.supportsFast", "api.fast", "readOnly", "nativeMode", "locked", "accessLocked"):
+    assert field in menu, field
 for field in ("api.reachable", "api.windows", "api.limitsUpdated", "api.buildWatch", "UUID(", "Date("):
-    assert field not in key, field
-assert "StableMenuContent(snapshot: menuSnapshot)" in codex
+    assert field not in menu, field
+review = live.split("private func loadReviewers()",1)[1].split("private func modelChoices",1)[0]
+assert "if reviewerLoadedScope != scope {" in review
+assert "reviewerScope == scope, reviewerLoadID == operation" in review
+assert "if roleOptions != nextOptions { roleOptions = nextOptions }" in review
+assert "if reviewerOptions != next { reviewerOptions = next }" in review
+assert "if roleDefaults != nextDefaults { roleDefaults = nextDefaults }" in review
+assert "if !roleCatalogueAvailable" in review
+assert "guard available else {" in review and "A failed probe is not a catalogue result" in review
 assert "StableMenuContent(snapshot: catalogSnapshot(groups))" in codex
 assert "api.hiddenIDs(for: group.card.id)" in codex
-assert "StableMenuContent(snapshot: MenuContentSnapshot(api.menuReceiptScope," in codex
 assert "group.models.map { [$0.id, $0.title] }" in codex
 
 for file in ("ModelsView.swift", "ProviderAPIsView.swift", "OmniRouteProviderListView.swift",
              "ProjectDetailView.swift", "ChatsView.swift", "CodexDesk.swift"):
-    source = view(file)
-    assert "StableMenuContent(snapshot:" in source, file
-    assert "}.equatable()" in source, file
+    s = view(file)
+    assert "StableMenuContent(snapshot:" in s, file
+    assert "}.equatable()" in s, file
 assert "store.isModelEnabled($0)" in view("ModelsView.swift")
 assert r"group.models, id: \.uniqueKey" in view("ModelsView.swift")
+assert "PersistentNativeMenu(scope: scope, tree: tree" in view("ModelsView.swift")
+assert "PersistentNativeMenu(scope: scope, tree: tree" in view("ProviderAPIsView.swift")
 assert "ForEach(group.models)" in codex
-assert 'chatScope: id + "|" + currentFolder' in view("CodexDesk.swift")
+desk = view("CodexDesk.swift")
+assert 'chatScope: id + "|" + currentFolder' in desk
+assert "actionScopeIsCurrent:" in desk and "id == menuChat && selection == menuOpening" in desk
+assert "@State private var readInternals = DeskReadInternals()" in desk
+assert "@State private var readReceipt" not in desk
+assert "if active != nextActive { active = nextActive }" in desk
+
+app = source("Sources/Stores/AppStore.swift")
+catalog = app.split("private func publishCatalog(",1)[1].split("func refreshAll()",1)[0]
+assert "if self.providers != providers" in catalog and "if self.models != models" in catalog
+assert "if defaultModel != loadedDefault" in catalog
+assert "request == catalogRefreshGeneration" in app
+gateway = source("Sources/Network/CodexGateway.swift")
+choice = gateway.split("private func applyChoice(",1)[1].split("private func persistSelection(",1)[0]
+assert "if model != value.model" in choice and "if effort != value.effort" in choice and "if fast != value.fast" in choice
+assert "if !NSArray(array: models).isEqual(NSArray(array: fetched))" in gateway
 
 main_integration = view("BuildCenter.swift")
 project_menu = main_integration.split("struct ProjectIntegrationMenu: View", 1)[1].split("struct ProjectIntegrationSheet", 1)[0]
@@ -56,9 +98,9 @@ assert "let snapshot: ProjectIntegrationMenuState.Snapshot" in project_menu
 assert "@ObservedObject" not in project_menu
 assert "if next != self.snapshot { self.snapshot = next }" in main_integration
 assert "menuContent(for: selectedProject)" in view("ChatsView.swift")
-assert "menuContent(for: selectedIntegrationProject)" in view("CodexDesk.swift")
+assert "menuContent(for: selectedIntegrationProject)" in desk
 picker = view("ModelPickerView.swift")
 assert "menuNameOrder($0.name, $0.uniqueKey" in picker
 assert "menuNameOrder($0.title, $0.id" in picker
-assert r"ForEach(group.models, id: \.uniqueKey)" in picker
-print("Stable menu snapshots: engine/profile/chat scopes, selection, visible catalog, provider mutations, deterministic order, no telemetry keys")
+assert 'section.item("model." + model.uniqueKey' in picker
+print("Native menu revisions, poll isolation, latest validated actions, same-scope catalogue refresh and shared menu stability")

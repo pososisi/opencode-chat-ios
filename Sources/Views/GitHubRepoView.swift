@@ -158,15 +158,15 @@ struct GitHubRepoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Task { await load() }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: "arrow.clockwise").accentActionForeground()
                     }
                 }
             }

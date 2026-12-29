@@ -114,7 +114,7 @@ struct OpenedMenuCard: View {
                 } label: {
                     Label(tr("Передать результат агенту", "Share result with agent", "Передати результат агенту"), systemImage: "text.badge.checkmark")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).tint(AppTheme.accent)
+                }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent)
             }
         }
         .padding(14)
@@ -130,7 +130,7 @@ struct OpenedMenuCard: View {
                     .background(AppBackdrop())
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(L10n.text("Закрыть")) { showSettings = false }
+                            Button { showSettings = false } label: { Text(L10n.text("Закрыть")).accentActionForeground(minimumContrast: 4.5) }
                         }
                     }
             }
@@ -188,7 +188,7 @@ struct OpenedMenuCard: View {
                 else { Image(systemName: symbol) }
                 Text(verbatim: title)
             }.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
-        }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(working)
+        }.nativeStretchActionButton().tint(AppTheme.accent).disabled(working)
     }
 
     private func beginSettings(binding: Bool = false) {

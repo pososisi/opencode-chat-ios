@@ -253,6 +253,8 @@ final class AppStore: ObservableObject {
     private var transport = URLSession(configuration: .ephemeral, delegate: ProjectVideoNoRedirect(), delegateQueue: nil)
     private var lease = OpenCodeNetworkLease()
     private(set) var didLoadInitialWorkspace = false
+    private var allRefreshGeneration: UInt64 = 0
+    private var catalogRefreshGeneration: UInt64 = 0
     @Published private(set) var isNetworkActive = true
     private var latencySamples: [Int] = []
 
@@ -1063,13 +1065,27 @@ final class AppStore: ObservableObject {
         catalogError = nil
     }
 
+    /// Identical wire replies must not emit @Published changes: the native
+    /// menu and catalogue sheet should not rebuild when the provider merely
+    /// repeats the same data. Keep server order as supplied.
+    private func publishCatalog(providers loadedProviders: [ProviderInfo], models loadedModels: [ModelInfo], defaultValue loadedDefault: ModelInfo?) {
+        let providers = loadedProviders.filter { isOpenCodeFree ? $0.id == OmniRoutePriority.providerID : $0.id != OmniRoutePriority.providerID }
+        let models = loadedModels.filter { isOpenCodeFree ? OmniRoutePriority.accepts(provider: $0.providerID, model: $0.id) : $0.providerID != OmniRoutePriority.providerID }
+        if self.providers != providers { self.providers = providers }
+        if self.models != models { self.models = models }
+        if defaultModel != loadedDefault { defaultModel = loadedDefault }
+    }
+
     func refreshAll() async {
         guard !Task.isCancelled, let client else { return }
 
-        isLoading = true
-        errorMessage = nil
+        allRefreshGeneration &+= 1
+        catalogRefreshGeneration &+= 1
+        let refresh = allRefreshGeneration, catalogue = catalogRefreshGeneration
+        if !isLoading { isLoading = true }
+        if errorMessage != nil { errorMessage = nil }
         let startedAt = Date()
-        defer { isLoading = false }
+        defer { if refresh == allRefreshGeneration, isLoading { isLoading = false } }
 
         async let infoTask = client.fetchInfo()
         async let projectsTask = client.fetchProjects()
@@ -1080,29 +1096,37 @@ final class AppStore: ObservableObject {
         do {
             let (info, loadedProjects, loadedProviders, loadedModels) =
                 try await (infoTask, projectsTask, providersTask, modelsTask)
-            guard isNetworkActive, !Task.isCancelled else { return }
-            serverInfo = info
-            projects = loadedProjects.map(scopedProject)
-            didLoadInitialWorkspace = true
-            providers = loadedProviders.filter { isOpenCodeFree ? $0.id == OmniRoutePriority.providerID : $0.id != OmniRoutePriority.providerID }
-            models = loadedModels.filter { isOpenCodeFree ? OmniRoutePriority.accepts(provider: $0.providerID, model: $0.id) : $0.providerID != OmniRoutePriority.providerID }
-            self.defaultModel = await defaultTask
+            let loadedDefault = await defaultTask
+            guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration else { return }
+            if serverInfo?.version != info.version || serverInfo?.urls != info.urls { serverInfo = info }
+            let nextProjects = loadedProjects.map(scopedProject)
+            if projects != nextProjects { projects = nextProjects }
+            if !didLoadInitialWorkspace { didLoadInitialWorkspace = true }
+            if catalogue == catalogRefreshGeneration {
+                publishCatalog(providers: loadedProviders, models: loadedModels, defaultValue: loadedDefault)
+            }
             recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration,
+                  !Self.isCancellation(error) else { return }
             reportError(error)
             applyConnection(quality: .offline, latency: nil)
         }
 
-        guard isNetworkActive, !Task.isCancelled else { return }
+        guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration else { return }
         await refreshCredentials()
+        guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration else { return }
         await refreshExaIntegration()
+        guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration else { return }
         refreshGroqServerState()
     }
 
     func refreshProjects() async {
         guard let client else { return }
         do {
-            projects = try await client.fetchProjects().map(scopedProject)
+            let next = try await client.fetchProjects().map(scopedProject)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if projects != next { projects = next }
         } catch {
             // Keep the last known list. A background refresh must not raise a
             // global alert: right after creating a project the server can be
@@ -1112,43 +1136,46 @@ final class AppStore: ObservableObject {
 
     func refreshCatalog() async {
         guard let client else { return }
+        catalogRefreshGeneration &+= 1
+        let request = catalogRefreshGeneration
         do {
             async let providersTask = client.fetchProviders()
             async let modelsTask = client.fetchModels()
             async let defaultTask: ModelInfo? = try? await client.fetchDefaultModel()
             let (loadedProviders, loadedModels) =
                 try await (providersTask, modelsTask)
-            providers = loadedProviders.filter { isOpenCodeFree ? $0.id == OmniRoutePriority.providerID : $0.id != OmniRoutePriority.providerID }
-            models = loadedModels.filter { isOpenCodeFree ? OmniRoutePriority.accepts(provider: $0.providerID, model: $0.id) : $0.providerID != OmniRoutePriority.providerID }
-            self.defaultModel = await defaultTask
-            catalogError = nil
+            let loadedDefault = await defaultTask
+            guard currentMessageClient(client), !Task.isCancelled, request == catalogRefreshGeneration else { return }
+            publishCatalog(providers: loadedProviders, models: loadedModels, defaultValue: loadedDefault)
+            if catalogError != nil { catalogError = nil }
         } catch {
-            if Self.isCancellation(error) || Task.isCancelled { return }
-            catalogError = error.localizedDescription
+            guard currentMessageClient(client), !Task.isCancelled, request == catalogRefreshGeneration,
+                  !Self.isCancellation(error) else { return }
+            if catalogError != error.localizedDescription { catalogError = error.localizedDescription }
         }
     }
 
     func loadCatalog(directory: String?) async {
         guard let client else { return }
+        catalogRefreshGeneration &+= 1
+        let request = catalogRefreshGeneration
         do {
             async let providersTask = client.fetchProviders(directory: directory)
             async let modelsTask = client.fetchModels(directory: directory)
             async let defaultTask: ModelInfo? = try? await client.fetchDefaultModel(directory: directory)
             let (loadedProviders, loadedModels) = try await (providersTask, modelsTask)
-            providers = loadedProviders.filter { isOpenCodeFree ? $0.id == OmniRoutePriority.providerID : $0.id != OmniRoutePriority.providerID }
-            models = loadedModels.filter { isOpenCodeFree ? OmniRoutePriority.accepts(provider: $0.providerID, model: $0.id) : $0.providerID != OmniRoutePriority.providerID }
-            defaultModel = await defaultTask
-            catalogError = nil
+            let loadedDefault = await defaultTask
+            guard currentMessageClient(client), !Task.isCancelled, request == catalogRefreshGeneration else { return }
+            publishCatalog(providers: loadedProviders, models: loadedModels, defaultValue: loadedDefault)
+            if catalogError != nil { catalogError = nil }
         } catch {
-            if Self.isCancellation(error) || Task.isCancelled { return }
+            guard currentMessageClient(client), !Task.isCancelled, request == catalogRefreshGeneration,
+                  !Self.isCancellation(error) else { return }
             // Keep the last known catalog and show an inline banner on the
             // chats screen. A global alert here fired right after project
             // creation and looked like the project itself had failed.
-            if let directory {
-                catalogError = "Не удалось загрузить модели проекта \(directory): \(error.localizedDescription)"
-            } else {
-                catalogError = error.localizedDescription
-            }
+            let message = directory.map { "Не удалось загрузить модели проекта \($0): \(error.localizedDescription)" } ?? error.localizedDescription
+            if catalogError != message { catalogError = message }
         }
     }
 
@@ -1163,8 +1190,10 @@ final class AppStore: ObservableObject {
 
         do {
             let sessions = try await client.fetchSessions(project: project)
-            sessionsByProject[projectID] = sessions
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if sessionsByProject[projectID] != sessions { sessionsByProject[projectID] = sessions }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             reportError(error)
         }
     }
@@ -1693,14 +1722,17 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func modelsForSession(_ session: SessionInfo) async -> [ModelInfo] {
-        guard let client else { return [] }
+    // nil means the fetch was not a verified result; callers may keep the
+    // previous catalogue only within the exact same connection/directory.
+    func modelsForSession(_ session: SessionInfo) async -> [ModelInfo]? {
+        guard let client else { return nil }
         do {
             let catalog = try await client.fetchModels(directory: session.location?.directory ?? project(for: session)?.canonical)
+            guard currentMessageClient(client), !Task.isCancelled else { return nil }
             return catalog.filter { isOpenCodeFree ? OmniRoutePriority.accepts(provider: $0.providerID, model: $0.id) : $0.providerID != OmniRoutePriority.providerID }
         } catch {
-            reportError(error)
-            return []
+            if currentMessageClient(client) { reportError(error) }
+            return nil
         }
     }
 
@@ -2932,11 +2964,8 @@ final class AppStore: ObservableObject {
     }
 
     private func refreshGroqServerState() {
-        guard groqKeyPresent else {
-            groqServerConnected = false
-            return
-        }
-        groqServerConnected = credentials.contains { $0.integrationID == "groq" }
+        let connected = groqKeyPresent && credentials.contains { $0.integrationID == "groq" }
+        if groqServerConnected != connected { groqServerConnected = connected }
     }
 
     private static let exaMCPServerName = "openedchat-exa"
@@ -3752,7 +3781,7 @@ final class AppStore: ObservableObject {
         if let codeError = error as? OpenCodeError, case .unreachable = codeError {
             applyConnection(quality: .offline, latency: nil)
         }
-        errorMessage = error.localizedDescription
+        if errorMessage != error.localizedDescription { errorMessage = error.localizedDescription }
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
@@ -4740,13 +4769,13 @@ final class AppStore: ObservableObject {
 
     private func recordAPISuccess(integrationID: String?) {
         guard let integrationID else { return }
-        apiTimeouts.removeValue(forKey: integrationID)
+        if apiTimeouts[integrationID] != nil { apiTimeouts.removeValue(forKey: integrationID) }
         apiErrorHistory = apiErrorHistory.filter { !$0.key.hasPrefix("\(integrationID)|") }
         persistTimeouts()
     }
 
     private func clearAPITimeout(integrationID: String) {
-        apiTimeouts.removeValue(forKey: integrationID)
+        if apiTimeouts[integrationID] != nil { apiTimeouts.removeValue(forKey: integrationID) }
         apiErrorHistory = apiErrorHistory.filter { !$0.key.hasPrefix("\(integrationID)|") }
         persistTimeouts()
     }
@@ -4760,40 +4789,41 @@ final class AppStore: ObservableObject {
 
     private func refreshExaIntegration() async {
         guard let client else {
-            exaIntegration = nil
-            exaMCPConnected = false
+            if exaIntegration != nil { exaIntegration = nil }
+            if exaMCPConnected { exaMCPConnected = false }
             return
         }
 
         do {
             let integrations = try await client.fetchIntegrations()
-            exaIntegration = integrations.first { $0.id == "exa" }
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            let next = integrations.first { $0.id == "exa" }
+            if exaIntegration != next { exaIntegration = next }
         } catch {
             // Keep the last known state: the settings screen can still show
             // credentials that were loaded earlier.
         }
 
+        guard currentMessageClient(client), !Task.isCancelled else { return }
         await refreshExaMCPStatus()
     }
 
     private func refreshExaMCPStatus() async {
         guard let client else {
-            exaMCPConnected = false
+            if exaMCPConnected { exaMCPConnected = false }
             return
         }
         guard exaIntegration?.connections?.isEmpty == false else {
-            exaMCPConnected = false
+            if exaMCPConnected { exaMCPConnected = false }
             return
         }
 
         do {
             let servers = try await client.fetchMCPServers()
-            exaMCPConnected = servers.contains {
-                $0.name == Self.exaMCPServerName && $0.isConnected
-            }
-            if exaMCPConnected {
-                exaMCPError = nil
-            }
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            let connected = servers.contains { $0.name == Self.exaMCPServerName && $0.isConnected }
+            if exaMCPConnected != connected { exaMCPConnected = connected }
+            if connected, exaMCPError != nil { exaMCPError = nil }
         } catch {
             // Keep the last known state: the config can still be valid even if
             // this status probe failed.
@@ -4803,15 +4833,19 @@ final class AppStore: ObservableObject {
     private func refreshCredentials() async {
         guard let client else { return }
         do {
-            credentials = try await client.fetchCredentials()
-            credentialsAvailable = true
-            apiTimeouts = apiTimeouts.filter { $0.value > Date() }
-            persistTimeouts()
+            let next = try await client.fetchCredentials()
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if credentials != next { credentials = next }
+            if !credentialsAvailable { credentialsAvailable = true }
+            let remaining = apiTimeouts.filter { $0.value > Date() }
+            if apiTimeouts != remaining { apiTimeouts = remaining; persistTimeouts() }
             refreshGroqServerState()
         } catch {
-            credentials = []
-            credentialsAvailable = false
-            localAPIs = loadLocalAPIs()
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if !credentials.isEmpty { credentials = [] }
+            if credentialsAvailable { credentialsAvailable = false }
+            let next = loadLocalAPIs()
+            if localAPIs != next { localAPIs = next }
             refreshGroqServerState()
         }
     }
@@ -4820,12 +4854,16 @@ final class AppStore: ObservableObject {
         guard let client else { return }
 
         do {
-            credentials = try await client.fetchCredentials()
-            credentialsAvailable = true
+            let next = try await client.fetchCredentials()
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if credentials != next { credentials = next }
+            if !credentialsAvailable { credentialsAvailable = true }
         } catch {
-            credentials = []
-            credentialsAvailable = false
-            localAPIs = loadLocalAPIs()
+            guard currentMessageClient(client), !Task.isCancelled else { return }
+            if !credentials.isEmpty { credentials = [] }
+            if credentialsAvailable { credentialsAvailable = false }
+            let next = loadLocalAPIs()
+            if localAPIs != next { localAPIs = next }
         }
 
         refreshGroqServerState()

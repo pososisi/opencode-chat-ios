@@ -218,7 +218,7 @@ struct ProcessSummaryView: View {
             .navigationTitle(Text("Сводка процессов"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } }
                 ToolbarItem(placement: .confirmationAction) {
                     if progress?.isRunning == true, let onStop { Button("Остановить", role: .destructive, action: onStop) }
                 }
@@ -481,7 +481,7 @@ struct ProcessHistoryMenu: View {
             .navigationTitle(Text(verbatim: L10n.text("История процессов")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } }
             }
         }
     }

@@ -192,7 +192,7 @@ struct ComposerAssistPanel: View {
                     HStack(spacing: 9) {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .accentActionForeground()
                             .frame(width: 20)
 
                         Text("!" + example)

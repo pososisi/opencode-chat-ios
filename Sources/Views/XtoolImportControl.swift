@@ -133,7 +133,7 @@ struct XtoolImportControl: View {
                         Button { coordinator.resume(scope: importScope, host: host, store: store) } label: {
                             Label(tr("Продолжить импорт", "Resume import", "Продовжити імпорт"), systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity)
-                        }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(disabled || unsupported)
+                        }.nativeStretchActionButton().tint(AppTheme.accent).disabled(disabled || unsupported)
                     } else {
                         Text(verbatim: tr("Исходный архив недоступен. Отмените импорт и выберите файл снова.", "The source archive is unavailable. Cancel and choose the file again.", "Початковий архів недоступний. Скасуйте імпорт і виберіть файл знову."))
                             .font(.caption).foregroundStyle(.secondary)
@@ -142,7 +142,7 @@ struct XtoolImportControl: View {
                 Button(role: .cancel) { coordinator.cancel(scope: importScope) } label: {
                     Label(tr("Отменить импорт", "Cancel import", "Скасувати імпорт"), systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered)
+                }.nativeStretchActionButton(prominent: false)
             } else if let candidate {
                 // Present confirmation inline, not as another alert during the
                 // document picker's dismissal. Nested sheets/alerts in chat cards
@@ -157,11 +157,11 @@ struct XtoolImportControl: View {
                 Button { start() } label: {
                     Label(tr("Подтвердить импорт", "Confirm import", "Підтвердити імпорт"), systemImage: "arrow.up.circle")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(disabled || unsupported)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(disabled || unsupported)
                 Button(role: .cancel) { clearCandidate() } label: {
                     Label(tr("Выбрать другой файл", "Choose a different file", "Обрати інший файл"), systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered)
+                }.nativeStretchActionButton(prominent: false)
             } else {
                 if let snapshot {
                     Text(verbatim: phaseTitle(snapshot.phase)).font(.caption).foregroundStyle(.secondary)
@@ -175,7 +175,7 @@ struct XtoolImportControl: View {
                 } label: {
                     Label(tr("Импортировать файл", "Import file", "Імпортувати файл"), systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).tint(AppTheme.accent).disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
+                }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent).disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
                 DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають")) {
                     Text(verbatim: tr("Если «Файлы» не открывают архив, переместите только XIP в «На iPhone → Opened chat → Xcode» и выберите его здесь.",
                                       "If Files cannot open the archive, move just the XIP to On My iPhone → Opened chat → Xcode and select it here.",

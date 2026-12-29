@@ -89,7 +89,7 @@ struct ProjectVideoCard: View {
                     player?.pause()
                     expanded = false
                 } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white).padding(16)
+                    Image(systemName: "xmark.circle.fill").font(.title).accentActionForeground(onDarkSurface: true).padding(16)
                 }.accessibilityLabel(t("Закрыть", "Close", "Закрити"))
             }.onDisappear { player?.pause() }
         }

@@ -43,7 +43,7 @@ struct BrowserDevelopmentCLISettings: View {
                 if checked && !ready { Text(verbatim: t("Нужны совместимые Node.js, npm и curl на Linux. Установите их отдельно.", "Compatible Node.js, npm and curl on Linux are required. Install them separately.", "Потрібні сумісні Node.js, npm і curl на Linux. Встановіть їх окремо.")).font(.caption).foregroundStyle(AppTheme.warning) }
                 if !installed && jobID == nil {
                     Button { Task { await prepare() } } label: { IntegrationCredentialActionLabel(title: t("Установить CLI", "Install CLI", "Встановити CLI"), busy: busy) }
-                        .buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!connected || busy)
+                        .nativeStretchActionButton().tint(AppTheme.accent).disabled(!connected || busy)
                 }
                 if jobID == nil { Button(t("Проверить состояние", "Check status", "Перевірити стан")) { Task { await check() } }.disabled(!connected || busy) }
                 else {

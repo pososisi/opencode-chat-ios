@@ -39,7 +39,7 @@ struct CodexQuotaButton: View {
         Button { show = true } label: {
             TimelineView(.periodic(from: .now, by: 60)) { _ in
                 HStack(spacing: 5) {
-                    Image(systemName: "gauge")
+                    Image(systemName: "gauge").accentActionForeground()
                     if let quota = api.windows.first(where: { $0.bucket == "codex" }), !quota.expired,
                        api.limitsError == nil {
                         Text(quota.value).monospacedDigit().foregroundStyle(quota.tint)
@@ -55,7 +55,7 @@ struct CodexQuotaButton: View {
                 CodexLimitsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Готово") { show = false }
+                            Button("Готово") { show = false }.tint(AppTheme.accent)
                         }
                     }
             }.presentationDetents([.medium, .large])
@@ -76,7 +76,7 @@ struct CodexLimitsView: View {
                     if api.limitsLoading { ProgressView() }
                     else if api.supportsLimits {
                         Button { Task { await api.loadLimits(force: true) } } label: {
-                            Image(systemName: "arrow.clockwise").frame(width: 40, height: 40)
+                            Image(systemName: "arrow.clockwise").accentActionForeground().frame(width: 40, height: 40)
                                 .background(ChromeCircleBackground(diameter: 40, floatsOverContent: true))
                         }.accessibilityLabel("Обновить")
                     }

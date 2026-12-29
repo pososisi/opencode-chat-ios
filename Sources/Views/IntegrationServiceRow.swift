@@ -298,7 +298,7 @@ struct IntegrationServiceRow<Detail: View>: View {
                 destination()
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(CatalogLanguage.text("Закрыть", "Close", "Закрити")) { showing = false }
+                            Button { showing = false } label: { Text(CatalogLanguage.text("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) }
                         }
                     }
             }

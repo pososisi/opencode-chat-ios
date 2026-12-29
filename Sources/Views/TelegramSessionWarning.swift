@@ -37,7 +37,7 @@ struct TelegramSessionWarningModifier: ViewModifier {
                         .environmentObject(store)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(CatalogLanguage.text("Закрыть", "Close", "Закрити")) { showSettings = false }
+                                Button { showSettings = false } label: { Text(CatalogLanguage.text("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) }
                             }
                         }
                 }

@@ -442,7 +442,7 @@ private struct ResearchSettings: View {
                     } else { key = ""; update(secret) }
                 } label: {
                     IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save, busy: saving)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(saving || dependency.busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if connected {
                     if provider.id == "steel", api == nil {

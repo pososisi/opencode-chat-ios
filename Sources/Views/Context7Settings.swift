@@ -52,7 +52,7 @@ struct Context7Settings: View {
                             }
                         }
                         Button { confirmationScope = scope; confirm = true } label: { IntegrationCredentialActionLabel(title: t("Сохранить Context7", "Save Context7", "Зберегти Context7"), busy: false) }
-                            .buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!connected || busy || (configured && (keyBound || (!useExisting && key.isEmpty))))
+                            .nativeStretchActionButton().tint(AppTheme.accent).disabled(!connected || busy || (configured && (keyBound || (!useExisting && key.isEmpty))))
                     }
                 }
                 if let issue { Text(verbatim: issue).font(.footnote).foregroundStyle(AppTheme.danger) }

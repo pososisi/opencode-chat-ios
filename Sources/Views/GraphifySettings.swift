@@ -31,7 +31,7 @@ struct GraphifySettings: View {
                 } else {
                     Button { Task { await prepare() } } label: {
                         IntegrationCredentialActionLabel(title: tr("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
-                    }.buttonStyle(.borderedProminent).tint(AppTheme.accent).disabled(!connected || busy)
+                    }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!connected || busy)
                 }
                 Button { Task { await check() } } label: {
                     Label(tr("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")

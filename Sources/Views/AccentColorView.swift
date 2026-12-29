@@ -492,9 +492,9 @@ private struct CustomColorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -506,7 +506,7 @@ private struct CustomColorSheet: View {
                             theme.setSecondary(draft)
                         }
                         dismiss()
-                    }
+                    }.tint(AppTheme.accent)
                     .fontWeight(.semibold)
                 }
             }

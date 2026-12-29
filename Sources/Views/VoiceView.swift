@@ -182,7 +182,7 @@ struct VoiceView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.primary.opacity(0.66))
+                    .accentActionForeground()
                     .frame(width: 44, height: 44)
                     .background(GlassPillBackground())
                     .contentShape(Circle())
@@ -1007,7 +1007,7 @@ private struct TranscriptOverlay: View {
                             } else {
                                 Image(systemName: "square.and.arrow.down")
                                     .font(.title3)
-                                    .foregroundStyle(.secondary)
+                                    .accentActionForeground()
                                     .contentShape(Circle())
                             }
                         }
@@ -1019,7 +1019,7 @@ private struct TranscriptOverlay: View {
                     Button(action: onClose) {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(.secondary)
+                            .accentActionForeground()
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)

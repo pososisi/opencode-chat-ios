@@ -1,12 +1,21 @@
 import SwiftUI
 import UIKit
 
+enum EnsembleMemberConnectionMode: String {
+    case providers, customAPI, account, manage
+}
+
 struct EnsembleMemberConnectionTarget: Identifiable {
     let program: String
     let scope: String
     let team: String
     let role: String
-    var id: String { scope + "|" + team + "|" + role + "|" + program }
+    let mode: EnsembleMemberConnectionMode
+    let providerID: String?
+    init(program: String, scope: String, team: String, role: String, mode: EnsembleMemberConnectionMode = .manage, providerID: String? = nil) {
+        self.program = program; self.scope = scope; self.team = team; self.role = role; self.mode = mode; self.providerID = providerID
+    }
+    var id: String { scope + "|" + team + "|" + role + "|" + program + "|" + mode.rawValue + "|" + (providerID ?? "") }
 }
 
 @MainActor
@@ -16,6 +25,7 @@ struct EnsembleMemberConnectionView: View {
     let title: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     private struct Capability {
         let deviceAuth: Bool
@@ -24,7 +34,7 @@ struct EnsembleMemberConnectionView: View {
         let accountLogin: Bool
         let catalog: Bool
         let providerSave: Bool
-        let modelSelect: Bool
+        let providerEdit: Bool
     }
 
     private struct LoginAttempt: Equatable {
@@ -32,15 +42,10 @@ struct EnsembleMemberConnectionView: View {
         let code: String
     }
 
-    private struct Provider: Identifiable {
-        struct Model: Identifiable {
-            let id: String
-            let name: String
-        }
+    private struct AvailableProvider: Identifiable {
         let id: String
         let name: String
-        let configured: Bool?
-        let models: [Model]
+        let baseURL: String
     }
 
     @State private var capability: Capability?
@@ -52,8 +57,7 @@ struct EnsembleMemberConnectionView: View {
     @State private var actionTask: Task<Void, Never>?
     @State private var attempt: LoginAttempt?
     @State private var abandonPrompt = false
-    private enum CodexConnectionChoice: String { case chatgpt, custom }
-    @State private var codexChoice: CodexConnectionChoice = .chatgpt
+    @State private var pageMode: EnsembleMemberConnectionMode?
     @State private var codexProviderMode: String?
     @State private var codexCustomConfigured = false
     @State private var codexCustomURL = ""
@@ -63,11 +67,13 @@ struct EnsembleMemberConnectionView: View {
     @State private var claudeConfigured: Bool?
     @State private var claudeKey = ""
     @State private var removeClaudeKey = false
-    @State private var showClaudeAccountLogin = false
-    @State private var providers: [Provider] = []
-    @State private var selectedModel = ""
+    @State private var availableProviders: [AvailableProvider] = []
     @State private var search = ""
     @State private var showProviderEditor = false
+    @State private var didEditProviderID = false
+    @State private var providerPreset: AvailableProvider?
+    @State private var originalProviderURL: String?
+    @State private var providerSaved = false
     @State private var providerID = ""
     @State private var providerName = ""
     @State private var baseURL = ""
@@ -83,6 +89,18 @@ struct EnsembleMemberConnectionView: View {
         return members[target.role == "main" ? 0 : 1] == target.program
     }
     private var current: Bool { sameMemberScope && api.isNetworkActive && scenePhase == .active }
+    private var mode: EnsembleMemberConnectionMode { pageMode ?? target.mode }
+    private var updatingOpenCode: Bool { target.program == "opencode" && mode == .manage && target.providerID != nil }
+    private var editingOpenCode: Bool { target.program == "opencode" && (mode == .customAPI || showProviderEditor || updatingOpenCode) }
+    private var savingForm: Bool { editingOpenCode || (target.program == "codex" && mode == .customAPI) }
+    private var pageTitle: String {
+        if updatingOpenCode { return providerName.isEmpty ? t("Провайдер", "Provider", "Провайдер") : providerName }
+        if editingOpenCode { return providerPreset?.name ?? t("Custom key", "Custom key", "Custom key") }
+        if mode == .providers && target.program == "opencode" { return t("Провайдеры", "Providers", "Провайдери") }
+        if mode == .customAPI { return target.program == "codex" ? "Custom API" : t("API-ключ", "API key", "API-ключ") }
+        if mode == .account { return target.program == "codex" ? "ChatGPT" : "Claude Code" }
+        return title
+    }
     private var loginPollKey: String { (attempt?.id ?? "") + "|" + String(scenePhase == .active) + "|" + String(api.isNetworkActive) }
 
     private var capabilityAvailable: Bool {
@@ -90,7 +108,7 @@ struct EnsembleMemberConnectionView: View {
         switch target.program {
         case "codex": return capability.deviceAuth || capability.customProvider
         case "claude": return capability.apiKey || capability.accountLogin
-        case "opencode": return capability.catalog || capability.providerSave
+        case "opencode": return capability.catalog || capability.providerSave || capability.providerEdit
         default: return false
         }
     }
@@ -109,14 +127,26 @@ struct EnsembleMemberConnectionView: View {
     }
 
     var body: some View {
+        if target.program == "claude" && mode == .account {
+            if sameMemberScope {
+                ClaudeAccountLoginView(api: api, route: .ensemble) {
+                    guard sameMemberScope && current else { throw CancellationError() }
+                }
+                .onChange(of: sameMemberScope) { active in if !active { dismiss() } }
+            } else {
+                Color.clear.onAppear { dismiss() }
+            }
+        } else {
+            memberBody
+        }
+    }
+
+    private var memberBody: some View {
         NavigationStack {
             List {
-                Section {
-                    Text(verbatim: t("Только на этом сервере Ensemble", "Only on this Ensemble server", "Лише на цьому сервері Ensemble"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text(verbatim: stateTitle).font(.subheadline).foregroundStyle(.secondary)
-                    if busy { ProgressView() }
-                }.listRowBackground(AppTheme.cardBackground)
+                if busy && !capabilityChecked {
+                    ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                }
                 if capabilityAvailable, memberState != "missingCLI" {
                     if target.program == "codex" { codexContent }
                     else if target.program == "claude" { claudeContent }
@@ -133,22 +163,28 @@ struct EnsembleMemberConnectionView: View {
                         Text(verbatim: t("Закрыть без подтверждения отмены", "Close without confirming cancellation", "Закрити без підтвердження скасування"))
                     }.disabled(busy)
                 }
-                if attempt == nil {
+                if attempt == nil && ((errorText != nil && !providerSaved) || (capabilityChecked && !capabilityAvailable) || (!savingForm && mode == .manage)) {
                     Button { startAction { try await refresh() } } label: {
                         Label(t("Обновить состояние", "Refresh status", "Оновити стан"), systemImage: "arrow.clockwise")
                     }.disabled(busy || !current).listRowBackground(AppTheme.cardBackground)
                 }
             }
             .settingsSurface()
-            .navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(Text(verbatim: pageTitle)).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Закрыть", "Close", "Закрити")) {
-                        if attempt == nil { dismiss() }
+                    Button {
+                        if attempt == nil {
+                            if showProviderEditor && mode == .providers { clearProviderEditor() }
+                            else { dismiss() }
+                        }
                         else if current { startAction { try await cancelLogin(); if attempt == nil { dismiss() } } }
                         else { abandonPrompt = true }
-                    }.disabled(busy)
+                    } label: { Text(savingForm ? t("Отмена", "Cancel", "Скасувати") : t("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) }.disabled(busy)
                 }
+
             }
             .confirmationDialog(t("Удалить API-ключ Claude?", "Remove Claude API key?", "Видалити API-ключ Claude?"), isPresented: $removeClaudeKey, titleVisibility: .visible) {
                 Button(t("Удалить", "Remove", "Видалити"), role: .destructive) { startAction { try await removeClaudeAPIKey() } }
@@ -157,13 +193,6 @@ struct EnsembleMemberConnectionView: View {
             .confirmationDialog(t("Отмену входа не удалось подтвердить. Код может оставаться действительным до истечения срока.", "Cancellation was not confirmed. The code may remain valid until expiry.", "Скасування входу не підтверджено. Код може залишатися дійсним до закінчення строку."), isPresented: $abandonPrompt, titleVisibility: .visible) {
                 Button(t("Закрыть", "Close", "Закрити"), role: .destructive) { attempt = nil; dismiss() }
                 Button(t("Остаться", "Stay", "Залишитися"), role: .cancel) {}
-            }
-        }
-        .sheet(isPresented: $showClaudeAccountLogin, onDismiss: {
-            if sameMemberScope && current { startAction { try await refresh() } }
-        }) {
-            ClaudeAccountLoginView(api: api, route: .ensemble) {
-                try await refresh()
             }
         }
         .interactiveDismissDisabled(busy || attempt != nil)
@@ -203,68 +232,115 @@ struct EnsembleMemberConnectionView: View {
     }
 
     @ViewBuilder private var codexContent: some View {
-        if capability?.customProvider == true {
-            if let mode = codexProviderMode {
+        if mode == .customAPI, capability?.customProvider == true {
+            codexCustomContent
+        } else if mode == .account, capability?.deviceAuth == true {
+            if codexProviderMode == "custom" && capability?.customProvider == true {
                 Section {
-                    LabeledContent(t("Активный способ", "Active mode", "Активний спосіб"),
-                        value: mode == "custom" ? "Custom API" : "ChatGPT")
-                    Picker(t("Способ подключения", "Connection method", "Спосіб підключення"), selection: $codexChoice) {
-                        if capability?.deviceAuth == true { Text("ChatGPT").tag(CodexConnectionChoice.chatgpt) }
-                        Text("Custom API").tag(CodexConnectionChoice.custom)
-                    }
-                    .pickerStyle(.segmented).disabled(busy || attempt != nil)
+                    Text(verbatim: t("Сейчас используется Custom API. Для входа через ChatGPT сначала переключите способ подключения.", "Custom API is active. Switch connection mode before signing in with ChatGPT.", "Зараз використовується Custom API. Спочатку перемкніть спосіб підключення."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button(t("Переключиться на ChatGPT", "Switch to ChatGPT", "Перемкнутися на ChatGPT")) { switchToChatGPT = true }
+                        .disabled(busy || !current)
+                        .confirmationDialog(t("Переключить на ChatGPT? Сохранённый Custom API-ключ будет удалён. Вход ChatGPT сохранится.", "Switch to ChatGPT? The saved Custom API key will be removed. Existing ChatGPT sign-in is preserved.", "Перемкнутися на ChatGPT? Збережений Custom API-ключ буде видалено. Вхід ChatGPT збережеться."), isPresented: $switchToChatGPT, titleVisibility: .visible) {
+                            Button(t("Переключить", "Switch", "Перемкнути"), role: .destructive) { startAction { try await useCodexChatGPT() } }
+                            Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+                        }
                 }.listRowBackground(AppTheme.cardBackground)
-                if codexChoice == .chatgpt {
-                    if mode == "custom" {
-                        Section {
-                            Button(t("Переключиться на ChatGPT", "Switch to ChatGPT", "Перемкнутися на ChatGPT")) { switchToChatGPT = true }
-                                .disabled(busy || !current)
-                                .confirmationDialog(t("Переключить на ChatGPT? Сохранённый Custom API-ключ будет удалён. Вход ChatGPT сохранится.", "Switch to ChatGPT? The saved Custom API key will be removed. Existing ChatGPT sign-in is preserved.", "Перемкнутися на ChatGPT? Збережений Custom API-ключ буде видалено. Вхід ChatGPT збережеться."), isPresented: $switchToChatGPT, titleVisibility: .visible) {
-                                    Button(t("Переключить", "Switch", "Перемкнути"), role: .destructive) { startAction { try await useCodexChatGPT() } }
-                                    Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
-                                }
-                        }.listRowBackground(AppTheme.cardBackground)
-                    } else if capability?.deviceAuth == true { codexDeviceContent }
-                } else {
-                    codexCustomContent
-                }
+            } else if capability?.customProvider != true || codexProviderMode == "chatgpt" {
+                codexDeviceContent
             } else {
                 Text(verbatim: t("Режим подключения не подтверждён. Обновите состояние.", "Connection mode not confirmed. Refresh status.", "Режим підключення не підтверджено. Оновіть стан."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-        } else if capability?.deviceAuth == true { codexDeviceContent }
+        } else if mode == .manage {
+            Section {
+                if capability?.deviceAuth == true {
+                    connectionRow("ChatGPT", subtitle: codexProviderMode == "custom" ? nil : stateTitle, symbol: "person.crop.circle") { pageMode = .account }
+                }
+                if capability?.customProvider == true {
+                    connectionRow("Custom API", subtitle: codexCustomConfigured ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+        } else {
+            fallbackContent
+        }
+    }
+
+    @ViewBuilder private func connectionRow(_ title: String, subtitle: String? = nil, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .frame(width: 42, height: 42)
+                    .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: title).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(busy || !current)
+    }
+
+    private func editorField<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                .accessibilityHidden(true)
+            content()
+                .accessibilityLabel(Text(verbatim: title))
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 0.6).allowsHitTesting(false) }
+        }
+    }
+
+    private func saveFieldAction(enabled: Bool, action: @escaping () -> Void) -> some View {
+        WelcomeAction(title: busy ? t("Сохраняем…", "Saving…", "Зберігаємо…") : t("Сохранить", "Save", "Зберегти"), action: action)
+            .disabled(!enabled)
     }
 
     private var codexCustomContent: some View {
         Section {
-            if codexProviderMode == "custom" && codexCustomConfigured {
-                Text(verbatim: t("Custom API настроен. Доступность модели не проверялась.", "Custom API configured. Model availability has not been verified.", "Custom API налаштовано. Доступність моделі не перевірялась."))
-                    .font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 17) {
+                editorField("HTTPS · Responses API") {
+                    TextField("https://…", text: $codexCustomURL)
+                        .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                editorField(t("API-ключ", "API key", "API-ключ")) {
+                    SecureField(t("API-ключ", "API key", "API-ключ"), text: $codexCustomKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
+                }
+                editorField(t("ID модели", "Model ID", "ID моделі")) {
+                    TextField("model-1.0", text: $codexCustomModel, axis: .vertical)
+                        .lineLimit(1...3).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                if ProviderModelDiscovery.isCodexAddress(codexCustomURL) {
+                    ProviderModelSuggestions(baseURL: codexCustomURL, key: codexCustomKey, mode: .openAI,
+                        models: $codexCustomModel, selectionLimit: 1, codexRules: true)
+                }
+                saveFieldAction(enabled: codexCustomCanSave) { submitCodexCustom() }
             }
-            TextField(t("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API"), text: $codexCustomURL)
-                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            TextField(t("ID модели", "Model ID", "ID моделі"), text: $codexCustomModel)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField(t("API-ключ", "API key", "API-ключ"), text: $codexCustomKey)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-            ProviderModelSuggestions(baseURL: codexCustomURL, key: codexCustomKey, mode: .openAI,
-                models: $codexCustomModel, selectionLimit: 1, codexRules: true)
-            Button(t("Сохранить и использовать", "Save and use", "Зберегти й використовувати")) { submitCodexCustom() }
-                .disabled(!codexCustomCanSave)
-        } header: { Text("Custom API") }
-        footer: {
-            Text(verbatim: t("Требуется Responses API. Запросы оплачиваются отдельно. Сохранение не выполняет пробный запрос к модели.", "Requires the Responses API. Requests are billed separately. Saving does not send a trial model request.", "Потрібен Responses API. Запити оплачуються окремо. Збереження не виконує пробний запит до моделі."))
+            .padding(.vertical, 10)
+            .listRowSeparator(.hidden)
         }.listRowBackground(AppTheme.cardBackground)
     }
 
     private var codexDeviceContent: some View {
         Section {
             if let attempt {
-                Text(verbatim: attempt.code).font(.title.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity)
-                Button { UIPasteboard.general.string = attempt.code } label: {
-                    Label(t("Скопировать код", "Copy code", "Скопіювати код"), systemImage: "doc.on.doc")
-                }
-                Link(t("Ввести код в ChatGPT", "Enter code in ChatGPT", "Ввести код у ChatGPT"), destination: URL(string: "https://auth.openai.com/codex/device")!)
+                Text(verbatim: t("Введите код на официальной странице OpenAI, затем вернитесь в приложение.", "Enter the code on the official OpenAI page, then return to the app.", "Введіть код на офіційній сторінці OpenAI, потім поверніться до застосунку."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(verbatim: attempt.code).font(.largeTitle.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity)
+                WelcomeAction(title: t("Скопировать код и открыть ChatGPT", "Copy code and open ChatGPT", "Скопіювати код і відкрити ChatGPT")) {
+                    UIPasteboard.general.string = attempt.code
+                    if let url = URL(string: "https://auth.openai.com/codex/device") { openURL(url) }
+                }.listRowSeparator(.hidden)
                 Button(t("Проверить вход", "Check sign-in", "Перевірити вхід")) {
                     let id = attempt.id
                     startAction {
@@ -276,7 +352,7 @@ struct EnsembleMemberConnectionView: View {
                     startAction { try await cancelLogin() }
                 }.disabled(busy || !current)
             } else if memberState != "authenticated" {
-                Button {
+                WelcomeAction(title: t("Войти через ChatGPT", "Sign in with ChatGPT", "Увійти через ChatGPT")) {
                     startAction {
                         guard capability?.deviceAuth == true, capability?.customProvider != true || codexProviderMode == "chatgpt" else {
                             throw GatewayError("Unsupported login or wrong provider mode")
@@ -284,34 +360,34 @@ struct EnsembleMemberConnectionView: View {
                         let result = try await scopedCall("ensemble/codex/loginStart", ["confirmed": true])
                         try applyLoginResult(result)
                     }
-                } label: {
-                    Label(t("Войти через ChatGPT", "Sign in with ChatGPT", "Увійти через ChatGPT"), systemImage: "person.crop.circle")
                 }.disabled(busy || !current)
             } else {
-                Text(verbatim: t("Аккаунт подключён на сервере Ensemble.", "Account connected on the Ensemble server.", "Акаунт підключено на сервері Ensemble."))
+                Label(t("Вход подтверждён", "Signed in", "Вхід підтверджено"), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(AppTheme.accent)
             }
-        } header: { Text("ChatGPT") }
+        }
         .listRowBackground(AppTheme.cardBackground)
     }
 
     @ViewBuilder private var claudeContent: some View {
-        if capability?.accountLogin == true {
+        if mode == .manage {
             Section {
-                Button {
-                    showClaudeAccountLogin = true
-                } label: {
-                    Label(t("Войти через аккаунт Claude", "Sign in with Claude account", "Увійти через акаунт Claude"), systemImage: "person.crop.circle")
-                }.disabled(busy || !current)
-            } header: { Text("Claude") }
-            .listRowBackground(AppTheme.cardBackground)
-        }
-        if capability?.apiKey == true {
-        Section {
-            if claudeConfigured == true {
-                Text(verbatim: t("API-ключ настроен", "API key configured", "API-ключ налаштовано"))
-            }
-            ClaudeAPIKeyField(key: $claudeKey)
-            Button(claudeConfigured == true ? t("Заменить API-ключ", "Replace API key", "Замінити API-ключ") : ClaudeAPIKeyField.loginTitle) {
+                if capability?.accountLogin == true {
+                    connectionRow("Claude Code", subtitle: claudeConfigured == true ? nil : stateTitle, symbol: "person.crop.circle") { pageMode = .account }
+                }
+                if capability?.apiKey == true {
+                    connectionRow("Anthropic API", subtitle: claudeConfigured == true ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
+                }
+            }.listRowBackground(AppTheme.cardBackground)
+        } else if mode == .customAPI && capability?.apiKey == true {
+            Section {
+                ModelProviderEditorHeading(title: "Anthropic API", detail: claudeConfigured == true
+                    ? t("API-ключ настроен", "API key configured", "API-ключ налаштовано")
+                    : t("Ключ из Anthropic Console.", "Key from Anthropic Console.", "Ключ з Anthropic Console."))
+            }.listRowBackground(AppTheme.cardBackground)
+            Section {
+                ClaudeAPIKeyField(key: $claudeKey)
+                WelcomeAction(title: claudeConfigured == true ? t("Заменить API-ключ", "Replace API key", "Замінити API-ключ") : ClaudeAPIKeyField.loginTitle) {
                 let key = claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 claudeKey = ""
                 startAction {
@@ -322,109 +398,128 @@ struct EnsembleMemberConnectionView: View {
                     notice = t("API-ключ подтверждён сервером.", "API key confirmed by the server.", "API-ключ підтверджено сервером.")
                     saveLocalKey(id: "ensemble-claude-api", name: "Anthropic", url: "https://api.anthropic.com", models: ["default"], key: key, runtime: "ensemble-claude-api")
                     await refreshMemberState()
+                    if errorText == nil { dismiss() }
                 }
-            }.disabled(busy || !current || !claudeKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-ant-api") || claudeKey.count > 522)
-            if claudeConfigured == true {
-                Button(t("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { removeClaudeKey = true }.disabled(busy)
-            }
-        } header: { Text("Anthropic API") }
-        footer: {
-            Text(verbatim: t("API оплачивается по тарифу Anthropic.", "API usage is billed by Anthropic.", "API оплачується за тарифом Anthropic."))
-        }.listRowBackground(AppTheme.cardBackground)
-        }
+                }.disabled(busy || !current || !claudeKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-ant-api") || claudeKey.count > 522)
+                if claudeConfigured == true {
+                    Button(t("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { removeClaudeKey = true }.disabled(busy)
+                }
+            } header: { Text("API") }.listRowBackground(AppTheme.cardBackground)
+        } else { fallbackContent }
     }
 
     @ViewBuilder private var openCodeContent: some View {
-        if capability?.catalog == true {
-            let query = CatalogQuery(search)
+        if updatingOpenCode {
+            if capability?.providerEdit == true {
+                if originalProviderURL != nil { openCodeEditor }
+                else if busy { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+                else {
+                    Text(verbatim: t("Настройки провайдера недоступны.", "Provider settings are unavailable.", "Налаштування провайдера недоступні."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(verbatim: t("Редактирование провайдера на этом сервере не поддерживается.", "Provider editing is not supported on this server.", "Редагування провайдера на цьому сервері не підтримується."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } else if editingOpenCode && capability?.providerSave == true {
+            openCodeEditor
+        } else if mode == .providers && capability?.providerSave == true {
+            providerPicker
+        } else if mode == .manage {
+            Text(verbatim: t("Выберите конкретного провайдера в меню моделей.", "Select a specific provider from the models menu.", "Виберіть конкретного провайдера в меню моделей."))
+                .font(.footnote).foregroundStyle(.secondary)
+        } else { fallbackContent }
+    }
+
+    private var providerPicker: some View {
+        let query = CatalogQuery(search)
+        let matches = availableProviders.filter { query.matches([$0.id, $0.name, $0.baseURL]) }
+        return Group {
+            CatalogSearchRow(text: $search, placeholder: t("Поиск провайдера", "Search provider", "Пошук провайдера"))
             Section {
-                CatalogSearchField(text: $search, placeholder: t("Поиск модели или провайдера", "Search model or provider", "Пошук моделі або провайдера"))
-                if !selectedModel.isEmpty {
-                    LabeledContent(t("Выбранная модель", "Selected model", "Вибрана модель"), value: selectedModel).font(.subheadline)
+                ForEach(matches) { preset in
+                    connectionRow(preset.name, subtitle: URL(string: preset.baseURL)?.host, symbol: "server.rack") {
+                        providerPreset = preset; providerID = preset.id; providerName = preset.name
+                        baseURL = preset.baseURL; providerModels = ""; providerKey = ""
+                        showProviderEditor = true
+                    }
                 }
-                let matchingProviders = providers.filter { provider in
-                    query.matches([provider.id, provider.name]) ||
-                        provider.models.contains { query.matches([provider.id, provider.name, $0.id, $0.name]) }
+                if matches.isEmpty {
+                    Text(verbatim: availableProviders.isEmpty
+                        ? t("Нет доступных провайдеров. Используйте Custom key или обновите сервер.", "No available providers. Use Custom key or update the server.", "Немає доступних провайдерів. Використайте Custom key або оновіть сервер.")
+                        : t("Ничего не найдено", "No results", "Нічого не знайдено"))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(matchingProviders) { provider in
-                    let matchesProvider = query.matches([provider.id, provider.name])
-                    let models = provider.models.filter { matchesProvider || query.matches([provider.id, provider.name, $0.id, $0.name]) }
-                    if query.isEmpty {
-                        DisclosureGroup {
-                            openCodeModelRows(models)
-                        } label: { openCodeProviderLabel(provider) }
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            openCodeProviderLabel(provider)
-                            openCodeModelRows(models)
+            }.listRowBackground(AppTheme.cardBackground)
+        }
+    }
+
+    private var canRetainProviderKey: Bool {
+        guard updatingOpenCode, let originalProviderURL else { return false }
+        return sameProviderEndpoint(originalProviderURL, submitted: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var openCodeEditor: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 17) {
+                if providerPreset == nil {
+                    editorField(t("Название", "Name", "Назва")) {
+                        TextField(t("Мой сервер", "My server", "Мій сервер"), text: $providerName)
+                            .textInputAutocapitalization(.words)
+                            .onChange(of: providerName) { value in
+                                if !updatingOpenCode && !didEditProviderID { providerID = providerSlug(value) }
+                            }
+                    }
+                    editorField(t("ID провайдера", "Provider ID", "ID провайдера")) {
+                        if updatingOpenCode {
+                            Text(verbatim: providerID).foregroundStyle(.secondary).accessibilityValue(Text(verbatim: providerID))
+                        } else {
+                            TextField("my-server", text: Binding(
+                                get: { providerID },
+                                set: { value in
+                                    didEditProviderID = true
+                                    providerID = value.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }
+                                }))
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
                         }
                     }
                 }
-                if !providers.isEmpty && matchingProviders.isEmpty {
-                    Text(verbatim: t("Ничего не найдено", "No results", "Нічого не знайдено"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if providers.isEmpty { Text(verbatim: t("Сервер не вернул провайдеров.", "The server returned no providers.", "Сервер не повернув провайдерів.")).foregroundStyle(.secondary) }
-            } header: { Text(verbatim: t("Модели OpenCode", "OpenCode models", "Моделі OpenCode")) }
-            .listRowBackground(AppTheme.cardBackground)
-        }
-        if capability?.providerSave == true {
-            Section {
-                if showProviderEditor {
-                    TextField(t("ID провайдера", "Provider ID", "ID провайдера"), text: $providerID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField(t("Название", "Name", "Назва"), text: $providerName)
-                    TextField(t("Публичный HTTPS-адрес API", "Public HTTPS API address", "Публічна HTTPS-адреса API"), text: $baseURL)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField(t("ID моделей через запятую", "Comma-separated model IDs", "ID моделей через кому"), text: $providerModels)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField(t("API-ключ", "API key", "API-ключ"), text: $providerKey)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    ProviderModelSuggestions(baseURL: baseURL, key: providerKey, mode: .openAI, models: $providerModels, selectionLimit: 32)
-                    Button(t("Сохранить провайдера", "Save provider", "Зберегти провайдера")) { submitProvider() }.disabled(!providerCanSave)
-                    Button(t("Отмена", "Cancel", "Скасувати")) { clearProviderEditor() }.disabled(busy)
-                } else {
-                    Button { showProviderEditor = true } label: { Label(t("Добавить провайдера", "Add provider", "Додати провайдера"), systemImage: "plus.circle") }.disabled(busy || !current)
-                }
-            }.listRowBackground(AppTheme.cardBackground)
-        } else {
-            Text(verbatim: t("Добавление провайдеров пока доступно через CLI на этом сервере.", "Adding providers is currently available through the CLI on this server.", "Додавання провайдерів поки доступне через CLI на цьому сервері."))
-                .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
-        }
-    }
-
-    private func openCodeProviderLabel(_ provider: Provider) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: provider.name).font(.body.weight(.medium))
-            Text(verbatim: provider.configured == true
-                 ? t("Учётные данные сохранены", "Credentials saved", "Облікові дані збережено")
-                 : provider.configured == false ? t("Учётные данные не сохранены", "No saved credentials", "Облікові дані не збережено")
-                 : t("Статус не подтверждён", "Configuration not verified", "Стан не підтверджено"))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder private func openCodeModelRows(_ models: [Provider.Model]) -> some View {
-        ForEach(models) { model in
-            Button {
-                guard capability?.modelSelect == true else { return }
-                startAction {
-                    let result = try await scopedCall("ensemble/opencode/modelSelect", ["model": model.id, "confirmed": true])
-                    guard result["selectedModel"] as? String == model.id else { throw GatewayError("Unconfirmed model") }
-                    selectedModel = model.id
-                }
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: model.name).foregroundStyle(.primary)
-                        if model.id != model.name { Text(verbatim: model.id).font(.caption).foregroundStyle(.secondary) }
+                editorField("HTTPS · Chat Completions") {
+                    if providerPreset != nil {
+                        Text(verbatim: baseURL).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityValue(Text(verbatim: baseURL))
+                    } else {
+                        TextField("https://…", text: $baseURL)
+                            .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
-                    Spacer(minLength: 8)
-                    if selectedModel == model.id { Image(systemName: "checkmark").foregroundStyle(.primary) }
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(busy || !current || capability?.modelSelect != true)
+                editorField(t("API-ключ", "API key", "API-ключ")) {
+                    SecureField(canRetainProviderKey ? t("Новый ключ (необязательно)", "New key (optional)", "Новий ключ (необов’язково)") : t("API-ключ", "API key", "API-ключ"), text: $providerKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
+                }
+                editorField(t("Модели", "Models", "Моделі")) {
+                    TextField("model-1.0, model-4.5", text: $providerModels, axis: .vertical)
+                        .lineLimit(2...6).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                if ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil {
+                    ProviderModelSuggestions(baseURL: baseURL, key: providerKey, mode: .openAI, models: $providerModels, selectionLimit: 32)
+                }
+                saveFieldAction(enabled: providerCanSave) { submitProvider() }
+            }
+            .padding(.vertical, 10)
+            .listRowSeparator(.hidden)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private func providerSlug(_ name: String) -> String {
+        let transformed = name.applyingTransform(.toLatin, reverse: false) ?? name
+        let folded = transformed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        let chars = folded.map { character -> Character in
+            if character.isASCII && (character.isLetter || character.isNumber) { return character }
+            return "-"
         }
-        if models.isEmpty { Text(verbatim: t("Модели не найдены", "No models found", "Моделі не знайдено")).font(.caption).foregroundStyle(.secondary) }
+        let result = String(chars).split(separator: "-").joined(separator: "-")
+        return result.isEmpty ? "custom" : String(result.prefix(80))
     }
 
     private var fallbackContent: some View {
@@ -440,7 +535,7 @@ struct EnsembleMemberConnectionView: View {
     private var codexCustomCanSave: Bool {
         let models = ProviderModelDiscovery.ids(in: codexCustomModel)
         let key = codexCustomKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        return current && !busy && attempt == nil && capability?.customProvider == true && codexProviderMode != nil
+        return current && !busy && !providerSaved && attempt == nil && capability?.customProvider == true && codexProviderMode != nil
             && ProviderModelDiscovery.isCodexAddress(codexCustomURL)
             && models.count == 1 && models.allSatisfy(ProviderModelDiscovery.isCodexModel)
             && (4...4096).contains(key.utf8.count)
@@ -457,9 +552,8 @@ struct EnsembleMemberConnectionView: View {
             let model = result["model"] as? String ?? ""
             codexCustomURL = ProviderModelDiscovery.isCodexAddress(address) ? address : ""
             codexCustomModel = ProviderModelDiscovery.isCodexModel(model) ? model : ""
-            codexChoice = .custom
         } else if mode == "chatgpt", !configured {
-            codexCustomURL = ""; codexCustomModel = ""; codexChoice = capability?.deviceAuth == true ? .chatgpt : .custom
+            codexCustomURL = ""; codexCustomModel = ""
         } else { throw GatewayError("Invalid provider status") }
         codexCustomKey = ""; codexProviderMode = mode; codexCustomConfigured = configured
     }
@@ -476,6 +570,7 @@ struct EnsembleMemberConnectionView: View {
             guard result["mode"] as? String == "custom", result["configured"] as? Bool == true,
                   result["model"] as? String == model else { throw GatewayError("Unconfirmed custom provider") }
             try applyCodexProviderStatus(result)
+            providerSaved = true
             notice = t("Настройки сохранены сервером. Доступность модели не проверялась.", "Server saved configuration. Model availability not verified.", "Налаштування збережено сервером. Доступність моделі не перевірялась.")
             if let exactURL = result["baseURL"] as? String, sameProviderEndpoint(exactURL, submitted: address) {
                 saveLocalKey(id: "ensemble-codex-responses", name: "Codex Custom API", url: exactURL, models: [model], key: key, runtime: "ensemble-codex-responses")
@@ -483,6 +578,7 @@ struct EnsembleMemberConnectionView: View {
                 errorText = t("Настройки сохранены, но адрес для резервной копии не подтверждён.", "Settings saved, but the backup endpoint was not confirmed.", "Налаштування збережено, але адресу резервної копії не підтверджено.")
             }
             await refreshMemberState()
+            if errorText == nil { dismiss() }
         }
     }
 
@@ -501,13 +597,24 @@ struct EnsembleMemberConnectionView: View {
     private var providerCanSave: Bool {
         let id = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
         let models = ProviderModelDiscovery.ids(in: providerModels)
-        return current && !busy && capability?.providerSave == true
-            && id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$", options: .regularExpression) != nil
-            && !["__proto__", "constructor", "prototype", "opencode", "openai", "chatgpt"].contains(id.lowercased())
-            && !providerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil
-            && !models.isEmpty && models.count <= 32
-            && !providerKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let name = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = providerKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current, !busy, !providerSaved,
+              (updatingOpenCode ? capability?.providerEdit == true : capability?.providerSave == true),
+              id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$", options: .regularExpression) != nil,
+              !["__proto__", "constructor", "prototype", "opencode", "openai", "chatgpt"].contains(id.lowercased()),
+              !name.isEmpty, name.count <= 100,
+              ProviderModelDiscovery.endpoint(address, mode: .openAI) != nil,
+              !models.isEmpty, models.count <= 32,
+              models.allSatisfy({ $0.range(of: "^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,159}$", options: .regularExpression) != nil }) else { return false }
+        if updatingOpenCode {
+            guard id == target.providerID, let originalProviderURL else { return false }
+            if key.isEmpty { return sameProviderEndpoint(originalProviderURL, submitted: address) }
+        }
+        return (4...4096).contains(key.utf8.count)
+            && !key.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 })
+            && !([id, name, address] + models).contains(where: { $0.contains(key) })
     }
 
     private func startAction(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -531,7 +638,7 @@ struct EnsembleMemberConnectionView: View {
     private func refresh() async throws {
         capability = nil; capabilityChecked = false
         defer { capabilityChecked = true }
-        claudeConfigured = nil; providers = []; selectedModel = ""
+        claudeConfigured = nil; availableProviders = []; originalProviderURL = nil
         codexProviderMode = nil; codexCustomConfigured = false; codexCustomKey = ""
         await refreshMemberState()
         let result = try await scopedCall("ensemble/memberCapabilities")
@@ -542,7 +649,7 @@ struct EnsembleMemberConnectionView: View {
         }
         capability = Capability(deviceAuth: entry["deviceAuth"] as? Bool == true,
             customProvider: entry["customProvider"] as? Bool == true, apiKey: entry["apiKey"] as? Bool == true, accountLogin: entry["accountLogin"] as? Bool == true, catalog: entry["catalog"] as? Bool == true,
-            providerSave: entry["providerSave"] as? Bool == true, modelSelect: entry["modelSelect"] as? Bool == true)
+            providerSave: entry["providerSave"] as? Bool == true, providerEdit: entry["providerEdit"] as? Bool == true)
         capabilityChecked = true
         if target.program == "codex", capability?.customProvider == true {
             let status = try await scopedCall("ensemble/codex/providerStatus")
@@ -550,8 +657,12 @@ struct EnsembleMemberConnectionView: View {
         } else if target.program == "claude", capability?.apiKey == true {
             let status = try await scopedCall("ensemble/claude/apiStatus")
             claudeConfigured = status["configured"] as? Bool
-        } else if target.program == "opencode", capability?.catalog == true {
-            try await refreshOpenCodeCatalog()
+        } else if target.program == "opencode" {
+            if updatingOpenCode {
+                if capability?.providerEdit == true { try await refreshOpenCodeProviderDetails() }
+            } else if mode == .providers && capability?.catalog == true {
+                try await refreshOpenCodeCatalog()
+            }
         }
     }
 
@@ -583,6 +694,7 @@ struct EnsembleMemberConnectionView: View {
         case "authenticated":
             attempt = nil; memberState = "authenticated"; errorText = nil
             notice = t("Вход подтверждён сервером.", "Sign-in confirmed by the server.", "Вхід підтверджено сервером.")
+            dismiss()
         case "cancelled":
             attempt = nil; memberState = "unverified"; errorText = nil
             notice = t("Вход отменён.", "Sign-in cancelled.", "Вхід скасовано.")
@@ -614,18 +726,37 @@ struct EnsembleMemberConnectionView: View {
         guard capability?.catalog == true else { throw GatewayError("Unsupported catalog") }
         let result = try await scopedCall("ensemble/opencode/catalog")
         guard let rows = result["providers"] as? [CodexJSON] else { throw GatewayError("Invalid catalog") }
-        var seenProviders = Set<String>()
-        providers = rows.compactMap { row -> Provider? in
-            guard let id = row["id"] as? String, !id.isEmpty, seenProviders.insert(id).inserted else { return nil }
-            var seenModels = Set<String>()
-            let models = (row["models"] as? [CodexJSON] ?? []).compactMap { model -> Provider.Model? in
-                guard let modelID = model["id"] as? String, modelID.hasPrefix(id + "/"), seenModels.insert(modelID).inserted else { return nil }
-                return Provider.Model(id: modelID, name: model["name"] as? String ?? modelID)
-            }.sorted { menuNameOrder($0.name, $0.id, $1.name, $1.id) }
-            return Provider(id: id, name: row["name"] as? String ?? id, configured: row["configured"] as? Bool, models: models)
+        let configuredIDs = Set(rows.compactMap { row -> String? in
+            row["configured"] as? Bool == true ? row["id"] as? String : nil
+        })
+        var seenAvailable = Set<String>()
+        availableProviders = (result["availableProviders"] as? [CodexJSON] ?? []).compactMap { row -> AvailableProvider? in
+            guard let id = row["id"] as? String,
+                  id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$", options: .regularExpression) != nil,
+                  !["__proto__", "constructor", "prototype", "opencode", "openai", "chatgpt"].contains(id.lowercased()),
+                  !configuredIDs.contains(id),
+                  let name = row["name"] as? String, !name.isEmpty,
+                  let baseURL = row["baseURL"] as? String, ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil,
+                  seenAvailable.insert(id).inserted else { return nil }
+            return AvailableProvider(id: id, name: name, baseURL: baseURL)
         }.sorted { menuNameOrder($0.name, $0.id, $1.name, $1.id) }
-        let reportedSelection = result["selectedModel"] as? String ?? ""
-        selectedModel = providers.contains { provider in provider.models.contains { $0.id == reportedSelection } } ? reportedSelection : ""
+    }
+
+    private func refreshOpenCodeProviderDetails() async throws {
+        guard updatingOpenCode, capability?.providerEdit == true,
+              let id = target.providerID else { throw GatewayError("Unsupported provider editing") }
+        let result = try await scopedCall("ensemble/opencode/providerDetails", ["providerID": id])
+        guard result["configured"] as? Bool == true, result["providerID"] as? String == id,
+              let name = result["name"] as? String, !name.isEmpty, name.count <= 100,
+              let address = result["baseURL"] as? String,
+              ProviderModelDiscovery.endpoint(address, mode: .openAI) != nil,
+              let models = result["models"] as? [String], !models.isEmpty, models.count <= 32,
+              models.allSatisfy({ $0.range(of: "^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,159}$", options: .regularExpression) != nil }) else {
+            throw GatewayError("Invalid provider details")
+        }
+        providerID = id; didEditProviderID = true
+        providerName = name; baseURL = address; providerModels = models.joined(separator: ", ")
+        providerKey = ""; originalProviderURL = address
     }
 
     private func submitProvider() {
@@ -635,21 +766,34 @@ struct EnsembleMemberConnectionView: View {
         let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let models = ProviderModelDiscovery.ids(in: providerModels)
         let key = providerKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updating = updatingOpenCode
         providerKey = ""
         startAction {
-            guard capability?.providerSave == true else { throw GatewayError("Unsupported provider setup") }
-            let result = try await scopedCall("ensemble/opencode/providerSave", ["providerID": id, "name": name, "baseURL": address, "models": models, "key": key, "confirmed": true])
+            guard (updating ? capability?.providerEdit == true && target.providerID == id : capability?.providerSave == true) else {
+                throw GatewayError("Unsupported provider setup")
+            }
+            let method = updating ? "ensemble/opencode/providerUpdate" : "ensemble/opencode/providerSave"
+            let result = try await scopedCall(method, ["providerID": id, "name": name, "baseURL": address, "models": models, "key": key, "confirmed": true])
             guard result["configured"] as? Bool == true else { throw GatewayError("Unconfirmed provider setup") }
-            clearProviderEditor()
+            providerSaved = true
             notice = t("Провайдер сохранён сервером.", "Provider saved by the server.", "Провайдер збережено сервером.")
-            if result["providerID"] as? String == id, let exactURL = result["baseURL"] as? String,
+            let nameMatches = result["name"] as? String == name || (capability?.providerEdit != true && result["name"] == nil)
+            if nameMatches, result["providerID"] as? String == id, let exactURL = result["baseURL"] as? String,
                let confirmedModels = result["models"] as? [String], confirmedModels == models,
                sameProviderEndpoint(exactURL, submitted: address) {
-                saveLocalKey(id: "ensemble-opencode-" + id, name: name, url: exactURL, models: confirmedModels, key: key, runtime: "ensemble-opencode")
+                let vaultID = "ensemble-opencode-" + id
+                if !key.isEmpty {
+                    saveLocalKey(id: vaultID, name: name, url: exactURL, models: confirmedModels, key: key, runtime: "ensemble-opencode")
+                } else if updating, !api.profileScope.isEmpty,
+                          let saved = ProviderKeyVault.records(scope: api.profileScope).first(where: {
+                              $0.id == vaultID && $0.runtime == "ensemble-opencode" && sameProviderEndpoint($0.baseURL, submitted: address)
+                          }) {
+                    saveLocalKey(id: vaultID, name: name, url: exactURL, models: confirmedModels, key: saved.key, runtime: "ensemble-opencode")
+                }
             } else {
                 errorText = t("Провайдер сохранён на сервере, но данные для резервной копии не подтверждены.", "The provider is saved, but backup details were not confirmed.", "Провайдер збережено на сервері, але дані резервної копії не підтверджено.")
             }
-            if capability?.catalog == true { try await refreshOpenCodeCatalog() }
+            if errorText == nil { dismiss() }
         }
     }
 
@@ -687,6 +831,7 @@ struct EnsembleMemberConnectionView: View {
     }
 
     private func clearProviderEditor() {
-        providerID = ""; providerName = ""; baseURL = ""; providerModels = ""; providerKey = ""; showProviderEditor = false
+        providerID = ""; providerName = ""; baseURL = ""; providerModels = ""; providerKey = ""
+        showProviderEditor = false; providerPreset = nil; didEditProviderID = false; providerSaved = false
     }
 }

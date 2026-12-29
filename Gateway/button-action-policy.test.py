@@ -19,9 +19,11 @@ assert 'ensembleRoleCandidates.contains(where: { $0.id == team.id })' in m
 assert 'if !api.visibleIDs.contains(team.id) { api.setModelVisible(team.id, true) }' in m
 assert 'opposite == nil || $0.members[1 - ensembleRoleIndex] == opposite' in m
 assert 'ensembleEngineCard(candidates)' in m and 'Выбрать движок' not in m
-assert 'let matchingProviders = providers.filter' in e and 'matchingProviders.isEmpty' in e
-assert 'if query.isEmpty' in e and 'openCodeModelRows(models)' in e
-assert '.disabled(busy || !current || capability?.modelSelect != true)' in e
+assert 'let matches = availableProviders.filter { query.matches([$0.id, $0.name, $0.baseURL]) }' in e
+assert 'CatalogSearchRow(text: $search' in e and 'ForEach(matches)' in e
+assert 'openCodeModelRows' not in e and 'ensemble/opencode/modelSelect' not in e
+assert 'guard current, !busy, !providerSaved' in e and 'saveFieldAction(enabled: providerCanSave)' in e
+assert 'guard id == target.providerID' in e
 assert '.task(id: String(scenePhase == .active) + "|" + String(api.isNetworkActive))' in e+c
 assert 'manualChrome.disabled(controlBusy || manual.changingTab || manual.dialog != nil)' in steel
 assert '!controlBusy, !manual.changingTab' in steel

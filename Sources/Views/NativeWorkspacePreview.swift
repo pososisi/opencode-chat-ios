@@ -43,7 +43,7 @@ struct NativeWorkspacePreview: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(CatalogLanguage.text("Закрыть", "Close", "Закрити")) { dismiss() }
+                    Button { dismiss() } label: { Text(CatalogLanguage.text("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) }
                 }
             }
         }

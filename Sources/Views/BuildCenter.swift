@@ -250,7 +250,7 @@ struct ProjectIntegrationSheet: View {
         NavigationStack {
             content().toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { dismiss() }
+                    Button { dismiss() } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
         }

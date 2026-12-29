@@ -196,7 +196,7 @@ struct AgentMemoryCard: View {
                     confirm = true
                 } label: {
                     Label(CatalogLanguage.text("Подтвердить и продолжить", "Confirm and continue", "Підтвердити й продовжити"), systemImage: "checkmark.circle")
-                }.buttonStyle(.borderedProminent).disabled(busy || dependency.busy || (request.isKey && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (isRun && runEndpoint == nil))
+                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(busy || dependency.busy || (request.isKey && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (isRun && runEndpoint == nil))
             }
             if busy { ProgressView().controlSize(.small) }
             if error { Text(verbatim: CatalogLanguage.text("Не удалось подтвердить действие. Проверьте сервер и его версию.", "Could not confirm. Check the server and its version.", "Не вдалося підтвердити дію. Перевірте сервер і його версію.")).font(.caption).foregroundStyle(AppTheme.danger) }
@@ -438,7 +438,7 @@ private struct MCPConstructedCard: View {
                     Button { frozen = currentArguments; confirm = frozen != nil } label: {
                         Label(CatalogLanguage.text("Передать агенту", "Send to agent", "Передати агенту"), systemImage: "arrow.up.circle")
                             .frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent).disabled(currentArguments == nil)
+                    }.nativeStretchActionButton().disabled(currentArguments == nil)
                 }
             } else {
                 Text(verbatim: CatalogLanguage.text("Данные, представленные агентом", "Data presented by agent", "Дані, представлені агентом"))

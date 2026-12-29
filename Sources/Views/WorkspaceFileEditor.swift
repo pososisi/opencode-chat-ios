@@ -210,7 +210,7 @@ struct WorkspaceBrowser: View {
                         Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
                     }
                     Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-                } label: { Image(systemName: "plus.circle") }
+                } label: { Image(systemName: "plus.circle").accentActionForeground() }
                     .disabled(busy || root.isEmpty)
             }
         }
@@ -453,10 +453,11 @@ struct WorkspaceFileEditor: View {
                         if NativeWorkspacePreview.supportedName(entry.name) {
                             Button { openNativePreview() } label: {
                                 Label(CatalogLanguage.text("Открыть файл", "Preview file", "Відкрити файл"), systemImage: "eye")
-                            }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(AppTheme.accent)
                         }
                         Button { share() } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
                             .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
                     }.padding().frame(maxHeight: .infinity)
                 } else {
                     Button("Повторить") { Task { await load() } }.frame(maxHeight: .infinity)
@@ -465,7 +466,7 @@ struct WorkspaceFileEditor: View {
             .navigationTitle(entry.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { if dirty { confirming = true } else { dismiss() } }.disabled(saving)
+                    Button { if dirty { confirming = true } else { dismiss() } } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }.disabled(saving)
                 }
                 ToolbarItemGroup(placement: .confirmationAction) {
                     if textReadable {
@@ -473,7 +474,7 @@ struct WorkspaceFileEditor: View {
                             .accessibilityLabel("Найти")
                     }
                     if editable {
-                        Button("Сохранить") { Task { await save() } }
+                        Button("Сохранить") { Task { await save() } }.tint(AppTheme.accent)
                             .disabled(!dirty || loading || saving)
                     }
                     Menu {

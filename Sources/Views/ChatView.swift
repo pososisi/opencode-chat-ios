@@ -35,6 +35,22 @@ struct ChatView: View {
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var sessionModels: [ModelInfo] = []
+    @State private var sessionModelScope = ""
+    private var modelCatalogueScope: String { store.menuReceiptScope + "|" + (sessionDirectory ?? "") }
+    private var scopedSessionModels: [ModelInfo] { sessionModelScope == modelCatalogueScope ? sessionModels : [] }
+
+    private func refreshSessionModels() async {
+        let scope = modelCatalogueScope
+        if sessionModelScope != scope {
+            sessionModelScope = scope
+            if !sessionModels.isEmpty { sessionModels = [] }
+        }
+        // Keep existing rows during same-directory refresh; an error isn't
+        // an empty catalogue. Reject an obsolete response after scope change.
+        guard let models = await store.modelsForSession(currentSession),
+              !Task.isCancelled, scope == modelCatalogueScope, sessionModelScope == scope else { return }
+        if sessionModels != models { sessionModels = models }
+    }
     @State private var switchingVariant = false
     @State private var switchingAccess = false
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey(OpenCodeAgentMode.defaultPlanKey) ?? OpenCodeAgentMode.defaultPlanKey) private var planByDefault = false
@@ -372,7 +388,7 @@ struct ChatView: View {
 
     private var sessionModelInfo: ModelInfo? {
         guard let ref = currentSession.model else { return nil }
-        return sessionModels.first { $0.id == ref.id && $0.providerID == ref.providerID }
+        return scopedSessionModels.first { $0.id == ref.id && $0.providerID == ref.providerID }
     }
 
     private var availableModelVariants: [ModelVariant] {
@@ -428,7 +444,7 @@ struct ChatView: View {
     private var speedModels: [ModelInfo] {
         guard let current = sessionModelInfo else { return [] }
         let base = current.experimental?.speed?.base ?? current.id
-        let eligible = sessionModels.filter {
+        let eligible = scopedSessionModels.filter {
             $0.providerID == current.providerID && ($0.enabled ?? true)
             && store.isModelEnabled($0)
             && ($0.id == base || ($0.experimental?.speed?.base == base && $0.experimental?.speed?.faster == true))
@@ -596,12 +612,7 @@ struct ChatView: View {
                     commands = loaded
                 }
             }
-            .task(id: sessionDirectory) {
-                sessionModels = []
-                let models = await store.modelsForSession(currentSession)
-                guard !Task.isCancelled else { return }
-                sessionModels = models
-            }
+            .task(id: modelCatalogueScope) { await refreshSessionModels() }
             .onChange(of: draft) { _ in
                 refreshFileSuggestions()
                 scheduleDraftSave()
@@ -1197,25 +1208,7 @@ struct ChatView: View {
         }
     }
 
-    private var chatMenuSnapshot: MenuContentSnapshot {
-        // Only the conditions which change visible choices, disabled state,
-        // or the target of an action belong here. Message/progress/heartbeat
-        // fields must never invalidate the presented menu.
-        let available = sessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) }
-            .sorted { $0.uniqueKey < $1.uniqueKey }
-        let providerNames = store.providers.sorted { $0.id < $1.id }.map { [$0.id, $0.name] }
-        let priorities = store.isOpenCodeFree ? OmniRoutePriority.allCases.map { store.omniRoutePriorityReady($0) } : []
-        let modelRows = available.map {
-            MenuContentSnapshot($0.uniqueKey, $0.name, $0.modelID, $0.variants, $0.experimental).values
-        }
-        return MenuContentSnapshot(store.menuReceiptScope, activeID, currentSession.model,
-            currentSession.agent, currentSession.displayTitle, isDraft, sessionDirectory,
-            modelRows, providerNames, providerName, modelName, availableModelVariants,
-            speedModels.sorted { $0.uniqueKey < $1.uniqueKey }.map(\.uniqueKey), selectedVariantName,
-            store.isOpenCodeFree, priorities, fastModeActive, switchingVariant,
-            switchingAccess, isBusy, isPreparingSession, planByDefault,
-            AppLanguage.current.code, paletteRevision)
-    }
+    private var chatMenuScope: String { store.menuReceiptScope + "|" + activeID }
 
     private var topBar: some View {
         ChatHeaderChrome(
@@ -1225,10 +1218,8 @@ struct ChatView: View {
             fast: store.isOpenCodeFree ? store.omniRouteMode(currentSession.model) == .fast : fastModeActive,
             onBack: { dismiss() }
         ) {
-            StableMenuContent(snapshot: chatMenuSnapshot) {
-                Menu { chatMenu } label: { ChatHeaderButtonGlyph(symbol: "ellipsis") }
-                    .accessibilityLabel(Text(verbatim: L10n.text("Ещё")))
-            }.equatable()
+            PersistentNativeMenu(scope: chatMenuScope, tree: chatMenu,
+                accessibilityTitle: L10n.text("Ещё")) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
         }
     }
 
@@ -1617,160 +1608,132 @@ struct ChatView: View {
     }
 
     /// A real provider speed tier or speed model is separate from reasoning.
-    /// A fast variant occupies the one native variant slot, so a provider
-    /// with multiple alternatives needs a picker rather than a fabricated toggle.
-    @ViewBuilder
-    private var fastModeControl: some View {
+    /// A fast variant occupies the one native variant slot; the native UIMenu
+    /// tree keeps the same ordering and toggles without replacing its anchor.
+    private func fastModeControl(_ tree: inout NativeMenuTree) {
         let faster = speedModels.filter { $0.experimental?.speed?.faster == true }
         let normal = speedModels.filter { $0.experimental?.speed?.faster != true }
+        let enabled = !switchingVariant && !isBusy
         if fastVariants.isEmpty, faster.count == 1, normal.count == 1,
            let fastModel = faster.first, let baseModel = normal.first {
-            Toggle(isOn: Binding(get: { fastModeActive }, set: { enabled in
-                selectSpeed(enabled ? fastModel : baseModel)
-            })) {
-                Label("Быстрый режим", systemImage: fastModeActive ? "bolt.fill" : "bolt")
-            }
-            .disabled(switchingVariant || isBusy)
+            let active = fastModeActive
+            tree.item("speed.toggle", L10n.text("Быстрый режим"), symbol: active ? "bolt.fill" : "bolt",
+                      checked: active, enabled: enabled) { selectSpeed(active ? baseModel : fastModel) }
         } else if speedModels.isEmpty, fastVariants.count == 1, let variant = fastVariants.first {
-            Toggle(isOn: Binding(get: { selectedFastVariant }, set: { enabled in
-                selectFastVariant(enabled ? variant.id : nil)
-            })) {
-                Label("Быстрый режим", systemImage: selectedFastVariant ? "bolt.fill" : "bolt")
-            }
-            .disabled(switchingVariant || isBusy)
+            let active = selectedFastVariant
+            tree.item("speed.variant.toggle", L10n.text("Быстрый режим"), symbol: fastModeActive ? "bolt.fill" : "bolt",
+                      checked: active, enabled: enabled) { selectFastVariant(active ? nil : variant.id) }
         } else if !speedModels.isEmpty || !fastVariants.isEmpty {
-            Menu {
-                ForEach(speedModels, id: \.uniqueKey) { model in
-                    Button { selectSpeed(model) } label: {
-                        Label(model.experimental?.speed?.faster == true ? model.name : L10n.text("Обычная скорость"),
-                              systemImage: currentSession.model?.id == model.id && !selectedFastVariant ? "checkmark" :
-                                (model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer"))
+            tree.submenu(L10n.text("Быстрый режим"), symbol: fastModeActive ? "bolt.fill" : "bolt", enabled: enabled) { menu in
+                for model in speedModels.sorted(by: { $0.uniqueKey < $1.uniqueKey }) {
+                    menu.item("speed.model." + model.uniqueKey,
+                              model.experimental?.speed?.faster == true ? model.name : L10n.text("Обычная скорость"),
+                              symbol: model.experimental?.speed?.faster == true ? "bolt.fill" : "speedometer",
+                              checked: currentSession.model?.id == model.id && !selectedFastVariant) {
+                        selectSpeed(model)
                     }
                 }
                 if !fastVariants.isEmpty {
-                    if !speedModels.isEmpty { Divider() }
-                    Button { selectFastVariant(nil) } label: {
-                        Label(CatalogLanguage.text("Без быстрого варианта", "No fast variant", "Без швидкого варіанта"),
-                              systemImage: !selectedFastVariant ? "checkmark" : "speedometer")
-                    }
-                    ForEach(fastVariants) { variant in
-                        Button { selectFastVariant(variant.id) } label: {
-                            Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : "bolt.fill")
+                    menu.section { variants in
+                        variants.item("speed.variant.none", CatalogLanguage.text("Без быстрого варианта", "No fast variant", "Без швидкого варіанта"),
+                                      symbol: "speedometer", checked: !selectedFastVariant) { selectFastVariant(nil) }
+                        for variant in fastVariants {
+                            variants.item("speed.variant." + variant.id, variant.title, symbol: "bolt.fill",
+                                          checked: currentSession.model?.variant == variant.id) { selectFastVariant(variant.id) }
                         }
                     }
                 }
-            } label: {
-                Label("Быстрый режим", systemImage: fastModeActive ? "bolt.fill" : "bolt")
             }
-            .disabled(switchingVariant || isBusy)
         }
     }
 
-    @ViewBuilder
-    private var chatMenu: some View {
-        if store.isOpenCodeFree {
-            Menu {
-                ForEach(OmniRoutePriority.allCases) { priority in
-                    Button {
-                        applyModelSelection(store.omniRouteRef(priority))
-                    } label: {
-                        Label(priority.displayTitle, systemImage: store.omniRouteMode(currentSession.model) == priority ? "checkmark" : priority.symbol)
-                    }
-                    .disabled(!store.omniRoutePriorityReady(priority))
-                }
-            } label: {
-                Label(CatalogLanguage.text("Приоритет", "Priority", "Пріоритет") + " · " + store.omniRouteMode(currentSession.model).label,
-                    systemImage: "arrow.triangle.branch")
-            }
-            .disabled(switchingVariant || isBusy)
-        } else {
-        OpenCodeInlineModelMenu(
-            models: sessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) },
-            providers: store.providers,
-            current: currentSession.model,
-            title: "\(providerName) | \(modelName)",
-            onPick: { model in
-                guard !switchingVariant, !isBusy,
-                      let fresh = sessionModels.first(where: { $0.uniqueKey == model.uniqueKey }),
-                      (fresh.enabled ?? true), store.isModelEnabled(fresh) else { return }
-                let current = currentSession.model
-                guard current?.id != fresh.id || current?.providerID != fresh.providerID else { return }
-                applyModelSelection(store.modelRef(fresh))
-            },
-            refresh: {
-                Task { @MainActor in
-                    sessionModels = await store.modelsForSession(currentSession)
-                }
-            }
-        )
-        .disabled(switchingVariant || isBusy)
-
-
-        if !reasoningVariants.isEmpty {
-            Button(action: openReasoningSlider) {
-                Label(ReasoningDepth.title, systemImage: "slider.horizontal.3")
-            }
-            .disabled(switchingVariant || isBusy)
-        }
-
-        fastModeControl
-
-        if !otherVariants.isEmpty {
-            Menu {
-                if reasoningVariants.isEmpty {
-                    Button { selectVariant(nil) } label: {
-                        Label("Авто", systemImage: currentSession.model?.variant == nil ? "checkmark" : "slider.horizontal.3")
+    private var chatMenu: NativeMenuTree {
+        var tree = NativeMenuTree()
+        let available = !switchingVariant && !isBusy
+        let scope = chatMenuScope
+        tree.section { modelMenu in
+            if store.isOpenCodeFree {
+                modelMenu.submenu(CatalogLanguage.text("Приоритет", "Priority", "Пріоритет") + " · " + store.omniRouteMode(currentSession.model).label,
+                    symbol: "arrow.triangle.branch", enabled: available) { priorities in
+                    for priority in OmniRoutePriority.allCases {
+                        priorities.item("priority." + priority.id, priority.displayTitle, symbol: priority.symbol,
+                            checked: store.omniRouteMode(currentSession.model) == priority,
+                            enabled: store.omniRoutePriorityReady(priority)) {
+                                guard chatMenuScope == scope, !switchingVariant, !isBusy, store.omniRoutePriorityReady(priority) else { return }
+                                applyModelSelection(store.omniRouteRef(priority))
+                            }
                     }
                 }
-                ForEach(otherVariants) { variant in
-                    Button { selectVariant(variant.id) } label: {
-                        Label(variant.title, systemImage: currentSession.model?.variant == variant.id ? "checkmark" : "brain")
+            } else {
+                OpenCodeInlineModelMenu(
+                    models: scopedSessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) },
+                    providers: store.providers,
+                    current: currentSession.model,
+                    title: "\(providerName) | \(modelName)",
+                    onPick: { model in
+                        guard chatMenuScope == scope, !switchingVariant, !isBusy,
+                              let fresh = scopedSessionModels.first(where: { $0.uniqueKey == model.uniqueKey }),
+                              (fresh.enabled ?? true), store.isModelEnabled(fresh) else { return }
+                        let current = currentSession.model
+                        guard current?.id != fresh.id || current?.providerID != fresh.providerID else { return }
+                        applyModelSelection(store.modelRef(fresh))
+                    },
+                    refresh: {
+                        Task { @MainActor in
+                            guard chatMenuScope == scope else { return }
+                            await refreshSessionModels()
+                        }
+                    }
+                ).append(to: &modelMenu, enabled: available)
+
+                if !reasoningVariants.isEmpty {
+                    modelMenu.item("reasoning", ReasoningDepth.title, symbol: "slider.horizontal.3",
+                                   enabled: available, action: openReasoningSlider)
+                }
+                fastModeControl(&modelMenu)
+                if !otherVariants.isEmpty {
+                    modelMenu.submenu(reasoningVariants.isEmpty ? (selectedVariantName ?? L10n.text("Режим модели")) : L10n.text("Режим модели"),
+                        symbol: "brain", enabled: available) { variants in
+                        if reasoningVariants.isEmpty {
+                            variants.item("variant.auto", L10n.text("Авто"), symbol: "slider.horizontal.3",
+                                          checked: currentSession.model?.variant == nil) { selectVariant(nil) }
+                        }
+                        for variant in otherVariants {
+                            variants.item("variant." + variant.id, variant.title, symbol: "brain",
+                                          checked: currentSession.model?.variant == variant.id) { selectVariant(variant.id) }
+                        }
                     }
                 }
-            } label: {
-                Label(reasoningVariants.isEmpty ? (selectedVariantName ?? L10n.text("Режим модели")) : L10n.text("Режим модели"), systemImage: "brain")
             }
-            .disabled(switchingVariant || isBusy)
         }
-
-        }
-
-        Divider()
-
-        Menu {
-            ForEach(OpenCodeAgentMode.allCases) { mode in
-                Button { selectOpenCodeAgent(mode) } label: {
-                    Label(mode.title, systemImage: currentSession.agent == mode.rawValue ? "checkmark" : mode.symbol)
+        tree.section { access in
+            access.submenu(CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента") + " · " +
+                (currentSession.agent.flatMap(OpenCodeAgentMode.init(rawValue:))?.title ??
+                 currentSession.agent ?? CatalogLanguage.text("По умолчанию", "Default", "За замовчуванням")),
+                symbol: "hand.raised", enabled: !isBusy && !isPreparingSession && !switchingAccess) { modes in
+                for mode in OpenCodeAgentMode.allCases {
+                    modes.item("access." + mode.rawValue, mode.title, symbol: mode.symbol,
+                               checked: currentSession.agent == mode.rawValue) { selectOpenCodeAgent(mode) }
+                }
+                modes.section { defaults in
+                    let value = planByDefault
+                    defaults.item("access.planDefault", CatalogLanguage.text("Plan для новых чатов", "Plan for new chats", "Plan для нових чатів"),
+                                  checked: value) { if chatMenuScope == scope { planByDefault = !value } }
                 }
             }
-            Divider()
-            Toggle(isOn: $planByDefault) {
-                Text(verbatim: CatalogLanguage.text("Plan для новых чатов", "Plan for new chats", "Plan для нових чатів"))
+        }
+        tree.section { management in
+            management.item("chat.rename", L10n.text("Переименовать чат"), symbol: "pencil", enabled: !isDraft) {
+                guard chatMenuScope == scope, !isDraft else { return }
+                newName = currentSession.displayTitle
+                isRenaming = true
             }
-        } label: {
-            Label(CatalogLanguage.text("Доступ агента", "Agent access", "Доступ агента") + " · " +
-                  (currentSession.agent.flatMap(OpenCodeAgentMode.init(rawValue:))?.title ??
-                   currentSession.agent ?? CatalogLanguage.text("По умолчанию", "Default", "За замовчуванням")),
-                  systemImage: "hand.raised")
+            management.item("chat.delete", L10n.text("Удалить чат"), symbol: "trash", enabled: !isDraft, destructive: true) {
+                guard chatMenuScope == scope, !isDraft else { return }
+                deleteSession()
+            }
         }
-        .disabled(isBusy || isPreparingSession || switchingAccess)
-
-        Divider()
-
-        Button {
-            newName = currentSession.displayTitle
-            isRenaming = true
-        } label: {
-            Label("Переименовать чат", systemImage: "pencil")
-        }
-        .disabled(isDraft)
-
-        Button(role: .destructive) {
-            deleteSession()
-        } label: {
-            Label("Удалить чат", systemImage: "trash")
-        }
-        .disabled(isDraft)
+        return tree.guarding { chatMenuScope == scope }
     }
 
     private var emptyState: some View {
@@ -2863,7 +2826,7 @@ private struct ShellBubble: View {
                     } label: {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .accentActionForeground()
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
@@ -3667,7 +3630,7 @@ struct ChatScrollToBottomButton: View {
         Button(action: onTap) {
             Image(systemName: "arrow.down")
                 .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(Color.primary)
+                .accentActionForeground()
                 .frame(width: 38, height: 38)
                 .background(AppTheme.cardBackground.opacity(0.94), in: Circle())
                 .overlay(
@@ -4027,7 +3990,7 @@ struct ChatHeaderButtonGlyph: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(AppTheme.primaryInk)
+            .accentActionForeground()
             .frame(width: 44, height: 44)
             .background(ChromeCircleBackground(diameter: 44, floatsOverContent: true))
             .contentShape(Circle())
@@ -4128,12 +4091,12 @@ struct ChatEmptyState: View {
 struct ChatComposerGlyph: View {
     @Environment(\.colorScheme) private var colorScheme
     let symbol: String
-    var tint: Color = Color.primary.opacity(0.66)
+    var tint: Color? = nil
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(tint)
+            .accentActionForeground(semanticTint: tint)
             .frame(width: 40, height: 40)
             .background(Circle().fill(AppTheme.controlFill))
             .overlay(Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.50), lineWidth: 0.7))

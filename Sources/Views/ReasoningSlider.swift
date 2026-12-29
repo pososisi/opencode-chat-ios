@@ -180,7 +180,7 @@ struct ReasoningSliderSheet: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(AppTheme.primaryInk)
+        .accentActionForeground()
         .disabled(count == 0 || selectedIndex.map { !(0..<count).contains($0 + delta) } == true)
         .accessibilityLabel(Text(verbatim: title))
     }

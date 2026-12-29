@@ -105,7 +105,7 @@ struct ExaSettingsView: View {
             } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: false), busy: isSaving)
             }
-            .buttonStyle(.borderedProminent)
+            .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(isSaving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
@@ -207,7 +207,7 @@ struct ExaSettingsView: View {
                             .controlSize(.small)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(.secondary)
+                            .accentActionForeground()
                     }
                 }
                 .buttonStyle(.borderless)

@@ -149,9 +149,9 @@ struct DirectoryPickerView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -247,7 +247,7 @@ struct NewProjectView: View {
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(busy)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }.disabled(busy) }
             }
             .task {
                 do {

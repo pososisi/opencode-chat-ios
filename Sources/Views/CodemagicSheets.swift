@@ -121,7 +121,7 @@ struct CodemagicConnectSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .nativeStretchActionButton()
                     .tint(AppTheme.accent)
                     .disabled(isConnecting || repo == nil || !codemagic.isAvailable)
                 } footer: {
@@ -140,9 +140,9 @@ struct CodemagicConnectSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
         }
@@ -301,7 +301,7 @@ struct CodemagicBuildSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .nativeStretchActionButton()
                         .tint(AppTheme.accent)
                         .disabled(!canStart || isStarting || isRefreshing)
                     }
@@ -328,9 +328,9 @@ struct CodemagicBuildSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button {
                         dismiss()
-                    }
+                    } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
                 }
             }
             .onAppear {

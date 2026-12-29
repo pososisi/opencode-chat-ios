@@ -557,7 +557,7 @@ private struct CodeBlockView: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .accentActionForeground()
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }

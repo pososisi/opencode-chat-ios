@@ -13,6 +13,7 @@ struct ClaudeAccountLoginView: View {
     let onAuthenticated: @MainActor () async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var originalScope: String
     @State private var supported: Bool?
     @State private var apiConfigured: Bool?
@@ -50,85 +51,157 @@ struct ClaudeAccountLoginView: View {
         (4...4096).contains(code.utf8.count) && code.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~+/%=#-").contains($0) }
     }
 
+    @ViewBuilder private var accountContent: some View {
+        if completed {
+            Section {
+                Label(t("Вход подтверждён", "Signed in", "Вхід підтверджено"), systemImage: "checkmark.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.accent)
+                WelcomeAction(title: t("Обновить подключение", "Refresh connection", "Оновити підключення")) {
+                    startAction { try await finishConnection() }
+                }.disabled(busy || !current)
+            }.listRowBackground(AppTheme.cardBackground)
+        } else if let attempt {
+            attemptContent(attempt)
+        } else if supported == true, let apiConfigured {
+            if apiConfigured {
+                existingAPIContent
+            } else {
+                signInContent
+            }
+        } else if supported == false {
+            Section {
+                Label(t("Требуется обновление сервера", "Server update required", "Потрібне оновлення сервера"),
+                      systemImage: "arrow.triangle.2.circlepath")
+                    .font(.headline)
+                Text(verbatim: t("Вход в аккаунт через приложение пока не поддерживается.", "In-app account sign-in is not supported yet.", "Вхід в акаунт через застосунок поки не підтримується."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }.listRowBackground(AppTheme.cardBackground)
+        } else if busy {
+            loadingRow(t("Проверяем подключение…", "Checking connection…", "Перевіряємо підключення…"))
+        }
+    }
+
+    private var signInContent: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(AppTheme.actionInk)
+                    .frame(width: 44, height: 44)
+                    .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                Text(verbatim: route == .ensemble
+                     ? t("Вход только на этом сервере Ensemble. Продолжите на сайте Claude.", "Sign in on this Ensemble server only. Continue on Claude's website.", "Вхід лише на цьому сервері Ensemble. Продовжте на сайті Claude.")
+                     : t("Продолжите на официальном сайте Claude.", "Continue on Claude's official website.", "Продовжте на офіційному сайті Claude."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.listRowSeparator(.hidden)
+            WelcomeAction(title: busy
+                ? t("Подключаемся…", "Connecting…", "Підключаємося…")
+                : t("Войти в Claude Code", "Sign into Claude Code", "Увійти в Claude Code")) {
+                startAction {
+                    guard supported == true, apiConfigured == false, attempt == nil else { throw GatewayError("Account sign-in unavailable") }
+                    let result = try await scopedCall(route.prefix + "loginStart", ["confirmed": true])
+                    try await apply(result)
+                }
+            }.disabled(busy || !current)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private var existingAPIContent: some View {
+        Section {
+            Label(t("Подключён API-ключ", "An API key is connected", "Підключено API-ключ"), systemImage: "key.horizontal")
+                .font(.headline)
+            Text(verbatim: t("Для входа в аккаунт удалите API-ключ этого сервера. Сохранённый вход аккаунта не изменится.", "Remove this server’s API key to sign into an account. Any existing account sign-in is preserved.", "Для входу в акаунт видаліть API-ключ цього сервера. Збережений вхід акаунта не зміниться."))
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button(t("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) {
+                showRemoveConfirmation = true
+            }.disabled(busy || !current)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    @ViewBuilder private func attemptContent(_ attempt: Attempt) -> some View {
+        if attempt.state == "starting" {
+            loadingRow(t("Получаем ссылку входа…", "Preparing sign-in link…", "Отримуємо посилання входу…"))
+        } else if attempt.state == "awaitingCode", let url = attempt.url {
+            Section {
+                Text(verbatim: t("Войдите на официальной странице Claude и скопируйте код подтверждения.", "Sign in on Claude’s official page and copy the verification code.", "Увійдіть на офіційній сторінці Claude та скопіюйте код підтвердження."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .listRowSeparator(.hidden)
+                WelcomeAction(title: t("Открыть Claude в браузере", "Open Claude in browser", "Відкрити Claude в браузері")) {
+                    openURL(url)
+                }.disabled(busy || !current)
+            }.listRowBackground(AppTheme.cardBackground)
+            Section {
+                SecureField(t("Код подтверждения", "Verification code", "Код підтвердження"), text: $code)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .disabled(busy || !current)
+                    .listRowSeparator(.hidden)
+                WelcomeAction(title: busy
+                    ? t("Проверяем…", "Verifying…", "Перевіряємо…")
+                    : t("Подтвердить вход", "Confirm sign-in", "Підтвердити вхід")) {
+                    submitCode()
+                }.disabled(busy || !current || !validCode)
+            }.listRowBackground(AppTheme.cardBackground)
+        } else if attempt.state == "verifying" {
+            loadingRow(t("Проверяем вход…", "Verifying sign-in…", "Перевіряємо вхід…"))
+        }
+        Section {
+            Button {
+                let id = attempt.id
+                startAction {
+                    let result = try await scopedCall(route.prefix + "loginStatus", ["loginId": id])
+                    try await apply(result, existingID: id)
+                }
+            } label: {
+                Label(t("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
+            }.disabled(busy || !current)
+            Button(t("Отменить вход", "Cancel sign-in", "Скасувати вхід"), role: .destructive) {
+                startAction { try await cancelLogin() }
+            }.disabled(busy || !current)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private func loadingRow(_ text: String) -> some View {
+        Section {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary)
+            }.frame(minHeight: 44)
+        }.listRowBackground(AppTheme.cardBackground)
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text(verbatim: route == .ensemble
-                         ? t("Вход в Claude Code только на этом сервере Ensemble.", "Sign into Claude Code only on this Ensemble server.", "Вхід у Claude Code лише на цьому сервері Ensemble.")
-                         : t("Вход в Claude Code на этом сервере.", "Sign into Claude Code on this server.", "Вхід у Claude Code на цьому сервері."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if busy { ProgressView() }
-                    if completed {
-                        Text(verbatim: t("Вход подтверждён сервером.", "Sign-in confirmed by the server.", "Вхід підтверджено сервером."))
-                        Button(t("Обновить подключение", "Refresh connection", "Оновити підключення")) {
-                            startAction { try await finishConnection() }
-                        }.disabled(busy || !current)
-                    } else if let attempt {
-                        if attempt.state == "starting" {
-                            Text(verbatim: t("Получаем ссылку входа…", "Preparing sign-in link…", "Отримуємо посилання входу…"))
-                        } else if attempt.state == "awaitingCode", let url = attempt.url {
-                            Link(t("Открыть Claude в браузере", "Open Claude in browser", "Відкрити Claude в браузері"), destination: url)
-                            Text(verbatim: t("После входа скопируйте код с официальной страницы Claude и вставьте его сюда.", "After signing in, copy the code from the official Claude page and paste it here.", "Після входу скопіюйте код з офіційної сторінки Claude та вставте його сюди."))
-                                .font(.footnote).foregroundStyle(.secondary)
-                            SecureField(t("Код подтверждения", "Verification code", "Код підтвердження"), text: $code)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            Button(t("Подтвердить вход", "Confirm sign-in", "Підтвердити вхід")) { submitCode() }
-                                .disabled(busy || !current || !validCode)
-                        } else if attempt.state == "verifying" {
-                            Text(verbatim: t("Проверяем вход…", "Verifying sign-in…", "Перевіряємо вхід…"))
-                        }
-                        Button(t("Проверить состояние", "Check status", "Перевірити стан")) {
-                            let id = attempt.id
-                            startAction {
-                                let result = try await scopedCall(route.prefix + "loginStatus", ["loginId": id])
-                                try await apply(result, existingID: id)
-                            }
-                        }.disabled(busy || !current)
-                        Button(t("Отменить вход", "Cancel sign-in", "Скасувати вхід"), role: .destructive) {
-                            startAction { try await cancelLogin() }
-                        }.disabled(busy || !current)
-                    } else if supported == true, let apiConfigured {
-                        if apiConfigured {
-                            Text(verbatim: t("Сначала удалите API-ключ этого сервера. Существующий вход аккаунта не затрагивается.", "Remove this server’s API key first. Existing account sign-in is not affected.", "Спочатку видаліть API-ключ цього сервера. Наявний вхід акаунта не зміниться."))
-                                .font(.footnote).foregroundStyle(.secondary)
-                            Button(t("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { showRemoveConfirmation = true }
-                                .disabled(busy || !current)
-                        } else {
-                            Button {
-                                startAction {
-                                    guard supported == true, apiConfigured == false, attempt == nil else { throw GatewayError("Account sign-in unavailable") }
-                                    let result = try await scopedCall(route.prefix + "loginStart", ["confirmed": true])
-                                    try await apply(result)
-                                }
-                            } label: { Label(t("Войти в Claude Code", "Sign into Claude Code", "Увійти в Claude Code"), systemImage: "person.crop.circle") }
-                            .disabled(busy || !current)
-                        }
-                    } else if supported == false {
-                        Text(verbatim: t("Обновите сервер: вход в аккаунт через приложение не поддерживается.", "Update the server: in-app account sign-in is not supported.", "Оновіть сервер: вхід в акаунт через застосунок не підтримується."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
+                accountContent
                 if let errorText { Text(verbatim: errorText).font(.footnote).foregroundStyle(AppTheme.danger).listRowBackground(Color.clear) }
                 if let notice { Text(verbatim: notice).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear) }
-                if attempt == nil && !completed {
-                    Button(t("Обновить состояние", "Refresh status", "Оновити стан")) { startAction { try await refreshCapabilities() } }
-                        .disabled(busy || !current).listRowBackground(AppTheme.cardBackground)
+                if attempt == nil && !completed && (!busy || errorText != nil) {
+                    Section {
+                        Button { startAction { try await refreshCapabilities() } } label: {
+                            Label(t("Обновить состояние", "Refresh status", "Оновити стан"), systemImage: "arrow.clockwise")
+                        }.disabled(busy || !current)
+                    }.listRowBackground(AppTheme.cardBackground)
                 }
                 if attempt != nil && errorText != nil {
                     Button(t("Закрыть без подтверждения отмены", "Close without confirming cancellation", "Закрити без підтвердження скасування"), role: .destructive) { showAbandonConfirmation = true }.disabled(busy)
                 }
             }
             .settingsSurface()
-            .navigationTitle(Text(verbatim: t("Вход в Claude", "Claude sign-in", "Вхід у Claude")))
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(Text("Claude Code"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Закрыть", "Close", "Закрити")) {
+                    Button {
                         if attempt == nil { dismiss() }
                         else if current { startAction { try await cancelLogin(); if attempt == nil { dismiss() } } }
                         else { showAbandonConfirmation = true }
-                    }.disabled(busy)
+                    } label: { Text(t("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5) }.disabled(busy)
                 }
             }
             .confirmationDialog(t("Удалить API-ключ только с этого сервера для входа в аккаунт?", "Remove this server’s API key to sign into an account?", "Видалити API-ключ лише з цього сервера для входу в акаунт?"), isPresented: $showRemoveConfirmation, titleVisibility: .visible) {

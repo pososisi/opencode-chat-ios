@@ -21,7 +21,12 @@ assert "row(.openCodeFree)" in picker and "register(destination, credentials: cr
 assert "profile.kind.usesOpenCode" in workspace and "isOpenCodeFree: profile.kind == .openCodeFree" in workspace
 assert "Button { showModels = true }" in chats and "OmniRouteProviderListView(showsCloseButton: true)" in chats
 assert "api == nil && store.isOpenCodeFree" in catalog
-assert "ForEach(OmniRoutePriority.allCases)" in chat and "if store.isOpenCodeFree" in chat
+assert "for priority in OmniRoutePriority.allCases" in chat and "if store.isOpenCodeFree" in chat
+priority_menu = chat.split("for priority in OmniRoutePriority.allCases",1)[1].split("} else {",1)[0]
+assert 'checked: store.omniRouteMode(currentSession.model) == priority' in priority_menu
+assert 'enabled: store.omniRoutePriorityReady(priority)' in priority_menu
+assert 'guard chatMenuScope == scope' in priority_menu
+assert 'applyModelSelection(store.omniRouteRef(priority))' in priority_menu
 assert "return store.omniRouteMode(currentSession.model).label" in chat
 assert "if store.isOpenCodeFree { return \"OmniRoute\" }" in chat
 ensure = store.split("private func ensureModel(for session:",1)[1].split("private func cachedModelRef",1)[0]

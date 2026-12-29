@@ -67,6 +67,8 @@ workflows:
           build/server-workspace-access-test
           xcrun swiftc Sources/Models/ProviderModelDiscovery.swift Support/provider-model-discovery.test.swift -o build/provider-model-discovery-test
           build/provider-model-discovery-test
+          xcrun swiftc Sources/Models/NativeMenuTree.swift Support/native-menu-tree.test.swift -o build/native-menu-tree-test
+          build/native-menu-tree-test
           xcrun swiftc Sources/Network/GitHubDeviceOAuth.swift Support/github-device-oauth.test.swift -o build/github-device-oauth-test
           build/github-device-oauth-test
 

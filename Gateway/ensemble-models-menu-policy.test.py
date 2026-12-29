@@ -9,7 +9,10 @@ assert 'seen.insert(id).inserted' in section and 'openedEnsembleMembers' in sect
 assert 'catalogMembers.union(reported)' in section and '$0.value != "notConfigured"' in section
 assert 'ForEach(members' not in section and 'ForEach(teams)' not in section
 assert 'CatalogQuery(ensembleSearchBinding.wrappedValue)' in section
-assert 'query.matches([model, provider, selectedProgramTitle])' in section
+assert 'query.matches([model.id, model.title, model.providerID, model.providerTitle])' in section
+assert r'Dictionary(grouping: models, by: \.providerID)' in section
+assert r'Dictionary(grouping: ensembleScopedModels, by: \.providerID)' in section
+assert 'title: model.title, subtitle: model.title == model.id ? "" : model.id' in section
 assert 'ensembleRoleTab == .main ? $ensembleMainSearch : $ensembleReviewerSearch' in section
 assert 'let searchBinding: Binding<String> = api.engineID == "ensemble" ? ensembleSearchBinding : $search' in view
 assert 'ModelCatalogSurface(search: searchBinding, refresh: refreshModels)' in view
@@ -21,34 +24,55 @@ assert 'opposite == nil || $0.members[1 - ensembleRoleIndex] == opposite' in sec
 assert 'ensembleRoleCandidates.contains(where: { $0.id == team.id })' in section
 assert 'api.select(team.id)' in section and 'api.setModelVisible(team.id, true)' in section
 assert 'reverseEnsembleTeam?.id == team.id' in section and 'Array(current.members.reversed())' in section
+tree=section.split('private func ensembleEngineMenuTree(',1)[1].split('private func ensembleEngineCard(',1)[0]
 card=section.split('private func ensembleEngineCard(_ candidates:',1)[1].split('private var ensembleCatalogContent:',1)[0]
-assert card.count('Menu {')==1
+assert card.count('PersistentNativeMenu(')==1
+assert 'tree: ensembleEngineMenuTree(candidates, scope: scope)' in card
 assert 'ensembleSelectedMember.map(ensembleMemberTitle)' in card
-assert 'ensembleMemberStatus(program)' in card and 'Button { selectEnsembleRole(pair) }' in card
-assert 'selectedEnsembleTeam == nil' in card and 'pair.members[1 - ensembleRoleIndex]' in card
-assert 'Поменять роли' in card
+assert 'ensembleSelectedMember.map(ensembleMemberStatus)' in card and 'selectEnsembleRole(pair)' in tree
+assert 'guard ensembleRoleScope == scope else { return }' in tree and 'checked: selectedEnsembleTeam?.id == pair.id' in tree
+assert 'selectedEnsembleTeam == nil' in tree and 'pair.members[1 - ensembleRoleIndex]' in tree
+assert 'Поменять роли' in tree and 'swapEnsembleRoles(reversed)' in tree
 catalog=section.split('private var ensembleCatalogContent:',1)[1].split('private func openEnsembleMemberConnection',1)[0]
 assert 'ensembleEngineCard(candidates)' in catalog and 'ensembleMemberConnectionRow' not in view
 assert 'Выбрать движок' not in catalog and 'Подключение и API-ключи' not in catalog
-assert 'Button { openEnsembleMemberConnection(program, expectedScope: actionScope) }' in catalog and 'ModelProviderMenuIcon()' in catalog
-assert 'if let program = ensembleSelectedMember { openEnsembleMemberConnection(program) }' in view
+assert 'ensembleProviderActions(program: program, scope: actionScope, group: group.id)' in catalog
+assert 'program != "opencode" || group.entries.first?.providerEditable == true' in catalog
+actions=catalog.split('private func ensembleProviderActions(',1)[1]
+assert 'PersistentNativeMenu(scope: scope + "|" + group' in actions and 'ModelProviderMenuIcon()' in actions
+assert 'openEnsembleMemberConnection(program, expectedScope: scope, providerID: program == "opencode" ? group : nil)' in actions
+assert 'header: { Text(verbatim: ensembleRoleTitle) }' not in catalog
+add_menu = view.split('private var ensembleAddMenu:', 1)[1].split('private var catalogToolbar:', 1)[0]
+assert 'StableMenuContent(snapshot: MenuContentSnapshot(scope, program' in add_menu
+assert 'Menu {' in add_menu
+assert 'if program == "opencode"' in add_menu and 'mode: .providers)' in add_menu
+assert 'program == "codex" || program == "claude"' in add_menu and 'mode: .account)' in add_menu
+assert 'mode: .customAPI)' in add_menu and 'expectedScope: scope' in add_menu
+assert 'ensembleAddMenu' in view.split('private var catalogToolbar:', 1)[1].split('private var catalogLifecycle:', 1)[0]
 assert 'ensembleSelectedMember == program' in section and 'expectedScope == nil || expectedScope == ensembleRoleScope' in section
 assert 'ModelProviderHeader' in catalog and 'ModelToggleRow' in catalog
 assert 'allEntries.filter { api.ensembleRoleModelVisible($0, role: role, program: program) }' in catalog
 assert 'api.setEnsembleRoleModelsVisible(allEntries, role: role, program: program' in catalog
-assert 'api.setEnsembleRoleModelVisible(model, role: role, program: program' in catalog
+assert 'api.setEnsembleRoleModelVisible(model.id, role: role, program: program' in catalog
+assert 'guard !api.busy, ensembleRoleScope == actionScope else { return }' in catalog
+assert 'guard ensembleRoleScope == actionScope else { return }' in catalog
 assert 'EnsembleMemberConnectionTarget(program: program, scope: ensembleScope,' in section
-assert 'team: api.model, role: ensembleRoleTab.rawValue' in section and 'api.call(' not in section and 'api.run' not in section
+assert 'team: api.model, role: ensembleRoleTab.rawValue, mode: mode, providerID: providerID' in section and 'api.call(' not in section and 'api.run' not in section
 assert '.sheet(item: $ensembleMemberConnection' in view and 'ensembleRoleScope == scope' in view
 assert 'ensembleScope + "|" + String(scenePhase == .active)' in view
 assert 'selection: $ensembleRoleTab' in view and '.pickerStyle(.segmented)' in view
 assert '.tag(EnsembleRoleTab.main)' in view and '.tag(EnsembleRoleTab.reviewer)' in view
+toolbar = view.split('private var catalogToolbar:', 1)[1].split('private var catalogLifecycle:', 1)[0]
+assert 'CatalogLanguage.text("Основной", "Main", "Основний")' in toolbar
+assert '.accessibilityLabel(Text(verbatim: CatalogLanguage.text("Основной агент"' in toolbar
+assert 'CatalogLanguage.text("Ревьюер", "Reviewer"' in toolbar
 surface_body = view.split('private var catalogSurface:',1)[1].split('private var catalogToolbar:',1)[0]
 assert 'if api.engineID == "ensemble" {\n                    ensembleCatalogContent\n                } else {\n                    regularCatalogContent(groups)' in surface_body
 regular_body = view.split('private func regularCatalogContent(',1)[1].split('private var catalogSurface:',1)[0]
 assert 'providerSection(group)' in regular_body
 snapshot = view.split('private func catalogSnapshot(',1)[1].split('    var body:',1)[0]
 assert 'api.profileScope' in snapshot and 'scopedEnsembleStates.sorted' in snapshot
+assert '$0.providerEditable' in snapshot
 assert 'ensembleRoleTab.rawValue' in snapshot and 'api.ensembleRoleVisibilityRevision' in snapshot
 assert 'ensembleStatusLoading' in snapshot and 'ensembleStatusFailed' in snapshot
 assert 'api.visibleIDs.sorted(), api.model' in snapshot
@@ -62,15 +86,31 @@ role_refresh=view.split('private func refreshEnsembleRoleModels() async',1)[1].s
 assert '["team": team, "role": role], allowWakeRetry: false' in role_refresh
 assert 'ensembleRoleScope == scope, ensembleRoleCatalogLoad == operation' in role_refresh
 assert '($0["role"] as? String) == role && ($0["program"] as? String) == program' in role_refresh
+# Refresh retains unchanged, scope-bound catalog data. Do not briefly erase rows
+# or show loading placeholders merely because background polling started.
+assert 'if ensembleRoleCatalogScope != scope {' in role_refresh
+assert 'ensembleRoleModels = ensembleRoleCache[scope] ?? []' in role_refresh
+assert 'ensembleRoleCatalogAvailable = ensembleRoleCache[scope] != nil' in role_refresh
+assert 'ensembleRoleCatalogLoading = !ensembleRoleModelsCurrent' in role_refresh
+assert 'if ensembleRoleCache[scope] != entries { ensembleRoleCache[scope] = entries }' in role_refresh
+assert 'if ensembleRoleModels != entries { ensembleRoleModels = entries }' in role_refresh
+assert 'ensembleRoleCache.removeValue(forKey: scope)' in role_refresh
+assert 'ensembleRoleCatalogScope = scope; ensembleRoleModels = []' not in role_refresh
+assert 'ensembleStatusLoading = ensembleStates.isEmpty' in refresh
+assert 'if ensembleStates != updatedStates { ensembleStates = updatedStates }' in refresh
+assert '!ensembleRoleModelsCurrent && ensembleRoleCatalogScope == ensembleRoleScope' in catalog
 assert 'for(const lead of programs)for(const worker of programs)if(lead!==worker)' in engine
 assert "role:i===0?'lead':'worker'" in engine
-print('Ensemble Settings: two scoped role tabs, one current-engine card selector, explicit swap, real model and connection controls')
+print('Ensemble Settings: scoped role tabs, compact labels/no duplicate heading, searchable names and IDs, distinct add modes, stable same-scope refresh')
 # Chat controls select models of existing roles, never the engine pair.
 
 chat=view.split('struct CodexModelMenu: View',1)[1]
-role_menu=chat.split('private func visibleRoleChoices(_ role: String)',1)[1].split('private var menuSnapshot:',1)[0]
-assert 'roleMenu("main")' in role_menu and 'roleMenu("reviewer")' in role_menu
+role_menu=chat.split('private func visibleRoleChoices(_ role: String)',1)[1].split('private var chatMenuTree:',1)[0]
+chat_tree=chat.split('private var chatMenuTree:',1)[1].split('var body: some View',1)[0]
+assert 'roleMenu("main", tree: &modelMenu)' in chat_tree and 'roleMenu("reviewer", tree: &modelMenu)' in chat_tree
 assert 'chooseRoleModel(choice)' in role_menu and 'api.select(' not in role_menu
+assert 'roleCatalogueAvailable && roleDefaults[role] == nil' in role_menu
+assert 'tr("Выберите модель", "Choose a model", "Оберіть модель")' in role_menu
 assert 'currentRoleOptions.filter { option in' in role_menu and 'option.role == role && api.ensembleRoleModelVisible' in role_menu
 assert 'roleChoices[role]' in chat.split('private func roleSelected(_ role: String)',1)[1].split('private func chooseRoleModel',1)[0]
 assert 'api.setEnsembleRoleSelection(chat: reviewChat, team: api.model, role: option.role, model: option.id)' in chat

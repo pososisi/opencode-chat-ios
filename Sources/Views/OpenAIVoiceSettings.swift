@@ -21,7 +21,7 @@ struct OpenAIVoiceSettings: View {
                     store.openAIVoiceKeyPresent = OpenAIVoiceClient.hasKey
                 } label: {
                     IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.save)
-                }.buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if store.openAIVoiceKeyPresent {
                     Button("Удалить ключ", role: .destructive) {

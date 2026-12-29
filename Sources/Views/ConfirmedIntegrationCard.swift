@@ -99,7 +99,8 @@ struct ConfirmedIntegrationCard: View {
             }.font(.caption)
             if requestID.isEmpty {
                 Button("Подтвердить вызов") { confirm = true }
-                    .buttonStyle(.borderedProminent).disabled(busy || folder.isEmpty || threadID.isEmpty)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule).disabled(busy || folder.isEmpty || threadID.isEmpty)
             } else {
                 if busy || state == "loading" {
                     ProgressView().controlSize(.small)
@@ -120,9 +121,9 @@ struct ConfirmedIntegrationCard: View {
                     }
                 }
                 if state == "ready" {
-                    Button("Передать результат агенту") { onUse(result) }.buttonStyle(.bordered)
+                    Button("Передать результат агенту") { onUse(result) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
                 } else if !busy {
-                    Button("Проверить состояние") { Task { await poll() } }.buttonStyle(.bordered)
+                    Button("Проверить состояние") { Task { await poll() } }.buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
             }
         }

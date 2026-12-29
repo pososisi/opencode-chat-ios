@@ -115,7 +115,7 @@ struct FilesTabView: View {
                         Button { openServerRoot() } label: {
                             Label("Корень сервера", systemImage: scope == .server("/") ? "checkmark" : "server.rack")
                         }
-                    } label: { Image(systemName: "folder") }
+                    } label: { Image(systemName: "folder").accentActionForeground() }
                     .accessibilityLabel("Выбрать папку")
                 }
             }

@@ -90,7 +90,7 @@ struct CloudflareSettingsView: View {
             } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: isConnected, token: true), busy: isSaving)
             }
-            .buttonStyle(.borderedProminent)
+            .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(
                 isSaving
@@ -211,7 +211,7 @@ struct CloudflareSettingsView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .nativeStretchActionButton(prominent: false)
             .tint(AppTheme.accent)
             .disabled(
                 isTesting

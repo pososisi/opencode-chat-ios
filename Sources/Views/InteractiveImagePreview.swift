@@ -153,7 +153,7 @@ private final class ImagePreviewController: UIViewController, UIScrollViewDelega
     private func button(_ icon: String, label: String, selector: Selector) -> UIButton {
         let button = UIButton(type: .system)
         button.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
-        button.tintColor = .white
+        button.tintColor = UIColor(AccentActionForeground.color(darkSurface: true))
         button.backgroundColor = UIColor(white: 0.13, alpha: 0.9)
         button.layer.cornerRadius = 22
         button.accessibilityLabel = label
