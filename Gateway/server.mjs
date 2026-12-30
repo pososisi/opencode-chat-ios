@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { referenceIntegrationDisabled } from './agent-skills.mjs'
 import { customToolSchema, customToolDescription, memoryPublic, ownerChange, readMemory, saveMemory, useMemory, validateMCPCall, memoryInstruction } from './agent-memory.mjs'
 import { SteelBrowser, steelBrowserSchema, steelBrowserDescription } from './steel-browser.mjs'
 import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
@@ -106,9 +107,9 @@ const diagnosticEntries=[]
 const hermesRunDiagnostics=new Map()
 const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read','claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey','claude/auth/loginCapabilities','claude/auth/loginStart','claude/auth/loginStatus','claude/auth/loginSubmit','claude/auth/loginCancel',
   'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt','turn/approval',
-  'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail',
-  'terminal/start','terminal/status','terminal/stop','terminal/write','egm/options','egm/start','egm/status','egm/cancel','egm/pluginStatus','egm/pluginInstall',
-  'integration/status','integration/browserControl','integration/browserControlState','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
+  'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/write','workspace/createDirectory','workspace/obsidianVault','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail','workspace/importStart','workspace/importChunk','workspace/importFinish','workspace/importCancel',
+  'terminal/start','terminal/status','terminal/stop','terminal/write','egm/options','egm/start','egm/status','egm/cancel','egm/pluginStatus','egm/pluginInstall','egm/pluginToggle',
+  'integration/status','integration/contextModeStatus','integration/contextModeToggle','integration/browserControl','integration/browserControlState','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
   'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','ensemble/roleModels','ensemble/memberStatus','ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave','ensemble/opencode/providerDetails','ensemble/opencode/providerUpdate',
   'xtool/importBackgroundStart','xtool/importBackgroundStatus','xtool/importBackgroundCancel','xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel','xtool/setup','xtool/setupStatus','xtool/enable','xtool/disable','xtool/start','xtool/status','xtool/pending','xtool/feather'])
@@ -136,7 +137,7 @@ async function getAlternateEngine(){
     const root=realpathSync(cwd), storage=realpathSync(stateDir)
     if(storage===root||storage.startsWith(root+'/'))throw Error('Engine data must stay outside project files')
     const skillModule=fileURLToPath(new URL('./agent-skills.mjs',import.meta.url))
-    const skillCommand=['hermes','ensemble'].includes(openedEngine)?shellQuote(process.execPath)+' '+shellQuote(skillModule):''
+    const skillCommand=['hermes','ensemble'].includes(openedEngine)?'OPENED_INTEGRATION_ENGINE='+openedEngine+' '+shellQuote(process.execPath)+' '+shellQuote(skillModule):''
     const toolInstructions=async ({threadId,writable,browserNative}={})=>{
       let browserMode=browserNative?'mcp':'',browserCommand=''
       if(['hermes','ensemble'].includes(openedEngine)&&writable){
@@ -157,7 +158,7 @@ async function getAlternateEngine(){
         mcpConfig:async ({threadId,writable})=>{
           // Standalone read-only Markdown MCP does not need a browser ticket,
           // secrets or workspace writes. Do not expose other MCP tools in plan mode.
-          const safeNode=(path,...args)=>({command:'/usr/bin/env',args:['-u','ANTHROPIC_API_KEY','-u','ANTHROPIC_AUTH_TOKEN','-u','CLAUDE_CODE_OAUTH_TOKEN',process.execPath,path,...args]})
+          const safeNode=(path,...args)=>({command:'/usr/bin/env',args:['-u','ANTHROPIC_API_KEY','-u','ANTHROPIC_AUTH_TOKEN','-u','CLAUDE_CODE_OAUTH_TOKEN','OPENED_INTEGRATION_ENGINE=claude',process.execPath,path,...args]})
           const mcpServers={agent_skills:safeNode(skillModule,'--mcp')}
           if(writable)try{const path=await steelBridgeTicket(threadId,'mcp');if(path)mcpServers.steel=safeNode(path)}catch{}
           return {mcpServers}
@@ -609,6 +610,7 @@ function checkPhonePath(path,fullAccess){
       }
     }catch{}
   }
+  if(path.split('/').some(part=>/^\.opened-import-[a-f0-9]{32}\.part$/.test(part)))throw Error('Import in progress')
   if(path.split('/').some(part=>/^\.opened-xip-bg-[a-f0-9]{48}\.part$/.test(part)))throw Error('Доступ запрещён: системный или конфиденциальный путь')
   for(const base of privateRoots){
     let canonical=base
@@ -805,7 +807,123 @@ async function restoreFile(method,params){
   }
   throw Error('Unknown restore operation')
 }
+// Owner-selected binary import. Customer data is streamed and never enters
+// diagnostics. Hold both descriptors, recheck directory identity per RPC,
+// and publish with an exclusive hard link on the same filesystem.
+const importJobs=new Map(), importMaxSize=512*1024*1024, importChunkSize=1024*1024, importTTL=15*60*1000
+function clearImportJob(job){
+  if(!job)return
+  importJobs.delete(job.id)
+  const temp='/proc/self/fd/'+job.dirfd+'/'+job.stage
+  try{
+    const st=lstatSync(temp), fdst=fstatSync(job.fd)
+    if(st.dev===fdst.dev&&st.ino===fdst.ino&&!st.isSymbolicLink())unlinkSync(temp)
+  }catch{}
+  try{closeSync(job.fd)}catch{}
+  try{closeSync(job.dirfd)}catch{}
+}
+const importSweep=setInterval(()=>{for(const job of importJobs.values())if(Date.now()-job.touched>importTTL)clearImportJob(job)},60000);importSweep.unref()
+function workspaceImportRPC(method,params){
+  if(method==='workspace/importStart'){
+    const {path,size,fullAccess=false}=params??{}
+    if(importJobs.size>=2)throw Error('Finish the active imports first')
+    if(!Number.isSafeInteger(size)||size<0||size>importMaxSize||typeof path!=='string'||typeof fullAccess!=='boolean'||(fullAccess&&process.getuid?.()===0))throw Error('Invalid import size or destination')
+    const name=basename(path)
+    if(!name||name==='.'||name==='..'||Buffer.byteLength(name)>240||name.toLowerCase().startsWith('.opened-import-')||/[\\/\x00-\x1f\x7f]/.test(name))throw Error('Invalid import filename')
+    const target=workspacePath(path,{newFile:true,fullAccess}),parent=dirname(target)
+    if(target!==path||workspacePath(parent,{directory:true,fullAccess})!==parent)throw Error('Choose a regular destination without symlinks')
+    // Pin a canonical directory, even across an asynchronous RPC response.
+    const dirfd=openSync(parent,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW)
+    const base='/proc/self/fd/'+dirfd, id=randomBytes(16).toString('hex'), stage='.opened-import-'+id+'.part'
+    let fd
+    try{
+      if(realpathSync(base)!==parent)throw Error('Import directory changed')
+      // Remove expired abandoned files from a prior server run, but never
+      // follow symlinks or touch other users' files or active transfers.
+      for(const entry of readdirSync(base,{withFileTypes:true})){
+        if(!entry.isFile()||!/^\.opened-import-[a-f0-9]{32}\.part$/.test(entry.name)||[...importJobs.values()].some(j=>j.stage===entry.name))continue
+        const old=base+'/'+entry.name, st=lstatSync(old)
+        if(st.uid===process.getuid?.()&&st.nlink===1&&!st.isSymbolicLink()&&Date.now()-st.mtimeMs>importTTL)try{unlinkSync(old)}catch{}
+      }
+      try{lstatSync(base+'/'+name);throw Error('Destination exists')}catch(e){if(e.code!=='ENOENT')throw e}
+      const disk=statfsSync(parent,{bigint:true})
+      if(disk.bavail*disk.bsize<BigInt(size)+1024n*1024n)throw Error('Not enough disk space')
+      fd=openSync(base+'/'+stage,constants.O_RDWR|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600)
+      const job={id,parent,target,name,stage,dirfd,fd,size,fullAccess,offset:0,hash:createHash('sha256'),touched:Date.now()}
+      importJobs.set(id,job)
+      return{id,chunkSize:importChunkSize}
+    }catch(e){if(fd!==undefined){try{closeSync(fd)}catch{};try{unlinkSync(base+'/'+stage)}catch{}};closeSync(dirfd);throw e}
+  }
+  const job=importJobs.get(params?.id)
+  if(!job)throw Error('Import expired')
+  if(method==='workspace/importCancel'){clearImportJob(job);return{canceled:true}}
+  const base='/proc/self/fd/'+job.dirfd, temp=base+'/'+job.stage
+  try{
+    if(workspacePath(job.target,{newFile:true,fullAccess:job.fullAccess})!==job.target||
+       realpathSync(base)!==job.parent||realpathSync('/proc/self/fd/'+job.fd)!==job.parent+'/'+job.stage)throw Error('Import directory changed')
+    const st=fstatSync(job.fd),nst=lstatSync(temp)
+    if(!st.isFile()||st.nlink!==1||st.uid!==process.getuid?.()||st.size!==job.offset||nst.dev!==st.dev||nst.ino!==st.ino)throw Error('Import staging file changed')
+    job.touched=Date.now()
+    if(method==='workspace/importChunk'){
+      const raw=params?.dataBase64
+      if(typeof raw!=='string'||raw.length>4*Math.ceil(importChunkSize/3)||params.offset!==job.offset)throw Error('Invalid import offset')
+      const bytes=Buffer.from(raw,'base64')
+      if(bytes.toString('base64')!==raw||!bytes.length||bytes.length>importChunkSize||job.offset+bytes.length>job.size)throw Error('Invalid import chunk')
+      let written=0
+      while(written<bytes.length){const n=writeSync(job.fd,bytes,written,bytes.length-written,job.offset+written);if(!n)throw Error('Short write');written+=n}
+      job.hash.update(bytes);job.offset+=written
+      return{offset:job.offset}
+    }
+    if(method==='workspace/importFinish'){
+      if(job.offset!==job.size||job.hash.copy().digest('hex')!==params.sha256)throw Error('Incomplete or corrupted import')
+      // Verify the actual staged bytes too, not merely the received stream.
+      const hash=createHash('sha256'), block=Buffer.alloc(importChunkSize)
+      for(let pos=0;pos<job.size;){const n=readSync(job.fd,block,0,Math.min(block.length,job.size-pos),pos);if(!n)throw Error('Incomplete import');hash.update(block.subarray(0,n));pos+=n}
+      const after=fstatSync(job.fd)
+      if(hash.digest('hex')!==params.sha256||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ctimeMs!==st.ctimeMs||
+         realpathSync(base)!==job.parent||realpathSync('/proc/self/fd/'+job.fd)!==job.parent+'/'+job.stage||
+         workspacePath(job.target,{newFile:true,fullAccess:job.fullAccess})!==job.target)throw Error('Import changed during verification')
+      fdatasyncSync(job.fd)
+      try{linkSync(temp,base+'/'+job.name)}catch(e){if(e.code==='EEXIST')throw Error('Destination exists');throw e}
+      clearImportJob(job)
+      return{path:job.target,size:job.size}
+    }
+    throw Error('Unknown import operation')
+  }catch(e){clearImportJob(job);throw e}
+}
+// Owner-only setup for a fixed project-local vault directory. No note content,
+// arbitrary browsing, secret store or new sync channel is involved.
+function obsidianVault(params){
+  if(!params||typeof params!=='object'||Array.isArray(params)||!['status','enable'].includes(params.action))throw Error('Invalid Obsidian operation')
+  const enable=params.action==='enable'
+  if(Object.keys(params).sort().join(',')!==(enable?'action,confirmed,project':'action,project')||(enable&&params.confirmed!==true))throw Error('Confirm Obsidian creation in Opened Chat')
+  const project=params.project
+  if(typeof project!=='string'||!project||project===cwd||project!==newThreadFolder(project))throw Error('Select an exact project')
+  checkPhonePath(project,false)
+  const fd=openSync(project,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW),path=resolve(project,'obsidian-vault')
+  const anchor='/proc/self/fd/'+fd
+  try{
+    if(realpathSync(anchor)!==project)throw Error('Project moved; select it again')
+    const target=anchor+'/obsidian-vault'
+    const read=()=>{
+      try{
+        const stat=lstatSync(target)
+        return stat.isDirectory()&&!stat.isSymbolicLink()&&realpathSync(target)===path?'ready':'conflict'
+      }catch(e){if(e.code==='ENOENT')return 'absent';throw e}
+    }
+    let state=read()
+    if(enable&&state==='absent'){
+      if(realpathSync(anchor)!==project)throw Error('Project moved; select it again')
+      try{mkdirSync(target,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
+      state=read()
+    }
+    if(realpathSync(anchor)!==project)throw Error('Project moved; select it again')
+    return {project,path,state}
+  }finally{closeSync(fd)}
+}
 function workspaceFile(method,params){
+  if(method==='workspace/obsidianVault')return obsidianVault(params)
+  if(['workspace/importStart','workspace/importChunk','workspace/importFinish','workspace/importCancel'].includes(method))return workspaceImportRPC(method,params)
   if(method.startsWith("workspace/backupWrite"))return restoreFile(method,params)
   if(['workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail'].includes(method))return mediaRPC(method,params)
   const fullAccess=params?.fullAccess===true && process.getuid?.()!==0
@@ -1091,6 +1209,7 @@ function beginBuild(folder, configuration) {
 async function handleBuild({id,params},worker) {
   const reply = (success,text) => worker.send({id,result:{success,contentItems:[{type:'inputText',text}]}})
   try {
+    if(referenceIntegrationDisabled('xtool',openedEngine))throw Error('xtool integration disabled by owner')
     let turn = writableTurns.get(params.turnId)
     for (let i=0; !turn && i<10; i++) {
       await new Promise(resolve=>setTimeout(resolve,50))
@@ -1103,6 +1222,7 @@ async function handleBuild({id,params},worker) {
     if (!['debug','release'].includes(configuration)) throw Error('Invalid build configuration.')
     // A tool invocation never authorizes installation or executing project code.
     // The paired owner's explicit button sends a separate signed xtool/start RPC.
+    if(referenceIntegrationDisabled('xtool',openedEngine))throw Error('xtool integration disabled by owner')
     reply(true,'Build not started. Ask the owner to confirm via this exact marker on its own line:\n[[xtool-build: '+configuration+']]')
   } catch (err) {
     reply(false,err.message)
@@ -1110,6 +1230,7 @@ async function handleBuild({id,params},worker) {
 }
 
 function startXtool(params) {
+  if(referenceIntegrationDisabled('xtool',openedEngine))throw Error('xtool integration disabled by owner')
   if (sdkImport||backgroundImportBusy()) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running') throw Error('Дождитесь установки инструментов')
   if (build?.state === 'running') throw Error('Сборка уже запущена')
@@ -1172,7 +1293,7 @@ function featherTicket({id,path}) {
 // Setup accepts no paths, commands or download URLs from clients.
 const setupScript = personal && process.env.OPENED_SETUP
 let setup = {state:'idle'}
-const automationEnabled = () => !!setupScript && device?.autoXtool === true
+const automationEnabled = () => !!setupScript && device?.autoXtool === true && !referenceIntegrationDisabled('xtool',openedEngine)
 let sdkImport
 const sdkImportChunkSize=4*1024*1024
 function sdkArchivePaths(home=homedir()) {
@@ -2017,6 +2138,53 @@ function publicPluginCatalog(){
   const {local,remote,apps,mcp,generation}=pluginCatalog
   return {generation,local,remote,apps,mcp}
 }
+function managedIsolationPresent(){
+  const base=resolve(homedir(),'.local/share/openedchat')
+  const paths=[resolve(base,'integration-isolator.py'),resolve(base,'integration-state',openedEngine,'workspace-root')]
+  try{return paths.every(path=>{const file=lstatSync(path);return file.isFile()&&file.uid===process.getuid()&&file.nlink===1&&(file.mode&0o022)===0&&realpathSync(path)===path})}catch{return false}
+}
+function contextModeMarketplaceMatches(value){
+  const rows=Array.isArray(value)?value:value?.marketplaces
+  if(!Array.isArray(rows))return false
+  const found=rows.filter(row=>row?.name==='context-mode')
+  if(found.length!==1)return false
+  const row=found[0],entry=row.marketplaceSource??row.source
+  const source=typeof entry==='string'?entry:entry?.source??entry?.url??entry?.repository
+  const trusted=['mksglu/context-mode','https://github.com/mksglu/context-mode','https://github.com/mksglu/context-mode.git','github:mksglu/context-mode']
+  return trusted.includes(source)
+}
+async function contextModeMarketplaceOrigin(){
+  return new Promise(resolve=>{
+    const child=spawn('codex',['plugin','marketplace','list','--json'],{cwd:dirname(DEVICE_FILE),env:{HOME:homedir(),PATH:env.PATH,CODEX_HOME:env.CODEX_HOME||resolvePathCodexHome(),LANG:'C.UTF-8'},stdio:['ignore','pipe','ignore'],timeout:10000,killSignal:'SIGKILL'})
+    let out=''
+    child.stdout.on('data',chunk=>{out+=chunk;if(out.length>262144)child.kill('SIGKILL')})
+    child.once('error',()=>resolve(false))
+    child.once('close',code=>{if(code!==0||out.length>262144)return resolve(false);try{resolve(contextModeMarketplaceMatches(JSON.parse(out)))}catch{resolve(false)}})
+  })
+}
+function resolvePathCodexHome(){return resolve(homedir(),'.codex')}
+async function contextModeNative(method,params){
+  if(!managedIsolationPresent())throw Error('Update server to install the mandatory integration manager')
+  const read=async()=>{
+    const value=await rpc('plugin/list',{marketplaceKinds:['local'],forceRefetch:false},12000)
+    if(!Array.isArray(value?.marketplaces)||value.marketplaceLoadErrors?.length)throw Error('Native plugin inventory unavailable')
+    const rows=value.marketplaces.flatMap(m=>Array.isArray(m.plugins)?m.plugins.filter(p=>p?.id==='context-mode@context-mode').map(plugin=>({market:m.name,plugin})):[])
+    if(rows.length>1||rows.some(row=>row.market!=='context-mode'))throw Error('Context Mode plugin identity ambiguous')
+    const plugin=rows[0]?.plugin
+    if(plugin?.installed===true&&!await contextModeMarketplaceOrigin())throw Error('Context Mode marketplace identity unverified')
+    return plugin
+  }
+  const before=await read()
+  if(method==='integration/contextModeStatus'){
+    return {installed:before?.installed===true,...(pluginCanToggle(before??{})&&typeof before.enabled==='boolean'?{enabled:before.enabled}:{}),native:true}
+  }
+  if(typeof params?.enabled!=='boolean'||Object.keys(params).length!==1||!pluginCanToggle(before??{})||typeof before.enabled!=='boolean')throw Error('Verified native plugin required')
+  if(activeTurns.size||writableTurns.size||codexTurnsStarting||codexControlMutations!==1||[...pluginJobs.values()].some(j=>j.state==='loading'))throw Error('Wait for current activity')
+  if(before.enabled!==params.enabled)await rpc('config/value/write',{keyPath:'plugins.context-mode@context-mode',value:{enabled:params.enabled},mergeStrategy:'upsert'},12000)
+  const after=await read()
+  if(!pluginCanToggle(after??{})||after.enabled!==params.enabled)throw Error('Native plugin activation unverified')
+  return {installed:true,enabled:after.enabled,native:true,freshSessionRequired:true}
+}
 function pluginCommand(method,params){
   if(method==='plugin/catalog'){
     if(!pluginCatalog.started||params?.refresh===true||Date.now()-pluginCatalog.started>300000)startPluginCatalog(params?.refresh===true)
@@ -2028,6 +2196,7 @@ function pluginCommand(method,params){
     return job
   }
   if(method!=='plugin/action')throw Error('Unknown plugin operation')
+  if(!managedIsolationPresent())throw Error('Update server to install the mandatory integration manager')
   const record=pluginRecords.get(params?.key)
   if(!record||pluginCatalog[record.scope].state!=='ready'||params?.confirmed!==true)throw Error('Choose a plugin from the current catalog and confirm')
   if([...pluginJobs.values()].some(j=>j.state==='loading'))throw Error('Plugin operation already in progress')
@@ -2052,6 +2221,13 @@ function pluginCommand(method,params){
   void (async()=>{
     try{
       const result=await rpc(rpcMethod,rpcParams,90000)
+      if(epoch!==pluginAccountEpoch)return
+      if(action==='enable'||action==='disable'){
+        const current=await rpc('plugin/list',{marketplaceKinds:[record.scope==='local'?'local':'vertical'],forceRefetch:false},12000)
+        const rows=Array.isArray(current?.marketplaces)?current.marketplaces.filter(m=>m.name===marketplaceName&&(m.path??null)===(marketplacePath??null)).flatMap(m=>Array.isArray(m.plugins)?m.plugins.filter(p=>p.id===plugin.id):[]):[]
+        if(rows.length!==1||rows[0].installed!==true||rows[0].enabled!==(action==='enable'))throw Error('Plugin activation unverified')
+        job.enabled=rows[0].enabled
+      }
       if(epoch!==pluginAccountEpoch)return
       job.state='ready'
       job.appsNeedingAuth=Array.isArray(result?.appsNeedingAuth)?result.appsNeedingAuth.map(a=>safePluginString(a.name,100)).filter(Boolean).slice(0,20):[]
@@ -2308,7 +2484,7 @@ async function restoredHistory(method,params){
 async function dispatch(method, params) {
   if(openedEngine!=='codex')return dispatchCore(method,params)
   const starts=method==='turn/start'
-  const mutation=['provider/save','provider/delete','provider/select','account/logout','plugin/action','egm/pluginInstall'].includes(method)
+  const mutation=['provider/save','provider/delete','provider/select','account/logout','plugin/action','egm/pluginInstall','egm/pluginToggle','integration/contextModeToggle'].includes(method)
   if(starts&&(codexEGM?.review.busy()||codexEGM?.plugin.busy()||codexControlMutations))throw Error('Wait for current Goldfish operation')
   if(mutation&&(codexTurnsStarting||codexEGM?.plugin.busy()||(method!=='account/logout'&&codexEGM?.review.busy())))throw Error('Wait for current Goldfish operation')
   if(starts)codexTurnsStarting++
@@ -2343,23 +2519,27 @@ async function dispatchCore(method, params) {
     return {watch:automationEnabled() && (writableTurns.size > 0 || build?.state === 'running')}
   // Signed owner status, recovery and cancellation must not depend on
   // a currently reachable agent/provider account. This path never starts a review.
-  if(method==='egm/pluginStatus'||method==='egm/pluginInstall'){
+  if(['egm/pluginStatus','egm/pluginInstall','egm/pluginToggle'].includes(method)){
     if(!['codex','claude'].includes(openedEngine))throw Error('Native Goldfish plugin unavailable for this engine')
     if(method==='egm/pluginStatus'&&Object.keys(params??{}).length)throw Error('Invalid EGM status request')
-    if(method==='egm/pluginInstall'){
+    if(method!=='egm/pluginStatus'){
+      if(params?.confirmed!==true)throw Error('Confirm the native plugin operation')
+      if(!managedIsolationPresent())throw Error('Update server to install the mandatory integration manager')
       if(activeTurns.size||writableTurns.size||build?.state==='running'||loggingOut)throw Error('Wait for current activity')
       const account=await accountFor(method)
       if(account?.type!==(openedEngine==='codex'?'chatgpt':'claude'))throw Error('Sign in before installing the plugin')
     }
     if(openedEngine==='claude')return (await getAlternateEngine()).rpc(method,params)
     const {plugin,review}=await nativeCodexReview()
-    if(method==='egm/pluginInstall'&&(review.busy()||activeTurns.size||writableTurns.size||codexTurnsStarting))throw Error('Wait for current review or turn')
-    return method==='egm/pluginStatus'?plugin.status():plugin.install(params)
+    if(method!=='egm/pluginStatus'&&(review.busy()||activeTurns.size||writableTurns.size||codexTurnsStarting))throw Error('Wait for current review or turn')
+    return method==='egm/pluginStatus'?plugin.status():method==='egm/pluginToggle'?plugin.toggle(params):plugin.install(params)
   }
   if(['egm/options','egm/status','egm/cancel'].includes(method)){
+
     if(!['codex','claude','hermes','ensemble'].includes(openedEngine))throw Error('Independent review unavailable for this engine')
     if(typeof params?.cwd!=='string'||!params.cwd||params.cwd===cwd||newThreadFolder(params.cwd)!==params.cwd)throw Error('Select a project inside the workspace')
-    return openedEngine==='codex'?(await nativeCodexReview()).review.rpc(method,params):(await getAlternateEngine()).rpc(method,params)
+    const response=await (openedEngine==='codex'?(await nativeCodexReview()).review.rpc(method,params):(await getAlternateEngine()).rpc(method,params))
+    return response
   }
   const account = await accountFor(method)
   const codexMode=openedEngine==='codex'
@@ -2368,7 +2548,7 @@ async function dispatchCore(method, params) {
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
       toolSetup:!!setupScript,xtoolImport:!!setupScript,xtoolBackgroundImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
-      workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceProtocol:2,terminalProtocol:2,fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
+      workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceImport:true,workspaceProtocol:2,terminalProtocol:2,integrationActivation:managedIsolationPresent(),integrationIsolation:managedIsolationPresent(),fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       egmNativePlugin:['codex','claude'].includes(openedEngine),egmBundled:openedEngine==='ensemble',ensembleRoleModels:openedEngine==='ensemble'&&(await getAlternateEngine()).roleModelsAvailable===true,advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
@@ -2378,6 +2558,7 @@ async function dispatchCore(method, params) {
     return setupStatus()
   }
   if (loggedIn && setupScript && method === 'xtool/enable') {
+    if(referenceIntegrationDisabled('xtool',openedEngine))throw Error('xtool integration disabled by owner')
     if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
     if (!automationEnabled()) save({...device,autoXtool:true})
     if (!['ready','missing'].includes(setup.state)) setupTools()
@@ -2443,6 +2624,10 @@ async function dispatchCore(method, params) {
     if(method==='integration/browserControl'){if(params.confirmed!==true)throw Error('Confirm browser control in Opened Chat');return steelBrowser.ownerControl(params.threadId,params.sessionId,integrations.steel.key,params.action,params.lease)}
     if(params.confirmed!==true)throw Error('Confirm stopping the browser in Opened Chat')
     return steelBrowser.stopByOwner(params.threadId,params.sessionId,integrations.steel.key)
+  }
+  if(['integration/contextModeStatus','integration/contextModeToggle'].includes(method)){
+    if(!codexMode||!loggedIn)throw Error('Primary Codex native plugin required')
+    return contextModeNative(method,params)
   }
   if (loggedIn && typeof method==='string' && method.startsWith('integration/')) return integrationCommand(method,params)
   if(typeof method==='string'&&method.startsWith('egm/')){
@@ -2636,7 +2821,7 @@ server.on('request', async (req,res) => {
       if (payload.length > (req.url === '/rpc' && device ? 6*1024*1024 : 262144)) return reply(413,{error:'Запрос слишком большой'})
     }
     const {challenge,keyId,attestation,method,params} = JSON.parse(payload)
-    if (payload.length > 262144 && !['xtool/importChunk','workspace/mediaChunk','workspace/backupWriteChunk','backup/historyChunk','backup/importHistory'].includes(method)) return reply(413,{error:'Запрос слишком большой'})
+    if (payload.length > 262144 && !['xtool/importChunk','workspace/mediaChunk','workspace/importChunk','workspace/backupWriteChunk','backup/historyChunk','backup/importHistory'].includes(method)) return reply(413,{error:'Запрос слишком большой'})
     if (!(nonces.get(challenge) > Date.now())) throw Error()
     nonces.delete(challenge)
     if (req.url === '/pair' && !device) {

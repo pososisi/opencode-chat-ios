@@ -48,12 +48,14 @@ struct TelegramAccountSettings: View {
     private var secureLoginAvailable: Bool {
         connected && TelegramPhoneLogin.isHTTPS(api?.serverAddress ?? store.connection?.baseURL ?? "")
     }
-    private var installed: Bool { ["OPENED_TG_INSTALLED", "OPENED_TG_CONNECTED", "OPENED_TG_UNVERIFIED"].contains(state) }
+    private var installed: Bool { ["OPENED_TG_INSTALLED", "OPENED_TG_CONNECTED", "OPENED_TG_UNVERIFIED", "OPENED_TG_DISABLED"].contains(state) }
     private var status: String {
         switch state {
         case "OPENED_TG_CONNECTED": return accountText("Аккаунт подключён", "Account connected", "Акаунт підключено")
         case "OPENED_TG_INSTALLED": return accountText("Клиент установлен · требуется вход", "Client installed · sign in required", "Клієнт встановлено · потрібен вхід")
         case "OPENED_TG_UNVERIFIED": return accountText("Не удалось проверить вход", "Could not verify sign-in", "Не вдалося перевірити вхід")
+        case "OPENED_TG_DISABLED": return accountText("Отключён для агента", "Disabled for agent", "Вимкнено для агента")
+        case "OPENED_TG_ISOLATION_UNAVAILABLE": return accountText("Изоляция недоступна. Установка заблокирована.", "Isolation unavailable. Installation blocked.", "Ізоляція недоступна. Встановлення заблоковано.")
         case "OPENED_TG_MISSING": return accountText("Клиент не установлен", "Client not installed", "Клієнт не встановлено")
         case "OPENED_TG_UNSUPPORTED": return accountText("Нужен Linux x64 или ARM64", "Linux x64 or ARM64 required", "Потрібен Linux x64 або ARM64")
         case "OPENED_TG_INVALID": return accountText("Повреждённый или другой CLI. Файлы не заменены.", "Invalid or different CLI. Existing files unchanged.", "Пошкоджений або інший CLI. Файли не замінено.")
@@ -74,6 +76,9 @@ struct TelegramAccountSettings: View {
                     .foregroundStyle(AppTheme.accent)
                 Text(accountText("Агент получает доступ к аккаунту на этом сервере. Не используйте основной личный аккаунт. Не передавайте коды входа в чат.", "The agent can access this account on this server. Avoid your main personal account. Never share login codes in chat.", "Агент отримує доступ до акаунта на цьому сервері. Не використовуйте основний особистий акаунт. Не передавайте коди входу в чат."))
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            if installed {
+                ManagedIntegrationToggle(activation: .telegram, api: api, directory: directory, parentBusy: busy)
             }
             Section {
                 HStack {
@@ -194,11 +199,12 @@ struct TelegramAccountSettings: View {
                 }
             }
             guard scope == original, connected, !Task.isCancelled else { return }
-            let known = ["OPENED_TG_CONNECTED", "OPENED_TG_INSTALLED", "OPENED_TG_UNVERIFIED", "OPENED_TG_MISSING", "OPENED_TG_UNSUPPORTED", "OPENED_TG_INVALID", "OPENED_TG_DOWNLOAD", "OPENED_TG_DEPENDENCIES"]
+            let known = ["OPENED_TG_CONNECTED", "OPENED_TG_INSTALLED", "OPENED_TG_UNVERIFIED", "OPENED_TG_MISSING", "OPENED_TG_UNSUPPORTED", "OPENED_TG_INVALID", "OPENED_TG_DOWNLOAD", "OPENED_TG_DEPENDENCIES", "OPENED_TG_DISABLED", "OPENED_TG_ISOLATION_UNAVAILABLE"]
             state = output.components(separatedBy: .newlines).last(where: { known.contains($0) }) ?? "ERROR"
             switch state {
             case "OPENED_TG_CONNECTED": onObserved?(.verified)
             case "OPENED_TG_INSTALLED": onObserved?(.installed)
+            case "OPENED_TG_DISABLED": onObserved?(.disabled)
             case "OPENED_TG_MISSING": onObserved?(.notConfigured)
             case "OPENED_TG_UNSUPPORTED": onObserved?(.unsupported)
             default: onObserved?(.unverified)

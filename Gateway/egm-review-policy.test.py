@@ -16,7 +16,7 @@ assert "newThreadFolder(params.cwd)!==params.cwd" in gateway
 assert 'egm-review.mjs' in read('setup.sh') and 'egm-review.mjs' in read('Gateway/install.sh') and 'egm-review.mjs' in read('project.yml')
 assert '"egm-review"' in read('Sources/Models/OpenedMenuRequest.swift') and 'case "egm-review":' in read('Sources/Views/CodexIntegrations.swift')
 assert 'case "egm-review": return Result(state: .unverified)' in read('Sources/Views/OpenedMenuEvidence.swift')
-assert 'OPENED_CATALOG_REVISION"] = "12"' in read('Sources/Stores/AppStore.swift')
+assert 'OPENED_CATALOG_REVISION"] = "16"' in read('Sources/Stores/AppStore.swift')
 menu=read('Sources/Views/CodexModelsView.swift')
 desk=read('Sources/Views/CodexDesk.swift')
 assert 'modelChoices(&menu, reviewer: true)' in menu and 'modelChoices(&menu)' in menu
@@ -32,3 +32,7 @@ assert 'Основной агент' in menu and 'Ревьюер' in menu and 'r
 assert 'api.egmBundled' in menu and "egmBundled:openedEngine==='ensemble'" in gateway
 assert 'p.chat' in read('Gateway/egm-review.mjs') and 'job.chat!==p.chat' in read('Gateway/egm-review.mjs')
 print('EGM policy: engine-specific badges, explicit plan/host confirmation, scoped no-wake status/cancel, menu and installer parity')
+
+assert 'egm/pluginToggle' in ui and 'canToggle' in ui
+assert "case 'egm/pluginToggle'" in read('Gateway/claude-engine.mjs')
+assert "['plugin',p.enabled?'enable':'disable','egm@egm']" in read('Gateway/egm-review.mjs')

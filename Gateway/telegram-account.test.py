@@ -37,9 +37,31 @@ with tempfile.TemporaryDirectory(prefix='telegram-account-test-') as tmp:
     curl=binpath/'curl'
     curl.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ]; do if [ "$1" = "-o" ]; then cp "$FIXTURE_ARCHIVE" "$2"; exit; fi; shift; done\nexit 2\n')
     curl.chmod(0o700)
+    manager = home/'.local/share/openedchat/integration-isolator.py'
+    manager.parent.mkdir(parents=True)
+    # Fake broker transport for shell fixtures only; actual namespace and fixed
+    # account parameters are exercised in integration-isolator.test.py.
+    manager.write_text("""import os,sys,subprocess
+from pathlib import Path
+action,engine,service,*args=sys.argv[1:]
+assert service=='telegram'
+base=Path(os.environ['HOME'])/'.local/share/openedchat/accounts'/engine/'telegram'
+if action=='status':
+    print('OPENED_INTEGRATION_INSTALLED='+str(int((base/'tg').exists())))
+    print('OPENED_INTEGRATION_ENABLED=1')
+    print('OPENED_ISOLATION=network-shared')
+elif action=='stage':
+    assert args[0]=='--stage' and args[2]=='--'
+    sys.exit(subprocess.call(args[3:]))
+elif action=='run':
+    assert args==['--','whoami']
+    sys.exit(subprocess.call([str(base/'tg'),'--config',str(base/'gotd.cli.yaml'),'--account','default','whoami']))
+else: sys.exit(55)
+""")
+    manager.chmod(0o700)
     env=dict(os.environ,HOME=str(home),PATH=str(binpath)+':'+os.environ['PATH'],FIXTURE_ARCHIVE=str(archive))
     def run(engine, body, **updates):
-        script='base="$HOME/.local/share/openedchat/accounts/'+engine+'/telegram"\n'+prelude+'\n'+body
+        script='base="$HOME/.local/share/openedchat/accounts/'+engine+'/telegram"\nENGINE='+engine+'\nmanager="$HOME/.local/share/openedchat/integration-isolator.py"\n'+prelude+'\n'+body
         p=subprocess.run(['bash','-c',script],env=dict(env,**updates),capture_output=True,text=True,timeout=60,check=True)
         assert 'PRIVATE_PHONE_AND_NAME' not in p.stdout+p.stderr
         return p.stdout.strip()

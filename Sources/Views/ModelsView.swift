@@ -167,7 +167,7 @@ struct ModelsView: View {
                 Label("Провайдер из каталога", systemImage: "list.bullet")
             }
             Button { showCustomProvider = true } label: {
-                Label("Custom key", systemImage: "key.horizontal")
+                Label("Custom Key", systemImage: "key.horizontal")
             }
         } label: {
             Image(systemName: "plus.circle").accentActionForeground()
@@ -266,7 +266,7 @@ struct ModelsView: View {
                 .tint(AppTheme.accent)
                 .padding(.top, 4)
 
-                Button("Custom key") {
+                Button("Custom Key") {
                     showCustomProvider = true
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)

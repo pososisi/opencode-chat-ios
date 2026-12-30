@@ -30,6 +30,8 @@ final class AutomaticCloudBackup: ObservableObject {
         var keychainAt: Date? = nil
         var megaAt: Date? = nil
         var omitted: Int? = nil
+        var keychainRestoreIncomplete: Bool? = nil
+        var failedStage: Stage? = nil
     }
 
     @Published private(set) var enabled: Bool
@@ -70,16 +72,18 @@ final class AutomaticCloudBackup: ObservableObject {
         if !value && ownsMegaOperation { cancel() }
     }
 
-    func schedule(profile: EngineProfile, store: AppStore, api: CodexGateway?) {
+    @discardableResult
+    func schedule(profile: EngineProfile, store: AppStore, api: CodexGateway?) -> Bool {
         let request = Request(profile: profile, store: store, api: api)
-        guard eligible(request) else { return }
+        guard eligible(request) else { return false }
         if running != nil {
-            guard runningProfileID != profile.id || running?.isCancelled == true else { return }
+            guard runningProfileID != profile.id || running?.isCancelled == true else { return true }
             queued = request
             cancelCurrent()
-            return
+            return true
         }
         start(request)
+        return true
     }
 
     func disconnect(profileID: UUID) {
@@ -107,12 +111,15 @@ final class AutomaticCloudBackup: ObservableObject {
         guard eligible(request) else { throw CancellationError() }
     }
 
-    private func update(_ id: UUID, _ stage: Stage, keychain: Date? = nil, megaDate: Date? = nil, omitted: Int? = nil) {
+    private func update(_ id: UUID, _ stage: Stage, keychain: Date? = nil, megaDate: Date? = nil, omitted: Int? = nil,
+                        keychainRestoreIncomplete: Bool? = nil) {
         var receipt = receipts[id] ?? Receipt(stage: stage)
+        receipt.failedStage = stage == .failed ? receipt.stage : nil
         receipt.stage = stage
         if let keychain { receipt.keychainAt = keychain }
         if let megaDate { receipt.megaAt = megaDate }
         if let omitted { receipt.omitted = omitted }
+        if let keychainRestoreIncomplete { receipt.keychainRestoreIncomplete = keychainRestoreIncomplete }
         receipts[id] = receipt
         if let data = try? JSONEncoder().encode(receipts) {
             UserDefaults.standard.set(data, forKey: Self.receiptsKey)
@@ -142,9 +149,10 @@ final class AutomaticCloudBackup: ObservableObject {
                 // server cannot expose its configured server-side keys.
                 _ = try EngineRegistry.shared.saveKeychainBackup()
                 try check(request)
-                try await KeychainRecovery.synchronize(store: request.store, api: request.api, profile: request.profile)
+                let restored = try await KeychainRecovery.synchronize(store: request.store, api: request.api,
+                    profile: request.profile, allowIncompleteRestore: true)
                 try check(request)
-                update(id, .keychain, keychain: Date())
+                update(id, .keychain, keychain: Date(), keychainRestoreIncomplete: !restored)
 
                 guard enabled else { update(id, .complete); return }
                 try await waitForIdle(request)

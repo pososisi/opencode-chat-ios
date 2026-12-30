@@ -226,3 +226,51 @@ test('concurrent view requests wait for one shared recovery and never launch a r
   }
   assert.equal(starts,1)
 })
+
+test('existing preview does not prevent fresh scoped control recovery; bare documented player URL accepted',async()=>{
+  const player='https://api.steel.dev/v1/sessions/'+id+'/player'
+  const freshControl='wss://connect.steel.dev/?sessionId='+id+'&token=rotated-owner-token'
+  let starts=0, detailCalls=0, ready=false
+  const b=new SteelBrowser({fetcher:async(url,options)=>{
+    assert.equal(options.headers['steel-api-key'],'test-key')
+    if(url.endsWith('/sessions')){starts++;return Response.json({id,status:'live',debugUrl:player})}
+    if(url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:player})
+    if(url.endsWith('/live-details')) {
+      detailCalls++
+      return Response.json(ready?{sessionViewerUrl:'https://app.steel.dev/sessions/'+id,wsUrl:freshControl}:{})
+    }
+    throw Error('Unexpected endpoint')
+  }})
+  const started=await b.run('chat','test-key',{action:'start'})
+  assert.equal(started.status,'live')
+  assert.equal((await b.view('chat',id,'test-key')).debugUrl,player)
+  assert.equal(b.ownerState('chat',id).canControl,false)
+  ready=true
+  const owner=await b.ownerControl('chat',id,'test-key','take',lease)
+  assert.equal(owner.controlURL,freshControl)
+  assert.equal(owner.controller,'owner')
+  assert.equal(owner.canControl,true)
+  assert.ok(detailCalls>=2)
+  assert.equal(starts,1)
+  assert.equal(steelViewerURL(player+'-wrong',id),'')
+  assert(!JSON.stringify(b.records('chat')).includes('rotated-owner-token'))
+  const publicView=await b.view('chat',id,'test-key')
+  assert(!JSON.stringify(publicView).includes('rotated-owner-token'))
+  await b.ownerControl('chat',id,'test-key','return',lease)
+})
+
+test('owner refresh replaces cached capability and rejects cross-session or org-key URLs',async()=>{
+  const rotated='wss://connect.steel.dev?sessionId='+id+'&token=new-owner-token'
+  const fetched=[]
+  const b=new SteelBrowser({fetcher:async(url)=>{
+    fetched.push(url)
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/'+id))return Response.json({id,status:'live',websocketUrl:'wss://connect.steel.dev?sessionId='+another+'&token=wrong'})
+    if(url.endsWith('/live-details'))return Response.json({wsUrl:rotated})
+    throw Error('Unexpected endpoint')
+  }})
+  await b.run('chat','key',{action:'start'})
+  assert.equal((await b.ownerControl('chat',id,'key','take',lease)).controlURL,new URL(rotated).href)
+  assert.equal(fetched.filter(x=>x.endsWith('/sessions')).length,1)
+  assert.equal(fetched.filter(x=>x.endsWith('/live-details')).length,1)
+})

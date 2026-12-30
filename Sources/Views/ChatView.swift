@@ -3686,9 +3686,17 @@ enum MessageModelLabel {
             // Older gateways incorrectly put the sender/member name in item.model.
             // Only explicit runtime metadata is a model; otherwise show the team
             // selection as a team and make the missing model clear.
+            let program = item?["openedMemberProgram"] as? String
+            let memberEngine = ["codex": "Codex", "claude": "Claude Code", "opencode": "OpenCode"][program ?? ""] ?? engine
             if let actual = known(item?["openedActualModel"] as? String, turn["openedActualModel"] as? String) {
-                return title(engine: engine, model: actual)
+                return title(engine: memberEngine, model: actual)
             }
+            if program != nil, let requested = known(item?["openedRequestedModel"] as? String) {
+                // The launch receipt confirms the selected model, not a provider
+                // report of the actual model that generated this response.
+                return title(engine: memberEngine, model: requested) + " · " + CatalogLanguage.text("выбрана", "selected", "вибрана")
+            }
+            if memberEngine != engine { return title(engine: memberEngine, model: nil) }
             let team = known(turn["openedTeam"] as? String, turn["model"] as? String, requested)
             let prefix = CatalogLanguage.text("Команда", "Team", "Команда")
             return title(engine: engine, model: nil) + (team.map { " · " + prefix + ": " + $0 } ?? "")

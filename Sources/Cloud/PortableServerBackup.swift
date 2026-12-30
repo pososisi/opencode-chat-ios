@@ -7,6 +7,7 @@ struct PortableBackupInfo: Codable {
     let sourceRoot: String
     let createdAt: Date
     let omitted: Int
+    var keychainSnapshot: Bool? = nil
 }
 
 enum PortableBackupExcludedFile: Error { case hardlink }
@@ -70,6 +71,7 @@ enum PortableServerBackup {
 
     static func make(store: AppStore, api: CodexGateway?, profile: EngineProfile, mega: MegaCloudController,
                      progress: @MainActor (String) -> Void) async throws -> MemoryBackupBundle {
+        guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
         guard store.busySessions.isEmpty, api?.busy != true else { throw GatewayError("Wait until active chats are finished before making a backup.") }
         CloudBackupPrivacy.begin()
         defer { CloudBackupPrivacy.end() }
@@ -185,7 +187,10 @@ enum PortableServerBackup {
         try add("settings.json", encode(store.portableSettings()))
         try add("github.json", encode(CloudBackupPrivacy.metadata(GitHubStore.shared.backupJSON())))
         try add("codemagic.json", encode(CloudBackupPrivacy.metadata(CodemagicStore.shared.backupJSON())))
-        let info = PortableBackupInfo(kind: profile.kind, profileID: profile.id, sourceRoot: root, createdAt: Date(), omitted: omitted)
+        try Task.checkCancellation()
+        guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
+        try KeychainRecovery.snapshot(backupID: backupID, profile: profile)
+        let info = PortableBackupInfo(kind: profile.kind, profileID: profile.id, sourceRoot: root, createdAt: Date(), omitted: omitted, keychainSnapshot: true)
         try add("portable.json", String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
         return MemoryBackupBundle(id: backupID, createdAt: info.createdAt, files: output, sessionCount: chats, projectCount: projects)
     }
@@ -286,6 +291,7 @@ enum PortableServerBackup {
         CloudBackupPrivacy.begin()
         defer { CloudBackupPrivacy.end() }
         let meta = try info(bundle)
+        guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
         guard meta.kind == profile.kind else { throw GatewayError("Select a server with the same engine as the backup.") }
         let root: String
         if let api { root = api.cwd; _ = try await api.projectDirectories() } else { root = try await store.openCodeBackupRoot() }

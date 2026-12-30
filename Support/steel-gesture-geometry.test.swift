@@ -17,6 +17,9 @@ import Foundation
         precondition(abs(w.x)<0.001 && abs(w.y-80)<0.001)
         let clipped = SteelGestureGeometry.point(CGPoint(x:zoomed.maxX+1000,y:zoomed.maxY+1000),imageRect:zoomed,viewport:viewport,clamp:true)!
         precondition(clipped == CGPoint(x:899,y:1599))
+        precondition(SteelGestureGeometry.sameAspect(CGSize(width:450,height:800),viewport))
+        precondition(!SteelGestureGeometry.sameAspect(CGSize(width:1600,height:900),viewport))
+        precondition(!SteelGestureGeometry.sameAspect(.zero,viewport))
         print("Steel owner gesture geometry passed")
     }
 }

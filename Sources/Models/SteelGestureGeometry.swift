@@ -3,6 +3,11 @@ import Foundation
 /// The image is aspect-fitted into the handset and optionally magnified.
 /// Pointer and wheel input always map from that exact image rect to viewport CSS pixels.
 enum SteelGestureGeometry {
+    static func sameAspect(_ a: CGSize, _ b: CGSize) -> Bool {
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+        return abs((a.width / a.height) / (b.width / b.height) - 1) < 0.04
+    }
+
     static func frame(image: CGSize, in bounds: CGRect, zoom: CGFloat, offset: CGPoint) -> (CGRect, CGPoint) {
         guard image.width > 0, image.height > 0, bounds.width > 0, bounds.height > 0 else { return (.zero, .zero) }
         let fit = min(bounds.width / image.width, bounds.height / image.height)

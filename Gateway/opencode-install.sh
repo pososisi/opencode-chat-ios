@@ -63,8 +63,12 @@ if record_pid; then
   if [[ "$none" != 401 && "$none" != 403 ]] || [[ "$wrong" != 401 && "$wrong" != 403 ]] || ! printf '%s' "$correct" | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin),list)'; then
     echo "Running OpenCode authentication is unverified. Do not expose it; stop and start with the updated installer." >&2; exit 1
   fi
-  echo "OpenCode already running. Authentication verified."; exit 0
+  echo "OpenCode already running. Authentication verified. Stop and start to install or update the integration manager."; exit 0
 fi
+isolator_source="$(dirname "$0")/integration-isolator.py"
+[[ -f "$isolator_source" && ! -L "$isolator_source" ]] || { echo "Missing mandatory integration manager. Use the current verified installer." >&2; exit 1; }
+bash "$(dirname "$0")/integration-isolator-bootstrap.sh" opencode "$workspace"
+/usr/bin/python3 -I "$isolator_source" install opencode-free --workspace-root "$workspace"
 first_project="$workspace/new-project"
 if [[ ! -e "$first_project" && ! -L "$first_project" ]]; then mkdir -- "$first_project"; fi
 [[ -d "$first_project" && ! -L "$first_project" && "$(realpath -e -- "$first_project")" == "$first_project" ]] || { echo "Invalid default project directory." >&2; exit 1; }

@@ -164,6 +164,10 @@ test('native plugin status never trusts an external same-ID/version install or r
   const count=operations.length
   await assert.rejects(plugin.install({confirmed:true}),/Remove or verify/)
   assert.equal(operations.length,count+2)
+  await assert.rejects(plugin.toggle({confirmed:false,enabled:false}),/Confirm/)
+  const beforeToggle=operations.length
+  await assert.rejects(plugin.toggle({confirmed:true,enabled:false}),/Verified native activation unavailable/)
+  assert.equal(operations.length,beforeToggle+2) // no CLI mutation, even for same-ID/version external package
   assert(!plugin.busy())
   rows=[];marketRoot='/unrelated/marketplace'
   assert.equal((await plugin.status()).state,'external')

@@ -88,6 +88,9 @@ struct CodexFiles: View {
     }
 
     var body: some View {
+        let importScope = api.nativeAuthScope
+        let importRoot = root
+        let importFullAccess = fullAccess
         WorkspaceBrowser(root: root, title: root == "/" ? L10n.text("Корень сервера") : ProjectLayout.title(root),
                          list: { relative in
                              let entries = try await api.workspaceDirectory(path: absolute(relative), fullAccess: fullAccess)
@@ -131,6 +134,12 @@ struct CodexFiles: View {
                              let receipt = try await api.call("workspace/trash", params)
                              guard let destination = receipt["trashPath"] as? String, !destination.isEmpty else { throw WorkspaceError.unavailable }
                              return destination
+                         }, importScope: importScope, importFile: { relative, reader, size, progress in
+                             guard root == importRoot, fullAccess == importFullAccess, api.nativeAuthScope == importScope else { throw CancellationError() }
+                             guard !relative.hasPrefix("/"), !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }), !relative.contains("\0") else { throw WorkspaceError.invalidPath }
+                             let target = (importRoot as NSString).appendingPathComponent(relative)
+                             try await api.importWorkspaceFile(path: target, fullAccess: importFullAccess, expectedScope: importScope,
+                                                               reader: reader, size: size, progress: progress)
                          })
         .id(root + (fullAccess ? ":server" : ":project"))
         .onChange(of: path) { _ in resetAccess() }

@@ -54,3 +54,38 @@ assert 'An invalid Steel viewer address was blocked.' in card
 assert 'this.control(s).controller' in gateway and 'fresh snapshot' in gateway
 assert 'SteelGestureGeometry.swift Support/steel-gesture-geometry.test.swift' in read('codemagic.yaml')
 print('Steel live card: shared session ownership, native direct gestures, keyboard and no agent control link')
+# Same-session token recovery reaches the configured account only, never as a
+# public URL or an agent action. The OpenCode owner fence is checked again.
+refresh=store.split('private func freshOpenCodeSteelControl',1)[1].split('func steelBrowserControl(',1)[0]
+assert 'client.steelConfigurationSnapshot(folder:folder)' in refresh
+assert 'https://api.steel.dev/v1/sessions/' in refresh
+assert 'request.setValue(key, forHTTPHeaderField:"steel-api-key")' in refresh
+assert 'ProjectVideoNoRedirect()' in refresh and 'http.url == url' in refresh
+assert 'current["id"] as? String == sessionID' in refresh
+assert 'SteelManualBrowser.controlURL(candidate, sessionID:sessionID)' in refresh
+control=store.split('func steelBrowserControl(sessionID:',1)[1].split('func updateOpenCodeSteelTool()',1)[0]
+assert control.index('let endpoint = try await freshOpenCodeSteelControl') < control.index('finalOwner["lease"]')
+assert 'finalRecord["busy"]' in control and '["controlProtocol"] as? Int == 1' in control
+assert 'steelConfigurationSnapshot(folder:' in client
+assert 'Browser.setWindowBounds' in manual and 'Browser.getWindowForTarget' in manual
+assert 'Emulation.setDeviceMetricsOverride' in manual and '"mobile":false' in manual
+assert '"screenOrientation":["type":"portraitPrimary","angle":0]' in manual
+assert 'Page.getLayoutMetrics' in manual and 'SteelGestureGeometry.sameAspect' in manual
+assert 'Page.captureScreenshot' in manual
+assert 'if attemptedTakeover { await takeControl() }' in card
+assert 'dimensions:{width:900,height:1600}' in gateway
+print('Steel scoped token recovery and genuine portrait remote viewport policy passed')
+
+# Cached URL recovery is limited to known unavailable/transient failures.
+assert 'try Task.checkCancellation()' in refresh
+assert 'if [408, 429, 500, 502, 503, 504].contains(http.statusCode)' in refresh
+assert 'guard (200..<300).contains(http.statusCode)' in refresh
+assert 'guard transient(error) else { throw GatewayError' in refresh
+assert 'try? await read("/live-details")' not in refresh
+assert 'identity as? String != sessionID' in refresh
+assert 'status as? String != "live"' in refresh
+assert 'Steel session scope changed' in refresh
+assert 'SteelManualBrowser.controlURL(cached, sessionID:sessionID)' in refresh
+assert 'finalRecord["controlProtocol"] as? Int == 1' in control
+assert 'guard !Task.isCancelled, isNetworkActive, finalScope == scope' in control
+print('Steel cached takeover capability: transient-only fallback and final owner/scope verification')

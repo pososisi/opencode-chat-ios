@@ -15,6 +15,7 @@ struct GraphifySettings: View {
     @State private var status = ""
     @State private var log = ""
 
+    private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var connected: Bool { api.map { $0.ready && $0.terminalToolsSupported } ?? (store.connection != nil) }
     private func tr(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
@@ -24,10 +25,11 @@ struct GraphifySettings: View {
             Section {
                 IntegrationDetailHeader(title: "Graphify", detail: tr("Локальный граф архитектуры проекта: функции, связи и зависимости. Агент может искать нужный участок кода по графу.", "Local project architecture graph: symbols, relationships and dependencies. Agents can look up relevant code through the graph.", "Локальний граф архітектури проєкту: функції, зв’язки та залежності. Агент може шукати потрібну ділянку коду за графом."), symbol: "point.3.connected.trianglepath.dotted", metadata: .service("graphify"))
             }
+            if installed { ManagedIntegrationToggle(activation: .graphify, api: api, directory: directory, parentBusy: busy) }
             Section {
                 if installed {
                     Label(tr("Установлен на сервере", "Installed on server", "Встановлено на сервері"), systemImage: "checkmark.circle.fill").foregroundStyle(AppTheme.mint)
-                    Text(verbatim: GraphifyRuntime.executable).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(verbatim: GraphifyRuntime.executable + " run " + engine + " graphify --workspace … --").font(.caption.monospaced()).textSelection(.enabled)
                 } else {
                     Button { Task { await prepare() } } label: {
                         IntegrationCredentialActionLabel(title: tr("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
@@ -59,7 +61,7 @@ struct GraphifySettings: View {
             Button(tr("Установить", "Install", "Встановити")) { Task { await install() } }
             Button(tr("Отмена", "Cancel", "Скасувати"), role: .cancel) { confirmationScope = nil }
         } message: {
-            Text(verbatim: tr("graphifyy " + GraphifyRuntime.version + " (2,3 МБ) + зависимости Python; общий размер зависит от сервера. Отдельное окружение, без sudo. Сторонний код выполняется с правами пользователя сервера.", "graphifyy " + GraphifyRuntime.version + " (2.3 MB) + Python dependencies; total size depends on the server. Isolated environment, no sudo. Third-party code runs with the server user's permissions.", "graphifyy " + GraphifyRuntime.version + " (2,3 МБ) + залежності Python; загальний розмір залежить від сервера. Окреме середовище, без sudo. Сторонній код виконується з правами користувача сервера."))
+            Text(verbatim: tr("graphifyy " + GraphifyRuntime.version + " (2,3 МБ) + зависимости Python; общий размер зависит от сервера. Отдельное окружение, без sudo. Сторонний код запускается через обязательный изолятор.", "graphifyy " + GraphifyRuntime.version + " (2.3 MB) + Python dependencies; total size depends on the server. Isolated environment, no sudo. Third-party code runs through the mandatory isolator.", "graphifyy " + GraphifyRuntime.version + " (2,3 МБ) + залежності Python; загальний розмір залежить від сервера. Окреме середовище, без sudo. Сторонній код запускається через обов’язковий ізолятор."))
         }
         .task(id: scope) {
             installed = false; checked = false; python = nil; status = ""; log = ""; confirmationScope = nil
@@ -81,7 +83,7 @@ struct GraphifySettings: View {
         status = tr("Проверка сервера…", "Checking server…", "Перевірка сервера…")
         defer { busy = false }
         do {
-            let output = try await run(GraphifyRuntime.probeScript, expected: original, seconds: 25)
+            let output = try await run(GraphifyRuntime.probeScript(engine: engine), expected: original, seconds: 25)
             guard scope == original, !Task.isCancelled else { return }
             let lines = output.components(separatedBy: .newlines)
             guard lines.contains("OPENED_GRAPHIFY_PROBE_OK") else { throw GatewayError("Graphify status unverified") }
@@ -105,7 +107,7 @@ struct GraphifySettings: View {
         status = tr("Установка…", "Installing…", "Встановлення…")
         defer { busy = false }
         do {
-            let output = try await run(GraphifyRuntime.installScript, expected: original, seconds: 360)
+            let output = try await run(GraphifyRuntime.installScript(engine: engine), expected: original, seconds: 360)
             guard scope == original, !Task.isCancelled else { return }
             log = String(L10n.diagnostic(output).suffix(12000))
             guard output.components(separatedBy: .newlines).contains("OPENED_GRAPHIFY_INSTALLED") else { throw GatewayError("Graphify installation not verified") }
@@ -129,7 +131,7 @@ struct GraphifySettings: View {
                 let output = state["output"] as? String ?? ""
                 let phase = state["state"] as? String ?? ""
                 if phase != "running" {
-                    if script == GraphifyRuntime.installScript { log = String(L10n.diagnostic(output).suffix(12000)) }
+                    if script == GraphifyRuntime.installScript(engine: engine) { log = String(L10n.diagnostic(output).suffix(12000)) }
                     guard phase == "finished", state["exitCode"] as? Int == 0 else { throw GatewayError("Graphify command failed") }
                     return output
                 }
@@ -147,7 +149,7 @@ struct GraphifySettings: View {
                 if page.cursor > cursor { cursor = page.cursor; output = String((output + page.output).suffix(24000)) }
                 let running = state.isRunning || ["queued", "pending", "starting"].contains(state.status)
                 if !running && cursor >= page.size {
-                    if script == GraphifyRuntime.installScript { log = String(L10n.diagnostic(output).suffix(12000)) }
+                    if script == GraphifyRuntime.installScript(engine: engine) { log = String(L10n.diagnostic(output).suffix(12000)) }
                     guard !state.failed, state.exit == nil || state.exit == 0 else { throw GatewayError("Graphify command failed") }
                     return output
                 }

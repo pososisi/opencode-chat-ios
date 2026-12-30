@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentSkillsSettings: View {
     let api: CodexGateway?
     let directory: String
+    @EnvironmentObject private var store: AppStore
 
     private var experimentalEGM: Bool {
         !["codex", "claude"].contains(api?.engineID ?? "opencode")
@@ -74,6 +75,7 @@ struct AgentSkillsSettings: View {
 struct EGMIntegrationSettings: View {
     @ObservedObject var api: CodexGateway
     @State private var state = ""
+    @State private var canToggle = false
     @State private var error: String?
     @State private var busy = false
     @State private var confirm = false
@@ -83,6 +85,7 @@ struct EGMIntegrationSettings: View {
     private var stateTitle: String {
         switch state {
         case "installed": return t("Установлено и включено", "Installed and enabled", "Встановлено й увімкнено")
+        case "disabled": return t("Установлено и отключено", "Installed and disabled", "Встановлено й вимкнено")
         case "notInstalled": return t("Не установлено", "Not installed", "Не встановлено")
         case "installing": return t("Установка…", "Installing…", "Встановлення…")
         case "external": return t("Обнаружена другая установка. Не изменяем её автоматически.", "Another installation detected. It will not be overwritten.", "Знайдено інше встановлення. Не змінюємо його автоматично.")
@@ -92,6 +95,19 @@ struct EGMIntegrationSettings: View {
     }
     var body: some View {
         List {
+            Section {
+                IntegrationDetailHeader(title: "Elephant Goldfish", detail: t("Независимое ревью плана и архитектуры.", "Independent plan and architecture review.", "Незалежне рев’ю плану й архітектури."), symbol: "checkmark.shield", metadata: .service("egm-review"))
+            }
+            if api.egmNativeSupported && api.integrationIsolationSupported && canToggle && ["installed", "disabled"].contains(state) {
+                Section {
+                    Toggle(isOn: Binding(get: { state == "installed" }, set: { wanted in Task { await toggle(wanted) } })) {
+                        Label(t("Включено для агента", "Enabled for agent", "Увімкнено для агента"), systemImage: "switch.2")
+                    }.tint(AppTheme.accent).disabled(busy || !api.isNetworkActive)
+                    if state == "disabled" {
+                        Text(verbatim: t("Файлы остаются на сервере.", "Files remain on the server.", "Файли залишаються на сервері.")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             Section {
                 if api.engineID == "ensemble" {
                     Text(verbatim: t("Экспериментально", "Experimental", "Експериментально")).font(.caption).foregroundStyle(.secondary)
@@ -103,7 +119,7 @@ struct EGMIntegrationSettings: View {
                     Text(verbatim: t("Официальный плагин · 0.2.0", "Official plugin · 0.2.0", "Офіційний плагін · 0.2.0"))
                     Text(verbatim: api.egmNativeSupported ? stateTitle : t("Обновите сервер", "Update the server", "Оновіть сервер")).font(.footnote).foregroundStyle(.secondary)
                     if busy { ProgressView() }
-                    if api.egmNativeSupported && state == "notInstalled" {
+                    if api.egmNativeSupported && api.integrationIsolationSupported && state == "notInstalled" {
                         Button(t("Установить", "Install", "Встановити")) { installScope = api.nativeAuthScope; confirm = true }.disabled(busy)
                     }
                     if api.egmNativeSupported {
@@ -116,7 +132,7 @@ struct EGMIntegrationSettings: View {
             IntegrationDocumentationLink(title: "GitHub · Apache-2.0", destination: URL(string: "https://github.com/google/elephant-goldfish-model/tree/95a088f4348798a1e0053d026d27d9b4b81ec613")!)
         }
         .integrationSurface().navigationTitle("Elephant Goldfish").navigationBarTitleDisplayMode(.inline)
-        .task(id: api.nativeAuthScope) { state = ""; busy = false; confirm = false; installScope = ""; operationID = UUID(); error = nil; await refresh() }
+        .task(id: api.nativeAuthScope) { state = ""; canToggle = false; busy = false; confirm = false; installScope = ""; operationID = UUID(); error = nil; await refresh() }
         .confirmationDialog(t("Установить официальный плагин?", "Install the official plugin?", "Встановити офіційний плагін?"), isPresented: $confirm, titleVisibility: .visible) {
             Button(t("Установить", "Install", "Встановити")) { let expected = installScope; Task { await install(expectedScope: expected) } }
             Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
@@ -132,8 +148,26 @@ struct EGMIntegrationSettings: View {
             let response = try await api.call("egm/pluginStatus", allowWakeRetry: false)
             guard !Task.isCancelled, api.nativeAuthScope == scope, operationID == operation else { return }
             state = response["state"] as? String ?? "unsupported"
+            canToggle = response["canToggle"] as? Bool == true
         } catch {
             if !Task.isCancelled, api.nativeAuthScope == scope, operationID == operation { state = "unsupported" }
+        }
+    }
+    private func toggle(_ wanted: Bool) async {
+        guard canToggle, ["installed", "disabled"].contains(state), api.isNetworkActive, !busy else { return }
+        let scope = api.nativeAuthScope, operation = UUID(); operationID = operation; busy = true; error = nil
+        defer { if api.nativeAuthScope == scope, operationID == operation { busy = false } }
+        do {
+            let result = try await api.call("egm/pluginToggle", ["confirmed": true, "enabled": wanted], allowWakeRetry: false)
+            guard !Task.isCancelled, api.nativeAuthScope == scope, operationID == operation else { return }
+            guard result["state"] as? String == (wanted ? "installed" : "disabled") else { throw GatewayError("Plugin activation unverified") }
+            state = wanted ? "installed" : "disabled"
+            canToggle = result["canToggle"] as? Bool == true
+        } catch {
+            if api.nativeAuthScope == scope, operationID == operation {
+                canToggle = false; state = "unsupported"
+                self.error = t("Изменение не подтверждено. Обновите статус.", "Change not confirmed. Refresh status.", "Зміну не підтверджено. Оновіть стан.")
+            }
         }
     }
     private func install(expectedScope: String) async {
@@ -144,6 +178,7 @@ struct EGMIntegrationSettings: View {
             let response = try await api.call("egm/pluginInstall", ["confirmed": true], allowWakeRetry: false)
             guard api.nativeAuthScope == scope, operationID == operation, !Task.isCancelled else { return }
             state = response["state"] as? String ?? "unsupported"
+            canToggle = response["canToggle"] as? Bool == true
         } catch {
             if api.nativeAuthScope == scope, operationID == operation, !Task.isCancelled {
                 state = "unsupported"

@@ -25,6 +25,7 @@ struct CodexModelsView: View {
     @State private var baseURL = ""
     @State private var key = ""
     @State private var edit = false
+    @State private var claudeKeySheet = false
     @State private var confirmDelete = false
     @State private var saving = false
     @State private var saveError: String?
@@ -501,7 +502,7 @@ struct CodexModelsView: View {
                     }
                 }
                 Button { openEnsembleMemberConnection(program, expectedScope: scope, mode: .customAPI) } label: {
-                    Label(program == "claude" ? CatalogLanguage.text("API-ключ", "API key", "API-ключ") : "Custom key", systemImage: "key.horizontal")
+                    Label("Custom Key", systemImage: "key.horizontal")
                 }
             } label: {
                 Image(systemName: "plus.circle").accentActionForeground()
@@ -525,6 +526,12 @@ struct CodexModelsView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     ensembleAddMenu
+                }
+            } else if api.engineID == "claude" && api.claudeAPIKeySupported {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { claudeKeySheet = true } label: {
+                        Image(systemName: "plus.circle").accentActionForeground()
+                    }.disabled(api.busy).accessibilityLabel(Text(verbatim: "Custom Key"))
                 }
             } else if (api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty)) || (api.engineID == "hermes" && api.hermesProvidersSupported) {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -575,6 +582,7 @@ struct CodexModelsView: View {
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
+        .sheet(isPresented: $claudeKeySheet) { ClaudeCustomKeyView(api: api) }
     }
 
     var body: some View {
@@ -770,13 +778,11 @@ struct CodexModelsView: View {
     private var editorSheet: some View {
         NavigationStack {
             editorForm
-                .navigationTitle(L10n.text(keyOnly ? "API-ключи" : (originalURL == nil ? "Новый провайдер" : "Редактировать провайдера")))
+                .navigationTitle(Text(verbatim: keyOnly ? L10n.text("API-ключи") : "Custom Key"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button { edit = false } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }.disabled(saving) }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Сохранить") { save() }.tint(AppTheme.accent).disabled(!canSave)
-                    }
+
                 }
                 .interactiveDismissDisabled(saving)
         }
@@ -804,76 +810,50 @@ struct CodexModelsView: View {
 
     private var editorForm: some View {
         List {
-            Section {
-                ModelProviderEditorHeading(
-                    title: name.isEmpty ? L10n.text("API-провайдер") : name,
-                    detail: keyOnly ? baseURL : L10n.text("Свой OpenAI-совместимый провайдер: название, адрес API и ключ.")
-                )
-            }.listRowBackground(AppTheme.cardBackground)
-
-            if !keyOnly {
-                Section {
-                    TextField("Название, например «Мой сервер»", text: $name)
-                        .textInputAutocapitalization(.words)
-                } header: {
-                    Text("Провайдер")
-                }.listRowBackground(AppTheme.cardBackground)
-            }
-
-            Section {
-                if !keyOnly {
-                    TextField(CatalogLanguage.text("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API"), text: $baseURL)
-                        .textContentType(.URL).keyboardType(.URL)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+            CustomKeyFormSection {
+                if keyOnly {
+                    CustomKeyField(CatalogLanguage.text("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API")) {
+                        Text(verbatim: baseURL).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    CustomKeyField(CatalogLanguage.text("Название", "Name", "Назва")) {
+                        TextField(CatalogLanguage.text("Мой сервер", "My server", "Мій сервер"), text: $name)
+                            .textInputAutocapitalization(.words)
+                    }
+                    CustomKeyField(api.engineID == "codex" ? "HTTPS · Responses API" : CatalogLanguage.text("HTTPS-адрес API", "HTTPS API address", "HTTPS-адреса API")) {
+                        TextField("https://…", text: $baseURL)
+                            .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                     if api.engineID == "hermes" {
-                        Picker("Протокол API", selection: $hermesAPIMode) {
-                            Text("Chat Completions").tag("chat_completions")
-                            Text("Responses API").tag("codex_responses")
-                            Text("Anthropic Messages").tag("anthropic_messages")
+                        CustomKeyField(CatalogLanguage.text("Протокол API", "API protocol", "Протокол API")) {
+                            Picker("Протокол API", selection: $hermesAPIMode) {
+                                Text("Chat Completions").tag("chat_completions")
+                                Text("Responses API").tag("codex_responses")
+                                Text("Anthropic Messages").tag("anthropic_messages")
+                            }.labelsHidden().pickerStyle(.menu).tint(AppTheme.accent)
                         }
-                    } else {
-                        LabeledContent(L10n.text("Протокол API"), value: "Responses API").foregroundStyle(.secondary)
                     }
                 }
-                SecureField(L10n.text(originalURL == nil || keyOnly ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled().textContentType(.password)
-            } header: {
-                Text("API")
-            } footer: {
-                if !keyOnly && originalURL != nil {
-                    Text("Оставьте ключ пустым, чтобы сохранить текущий.")
+                CustomKeyField(CatalogLanguage.text("API-ключ", "API key", "API-ключ")) {
+                    SecureField(L10n.text(originalURL == nil || keyOnly ? "API-ключ" : "Новый ключ (необязательно)"), text: $key)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
                 }
-            }.listRowBackground(AppTheme.cardBackground)
-
-            if !keyOnly {
-                Section {
-                    TextField("model-1.0", text: $model, axis: .vertical)
-                        .lineLimit(1...5)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !keyOnly {
+                    CustomKeyField(CatalogLanguage.text("Модели", "Models", "Моделі")) {
+                        TextField("model-1.0", text: $model, axis: .vertical)
+                            .lineLimit(1...5).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                     ProviderModelSuggestions(baseURL: baseURL, key: key,
                         mode: api.engineID == "hermes" && hermesAPIMode == "anthropic_messages" ? .anthropic : .openAI,
                         models: $model, selectionLimit: modelSelectionLimit, codexRules: api.engineID == "codex")
-                } header: {
-                    Text("ID модели")
-                } footer: {
-                    if api.engineID == "hermes" {
-                        Text(CatalogLanguage.text("В списке будут только указанные модели. Первая является основной.", "Only the specified models will appear. The first is the default.", "У списку будуть лише вказані моделі. Перша є основною."))
-                    }
-                    if modelSelectionLimit == 1 {
-                        Text(CatalogLanguage.text("Для этого провайдера можно выбрать одну модель.", "This provider supports one configured model.", "Для цього провайдера можна вибрати одну модель."))
-                    }
-                }.listRowBackground(AppTheme.cardBackground)
+                }
+                CustomKeySaveButton(enabled: canSave, busy: saving, action: save)
             }
-
             if let saveError {
                 Text(saveError).font(.footnote).foregroundStyle(AppTheme.danger)
-                    .listRowBackground(AppTheme.cardBackground)
+                    .listRowBackground(Color.clear)
             }
-            Section {
-                Text("Ключ хранится на сервере, не в приложении. Запросы к модели поступят только указанному HTTPS-провайдеру. Используйте посвящённый работе ключ и доверенный endpoint.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.listRowBackground(AppTheme.cardBackground)
         }
         .settingsSurface()
         .scrollIndicators(.hidden)
@@ -973,7 +953,7 @@ struct CodexModelMenu: View {
     var canManageChat = false
     @Binding var readOnly: Bool
     private func nativeAccessTitle(_ mode: NativeChatAccessMode) -> String {
-        if api.engineID == "hermes" && mode == .confirm {
+        if ["hermes", "ensemble"].contains(api.engineID) && mode == .confirm {
             return CatalogLanguage.text("Работа", "Work", "Робота")
         }
         return mode.title

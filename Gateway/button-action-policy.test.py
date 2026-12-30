@@ -22,7 +22,7 @@ assert 'ensembleEngineCard(candidates)' in m and 'Выбрать движок' n
 assert 'let matches = availableProviders.filter { query.matches([$0.id, $0.name, $0.baseURL]) }' in e
 assert 'CatalogSearchRow(text: $search' in e and 'ForEach(matches)' in e
 assert 'openCodeModelRows' not in e and 'ensemble/opencode/modelSelect' not in e
-assert 'guard current, !busy, !providerSaved' in e and 'saveFieldAction(enabled: providerCanSave)' in e
+assert 'guard current, !busy, !providerSaved' in e and 'CustomKeySaveButton(enabled: providerCanSave, busy: busy)' in e
 assert 'guard id == target.providerID' in e
 assert '.task(id: String(scenePhase == .active) + "|" + String(api.isNetworkActive))' in e+c
 assert 'manualChrome.disabled(controlBusy || manual.changingTab || manual.dialog != nil)' in steel

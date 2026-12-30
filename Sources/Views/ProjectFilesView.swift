@@ -16,6 +16,7 @@ struct ProjectFilesView: View {
     }
 
     var body: some View {
+        let scope = store.workspaceImportScope
         WorkspaceBrowser(root: project.canonical, title: project.displayName,
                          list: { relative in
                              try await store.listWorkspaceFiles(project: project, path: relative).map {
@@ -37,6 +38,9 @@ struct ProjectFilesView: View {
                              onAskAgent(PromptAttachment(name: entry.name, mimeType: type?.preferredMIMEType ?? "application/octet-stream", data: data))
                          }, onRootBack: onRootBack, trash: { entry in
                              try await store.trashWorkspaceItem(directory: project.canonical, path: entry.path, isDirectory: entry.isDirectory)
+                         }, importScope: scope, importFile: { relative, reader, size, progress in
+                             try await store.importWorkspaceFile(directory: project.canonical, path: relative, expectedScope: scope,
+                                                                 reader: reader, size: size, progress: progress)
                          })
     }
 }

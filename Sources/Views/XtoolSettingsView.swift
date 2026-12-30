@@ -38,6 +38,13 @@ struct XtoolSettingsView: View {
         }
         return OpenCodeXtool.key(address, "settings.setup")
     }
+    private var activationAPI: CodexGateway? {
+        if case let .codex(api) = host { return api }
+        return nil
+    }
+    private var activationEngine: String {
+        activationAPI?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode")
+    }
     private var availability: Bool {
         switch host {
         case .openCode: return store.connection != nil
@@ -54,6 +61,9 @@ struct XtoolSettingsView: View {
                                                 "Server tools for IPA builds. Supports SwiftPM and requires the iOS SDK.",
                                                 "Інструменти для збірки IPA на сервері. Підтримує SwiftPM та потребує iOS SDK."),
                     symbol: "terminal", metadata: .service("xtool"))
+            }
+            if (sdkReady || sdkMissing) && (activationAPI == nil || activationAPI?.integrationActivationSupported == true) {
+                ManagedIntegrationToggle(activation: .reference("xtool", engine: activationEngine), api: activationAPI, directory: directory, parentBusy: busy)
             }
             Section {
                 statusRow

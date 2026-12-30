@@ -15,7 +15,7 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
     var license: String { self == .playwright ? "Apache-2.0" : "BSD-3-Clause (npm)" }
     var source: String { self == .playwright ? "https://github.com/microsoft/playwright-cli" : "https://github.com/ChromeDevTools/chrome-devtools-mcp" }
     var relativeRoot: String { ".local/share/openedchat/browser-development/" + rawValue }
-    var executablePath: String { "$HOME/" + relativeRoot + "/node_modules/.bin/" + executable }
+    var executablePath: String { "$HOME/.local/share/openedchat/integration-isolator.py" }
     private var nodeCheck: String {
         self == .playwright ? "const [a]=process.versions.node.split('.').map(Number);process.exit(a>=20?0:1)" : "const [a,b]=process.versions.node.split('.').map(Number);process.exit((a===20&&b>=19)||(a===22&&b>=12)||a>=23?0:1)"
     }
@@ -23,10 +23,10 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
     private func q(_ value: String) -> String { CLIHubCatalog.quote(value) }
     private var verify: String {
         // Read package metadata only; never invoke/import the installed CLI.
-        let code = "const fs=require('node:fs'),p=require('node:path');const [root,n,v,b,e]=process.argv.slice(1);const pkg=p.join(root,'node_modules',n);const m=JSON.parse(fs.readFileSync(p.join(pkg,'package.json'),'utf8'));if(m.name!==n||m.version!==v||!m.bin||m.bin[b]!==e)process.exit(1);const target=p.join(pkg,e),link=p.join(root,'node_modules','.bin',b);if(fs.realpathSync(pkg)!==pkg||!fs.statSync(target).isFile()||fs.realpathSync(target)!==target||fs.realpathSync(link)!==target)process.exit(1);fs.accessSync(target,fs.constants.X_OK)"
+        let code = "const fs=require('node:fs'),p=require('node:path');const [root,n,v,b,e]=process.argv.slice(1);const pkg=p.join(root,'node_modules',n);const m=JSON.parse(fs.readFileSync(p.join(pkg,'package.json'),'utf8'));if(m.name!==n||m.version!==v||!m.bin||m.bin[b]!==e)process.exit(1);const target=p.join(pkg,e),normal=p.join(root,'node_modules','.bin',b),parked=normal+'.opened-disabled';const link=fs.existsSync(normal)?normal:parked;if(fs.existsSync(normal)&&fs.existsSync(parked))process.exit(1);if(fs.realpathSync(pkg)!==pkg||!fs.statSync(target).isFile()||fs.realpathSync(target)!==target||fs.realpathSync(link)!==target)process.exit(1);fs.accessSync(target,fs.constants.X_OK)"
         return "env -u NODE_OPTIONS -u NODE_PATH node -e " + q(code) + " \"$target\" " + [package,version,executable,entry].map(q).joined(separator:" ")
     }
-    var probeScript: String {
+    func probeScript(engine: String) -> String {
         """
         printf 'OPENED_BROWSER_CLI_OS=%s\\n' "$(uname -s)"
         target="$HOME/\(relativeRoot)"
@@ -34,10 +34,12 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         if command -v npm >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_NPM=1; fi
         if command -v curl >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_CURL=1; fi
         if [ -d "$target" ] && [ ! -L "$target" ] && [ -O "$target" ] && [ "$(realpath -e -- "$target")" = "$target" ] && [ -f "$target/.opened-ready" ] && [ ! -L "$target/.opened-ready" ] && [ "$(cat "$target/.opened-ready")" = \(q(marker)) ] && \(verify) >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_INSTALLED=1; fi
+        state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) \(rawValue)) || exit 1
+        printf '%s\\n' "$state"
         echo OPENED_BROWSER_CLI_PROBE_OK
         """
     }
-    var installScript: String {
+    func installScript(engine: String) -> String {
         let hashCheck = "const fs=require('node:fs'),c=require('node:crypto');const [file,expected]=process.argv.slice(1);const bytes=fs.readFileSync(file);if(bytes.length>50000000||'sha512-'+c.createHash('sha512').update(bytes).digest('base64')!==expected)process.exit(1)"
         return """
         set -eu
@@ -45,6 +47,8 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         command -v node >/dev/null; command -v npm >/dev/null; command -v curl >/dev/null
         env -u NODE_OPTIONS -u NODE_PATH node -e \(q(nodeCheck))
         umask 077
+        manager="$HOME/.local/share/openedchat/integration-isolator.py"
+        /usr/bin/python3 -I "$manager" status \(engine) \(rawValue) >/dev/null
         base="$HOME/.local/share/openedchat/browser-development"
         mkdir -p -- "$base"
         [ ! -L "$base" ] && [ -O "$base" ] && [ "$(realpath -e -- "$base")" = "$base" ] || exit 1
@@ -62,7 +66,6 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         fi
         [ ! -L "$target/node_modules" ] || { echo 'Unexpected dependency link'; exit 1; }
         if [ -e "$target/node_modules" ]; then [ -d "$target/node_modules" ] && [ -O "$target/node_modules" ] || exit 1; fi
-        rm -f -- "$target/.opened-ready"
         stage=$(mktemp -d "$target/.download.XXXXXXXX")
         # Fresh scoped prefix and home; do not inherit project npm configuration, token, or global prefix.
         trap 'rm -rf -- "$stage"; rmdir -- "$lock"' EXIT
@@ -72,7 +75,7 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         printf '%s' '{"name":"opened-browser-dev","version":"1.0.0","private":true}' > package.json
         curl -q --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 50000000 --output "$stage/package.tgz" \(q(tarball))
         env -u NODE_OPTIONS -u NODE_PATH node -e \(q(hashCheck)) "$stage/package.tgz" \(q(integrity))
-        env -i HOME="$stage/home" PATH="$PATH" npm --userconfig "$stage/home/user.npmrc" --globalconfig "$stage/home/global.npmrc" --registry https://registry.npmjs.org --cache "$stage/home/.npm" --prefix "$stage/install" --ignore-scripts --no-audit --no-fund --no-update-notifier install --no-save --package-lock=false "$stage/package.tgz"
+        /usr/bin/python3 -I "$manager" stage \(engine) \(rawValue) --stage "$stage" -- npm --userconfig "$stage/home/user.npmrc" --globalconfig "$stage/home/global.npmrc" --registry https://registry.npmjs.org --cache "$stage/home/.npm" --prefix "$stage/install" --ignore-scripts --no-audit --no-fund --no-update-notifier install --no-save --package-lock=false "$stage/package.tgz"
         (target="$stage/install"; \(verify))
         if [ -e "$target/node_modules" ]; then mv -- "$target/node_modules" "$stage/old-node_modules"; fi
         if ! mv -- "$stage/install/node_modules" "$target/node_modules"; then

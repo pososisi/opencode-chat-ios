@@ -10,8 +10,8 @@ assert 'custom/context7/save' in context and 'custom/list' in context and 'store
 assert 'SecureField' in context and 'confirmationDialog' in context
 assert 'mcp_list' not in context and 'query-docs' not in context
 assert 'context7/save' in read('Sources/Stores/AppStore.swift') and 'context7/save' in read('Sources/Network/CodexGateway.swift')
-assert 'OPENED_CATALOG_REVISION"] = "12"' in read('Sources/Stores/AppStore.swift')
-for v in ('0.1.27','1.17.0','sha512-DME+yOl1','sha512-ak40ip3','--ignore-scripts','--no-audit','--no-fund','env -i','--registry https://registry.npmjs.org','realpathSync','--package-lock=false'):
+assert 'OPENED_CATALOG_REVISION"] = "16"' in read('Sources/Stores/AppStore.swift')
+for v in ('0.1.27','1.17.0','sha512-DME+yOl1','sha512-ak40ip3','--ignore-scripts','--no-audit','--no-fund',r'stage \(engine)','--registry https://registry.npmjs.org','realpathSync','--package-lock=false'):
     assert v in model,v
 assert 'npm install -g' not in model and 'playwright install' not in model
 assert 'confirmationDialog' in view and 'confirmationScope == scope' in view

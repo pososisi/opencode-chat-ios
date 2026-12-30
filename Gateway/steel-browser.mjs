@@ -19,7 +19,7 @@ export const steelBrowserDescription='Control a real Steel browser only for the 
 export function steelViewerURL(value,id){
   try{
     const url=new URL(value)
-    if(url.protocol==='https:'&&url.hostname==='api.steel.dev'&&!url.port&&!url.username&&!url.password&&url.pathname.startsWith('/v1/sessions/'+id+'/player/'))return url.href
+    if(url.protocol==='https:'&&url.hostname==='api.steel.dev'&&!url.port&&!url.username&&!url.password&&(url.pathname==='/v1/sessions/'+id+'/player'||url.pathname.startsWith('/v1/sessions/'+id+'/player/')))return url.href
   }catch{}
   return ''
 }
@@ -136,15 +136,15 @@ export class SteelBrowser {
       try{await this.stopByOwner(s.scope,s.id,key)}catch(e){if(s.status==='live')throw e}
     }
   }
-  async refreshMissingViewer(s,key){
-    if(s.status!=='live'||s.debugUrl||Date.now()>=s.expiresAt)return
+  async refreshMissingViewer(s,key,forceControl=false){
+    if(s.status!=='live'||(s.debugUrl&&s.controlURL&&!forceControl)||Date.now()>=s.expiresAt)return
     if(s.viewerRefreshing)return s.viewerRefreshing
     const pending=(async()=>{
       try{
         const details=await request(key,'/sessions/'+s.id+'/live-details',undefined,this.fetcher,undefined,5000)
         if(s.status!=='live'||Date.now()>=s.expiresAt)return
-        const viewer=!s.debugUrl&&steelViewerURL(details.sessionViewerUrl,s.id)
-        const control=!s.controlURL&&steelControlURL(details.wsUrl,s.id)
+        const viewer=!s.debugUrl&&(steelViewerURL(details.debugUrl,s.id)||steelViewerURL(details.sessionViewerUrl,s.id))
+        const control=(!s.controlURL||forceControl)&&(steelControlURL(details.websocketUrl,s.id)||steelControlURL(details.wsUrl,s.id))
         if(viewer)s.debugUrl=viewer
         if(control)s.controlURL=control
         if(viewer||control)this.publish(s)
@@ -163,15 +163,17 @@ export class SteelBrowser {
         if(current.status!=='live'){s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)}
         else {
           const fresh=steelViewerURL(current.debugUrl,s.id)
-          const endpoint=steelControlURL(current.websocketUrl,s.id);if(endpoint)s.controlURL=endpoint
-          if(fresh && fresh!==s.debugUrl){s.debugUrl=fresh;this.publish(s)}
+          const endpoint=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
+          const changed=!!endpoint&&endpoint!==s.controlURL
+          if(endpoint)s.controlURL=endpoint
+          if(fresh && fresh!==s.debugUrl){s.debugUrl=fresh;this.publish(s)}else if(changed)this.publish(s)
         }
       } catch(e) {
         if(!/Steel HTTP (404|410)$/.test(String(e.message)))throw e
         s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)
       }
     }
-    if(s.status==='live'&&!s.debugUrl)await this.refreshMissingViewer(s,key)
+    if(s.status==='live'&&(!s.debugUrl||!s.controlURL))await this.refreshMissingViewer(s,key)
     return {...this.record(s),debugUrl:s.status==='live'?s.debugUrl:'',canControl:!!s.controlURL}
   }
   watchExecution(s,key){
@@ -205,9 +207,15 @@ export class SteelBrowser {
         // Refresh the scoped capability; never expose it to the agent tool.
         const current=await request(key,'/sessions/'+s.id,undefined,this.fetcher)
         if(current.id!==s.id||current.status!=='live')throw Error('Browser ended')
-        const endpoint=steelControlURL(current.websocketUrl,s.id)||s.controlURL
+        const fresh=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
+        if(fresh){s.controlURL=fresh;this.publish(s)}
+        else {
+          // A preview can work before Steel publishes the scoped CDP token.
+          await this.refreshMissingViewer(s,key,true)
+        }
+        const endpoint=s.controlURL
         if(!endpoint)throw Error('Steel did not provide a session-scoped control link')
-        if(this.control(s).controller!=='owner'||this.control(s).lease!==lease)throw Error('Browser control changed')
+        if(s.status!=='live'||Date.now()>=s.expiresAt||s.busy||s.pendingExecution||s.uncertain||this.control(s).controller!=='owner'||this.control(s).lease!==lease)throw Error('Browser control changed')
         return {...this.record(s),controlURL:endpoint,pageURL:s.pageURL||'',canControl:true}
       }catch(e){throw Error('Steel manual connection unavailable. Return control or retry.')}
     }
@@ -230,10 +238,10 @@ export class SteelBrowser {
         if(!attempt||Date.now()-attempt.time>300000){attempt={id:randomUUID(),time:Date.now()};this.startAttempts.set(scope,attempt)}
         const data=await request(key,'/sessions',{timeout:300000,inactivityTimeout:120000,headless:false,dimensions:{width:900,height:1600},solveCaptcha:false,useProxy:false,recording:false,debugConfig:{interactive:false,systemCursor:false}},this.fetcher,attempt.id)
         if(!uuid.test(data.id||'')||data.status!=='live')throw Error('Steel did not return a live browser')
-        const s={id:data.id,scope,status:'live',debugUrl:steelViewerURL(data.debugUrl,data.id),expiresAt:Date.now()+300000,createdAt:Date.now(),next:'',calls:0,busy:false,controlURL:steelControlURL(data.websocketUrl,data.id),pageURL:'',control:initialControl()}
+        const s={id:data.id,scope,status:'live',debugUrl:steelViewerURL(data.debugUrl,data.id),expiresAt:Date.now()+300000,createdAt:Date.now(),next:'',calls:0,busy:false,controlURL:steelControlURL(data.websocketUrl,data.id)||steelControlURL(data.wsUrl,data.id),pageURL:'',control:initialControl()}
         this.sessions.set(s.id,s);this.startAttempts.delete(scope);if(this.writeControl)this.writeControl(s.id,initialControl());this.publish(s,true)
         const timer=setTimeout(()=>{this.prune()},300100);timer.unref?.()
-        if(!s.debugUrl){
+        if(!s.debugUrl||!s.controlURL){
           await this.refreshMissingViewer(s,key)
           // Steel may report the session as live before its viewer is ready.
           // One bounded repeat (no new session or background file writes).

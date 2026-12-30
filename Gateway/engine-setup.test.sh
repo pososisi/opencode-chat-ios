@@ -65,6 +65,8 @@ const result=await call('status')
 assert.equal(result.status,200)
 const json=await result.json()
 assert.equal(json.engine,engine)
+assert.equal(json.integrationIsolation,true)
+assert.equal(json.integrationActivation,true)
 assert.equal(json.fullServerBrowsing,true)
 if(engine==='hermes')assert.equal(json.loggedIn,true)
 if(json.loggedIn){

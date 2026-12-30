@@ -2,7 +2,9 @@
 set -euo pipefail
 testdir=$(mktemp -d)
 manager="$(cd "$(dirname "$0")" && pwd)/opencode-install.sh"
-export OPENED_OPENCODE_STATE="$testdir/state" OPENED_PROJECTS_ROOT="$testdir/work"
+export HOME="$testdir/home"
+mkdir "$HOME"
+export OPENED_OPENCODE_STATE="$testdir/state" OPENED_PROJECTS_ROOT="$HOME/work"
 export OPENCODE_PUBLIC_URL=https://example.invalid OPENCODE_PASSWORD=fixture_only_1234567
 export OPENCODE_PORT=$(python3 - <<'PY'
 import socket
@@ -35,6 +37,10 @@ http.server.HTTPServer(("127.0.0.1",int(sys.argv[-1])),Handler).serve_forever()
 PY
 chmod +x "$testdir/opencode"
 bash "$manager" start
+cmp "$(dirname "$manager")/integration-isolator.py" "$HOME/.local/share/openedchat/integration-isolator.py"
+for engine in opencode opencode-free; do
+  test "$(cat "$HOME/.local/share/openedchat/integration-state/$engine/workspace-root")" = "$HOME/work"
+done
 bash "$manager" start | grep -Fq "Authentication verified"
 bash "$manager" status
 test "$(cat "$OPENED_OPENCODE_STATE/address")" = "$OPENCODE_PUBLIC_URL"

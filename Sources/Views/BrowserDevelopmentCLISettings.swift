@@ -21,6 +21,7 @@ struct BrowserDevelopmentCLISettings: View {
     @State private var status = ""
     @State private var lostJob = false
     @State private var resetConfirm = false
+    private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.nativeAuthScope ?? store.menuReceiptScope }
     private var key: String { OpenCodeXtool.key(scope, "browser-development." + tool.rawValue) }
     private var connected: Bool { api.map { $0.ready && $0.isNetworkActive && $0.terminalToolsSupported } ?? (store.connection != nil && store.isNetworkActive) }
@@ -34,10 +35,11 @@ struct BrowserDevelopmentCLISettings: View {
                 Text(verbatim: t("Устанавливается только закреплённый CLI и зависимости npm. Браузер не скачивается и не запускается. Нужны отдельное разрешение владельца, тестовый профиль и проверка совместимости браузера. Не подключайтесь к личным сессиям.", "Installs only the pinned CLI and npm dependencies. No browser is downloaded or launched. Browser use needs separate owner approval, a test profile and compatibility checks. Do not attach to personal sessions.", "Встановлюється лише закріплений CLI та залежності npm. Браузер не завантажується й не запускається. Для роботи потрібні окремий дозвіл власника, тестовий профіль і перевірка сумісності браузера. Не під’єднуйтесь до особистих сесій."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            if installed { ManagedIntegrationToggle(activation: .browser(tool), api: api, directory: directory, parentBusy: busy || jobID != nil) }
             Section {
                 if installed {
                     Label(t("CLI установлен", "CLI installed", "CLI встановлено"), systemImage: "checkmark.circle.fill").foregroundStyle(AppTheme.mint)
-                    Text(verbatim: tool.executablePath).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(verbatim: tool.executablePath + " run " + engine + " " + tool.rawValue + " --workspace … --").font(.caption.monospaced()).textSelection(.enabled)
                     Text(verbatim: t("Версия и файл CLI проверены. Браузер, сервер MCP и запуск не проверялись.", "CLI version and file verified. Browser, MCP server and runtime have not been tested.", "Версія та файл CLI перевірені. Браузер, сервер MCP і запуск не перевірялися.")).font(.caption).foregroundStyle(.secondary)
                 }
                 if checked && !ready { Text(verbatim: t("Нужны совместимые Node.js, npm и curl на Linux. Установите их отдельно.", "Compatible Node.js, npm and curl on Linux are required. Install them separately.", "Потрібні сумісні Node.js, npm і curl на Linux. Встановіть їх окремо.")).font(.caption).foregroundStyle(AppTheme.warning) }
@@ -70,7 +72,7 @@ struct BrowserDevelopmentCLISettings: View {
             Button(t("Подтвердить установку", "Confirm installation", "Підтвердити встановлення")) { Task { await install() } }
             Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) { confirmationScope = nil; onObserved?(.canceled) }
         } message: {
-            Text(verbatim: tool.package + "@" + tool.version + " · " + t("npm-зависимости, общий размер неизвестен заранее. Без sudo, глобальной установки, install-скриптов и браузера. Повторная установка пересоздаёт управляемые зависимости. Сторонний код работает с правами пользователя сервера.", "npm dependencies; total size unknown in advance. No sudo, global installation, install scripts or browser. Reinstall rebuilds managed dependencies. Third-party code runs with the server user's permissions.", "npm-залежності; загальний розмір невідомий заздалегідь. Без sudo, глобального встановлення, install-скриптів та браузера. Повторне встановлення відтворює керовані залежності. Сторонній код працює з правами користувача сервера."))
+            Text(verbatim: tool.package + "@" + tool.version + " · " + t("npm-зависимости, общий размер неизвестен заранее. Без sudo, глобальной установки, install-скриптов и браузера. Повторная установка пересоздаёт управляемые зависимости. Запуск через обязательный изолятор; сеть общая.", "npm dependencies; total size unknown in advance. No sudo, global installation, install scripts or browser. Reinstall rebuilds managed dependencies. Launch through mandatory isolation; network is shared.", "npm-залежності; загальний розмір невідомий заздалегідь. Без sudo, глобального встановлення, install-скриптів та браузера. Повторне встановлення відтворює керовані залежності. Запуск через обов’язковий ізолятор; мережа спільна."))
         }
         .alert(t("Сбросить отслеживание?", "Reset tracking?", "Скинути відстеження?"), isPresented: $resetConfirm) {
             Button(t("Сбросить", "Reset", "Скинути"), role: .destructive) {
@@ -107,7 +109,7 @@ struct BrowserDevelopmentCLISettings: View {
         let original = scope, operation = UUID(); busyID = operation; checked = false; installed = false; ready = false; status = t("Проверяем сервер…", "Checking server…", "Перевіряємо сервер…")
         defer { if busyID == operation { busyID = nil } }
         do {
-            let (id,path) = try await start(tool.probeScript, original: original)
+            let (id,path) = try await start(tool.probeScript(engine: engine), original: original)
             let result: (Bool,String)
             do {
                 result = try await poll(id, path: path, original: original, seconds: 30)
@@ -135,7 +137,7 @@ struct BrowserDevelopmentCLISettings: View {
         defer { if busyID == operation { busyID = nil } }
         var startedID: String?
         do {
-            let (id,path) = try await start(tool.installScript, original: original)
+            let (id,path) = try await start(tool.installScript(engine: engine), original: original)
             startedID = id
             // Persist the original scoped server job before observing it again.
             UserDefaults.standard.set(id, forKey: savedKey + ".job"); UserDefaults.standard.set(path, forKey: savedKey + ".directory")

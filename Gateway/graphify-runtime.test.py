@@ -8,7 +8,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 source = (root / "Sources/Models/GraphifyRuntime.swift").read_text()
 probe, install = re.findall(r'#"""\n(.*?)\n    """#', source, flags=re.S)
-probe, install = [re.sub(r'^    ', '', s, flags=re.M) for s in (probe, install)]
+probe, install = ['ENGINE=codex\n'+re.sub(r'^    ', '', s, flags=re.M).replace('[ -x /usr/bin/python3 ]','command -v python3 >/dev/null').replace('/usr/bin/python3','python3') for s in (probe, install)]
 assert 'graphifyy==0.9.134' in install and '--only-binary=:all:' in install
 assert 'https://pypi.org/simple' in install
 assert 'graphify install' not in install and 'sudo' not in install
@@ -22,6 +22,17 @@ with tempfile.TemporaryDirectory() as temp:
     fake = fakebin / 'python3'
     fake.write_text("""#!/bin/bash
 set -eu
+if [ "$1" = -I ]; then shift; fi
+if [[ "$1" = */integration-isolator.py ]]; then
+  shift
+  if [ "$1" = status ]; then
+    if [ -x "$HOME/.local/share/openedchat/graphify/current/bin/graphify" ]; then echo OPENED_INTEGRATION_INSTALLED=1; echo OPENED_INTEGRATION_ENABLED=1
+    else echo OPENED_INTEGRATION_INSTALLED=0; fi
+    echo OPENED_ISOLATION=ready; exit 0
+  fi
+  [ "$1" = stage ]; shift 6
+  exec "$@"
+fi
 if [ "$1" = -c ]; then
   [[ "$2" != *'join(map'* ]] || echo '3.12.1'
   exit 0
@@ -31,6 +42,7 @@ if [[ "$1 $2" == '-m venv' ]]; then
   cat > "$3/bin/python" <<'SH'
 #!/bin/bash
 set -eu
+if [ "$1" = -I ]; then shift; fi
 if [[ "$1 $2" == '-m pip' ]]; then
   [ "${FAIL_INSTALL:-0}" != 1 ] || exit 8
   cat > "$(dirname "$0")/graphify" <<'CLI'

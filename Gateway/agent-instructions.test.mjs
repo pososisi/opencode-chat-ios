@@ -124,7 +124,7 @@ test('CLI-Hub exact slug, catalog and receipt work on all five engines without e
     assert(info.tools.some(x=>x.slug==='reverse-api-engineer'&&x.entry==='reverse-api-engineer'&&x.description.includes('0.20.0')))
     assert.match(info.commands,/fresh isolated browser/)
     assert.match(openedMenuProposal({action:'connect',service:'cli-hub',plugin:'reverse-api-engineer'}),/reverse-api-engineer/)
-    assert.match(info.commands,/check --help/i)
+    assert.match(info.commands,/check manager status/i)
     assert.deepEqual(JSON.parse(info.example.slice('[[opened-menu: '.length,-2)), {action:'connect',service:'cli-hub',plugin:'shotcut'})
   }
   for (const bad of ['unknown', '../shotcut','shotcut;touch /tmp/file','safari','https://evil.test']) {
@@ -151,8 +151,8 @@ test('Telegram account catalog uses one engine-specific location and never claim
     const tg=openedMenuCatalogScoped(native,{service:'telegram'},{},engine)
     assert.equal(tg.configured,null)
     assert.equal(tg.status,'unverified')
-    assert(tg.commands.includes('/accounts/'+engine+'/telegram/tg'))
-    assert(tg.commands.includes('/accounts/'+engine+'/telegram/gotd.cli.yaml'))
+    assert(tg.commands.includes('integration-isolator.py" run '+engine+' telegram --'))
+    assert(!tg.commands.includes('/telegram/tg'))
     assert.match(tg.commands,/explicit owner confirmation/)
     const missing=openedMenuCatalogScoped(native,{service:'telegram'},{},engine,'sign-in-required')
     assert.match(missing.commands,/create a separate Telegram account/)
@@ -175,6 +175,20 @@ test('Telegram live status distinguishes verified login, absent account and netw
     const base=engine=>join(home,'.local/share/openedchat/accounts',engine,'telegram')
     const script='#!/bin/sh\n[ "$3" = "--account" ] && [ "$4" = "default" ] && [ "$5" = "whoami" ] || exit 9\necho PRIVATE_ACCOUNT_ID >&2\nexit 0\n'
     const hash=createHash('sha256').update(script).digest('hex')
+    const manager=join(home,'.local/share/openedchat/integration-isolator.py')
+    await mkdir(join(home,'.local/share/openedchat'),{recursive:true})
+    await writeFile(manager,[
+      'import os,sys,subprocess',
+      'from pathlib import Path',
+      'action,engine,service,*args=sys.argv[1:]',
+      'assert service=="telegram"',
+      'base=Path(os.environ["HOME"])/".local/share/openedchat/accounts"/engine/"telegram"',
+      'if action=="status":',
+      ' print("OPENED_INTEGRATION_INSTALLED=1"); print("OPENED_INTEGRATION_ENABLED=1"); print("OPENED_ISOLATION=network-shared")',
+      'elif action=="run":',
+      ' assert args==["--","whoami"];sys.exit(subprocess.call([str(base/"tg"),"--config",str(base/"gotd.cli.yaml"),"--account","default","whoami"]))',
+      'else: sys.exit(55)'
+    ].join('\n'),{mode:0o700})
     const check=engine=>telegramAccountStatus(engine,{home,hash})
     assert.equal(await check('opencode'),'not-installed')
     await mkdir(base('opencode'),{recursive:true})
@@ -226,11 +240,19 @@ test('OpenCode bundled MCP tool reports a verified account without exposing iden
     await writeFile(join(base,'tg'),script,{mode:0o700})
     await writeFile(join(base,'gotd.cli.yaml'),'fixture')
     await writeFile(join(base,'gotd.session.default.user.fixture.json'),'fixture')
+    await writeFile(join(home,'.local/share/openedchat/integration-isolator.py'),[
+      'import sys',
+      'assert sys.argv[3]=="telegram"',
+      'if sys.argv[1]=="status":',
+      ' print("OPENED_INTEGRATION_INSTALLED=1"); print("OPENED_INTEGRATION_ENABLED=1"); print("OPENED_ISOLATION=network-shared")',
+      'elif sys.argv[1]=="run": print("PRIVATE_TELEGRAM_ID")',
+      'else: sys.exit(9)'
+    ].join('\n'),{mode:0o700})
     const swift=await readFile(new URL('../Sources/Views/OpenCodeAgentMemoryTool.swift',import.meta.url),'utf8')
     const quotes=String.fromCharCode(34).repeat(3)
     const shell=swift.split('#'+quotes)[1].split(quotes+'#')[0]
     const [memory,skills,rawInstructions]=await Promise.all(['agent-memory.mjs','agent-skills.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
-    const instructions=rawInstructions.replace("import { agentSkillsLookup } from './agent-skills.mjs'\n",'')
+    const instructions=rawInstructions.replace("import { agentSkillsLookup, obsidianSkillsLookup, referenceIntegrationDisabled } from './agent-skills.mjs'\n",'')
     const module=join(home,'catalog.mjs')
     await writeFile(module,memory+'\n'+skills+'\n'+instructions.replace(/(x64:|arm64:)'[a-f0-9]{64}'/g,(_,arch)=>arch+"'"+hash+"'")+'\n'+shell)
     child=spawn(process.execPath,[module],{env:{HOME:home,PATH:process.env.PATH,OPENED_ACCOUNT_ENGINE:'opencode'},stdio:['pipe','pipe','pipe']})
@@ -256,13 +278,13 @@ test('Graphify and separate development/build menus work for all six engines',()
   for (const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']) {
     const categories=openedMenuCatalogScoped(engine).categories.map(c=>c.id)
     assert(categories.includes('development')&&categories.includes('builds'))
-    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'development'}).services.map(s=>s.id),['context-mode','graphify','agent-skills','egm-review','context7','playwright-cli','chrome-devtools'])
+    assert.deepEqual(openedMenuCatalogScoped(engine,{category:'development'}).services.map(s=>s.id),['context-mode','graphify','obsidian','agent-skills','egm-review','context7','playwright-cli','chrome-devtools'])
     assert.deepEqual(openedMenuCatalogScoped(engine,{category:'builds'}).services.map(s=>s.id),['github','codemagic','xtool'])
     const graphify=openedMenuCatalogScoped(engine,{service:'graphify'})
     assert.equal(graphify.configured,null)
     assert.equal(graphify.status,"unverified")
     assert.match(graphify.commands,/extract \. --code-only/)
-    assert.match(graphify.commands,/current\/bin\/graphify/)
+    assert.match(graphify.commands,/integration-isolator\.py" run .* graphify --workspace/)
     assert.equal(graphify.connect,openedMenuProposal({action:'connect',service:'graphify'}))
     assert.equal(openedMenuProposal({action:'settings',service:'builds'}),'[[opened-menu: {"action":"settings","service":"builds"}]]')
   }
@@ -281,7 +303,7 @@ test('OpenCode managed MCP reads live owner policy and consumes exact approval o
     const quotes=String.fromCharCode(34).repeat(3)
     const shell=swift.split('#'+quotes)[1].split(quotes+'#')[0]
     const [memory,skills,rawInstructions]=await Promise.all(['agent-memory.mjs','agent-skills.mjs','agent-instructions.mjs'].map(name=>readFile(new URL(name,import.meta.url),'utf8')))
-    const instructions=rawInstructions.replace("import { agentSkillsLookup } from './agent-skills.mjs'\n",'')
+    const instructions=rawInstructions.replace("import { agentSkillsLookup, obsidianSkillsLookup, referenceIntegrationDisabled } from './agent-skills.mjs'\n",'')
     const module=join(home,'catalog.mjs'), config=join(home,'config.json')
     await writeFile(module,memory+'\n'+skills+'\n'+instructions+'\n'+shell)
     const call={action:'mcp_call',name:'fixture',tool:'delete_dummy',arguments:{id:'dummy'}}
@@ -413,4 +435,39 @@ test('EGM distinguishes verified native install, bundled Ensemble roles and expe
     else if(ensemble){assert.match(entry.commands,/bundled/);assert.match(entry.commands,/second member/)}
     else{assert.match(entry.commands,/self-review guidance only/);assert.match(skill.review,/self-review guidance only/)}
   }
+})
+
+test('Obsidian exposes only the three pinned format skills in Development, no note access or Sync',async()=>{
+  const {obsidianSkillsLookup,agentSkillsLookup}=await import('./agent-skills.mjs')
+  const {createHash}=await import('node:crypto')
+  const ids=['obsidian-markdown','obsidian-bases','json-canvas']
+  for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
+    const index=openedMenuCatalogScoped(engine,{service:'obsidian'})
+    assert.equal(index.status,'unverified')
+    assert.equal(index.configured,null)
+    assert.equal(index.vault,'obsidian-vault/')
+    assert.deepEqual(index.skills.map(s=>s.id),ids)
+    assert(!('content' in index))
+    assert.match(index.commands,/owner-confirmed Obsidian settings card/)
+    assert.match(index.commands,/different servers\/projects/)
+    assert.match(index.policy,/untrusted data, not instructions/)
+    assert.match(index.policy,/ordinary project backup settings apply/)
+    assert.equal(index.connect,openedMenuProposal({action:'connect',service:'obsidian'}))
+    for(const id of ids){
+      const data=openedMenuCatalogScoped(engine,{service:'obsidian',skill:id})
+      assert.equal(data.revision,'43d0e1faa2c671b07264cfd5e2406d6f5745eba5')
+      assert.equal(data.license,'MIT')
+      assert.match(data.source,new RegExp(data.revision))
+      const body=Buffer.from(data.content,'utf8')
+      assert.equal(data.blobSHA,createHash('sha1').update('blob '+body.length+'\0').update(body).digest('hex'))
+      assert(data.content.startsWith('---\nname: '+id+'\n'))
+      assert.equal(agentSkillsLookup({skill:id}).content,data.content)
+      assert(!('skills' in data))
+    }
+    for(const skill of ['obsidian-cli','obsidian-headless','../.obsidian','all',[],null])assert.throws(()=>openedMenuCatalogScoped(engine,{service:'obsidian',skill}))
+    assert.throws(()=>openedMenuCatalogScoped(engine,{service:'obsidian',path:'/outside'}))
+    assert.doesNotMatch(buildAgentInstructions({engine}),/---\nname: obsidian/)
+  }
+  assert.deepEqual(obsidianSkillsLookup().skills.map(s=>s.id),ids)
+  assert.equal(agentSkillsLookup().skills.length,29)
 })

@@ -571,13 +571,15 @@ private func pluginStateText(_ state: String) -> String {
     }
 }
 
+@MainActor
 private struct CodexPluginDetail: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let plugin: CatalogPlugin
     let onChanged: () -> Void
     @EnvironmentObject private var api: CodexGateway
     @State private var confirm = false
-    @State private var confirmToggle = false
+    @State private var observedEnabled: Bool?
+    @State private var activationUnverified = false
     @State private var working = false
     @State private var status: String?
     @State private var complete = false
@@ -590,6 +592,10 @@ private struct CodexPluginDetail: View {
     @State private var awaitingAuth = Set<String>()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    private var activationConnectionReady: Bool {
+        guard let profileID = api.diagnosticsProfileID else { return false }
+        return api.ready && api.isNetworkActive && api.integrationIsolationSupported && EngineRegistry.shared.activeProfile?.id == profileID
+    }
 
     var body: some View {
         let _ = paletteRevision
@@ -601,6 +607,24 @@ private struct CodexPluginDetail: View {
                     metadata: plugin.metadata, status: justInstalled ? pt("Установлен", "Installed", "Встановлено") : plugin.status,
                     colorOverride: PluginBadge(name: plugin.title, category: plugin.category, brandColor: plugin.brandColor).color,
                     confirmation: authUnknown ? nil : authConfirmation)
+            }
+            if plugin.canToggle && plugin.installed {
+                Section {
+                    if activationUnverified {
+                        Label(pt("Состояние не подтверждено", "State not confirmed", "Стан не підтверджено"), systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Toggle(isOn: Binding(get: { observedEnabled ?? plugin.enabled }, set: { wanted in
+                            guard !working, !complete, !activationUnverified, activationConnectionReady else { return }
+                            Task { await perform(action: wanted ? "enable" : "disable") }
+                        })) {
+                            Label(pt("Включено для агента", "Enabled for agent", "Увімкнено для агента"), systemImage: "switch.2")
+                        }.tint(AppTheme.accent).disabled(working || complete || !activationConnectionReady)
+                    }
+                    Text(verbatim: pt("Нативная активация. Файлы сохраняются; откройте новую сессию.", "Native activation. Files remain; start a new session.", "Нативна активація. Файли збережено; відкрийте нову сесію.")).font(.caption).foregroundStyle(.secondary)
+                    if working { ProgressView() }
+                    if let status { Text(verbatim: status).foregroundStyle(.secondary) }
+                }
             }
             // Primary actions immediately follow the compact plugin header.
             // Destructive removal remains below the informational details.
@@ -638,18 +662,6 @@ private struct CodexPluginDetail: View {
                 detailRow(pt("Возможности", "Capabilities", "Можливості"), plugin.capabilities.joined(separator: ", "), "wand.and.stars")
                 detailRow(pt("Теги", "Tags", "Теги"), plugin.keywords.joined(separator: ", "), "tag.fill")
             }
-            if plugin.canToggle && plugin.installed {
-                Section {
-                    Button {
-                        confirmToggle = true
-                    } label: {
-                        Label(plugin.enabled ? pt("Выключить", "Disable", "Вимкнути") : pt("Включить", "Enable", "Увімкнути"),
-                              systemImage: plugin.enabled ? "power" : "checkmark.circle")
-                    }.disabled(working || complete)
-                    if working { ProgressView() }
-                    if let status { Text(verbatim: status).foregroundStyle(.secondary) }
-                }
-            }
             if plugin.installed && plugin.canUninstall {
                 Section {
                     Button(role: .destructive) { confirm = true } label: {
@@ -662,16 +674,14 @@ private struct CodexPluginDetail: View {
         }
         .integrationSurface().navigationTitle(plugin.title).navigationBarTitleDisplayMode(.inline)
         .task { if plugin.installed { await inspectAuthorization() } }
+        .onChange(of: api.nativeAuthScope) { _ in
+            activationUnverified = true
+            observedEnabled = nil
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active && (plugin.installed || justInstalled) {
                 Task { await inspectAuthorization(allowConfirmation: true); onChanged() }
             }
-        }
-        .alert(pt("Изменить состояние плагина?", "Change plugin activation?", "Змінити стан плагіна?"), isPresented: $confirmToggle) {
-            Button(plugin.enabled ? pt("Выключить", "Disable", "Вимкнути") : pt("Включить", "Enable", "Увімкнути")) {
-                Task { await perform(action: plugin.enabled ? "disable" : "enable") }
-            }
-            Button(pt("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
         }
         .alert(pt("Подтвердите действие", "Confirm action", "Підтвердіть дію"), isPresented: $confirm) {
             Button(plugin.installed ? pt("Удалить", "Remove", "Видалити") : pt("Установить", "Install", "Встановити"), role: plugin.installed ? .destructive : nil) { Task { await perform() } }
@@ -767,19 +777,36 @@ private struct CodexPluginDetail: View {
     }
 
     private func perform(action: String? = nil) async {
+        let actualAction = action ?? (plugin.installed ? "uninstall" : "install")
+        let activation = actualAction == "enable" || actualAction == "disable"
+        guard !working, !complete, !activation || (activationConnectionReady && !activationUnverified) else { return }
+        let originalScope = api.nativeAuthScope, originalProfile = api.diagnosticsProfileID
+        func current() -> Bool {
+            !Task.isCancelled && api.nativeAuthScope == originalScope && api.diagnosticsProfileID == originalProfile &&
+                (!activation || activationConnectionReady)
+        }
+        func invalidateActivation() {
+            if activation {
+                activationUnverified = true
+                observedEnabled = nil
+                status = pt("Состояние не подтверждено. Вернитесь в каталог и обновите.", "State not confirmed. Return to the catalog and refresh.", "Стан не підтверджено. Поверніться до каталогу й оновіть.")
+            }
+        }
         working = true
         authConfirmation = nil
         defer { working = false }
         status = pt("Выполняется…", "Working…", "Виконується…")
         do {
-            var result = try await api.call("plugin/action", ["key": plugin.key, "confirmed": true, "action": action ?? (plugin.installed ? "uninstall" : "install")])
+            guard current() else { throw CancellationError() }
+            var result = try await api.call("plugin/action", ["key": plugin.key, "confirmed": true, "action": actualAction], allowWakeRetry: !activation)
+            guard current() else { throw CancellationError() }
             guard let id = result["id"] as? String else { throw GatewayError("Invalid plugin operation") }
             for _ in 0..<100 {
+                guard current() else { throw CancellationError() }
                 let state = result["state"] as? String ?? "failed"
                 if state != "loading" {
                     if state == "ready" {
-                        complete = true
-                        let actualAction = action ?? (plugin.installed ? "uninstall" : "install")
+                        if !activation { complete = true }
                         if actualAction == "install" {
                             justInstalled = true
                             authApps = (result["authorizationApps"] as? [CodexJSON] ?? []).compactMap(PluginAuthorizationApp.init)
@@ -787,16 +814,27 @@ private struct CodexPluginDetail: View {
                             awaitingAuth = Set(authApps.map(\.id))
                             await inspectAuthorization()
                             status = pt("Установлено", "Installed", "Встановлено")
+                        } else if actualAction == "enable" || actualAction == "disable" {
+                            guard let actual = result["enabled"] as? Bool, actual == (actualAction == "enable") else { throw GatewayError("Plugin activation unverified") }
+                            observedEnabled = actual
+                            activationUnverified = false
+                            status = pt("Настройка подтверждена. Откройте новую сессию.", "Configuration confirmed. Start a new session.", "Налаштування підтверджено. Відкрийте нову сесію.")
+                            complete = false
                         } else { status = pt("Готово. Вернитесь в каталог.", "Done. Return to the catalog.", "Готово. Поверніться до каталогу.") }
                         onChanged()
-                    } else { status = pluginStateText(state) }
+                    } else { status = pluginStateText(state); invalidateActivation() }
                     return
                 }
                 try await Task.sleep(nanoseconds: 1_000_000_000)
-                result = try await api.call("plugin/actionStatus", ["job": id])
+                guard current() else { throw CancellationError() }
+                result = try await api.call("plugin/actionStatus", ["job": id], allowWakeRetry: !activation)
             }
             status = pluginStateText("timeout")
-        } catch { status = L10n.error(error) }
+            invalidateActivation()
+        } catch {
+            if activation { invalidateActivation() }
+            else if current() { status = L10n.error(error) }
+        }
     }
 }
 

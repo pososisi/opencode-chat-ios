@@ -147,14 +147,7 @@ struct ServicePicker: View {
                     row(.hermes)
                     Divider().padding(.leading, 74)
                     row(.ensemble)
-                    Divider().padding(.leading, 74)
-                    Button {
-                        do { _ = try engines.restoreKeychainBackup(); if isAdding { dismiss() } }
-                        catch { registrationError = error.localizedDescription }
-                    } label: {
-                        Label(CatalogLanguage.text("Восстановить из Keychain", "Restore from Keychain", "Відновити з Keychain"), systemImage: "key.icloud")
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                    }
+
                 }
             }
             .toolbar {
@@ -330,7 +323,7 @@ struct ServicePicker: View {
                 Text("Команда ниже предложит запустить локальный Hermes вместе с Opened Chat или подключиться к уже работающему API. Для инструментов потребуется ваше подтверждение.")
             }
             if destination == .ensemble {
-                Text(verbatim: CatalogLanguage.text("Команда автоматически установит и запустит Ensemble. Для работы команды войдите в нужные агенты на сервере. Каждый запуск команды требует подтверждения.", "The command installs and starts Ensemble automatically. Sign in to the required agent CLIs on the server. Each team run requires confirmation.", "Команда автоматично встановить і запустить Ensemble. Для роботи команди увійдіть у потрібні агенти на сервері. Кожен запуск команди потребує підтвердження."))
+                Text(verbatim: CatalogLanguage.text("Команда автоматически установит и запустит Ensemble. Для работы команды войдите в нужные агенты на сервере. Запуск доступен после разрешения на сервере.", "The command installs and starts Ensemble automatically. Sign in to the required agent CLIs on the server. Team runs require server opt-in.", "Команда автоматично встановить і запустить Ensemble. Для роботи команди увійдіть у потрібні агенти на сервері. Запуск доступний після дозволу на сервері."))
                 Link("Ensemble Docs", destination: URL(string: "https://michelhelsdingen.github.io/ensemble/getting-started")!)
             }
             ServerLifecycleCommands(kind: destination)

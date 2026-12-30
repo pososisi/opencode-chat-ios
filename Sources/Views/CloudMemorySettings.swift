@@ -10,7 +10,6 @@ struct CloudMemorySettings: View {
     @State private var operation: Task<Void, Never>?
     @State private var status = ""
     @State private var failure: String?
-    @State private var restoreEntry: MegaCloudController.BackupEntry?
     @State private var confirmSaveKeys = false
     @State private var confirmRestoreKeys = false
     @State private var confirmBackup = false
@@ -32,6 +31,13 @@ struct CloudMemorySettings: View {
                     if receipt.stage != .complete {
                         Text(verbatim: autoBackup.runningProfileID == id ? autoBackup.progress : receipt.stage.title)
                             .font(.footnote).foregroundStyle(receipt.stage == .failed ? Color.secondary : AppTheme.primaryInk)
+                    }
+                    if receipt.stage == .failed, let stage = receipt.failedStage {
+                        Text(verbatim: stage.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if receipt.keychainRestoreIncomplete == true {
+                        Text(verbatim: CatalogLanguage.text("Не все ключи восстановлены", "Not all keys were restored", "Не всі ключі відновлено"))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     if let date = receipt.keychainAt {
                         LabeledContent("Keychain") { Text(date, style: .relative).foregroundStyle(.secondary) }
@@ -79,8 +85,8 @@ struct CloudMemorySettings: View {
                     Button { Task { await mega.refreshBackups() } } label: {
                         Label(CatalogLanguage.text("Обновить копии", "Refresh backups", "Оновити копії"), systemImage: "arrow.clockwise")
                     }.disabled(busy)
-                    if mega.backups.isEmpty {
-                        Button { restoreEntry = nil; confirmRestore = true } label: {
+                    if mega.hasLoadedBackupIndex && mega.backups.isEmpty {
+                        Button { confirmRestore = true } label: {
                             Label(CatalogLanguage.text("Загрузить последнюю копию", "Restore latest backup", "Завантажити останню копію"), systemImage: "icloud.and.arrow.down")
                         }.disabled(busy || !connected)
                     }
@@ -93,22 +99,53 @@ struct CloudMemorySettings: View {
                     }.disabled(busy)
                 }
             } header: { Text("MEGA") } footer: {
-                Text(verbatim: CatalogLanguage.text("Зашифрованная копия без ключей. Восстановление на сервере того же движка; для старых копий нужен прежний пароль MEGA.", "Encrypted backup without keys. Restore to the same engine kind; older backups need the original MEGA password.", "Зашифрована копія без ключів. Відновлення на сервері того ж рушія; для старих копій потрібен попередній пароль MEGA."))
+                Text(verbatim: CatalogLanguage.text("Чаты и файлы из MEGA, сохранённые ключи из Keychain. Восстановление на сервере того же движка без перезаписи. Для старых копий нужен прежний пароль MEGA.", "Chats and files from MEGA, saved keys from Keychain. Restore to the same engine without overwriting. Older backups need the original MEGA password.", "Чати й файли з MEGA, збережені ключі з Keychain. Відновлення на сервері того ж рушія без перезапису. Для старих копій потрібен попередній пароль MEGA."))
             }.listRowBackground(AppTheme.cardBackground)
 
-            if mega.account != nil && !mega.backups.isEmpty {
+            if mega.account != nil {
                 Section(CatalogLanguage.text("Резервные копии серверов", "Server backups", "Резервні копії серверів")) {
-                    ForEach(mega.backups) { entry in
-                        Button {
-                            restoreEntry = entry; confirmRestore = true
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(engines.entries.profiles.first(where: { $0.id == entry.profileID })?.name ?? entry.kind.title).font(.headline)
-                                Text(entry.createdAt, style: .date).foregroundStyle(.secondary)
-                                Text(entry.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
-                                Text("\(entry.projectCount) · \(entry.sessionCount)").font(.caption)
+                    if let profile = current {
+                        Text(verbatim: CatalogLanguage.text("Восстановление на:", "Restore to:", "Відновлення на:") + " " + profile.name)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // The archive's engine is authoritative, not the active
+                    // connection or a saved profile's user-editable name.
+                    if mega.hasLoadedBackupIndex, let profile = current,
+                       !mega.backups.contains(where: { $0.profileID == profile.id && $0.kind == profile.kind }) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(profile.kind.title).font(.headline)
+                            Text(verbatim: CatalogLanguage.text("Нет копии текущего сервера", "No backup of the current server", "Немає копії поточного сервера"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(EngineKind.allCases, id: \.self) { kind in
+                        let entries = mega.backups.filter { $0.kind == kind }
+                        if !entries.isEmpty {
+                            Text(kind.title).font(.headline)
+                                .foregroundStyle(AppTheme.primaryInk)
+                            ForEach(entries) { entry in
+                                let profileName = engines.entries.profiles.first(where: {
+                                    $0.id == entry.profileID && $0.kind == entry.kind
+                                })?.name
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let profileName, profileName != entry.kind.title {
+                                        Text(verbatim: profileName).font(.subheadline.weight(.semibold))
+                                    }
+                                    Text(entry.createdAt, style: .date)
+                                    Text(entry.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
+                                    Text("\(entry.projectCount) · \(entry.sessionCount)").font(.caption)
+                                    if entry.kind == current?.kind {
+                                        Button {
+                                            restore(entry)
+                                        } label: {
+                                            Label(CatalogLanguage.text("Восстановить", "Restore", "Відновити"), systemImage: "icloud.and.arrow.down")
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .disabled(busy || !connected)
+                                    }
+                                }
                             }
-                        }.disabled(busy || !connected || entry.kind != current?.kind)
+                        }
                     }
                 }.listRowBackground(AppTheme.cardBackground)
             }
@@ -156,7 +193,7 @@ struct CloudMemorySettings: View {
             Button("Восстановить") {
                 run {
                     let count = try engines.restoreKeychainBackup()
-                    if let profile = current, connected { try await KeychainRecovery.synchronize(store: store, api: api, profile: profile) }
+                    if let profile = current, connected { _ = try await KeychainRecovery.synchronize(store: store, api: api, profile: profile) }
                     status = "Keychain · \(count)"
                 }
             }
@@ -169,8 +206,10 @@ struct CloudMemorySettings: View {
                     // Capture keys separately before scanning files, so the
                     // redactor recognizes credentials already configured there.
                     _ = try await KeychainRecovery.save(store: store, api: api)
+                    guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
                     let bundle = try await PortableServerBackup.make(store: store, api: api, profile: profile, mega: mega) { status = $0 }
                     try Task.checkCancellation()
+                    guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
                     guard await mega.upload(bundle) else { throw GatewayError(mega.errorMessage ?? "MEGA backup failed") }
                     let info = try PortableServerBackup.info(bundle)
                     status = (mega.statusText ?? "MEGA") + "\n" + CatalogLanguage.text("Исключено:", "Excluded:", "Виключено:") + " \(info.omitted)"
@@ -181,25 +220,52 @@ struct CloudMemorySettings: View {
             Text(verbatim: CatalogLanguage.text("Файлы и чаты текущего сервера. Не храните секреты в исходниках.", "Files and chats of the current server. Keep secrets out of source files.", "Файли й чати поточного сервера. Не зберігайте секрети у вихідних файлах."))
         }
         .alert(CatalogLanguage.text("Восстановить на этом сервере?", "Restore to this server?", "Відновити на цьому сервері?"), isPresented: $confirmRestore) {
-            Button("Восстановить") {
-                let selected = restoreEntry?.id
-                guard let profile = current else { return }
-                run {
-                    guard let bundle = await mega.downloadBundle(backupID: selected) else { throw GatewayError(mega.errorMessage ?? "MEGA download failed") }
-                    try Task.checkCancellation()
-                    if bundle.files["portable.json"] == nil {
-                        guard api == nil else { throw MemoryError.invalidFile }
-                        let result = try await store.restoreMemory(bundle: bundle)
-                        status = "MEGA · \(result.imported) chats · \(result.skipped) skipped"
-                    } else {
-                        let result = try await PortableServerBackup.restore(bundle, store: store, api: api, profile: profile, mega: mega) { status = $0 }
-                        status = "MEGA · \(result.files) files · \(result.chats) chats · \(result.skipped) skipped"
-                    }
-                }
-            }
+            Button("Восстановить") { restore(nil) }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text(verbatim: (current?.name ?? "") + "\n" + CatalogLanguage.text("Файлы и чаты добавятся без перезаписи.", "Add files and chats without overwriting.", "Файли й чати додадуться без перезапису."))
+        }
+    }
+
+    /// The visible card itself authorizes the migration to the selected
+    /// compatible server. No second confirmation is needed for that card.
+    private func restore(_ entry: MegaCloudController.BackupEntry?) {
+        guard let profile = current, connected, !busy,
+              entry == nil || entry?.kind == profile.kind else { return }
+        run {
+            guard let bundle = await mega.downloadBundle(backupID: entry?.id) else { throw GatewayError(mega.errorMessage ?? "MEGA download failed") }
+            try Task.checkCancellation()
+            guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
+            if bundle.files["portable.json"] == nil {
+                guard entry == nil, api == nil else { throw MemoryError.invalidFile }
+                let result = try await store.restoreMemory(bundle: bundle)
+                status = "MEGA · \(result.imported) chats · \(result.skipped) skipped"
+                return
+            }
+            let info = try PortableServerBackup.info(bundle)
+            guard info.kind == profile.kind else { throw MemoryError.invalidFile }
+            if let entry {
+                guard info.kind == entry.kind, info.profileID == entry.profileID else { throw MemoryError.invalidFile }
+            }
+            // Bring across saved provider configurations first, so restored
+            // histories can resolve their original model/provider references.
+            var keyStatus: String
+            do {
+                status = "Keychain…"
+                if let count = try await KeychainRecovery.restoreArchiveCredentials(backupID: bundle.id, meta: info, store: store, api: api, target: profile) {
+                    keyStatus = "Keychain · \(count) " + CatalogLanguage.text("добавлено", "added", "додано")
+                } else {
+                    keyStatus = CatalogLanguage.text("Ключи этой копии недоступны в Keychain", "This backup’s keys are unavailable in Keychain", "Ключі цієї копії недоступні в Keychain")
+                }
+            } catch {
+                try Task.checkCancellation()
+                guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
+                keyStatus = CatalogLanguage.text("Не все ключи удалось восстановить", "Some keys could not be restored", "Не всі ключі вдалося відновити")
+            }
+            try Task.checkCancellation()
+            guard KeychainRecovery.connected(store: store, api: api, profile: profile) else { throw CancellationError() }
+            let result = try await PortableServerBackup.restore(bundle, store: store, api: api, profile: profile, mega: mega) { status = $0 }
+            status = "MEGA · \(result.files) files · \(result.chats) chats · \(result.skipped) skipped\n" + keyStatus
         }
     }
 

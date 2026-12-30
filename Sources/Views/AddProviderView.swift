@@ -35,14 +35,6 @@ struct AddProviderView: View {
             List {
                 if selected == nil {
                     Section {
-                        searchField
-                    } footer: {
-                        if !isLoading && !integrations.isEmpty {
-                            Text("Найдено \(filteredIntegrations.count) из \(integrations.count)")
-                        }
-                    }
-
-                    Section {
                         if isLoading {
                             HStack(spacing: 10) {
                                 ProgressView()
@@ -72,28 +64,24 @@ struct AddProviderView: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(integration.name)
                                                 .font(.body.weight(.medium))
-                                                .foregroundStyle(.primary)
+                                                .foregroundStyle(AppTheme.primaryInk)
                                             Text("\(integration.id) · \(integration.keyLabel)")
-                                                .font(.caption2)
+                                                .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
-                                        Spacer()
+                                        Spacer(minLength: 4)
                                         Image(systemName: "chevron.right")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(.tertiary)
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .padding(.vertical, 2)
+                                    .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                    } header: {
-                        Text("Провайдеры")
-                    } footer: {
-                        Text("Можно добавить несколько API к одному провайдеру и переключаться между ними в чате.")
-                    }
+                    }.listRowBackground(AppTheme.cardBackground)
                 } else if let selected {
                     Section("Провайдер") {
                         HStack(spacing: 12) {
@@ -113,19 +101,19 @@ struct AddProviderView: View {
                             }
                             .font(.caption.weight(.semibold))
                         }
-                    }
+                    }.listRowBackground(AppTheme.cardBackground)
 
                     Section("Название API") {
                         TextField("Например, Рабочий ключ", text: $label)
                             .textInputAutocapitalization(.sentences)
-                    }
+                    }.listRowBackground(AppTheme.cardBackground)
 
                     Section("API-ключ") {
                         SecureField(selected.keyLabel, text: $key)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .textContentType(.password)
-                    }
+                    }.listRowBackground(AppTheme.cardBackground)
 
                     Section {
                         Button {
@@ -143,21 +131,27 @@ struct AddProviderView: View {
                         .disabled(!canSave)
                     } footer: {
                         Text("Название поможет отличить ключи в списке моделей и настройках.")
-                    }
+                    }.listRowBackground(AppTheme.cardBackground)
                 }
 
                 if let errorText {
                     Section {
                         Text(errorText)
                             .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                            .foregroundStyle(AppTheme.danger)
+                    }.listRowBackground(Color.clear)
                 }
             }
-            .listStyle(.insetGrouped)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if selected == nil {
+                    CatalogSearchField(text: $search, placeholder: CatalogLanguage.text("Поиск провайдера", "Search provider", "Пошук провайдера"))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+            }
+            .integrationSurface()
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(Text("Новый провайдер"))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(Text(verbatim: selected?.name ?? CatalogLanguage.text("Провайдеры", "Providers", "Провайдери")))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
@@ -169,42 +163,16 @@ struct AddProviderView: View {
                 await load()
             }
         }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            TextField("Поиск провайдера", text: $search)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-
-            if !search.isEmpty {
-                Button {
-                    search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .accentActionForeground()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Очистить поиск")
-            }
-        }
-        .padding(.vertical, 2)
+        .integrationSheetBackdrop()
     }
 
     private func providerIcon(_ integration: IntegrationInfo) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(AppTheme.accent.opacity(0.12))
-            Image(systemName: "server.rack")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
-        }
-        .frame(width: 30, height: 30)
+        Image(systemName: "server.rack")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(AppTheme.accent)
+            .frame(width: 42, height: 42)
+            .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityHidden(true)
     }
 
     private var canSave: Bool {

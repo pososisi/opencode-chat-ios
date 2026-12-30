@@ -191,7 +191,7 @@ export function captureEGMNative(binary,args,{cwd,env,signal,input,timeout=15000
 }
 export function createNativeEGMPlugin({engine,stateDir,binary,options,capture=captureEGMNative}){
   const source=nativePath(stateDir,'egm-native-plugin'), installRoot=nativePath(stateDir,'egm-native-review')
-  let installing=false
+  let installing=false,toggleCapability
   const listArgs=engine==='codex'?['plugin','list','--marketplace','egm','--json']:['plugin','list','--json']
   const marketplaceArgs=['plugin','marketplace','add',source,...(engine==='codex'?['--json']:[])]
   const installArgs=engine==='codex'?['plugin','add','egm@egm','--json']:['plugin','install','egm@egm']
@@ -232,24 +232,55 @@ export function createNativeEGMPlugin({engine,stateDir,binary,options,capture=ca
     try{
       const [rows,sourceVerified,market]=await Promise.all([list(),verifySource(),marketplaceState()])
       if(market==='external')return {state:'external'}
-      const installed=rows.find(row=>row?.installed!==false&&row?.enabled===true&&row?.version===egmNativeVersion)
+      const installed=rows.find(row=>row?.installed!==false&&typeof row?.enabled==='boolean'&&row?.version===egmNativeVersion)
       // Codex exposes exact marketplace source; Claude may expose it only via
       // the installed-plugin registry. Verify the latter only after our own
       // pinned install and an actual CLI listing of the enabled package.
       const claudeRoot=engine==='claude'?nativePath(options().env.CLAUDE_CONFIG_DIR||nativePath(options().env.HOME,'.claude'),'plugins','cache','egm','egm',egmNativeVersion):''
       const matchingSource=engine==='codex'?installed?.marketplaceSource?.sourceType==='local'&&installed.marketplaceSource.source===source:
         !!installed&&installed.installPath===claudeRoot&&pinnedTree(claudeRoot)
-      return {state:installed&&sourceVerified&&matchingSource&&market==='managed'?'installed':rows.length?'external':'notInstalled'}
+      return {state:installed&&sourceVerified&&matchingSource&&market==='managed'?(installed.enabled?'installed':'disabled'):rows.length?'external':'notInstalled'}
     }catch{return {state:'unsupported'}}
   }
-  async function status(){if(installing)return {state:'installing'};return inspect()}
+  async function canToggle(){
+    if(toggleCapability!==undefined)return toggleCapability
+    // Capability is queried from this actual installed CLI. Never assume the
+    // upstream command exists or substitute uninstall/reinstall.
+    try{
+      const help=await cli(['plugin','--help'])
+      toggleCapability=help.code===0&&/(?:^|\n)\s+enable(?:\s|$)/i.test(help.data)&&/(?:^|\n)\s+disable(?:\s|$)/i.test(help.data)
+    }catch{toggleCapability=false}
+    return toggleCapability
+  }
+  async function withToggle(info){
+    return ['installed','disabled'].includes(info.state)?{...info,canToggle:await canToggle()}:info
+  }
+  async function status(){if(installing)return {state:'installing'};return withToggle(await inspect())}
+  async function toggle(p={}){
+    if(p?.confirmed!==true||typeof p.enabled!=='boolean'||Object.keys(p).length!==2)throw Error('Confirm native plugin activation')
+    if(installing)throw Error('Plugin operation already running')
+    installing=true
+    try{
+      const before=await inspect()
+      if(!['installed','disabled'].includes(before.state)||!await canToggle())throw Error('Verified native activation unavailable')
+      const expected=p.enabled?'installed':'disabled'
+      if(before.state===expected)return withToggle(before)
+      // Fixed exact managed ID only. CLI changes native activation, retaining
+      // the pinned package, marketplace, keys, configuration and files.
+      const changed=await cli(['plugin',p.enabled?'enable':'disable','egm@egm'])
+      if(changed.code!==0)throw Error('Native plugin activation failed')
+      const after=await inspect()
+      if(after.state!==expected)throw Error('Native plugin activation was not verified')
+      return withToggle(after)
+    }finally{installing=false}
+  }
   async function install(p={}){
     if(p?.confirmed!==true||Object.keys(p).length!==1)throw Error('Confirm official plugin installation')
     if(installing)throw Error('Plugin installation already running')
     installing=true
     try{
       const before=await inspect()
-      if(before.state==='installed')return before
+      if(before.state==='installed')return withToggle(before)
       if(before.state!=='notInstalled')throw Error('Remove or verify the existing native EGM plugin separately')
       if(!await verifySource()){
         // Never overwrite an unrelated source directory.
@@ -279,7 +310,7 @@ export function createNativeEGMPlugin({engine,stateDir,binary,options,capture=ca
       if(added.code!==0)throw Error('Native EGM installation failed')
       const after=await inspect()
       if(after.state!=='installed')throw Error('Native EGM installation could not be verified')
-      return after
+      return withToggle(after)
     }finally{installing=false}
   }
   function reviewDirectory(){
@@ -322,5 +353,5 @@ export function createNativeEGMPlugin({engine,stateDir,binary,options,capture=ca
       return (route.key?answer.replaceAll(route.key,'[REDACTED]'):answer).slice(0,limit)
     }finally{nativeRemove(directory,{recursive:true,force:true})}
   }
-  return {status,install,run,busy:()=>installing}
+  return {status,install,toggle,run,busy:()=>installing}
 }

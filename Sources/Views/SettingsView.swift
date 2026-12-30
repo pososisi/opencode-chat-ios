@@ -31,6 +31,7 @@ struct SettingsView: View {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
                 LanguageSettingsRow()
+                WorkspaceSettingsRow()
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 NavigationLink {

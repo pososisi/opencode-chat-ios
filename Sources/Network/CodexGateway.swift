@@ -68,6 +68,7 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var supportsVoiceConversationContext = false
     @Published private(set) var supportsThreadManagement = false
     @Published private(set) var supportsWorkspaceTrash = false
+    @Published private(set) var supportsWorkspaceImport = false
     @Published private(set) var confirmedIntegrations = false
     @Published private(set) var hermesProvidersSupported = false
     @Published private(set) var hermesMultipleModelsSupported = false
@@ -118,7 +119,7 @@ final class CodexGateway: ObservableObject {
         warming = nil
         wakeGeneration = UUID()
         claudeAccountLoginPresented = false; suppressClaudeKeyRestore = false
-        ready = false; reachable = false; code = ""; egmNativeSupported = false; egmBundled = false; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false
+        ready = false; reachable = false; code = ""; egmNativeSupported = false; egmBundled = false; integrationActivationSupported = false; integrationIsolationSupported = false; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false; supportsWorkspaceImport = false
     }
     func setNetworkActive(_ active: Bool) {
         guard isNetworkActive != active else { return }
@@ -512,6 +513,8 @@ final class CodexGateway: ObservableObject {
     var supportsSystemXtoolBackgroundImport: Bool { supportsXtoolBackgroundImport && certificatePin == nil && base?.scheme == "https" }
     private(set) var automaticXtool = false
     @Published var xtoolEnabled = false
+    private(set) var integrationActivationSupported = false
+    private(set) var integrationIsolationSupported = false
     @Published var buildWatch = UUID()
     private(set) var projectsEnabled = false
     private var projectLayoutVersion = 0
@@ -861,6 +864,13 @@ final class CodexGateway: ObservableObject {
     }
 
     private func callOnce(_ method: String, _ params: CodexJSON) async throws -> CodexJSON {
+        let importReceiptScope = (method.hasPrefix("workspace/import") || method == "workspace/obsidianVault") ? nativeAuthScope : nil
+        func verifyImportScope() throws {
+            if let importReceiptScope {
+                try Task.checkCancellation()
+                guard isNetworkActive, nativeAuthScope == importReceiptScope else { throw CancellationError() }
+            }
+        }
         var params = params
         if method == "turn/start", params["serviceTierForTurn"] == nil, supportsFast { params["serviceTierForTurn"] = fast ? "fast" : "default" }
         if method == "turn/start", let thread = params["threadId"] as? String {
@@ -882,7 +892,9 @@ final class CodexGateway: ObservableObject {
         }
         defer { if serial { signing = false } }
         let local = method.hasPrefix("workspace/") || method.hasPrefix("fs/") || method.hasPrefix("terminal/") || method == "plugin/catalog" || method == "plugin/actionStatus" || method == "integration/actionStatus"
+        try verifyImportScope()
         let nonce = try await challenge()
+        try verifyImportScope()
         guard let challenge = nonce["challenge"] as? String else { throw GatewayError("Неверный ответ") }
         let data = try JSONSerialization.data(withJSONObject: [
             "keyId": key, "challenge": challenge, "method": method, "params": params
@@ -893,11 +905,12 @@ final class CodexGateway: ObservableObject {
         } else {
             proof = try await attest.generateAssertion(key, clientDataHash: Data(SHA256.hash(data: data)))
         }
+        try verifyImportScope()
         let submittedScope = loadedModelScope
         let submittedConnection = connectionID
-        let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history")
+        let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history") || method.hasPrefix("workspace/import")
         let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: method == "egm/pluginInstall" ? 240 : (backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60)), diagnosticMethod: method)
-        if submittedConnection == connectionID && method == "egm/pluginInstall" { egmPluginRevision += 1 }
+        if submittedConnection == connectionID && ["egm/pluginInstall", "egm/pluginToggle"].contains(method) { egmPluginRevision += 1 }
         if submittedConnection == connectionID {
             observeLiveWork(method: method, parameters: params, result: result)
             if ["terminal/status", "terminal/start", "terminal/stop"].contains(method),
@@ -997,6 +1010,52 @@ final class CodexGateway: ObservableObject {
         }
         guard cwd == root, directories.contains(first) else { throw WorkspaceError.invalidPath }
         return directories
+    }
+
+    @MainActor
+    func importWorkspaceFile(path: String, fullAccess: Bool, expectedScope: String,
+                             reader: WorkspaceImportReader, size: Int64,
+                             progress: @escaping @MainActor (Int64) -> Void) async throws {
+        guard supportsWorkspaceImport else { throw WorkspaceImportError.updateRequired }
+        guard size >= 0 && size <= WorkspaceImportLimits.maxBytes,
+              WorkspaceImportLimits.validName((path as NSString).lastPathComponent) else { throw WorkspaceImportError.invalidFile }
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard isNetworkActive, nativeAuthScope == expectedScope else { throw CancellationError() }
+        }
+        try checkScope()
+        let begin = try await call("workspace/importStart", ["path": path, "size": size, "fullAccess": fullAccess], allowWakeRetry: false)
+        guard let id = begin["id"] as? String, id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              begin["chunkSize"] as? Int == WorkspaceImportLimits.chunkBytes else { throw WorkspaceImportError.unconfirmed }
+        do {
+            try checkScope()
+            var offset: Int64 = 0
+            while offset < size {
+                let data = try await reader.next()
+                try checkScope()
+                guard !data.isEmpty, offset + Int64(data.count) <= size else { throw WorkspaceImportError.changed }
+                let expected = offset + Int64(data.count)
+                let receipt = try await call("workspace/importChunk", ["id": id, "offset": offset, "dataBase64": data.base64EncodedString()], allowWakeRetry: false)
+                try checkScope()
+                guard (receipt["offset"] as? NSNumber)?.int64Value == expected else { throw WorkspaceImportError.unconfirmed }
+                offset = expected
+                progress(offset)
+            }
+            let digest = try await reader.digest()
+            try checkScope()
+            let finish = try await call("workspace/importFinish", ["id": id, "sha256": digest], allowWakeRetry: false)
+            try checkScope()
+            guard finish["path"] as? String == path, (finish["size"] as? NSNumber)?.int64Value == size else { throw WorkspaceImportError.unconfirmed }
+        } catch {
+            // A fresh task may cancel an upload on the same still-active
+            // destination even when the view's own task was cancelled.
+            // If the profile changed, server-side TTL cleans the orphan.
+            Task { @MainActor in
+                guard isNetworkActive, nativeAuthScope == expectedScope else { return }
+                _ = try? await call("workspace/importCancel", ["id": id], allowWakeRetry: false)
+            }
+            throw error
+        }
     }
 
     func workspaceDirectory(path: String, fullAccess: Bool = false) async throws -> [CodexJSON] {
@@ -1167,6 +1226,7 @@ final class CodexGateway: ObservableObject {
         supportsVoiceConversationContext = status["voiceConversationContext"] as? Bool == true
         supportsThreadManagement = status["threadManagement"] as? Bool == true
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
+        supportsWorkspaceImport = status["workspaceImport"] as? Bool == true
         confirmedIntegrations = status["confirmedIntegrations"] as? Bool == true
         hermesProvidersSupported = actual == "hermes" && status["hermesProviders"] as? Bool == true
         claudeAPIKeySupported = actual == "claude" && status["claudeAPIKeyAuth"] as? Bool == true
@@ -1190,6 +1250,8 @@ final class CodexGateway: ObservableObject {
         plan = status["plan"] as? String ?? ""
         supportsXtool = status["xtool"] as? Bool == true
         automaticXtool = status["automaticXtool"] as? Bool == true
+        integrationActivationSupported = status["integrationActivation"] as? Bool == true
+        integrationIsolationSupported = status["integrationIsolation"] as? Bool == true
         xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
         supportsXtoolImport = status["xtoolImport"] as? Bool == true

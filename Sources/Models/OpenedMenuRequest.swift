@@ -20,7 +20,7 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static let services = [
-        "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "agent-skills", "egm-review", "context7", "playwright-cli", "chrome-devtools", "cli-hub", "exa", "brave", "tavily", "perplexity",
+        "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "obsidian", "agent-skills", "egm-review", "context7", "playwright-cli", "chrome-devtools", "cli-hub", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
         "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
     ]
@@ -36,6 +36,7 @@ struct OpenedMenuRequest: Hashable {
         "chrome-devtools": "Owner-confirmed scoped Chrome DevTools package installation only. No personal browser or automatic launch; verify actual runtime separately.",
         "egm-review": "Owner-confirmed independent plan review after verified native plugin installation on Codex/Claude, or the bundled Ensemble adaptation. Other engines use self-review guidance only. A settings receipt is not a completed independent review.",
         "agent-skills": "28 bundled skills and 1 reviewed reference. Request only the relevant skill by exact ID from the read-only catalog; no automatic actions or hooks.",
+        "obsidian": "Project-local Obsidian-format notes and three bundled file-format references. Use only the owner-enabled project vault, no automatic ingestion, app, subscription, API key or cross-server sync.",
         "graphify": "Local code knowledge graph. Install the CLI through owner-confirmed settings, then use it in the selected project to map code relationships and query architecture; no API key for code-only extraction.",
         "xtool": "Install or verify Swift, xtool and an owner-supplied Apple SDK on the server; compile unsigned iOS apps with owner confirmation.",
         "exa": "Semantic web search and page text; good for finding conceptually related technical documentation and research.",
@@ -134,7 +135,6 @@ struct OpenedMenuRequest: Hashable {
     }
 
     static func catalog(engine: String) -> String {
-        let accountPath = TelegramAccount.base(engine) ?? "unavailable"
         let menuServices = settings.filter { ["codex", "opencode", "opencode-free"].contains(engine) || $0 != "plugins" }
         let pluginNote: String
         switch engine {
@@ -154,10 +154,11 @@ struct OpenedMenuRequest: Hashable {
         Settings-only menus: \(menuServices.joined(separator: ", ")).
         \(pluginNote)
         Reviewed CLI-Hub tools (slug: executable): \(CLIHubCatalog.tools.filter(\.canInstall).map { $0.id + ": " + $0.executable }.joined(separator: ", ")).
-        CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the executable at $HOME/.local/share/openedchat/cli-hub/<slug>/bin/<entry-point> and its --help (for Reverse API Engineer check Python package metadata instead); never install directly or assume backend readiness. Reverse API Engineer requires separate owner approval before capture, only authorized test sites and a fresh isolated browser without real sessions. Keep default private capture storage outside projects; never read, print, copy, export or back up raw HAR, cookies, credentials or configuration.
+        CLI-Hub: use [[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]] (replace shotcut with a reviewed slug from the catalog). After an installed receipt, check the mandatory integration manager via /usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) cli-hub:<slug> then use run \(engine) cli-hub:<slug> --workspace "$PWD" -- <arguments> (for Reverse API Engineer check Python package metadata instead); never install directly or assume backend readiness. Reverse API Engineer requires separate owner approval before capture, only authorized test sites and a fresh isolated browser without real sessions. Keep default private capture storage outside projects; never read, print, copy, export or back up raw HAR, cookies, credentials or configuration.
         Agent Skills: query opened_list_actions with service agent-skills for the compact index, then specify the exact skill ID to read that one Markdown file. No automatic installs, permissions, commits or releases.
-        Graphify: offer the owner-confirmed graphify settings card if the CLI is missing. Check "$HOME/.local/share/openedchat/graphify/current/bin/graphify" --help using the permitted project terminal. From the selected project, use extract . --code-only, query, path and explain; confirm the actual graph exists. No automatic hooks, native skill registration, external semantic API, or paid service is enabled. Do not read credentials or index other projects.
-        Telegram: inspect the live catalog service telegram first; only request [[opened-menu: {"action":"connect","service":"telegram"}]] when sign-in or installation is required, and recommend a separate account. If connected, do not ask to reconnect; unverified is unknown, not disconnected. Never ask for a tdata file in chat. With a verified login use the CLI at "\(accountPath)/tg" --config "\(accountPath)/gotd.cli.yaml" --account default; consult --help. Never access other engines' sessions, ask for credentials, copy session files, mass-message, or run external writes without explicit owner confirmation of the exact recipient and action. Respect native sandbox and Telegram terms.
+        Obsidian: read service obsidian through the actual catalog for the three file-format references. Use the owner-confirmed project vault only for requested notes; no automatic memory, sync or secret handling.
+        Graphify: offer the owner-confirmed graphify settings card if the CLI is missing. Use /usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" run \(engine) graphify --workspace "$PWD" -- --help in the permitted project terminal. Never launch the raw executable. From the selected project, use extract . --code-only, query, path and explain; confirm the actual graph exists. No automatic hooks, native skill registration, external semantic API, or paid service is enabled. Do not read credentials or index other projects.
+        Telegram: inspect the live catalog service telegram first; only request [[opened-menu: {"action":"connect","service":"telegram"}]] when sign-in or installation is required, and recommend a separate account. If connected, do not ask to reconnect; unverified is unknown, not disconnected. Never ask for a tdata file in chat. With a verified login use the mandatory integration manager /usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" run \(engine) telegram -- <arguments>; consult --help. Never invoke raw account CLI. Never access other engines' sessions, ask for credentials, copy session files, mass-message, or run external writes without explicit owner confirmation of the exact recipient and action. Respect native sandbox and Telegram terms.
         No keys are exposed. Proposals do not run commands, clone repositories, change remotes or start builds.
         """
     }

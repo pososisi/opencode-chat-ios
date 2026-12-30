@@ -62,7 +62,9 @@ struct FilesTabView: View {
     }
 
     private var fileBody: some View {
-            Group {
+            let importScope = store.workspaceImportScope
+            let importFullAccess = serverBrowsing
+            return Group {
                 if let root {
                     if scope == .project, let project {
                         ProjectFilesView(project: project, onRootBack: rootBack) { attachment in
@@ -86,6 +88,9 @@ struct FilesTabView: View {
                                 try await store.createWorkspaceItem(directory: root, path: relative, isDirectory: isDirectory, serverBrowsing: serverBrowsing)
                             }, onRootBack: rootBack, trash: serverBrowsing ? nil : { entry in
                                 try await store.trashWorkspaceItem(directory: root, path: entry.path, isDirectory: entry.isDirectory)
+                            }, importScope: importScope, importFile: { relative, reader, size, progress in
+                                try await store.importWorkspaceFile(directory: root, path: relative, serverBrowsing: importFullAccess,
+                                                                    expectedScope: importScope, reader: reader, size: size, progress: progress)
                             }).id(root + String(describing: scope))
                     }
                 } else if let failure {

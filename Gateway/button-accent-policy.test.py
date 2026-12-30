@@ -25,7 +25,6 @@ welcome = read('Sources/Views/ServicePicker.swift').split('struct WelcomeAction:
 assert '.buttonStyle(AccentGradientPillButtonStyle())' in welcome
 assert 'AppTheme.actionGradient' in read('Sources/Views/AccentGradientPillButtonStyle.swift')
 for filename, action in [
-    ('AddProviderView', 'Image(systemName: "xmark.circle.fill")'),
     ('CatalogSearch', 'Image(systemName: "xmark.circle.fill")'),
     ('IntegrationCredentialControls', 'Image(systemName: revealed ? "eye.slash" : "eye")'),
     ('MarkdownText', 'Image(systemName: copied ? "checkmark" : "doc.on.doc")'),
@@ -39,6 +38,9 @@ for filename, action in [
 ]:
     code = read('Sources/Views/' + filename + '.swift')
     assert action in code and '.accentActionForeground(' in code.split(action, 1)[1][:700], filename
+# The provider picker now uses the shared search field; its clear action is
+# covered by the CatalogSearch assertion above.
+assert 'CatalogSearchField(text: $search' in read('Sources/Views/AddProviderView.swift')
 preview = read('Sources/Views/InteractiveImagePreview.swift')
 assert 'button.tintColor = UIColor(AccentActionForeground.color(darkSurface: true))' in preview
 gallery = read('Sources/Views/AttachmentPickers.swift')
@@ -57,5 +59,5 @@ for name in ('ModelsView', 'CodexModelsView'):
     assert 'Image(systemName: "plus.circle").accentActionForeground()' in code, name
     assert 'StableMenuContent(snapshot: MenuContentSnapshot' in code and '.equatable()' in code
 for name in ('CustomProviderView', 'CodexModelsView'):
-    assert 'Button("Сохранить") { save() }.tint(AppTheme.accent)' in read('Sources/Views/' + name + '.swift')
+    assert "CustomKeySaveButton(enabled: canSave" in read("Sources/Views/" + name + ".swift")
 print('Button accents: native tint, custom action foreground/fallback, semantic recording and disabled, media add, fixed chrome and unchanged gradient')

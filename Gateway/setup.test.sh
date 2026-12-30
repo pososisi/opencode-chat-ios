@@ -29,6 +29,8 @@ export OPENED_FOREGROUND=1 OPENED_IOS=0 OPENED_HOST=127.0.0.1
 timeout 2 bash setup.sh > "$HOME/out" || [[ $? == 124 ]]
 grep -q '^https://127.0.0.1:8787#oc1[.]' "$HOME/out"
 cmp Gateway/server.mjs "$dir/server.mjs"
+cmp Gateway/integration-isolator.py "$HOME/.local/share/openedchat/integration-isolator.py"
+test "$(cat "$HOME/.local/share/openedchat/integration-state/codex/workspace-root")" = "$HOME/work"
 echo 'Setup and download integrity checks passed'
 for target in 'https://8787-test.sbx.sandboxes-cloud.docker.com' 'https://proxy.example.org'; do
   export OPENED_HOST="$target"

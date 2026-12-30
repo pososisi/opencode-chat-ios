@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,mkdirSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {createEnsembleEngine} from './ensemble-engine.mjs'
 
@@ -37,4 +37,19 @@ test('Ensemble retains terminal messages and reconciles a late summary without r
  const count=reads
  await engine.rpc('thread/read',{threadId:thread.id})
  assert.equal(reads,count);assert.equal(submissions,1)
+})
+
+test('Old completed Ensemble chats do not expose persisted system messages or control markers',async t=>{
+ const dir=mkdtempSync(tmpdir()+'/ensemble-old-feed-'),project=dir+'/work',state=dir+'/state'
+ mkdirSync(project);mkdirSync(state)
+ const turn={id:'old-turn',status:'completed',model:'codex+claude',items:[
+  {id:'system-old',type:'agentMessage',openedMember:'ensemble',text:'joined /private/internal/path'},
+  {id:'real-old',type:'agentMessage',openedMember:'codex-1',text:'Real reply'},
+  {id:'marker-old',type:'agentMessage',openedMember:'claude-2',text:'<<COLLAB_DONE>>'}
+ ]}
+ writeFileSync(state+'/ensemble-threads.json',JSON.stringify({'old-thread':{id:'old-thread',cwd:project,model:'codex+claude',turns:[turn]}}))
+ const engine=createEnsembleEngine({cwd:project,stateDir:state,requestOverride:async()=>assert.fail('Completed history should stay local')})
+ t.after(()=>{engine.close();rmSync(dir,{recursive:true,force:true})})
+ const result=await engine.rpc('thread/read',{threadId:'old-thread'})
+ assert.deepEqual(result.thread.turns[0].items.map(x=>x.id),['real-old'])
 })

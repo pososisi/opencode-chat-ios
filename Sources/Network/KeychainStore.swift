@@ -113,7 +113,7 @@ enum KeychainStore {
 /// Fixed service identifiers only. Shared keys may be copied to the selected,
 /// already connected server; explicit disconnections remain respected.
 enum SharedIntegrationCredentials {
-    private static let allowed: Set<String> = ["exa","juice","cloudflare","openai","brave","tavily","perplexity","firecrawl","steel","stability","recraft","gemini","openrouter-images"]
+    static let allowed: Set<String> = ["exa","juice","cloudflare","openai","brave","tavily","perplexity","firecrawl","steel","stability","recraft","gemini","openrouter-images"]
     private static func suppressionSlot(_ name: String, scope: String) -> String {
         "opened.sync.disabled." + scope + "." + name
     }
@@ -137,18 +137,21 @@ enum SharedIntegrationCredentials {
     }
     /// Read the actual credential for a named server without changing the
     /// shared default if another server uses a different key.
-    static func saveBackup(_ key: String, name: String, scope: String, account: String? = nil) throws {
+    static func saveBackup(_ key: String, name: String, scope: String, account: String? = nil, updateSharedDefault: Bool = true) throws {
         guard allowed.contains(name), !key.isEmpty else { return }
         let entry = BackupEntry(key: key, account: account)
         let bytes = try JSONEncoder().encode(entry)
         guard KeychainStore.save(String(decoding: bytes, as: UTF8.self), for: backupSlot(name, scope: scope)) else {
             throw GatewayError("Could not save integration key to Keychain.")
         }
-        if self.key(name) == nil { save(key, name: name, account: account) }
+        if updateSharedDefault, self.key(name) == nil { save(key, name: name, account: account) }
     }
     private static func backup(_ name: String, scope: String) -> BackupEntry? {
         guard allowed.contains(name), let raw = KeychainStore.read(backupSlot(name, scope: scope)) else { return nil }
         return try? JSONDecoder().decode(BackupEntry.self, from: Data(raw.utf8))
+    }
+    static func savedServerAccount(_ name: String, sourceScope: String) -> String? {
+        backup(name, scope: sourceScope)?.account
     }
     static func savedServerKey(_ name: String, sourceScope: String) -> String? {
         backup(name, scope: sourceScope)?.key

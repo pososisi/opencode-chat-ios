@@ -44,6 +44,23 @@ struct ProjectPickerAnchor<Label: View, Content: View>: View {
     }
 }
 
+/// Shared project card geometry for OpenCode and the other engines. Keep the
+/// visual surface and tap target on the same continuous rounded outline.
+extension View {
+    func projectPickerCard() -> some View {
+        self
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .projectPickerCardSurface()
+    }
+
+    func projectPickerCardSurface() -> some View {
+        let radius: CGFloat = 24
+        return self
+            .background(JuiceCardBackground(cornerRadius: radius))
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
 private struct ProjectPickerWidth: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

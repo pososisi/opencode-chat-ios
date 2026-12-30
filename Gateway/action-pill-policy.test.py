@@ -31,7 +31,8 @@ assert '.buttonStyle(.plain)' not in welcome and 'RoundedRectangle' not in welco
 for name in ('LinkServerView', 'ServicePicker', 'ClaudeAccountLoginView', 'EnsembleMemberConnectionView'):
     assert 'WelcomeAction(title:' in read(name), name
 assert 'WelcomeAction(title: isConnecting ? "Подключаемся…" : "Подключиться", action: connect)\n                    .disabled(!canConnect)' in read('LinkServerView')
-assert 'WelcomeAction(title: busy ? t("Сохраняем…"' in read('EnsembleMemberConnectionView')
+assert "CustomKeySaveButton(enabled: providerCanSave, busy: busy)" in read("EnsembleMemberConnectionView")
+assert "WelcomeAction(title: busy" in read("CustomKeyForm")
 assert 'role: .destructive' in read('EnsembleMemberConnectionView')
 about = read('AboutOpenedChatView')
 assert 'Link(destination: repository)' in about and '.modifier(AccentGradientPillSurface())' in about

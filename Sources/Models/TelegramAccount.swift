@@ -25,13 +25,18 @@ enum TelegramAccount {
     valid_binary() {
       [ -d "$base" ] && [ "$(realpath "$base")" = "$base" ] && [ -O "$base" ] &&
       [ -f "$base/tg" ] && [ ! -L "$base/tg" ] && [ -O "$base/tg" ] &&
-      [ -x "$base/tg" ] && printf '%s  %s\n' "$binary_hash" "$base/tg" | sha256sum -c - >/dev/null 2>&1 &&
-      timeout 10 "$base/tg" --help >/dev/null 2>&1
+      [ -x "$base/tg" ] && printf '%s  %s\n' "$binary_hash" "$base/tg" | sha256sum -c - >/dev/null 2>&1
     }
     """#
 
     private static let installBody = #"""
-    if valid_binary; then echo OPENED_TG_INSTALLED; exit 0; fi
+    if valid_binary; then
+      observation=$(/usr/bin/python3 -I "$manager" status "$ENGINE" telegram 2>/dev/null) || { echo OPENED_TG_UNVERIFIED; exit 0; }
+      if printf '%s\n' "$observation" | grep -Fxq OPENED_INTEGRATION_ENABLED=0; then echo OPENED_TG_DISABLED; exit 0; fi
+      if ! printf '%s\n' "$observation" | grep -Fxq OPENED_ISOLATION=network-shared; then echo OPENED_TG_UNVERIFIED; exit 0; fi
+      echo OPENED_TG_INSTALLED; exit 0
+    fi
+    /usr/bin/python3 -I "$manager" status "$ENGINE" telegram >/dev/null
     if [ -e "$base/tg" ] || [ -L "$base/tg" ]; then echo OPENED_TG_INVALID; exit 0; fi
     for util in curl tar mktemp; do
       command -v "$util" >/dev/null || { echo OPENED_TG_DEPENDENCIES; exit 0; }
@@ -46,8 +51,8 @@ enum TelegramAccount {
     tar -xOzf "$temp/release.tar.gz" tg > "$temp/tg"
     printf '%s  %s\n' "$binary_hash" "$temp/tg" | sha256sum -c - >/dev/null || { echo OPENED_TG_INVALID; exit 0; }
     chmod 700 "$temp/tg"
-    timeout 10 "$temp/tg" --help >/dev/null 2>&1 || { echo OPENED_TG_INVALID; exit 0; }
-    ln -- "$temp/tg" "$base/tg" 2>/dev/null || true
+    timeout 15 /usr/bin/python3 -I "$manager" stage "$ENGINE" telegram --stage "$temp" -- "$temp/tg" --help >/dev/null 2>&1 || { echo OPENED_TG_ISOLATION_UNAVAILABLE; exit 0; }
+    mv -T --no-clobber -- "$temp/tg" "$base/tg" 2>/dev/null || true
     valid_binary || { echo OPENED_TG_INVALID; exit 0; }
     echo OPENED_TG_INSTALLED
     """#
@@ -57,6 +62,9 @@ enum TelegramAccount {
       if [ -e "$base/tg" ] || [ -L "$base/tg" ]; then echo OPENED_TG_INVALID; else echo OPENED_TG_MISSING; fi
       exit 0
     fi
+    observation=$(/usr/bin/python3 -I "$manager" status "$ENGINE" telegram 2>/dev/null) || { echo OPENED_TG_UNVERIFIED; exit 0; }
+    if printf '%s\n' "$observation" | grep -Fxq OPENED_INTEGRATION_ENABLED=0; then echo OPENED_TG_DISABLED; exit 0; fi
+    if ! printf '%s\n' "$observation" | grep -Fxq OPENED_ISOLATION=network-shared; then echo OPENED_TG_UNVERIFIED; exit 0; fi
     # Never output phone, username, session data, config or raw auth errors.
     if [ ! -f "$base/gotd.cli.yaml" ] || [ -L "$base/gotd.cli.yaml" ]; then echo OPENED_TG_INSTALLED; exit 0; fi
     found=0
@@ -65,7 +73,7 @@ enum TelegramAccount {
     done
     [ "$found" = 1 ] || { echo OPENED_TG_INSTALLED; exit 0; }
     unset TG_ACCOUNT TG_PASSWORD TG_PROXY APP_ID APP_HASH BOT_TOKEN
-    if timeout 25 "$base/tg" --config "$base/gotd.cli.yaml" --account default whoami >/dev/null 2>&1 </dev/null; then
+    if timeout 25 /usr/bin/python3 -I "$manager" run "$ENGINE" telegram -- whoami >/dev/null 2>&1 </dev/null; then
       echo OPENED_TG_CONNECTED
     else
       echo OPENED_TG_UNVERIFIED
@@ -74,7 +82,7 @@ enum TelegramAccount {
 
     static func command(_ engine: String, install: Bool) -> String? {
         guard let base = base(engine) else { return nil }
-        return "bash -c " + quote("base=\"\(base)\"\n" + prelude + "\n" + (install ? installBody : checkBody))
+        return "bash -c " + quote("base=\"\(base)\"\nENGINE=" + engine + "\nmanager=\"$HOME/.local/share/openedchat/integration-isolator.py\"\n" + prelude + "\n" + (install ? installBody : checkBody))
     }
 
     /// Only for an interactive SSH/server console owned by the user. No secret,
@@ -102,12 +110,30 @@ enum TelegramAccount {
         stty -echo
         "$base/tg" --config "$base/gotd.cli.yaml" --account default login --phone=
         """#
-        return "bash -c " + quote(script)
+        return ownerCommand(engine, script: script)
     }
 
     static func logoutCommand(_ engine: String) -> String? {
         guard let base = base(engine) else { return nil }
-        return "\"\(base)/tg\" --config \"\(base)/gotd.cli.yaml\" --account default logout"
+        let script = "base=\"\(base)\"\n" + prelude + "\n" + #"valid_binary && \"$base/tg\" --config \"$base/gotd.cli.yaml\" --account default logout"#
+        return ownerCommand(engine, script: script)
+    }
+
+    private static func ownerCommand(_ engine: String, script: String) -> String {
+        let lock = #"""
+        import fcntl,os,stat,sys
+        from pathlib import Path
+        base=Path.home()/".local/share/openedchat/accounts"/sys.argv[1]/"telegram"
+        root=base.lstat()
+        assert stat.S_ISDIR(root.st_mode) and root.st_uid==os.getuid() and base.resolve()==base
+        fd=os.open(base/".login.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        st=os.fstat(fd)
+        assert stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and st.st_mode&0o077==0
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        os.set_inheritable(fd,True)
+        os.execv("/bin/bash",["bash","-c",sys.argv[2]])
+        """#
+        return "/usr/bin/python3 -I -c " + quote(lock) + " " + quote(engine) + " " + quote(script)
     }
 
     private static func quote(_ value: String) -> String {

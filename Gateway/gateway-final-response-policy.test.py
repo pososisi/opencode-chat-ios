@@ -18,7 +18,7 @@ assert 'readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingSta
 assert 'await reload(quiet: true)' in s and 'if failures < 6 { continue }' in s
 assert 'Response text has not arrived yet. Check the chat.' in read
 assert 'The turn completed, but the response text has not arrived yet.' in s
-assert 'finalReplyCache.reconciled(rawTurns, scope: cacheScope)' in read and 'finalReplyCache.remember(turns, scope: cacheScope)' in read
+assert 'finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns), scope: cacheScope)' in read and 'finalReplyCache.remember(turns, scope: cacheScope)' in read
 assert 'finalReplyCache = DeskFinalReplyCache()' in s
 assert 'priorText.hasPrefix(incomingText)' in s
 assert 'openedFinalPending' in read

@@ -198,6 +198,8 @@ struct XtoolChatCard: View {
                path.hasSuffix(".ipa") { artifactPath = path }
         case "buildFailed":
             status = L10n.text("Ошибка сборки")
+        case "disabled":
+            status = CatalogLanguage.text("xtool отключён", "xtool disabled", "xtool вимкнено")
         case "needsSetup":
             status = L10n.text("Сначала установите / проверьте xtool и iOS SDK.")
         default: return false
@@ -220,7 +222,7 @@ struct XtoolChatCard: View {
                 switch host {
                 case .openCode:
                     let command = try action == .setup ? OpenCodeXtool.setupCommand() :
-                        OpenCodeXtool.buildCommand(configuration: action.rawValue)
+                        OpenCodeXtool.buildCommand(configuration: action.rawValue, isFree: store.isOpenCodeFree)
                     let result = try await store.createShell(command: command, directory: directory)
                     nextJob = result.id
                     LiveWork.set("opencode.xtool." + scope, kind: action == .setup ? .setup : .build, count: 1)
@@ -290,6 +292,9 @@ struct XtoolChatCard: View {
                         let lines = output.components(separatedBy: .newlines)
                         if action == .setup {
                             setupResult(lines.contains("@ready") && !state.failed ? "ready" : lines.contains("@missing") && !state.failed ? "missing" : "failed")
+                        } else if lines.contains("@integrationDisabled") {
+                            status = CatalogLanguage.text("xtool отключён", "xtool disabled", "xtool вимкнено")
+                            rememberTerminal("disabled")
                         } else if lines.contains("@needsSetup") {
                             status = L10n.text("Сначала установите / проверьте xtool и iOS SDK.")
                             rememberTerminal("needsSetup")

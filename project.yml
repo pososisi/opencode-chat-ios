@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.78"
-    CURRENT_PROJECT_VERSION: "89"
+    MARKETING_VERSION: "0.9.79"
+    CURRENT_PROJECT_VERSION: "90"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -41,6 +41,10 @@ targets:
       - path: Gateway/ensemble-engine.mjs
         buildPhase: resources
       - path: Gateway/egm-review.mjs
+        buildPhase: resources
+      - path: Gateway/integration-isolator-bootstrap.sh
+        buildPhase: resources
+      - path: Gateway/integration-isolator.py
         buildPhase: resources
       - path: Gateway/opencode-install.sh
         buildPhase: resources

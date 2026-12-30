@@ -8,24 +8,18 @@ struct CodexTabs: View {
     let disconnect: () -> Void
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        WorkspaceAwareTabView(selection: $selectedTab) {
             CodexDesk(folder: $projectFolder)
-                .modifier(TabContentFade(index: 0, selection: selectedTab))
-                .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right").symbolVariant(.fill) }
-                .tag(0)
+        } workspace: {
             WorkspaceSections {
                 CodexFiles(path: projectFolder.isEmpty ? ProjectLayout.defaultPath(root: api.cwd) : projectFolder)
             } terminal: {
                 CodexConsole(directory: projectFolder.isEmpty ? ProjectLayout.defaultPath(root: api.cwd) : projectFolder)
             }
-            .modifier(TabContentFade(index: 2, selection: selectedTab))
-            .tabItem { WorkspaceTabLabel() }
-            .tag(2)
+        } settings: {
             NavigationStack {
                 CodexSettings(directory: projectFolder.isEmpty ? ProjectLayout.defaultPath(root: api.cwd) : projectFolder, disconnect: disconnect)
-            }.modifier(TabContentFade(index: 4, selection: selectedTab))
-                .tabItem { Label("Настройки", systemImage: "gearshape").symbolVariant(.fill) }
-                .tag(4)
+            }
         }
         .background { AppBackdrop().ignoresSafeArea() }
         .tint(AppTheme.accent)
@@ -46,7 +40,6 @@ struct CodexSettings: View {
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
     @State private var showClaudeAPIForm = false
-    @State private var claudeAPIKey = ""
     @State private var confirmClaudeKeyRemoval = false
 
     var body: some View {
@@ -66,6 +59,7 @@ struct CodexSettings: View {
                     SettingsRow(title: "Внешний вид", subtitle: theme.preset.name, symbol: "paintpalette.fill")
                 }
                 LanguageSettingsRow()
+                WorkspaceSettingsRow()
             }.listRowBackground(AppTheme.cardBackground)
             Section("Рабочее пространство") {
                 if api.supportsLimits {
@@ -140,20 +134,9 @@ struct CodexSettings: View {
                     if api.claudeAPIKeyConfigured {
                         Label("Anthropic API", systemImage: "checkmark.circle.fill").foregroundStyle(AppTheme.accent)
                     }
-                    if showClaudeAPIForm {
-                        ClaudeAPIKeyField(key: $claudeAPIKey)
-                        Button(ClaudeAPIKeyField.loginTitle) {
-                            api.error = nil
-                            api.run {
-                                try await api.loginClaudeAPIKey(claudeAPIKey)
-                                claudeAPIKey = ""; showClaudeAPIForm = false
-                            }
-                        }.disabled(api.busy || claudeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Отмена") { claudeAPIKey = ""; showClaudeAPIForm = false }
-                    } else {
-                        Button(api.claudeAPIKeyConfigured ? CatalogLanguage.text("Заменить API-ключ", "Replace API key", "Замінити API-ключ") : ClaudeAPIKeyField.loginTitle) { showClaudeAPIForm = true }
-                            .disabled(api.busy)
-                    }
+                    Button { showClaudeAPIForm = true } label: {
+                        Text(verbatim: "Custom Key")
+                    }.disabled(api.busy)
                     if api.claudeAPIKeyConfigured {
                         Button(CatalogLanguage.text("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { confirmClaudeKeyRemoval = true }
                             .disabled(api.busy)
@@ -191,6 +174,7 @@ struct CodexSettings: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showClaudeAPIForm) { ClaudeCustomKeyView(api: api) }
         .refreshable { await measureConnection() }
         .alert(confirmLogout ? L10n.text("Выйти из ChatGPT на сервере?") : L10n.text("Отключиться от сервера?"),
                isPresented: Binding(get: { confirmLogout || confirmDisconnect }, set: { shown in

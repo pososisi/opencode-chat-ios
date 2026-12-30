@@ -253,6 +253,7 @@ private struct EngineWorkspace: View {
             guard canMonitorConnection, !Task.isCancelled else { return }
             if profile.kind.usesOpenCode {
                 await store.ping()
+                scheduleBackupOnce()
             } else {
                 do {
                     guard let latency = try await gateway.probeLatency(), canMonitorConnection, !Task.isCancelled else { continue }
@@ -260,8 +261,8 @@ private struct EngineWorkspace: View {
                     engines.measure(quality, latency: latency, for: profile.id)
                     if engines.wakeStatus == .offline {
                         engines.report(.idle, for: profile.id)
-                        scheduleBackupOnce()
                     }
+                    scheduleBackupOnce()
                 } catch {
                     guard canMonitorConnection, !Task.isCancelled else { return }
                     backupScheduled = false
@@ -280,8 +281,7 @@ private struct EngineWorkspace: View {
         } else {
             guard gateway.ready, gateway.reachable else { return }
         }
-        backupScheduled = true
-        autoBackup.schedule(profile: profile, store: store, api: profile.kind.usesOpenCode ? nil : gateway)
+        backupScheduled = autoBackup.schedule(profile: profile, store: store, api: profile.kind.usesOpenCode ? nil : gateway)
     }
 
     private func connect() async {
@@ -352,31 +352,16 @@ struct OpenCodeTabs: View {
 
     var body: some View {
         Group {
-                TabView(selection: tabSelection) {
+                WorkspaceAwareTabView(selection: tabSelection) {
                     ChatsView()
-                        .modifier(TabContentFade(index: 0, selection: router.selectedTab))
-                        .tabItem {
-                            Label("Чаты", systemImage: "bubble.left.and.bubble.right")
-                                .symbolVariant(.fill)
-                        }
-                        .tag(0)
-
+                } workspace: {
                     WorkspaceSections {
                         FilesTabView(embedsNavigation: false)
                     } terminal: {
                         TerminalTabView(embedsNavigation: false)
                     }
-                    .modifier(TabContentFade(index: 2, selection: router.selectedTab))
-                    .tabItem { WorkspaceTabLabel() }
-                    .tag(2)
-
+                } settings: {
                     SettingsView()
-                        .modifier(TabContentFade(index: 4, selection: router.selectedTab))
-                        .tabItem {
-                            Label("Настройки", systemImage: "gearshape")
-                                .symbolVariant(.fill)
-                        }
-                        .tag(4)
                 }
                 .tint(AppTheme.accent)
                 .foregroundStyle(AppTheme.primaryInk)

@@ -194,7 +194,10 @@ def main():
     if action=="launch":
         if not shutil.which("openssl"): return output({"state":"unsupported","step":0})
         verify(base)
-        lock=os.open(base/".login.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        lock=os.open(base/".login.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        locked=os.fstat(lock)
+        if not stat.S_ISREG(locked.st_mode) or locked.st_uid!=os.getuid() or locked.st_nlink!=1 or locked.st_mode&0o077:
+            os.close(lock); return output({"state":"unsupported","step":0})
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:

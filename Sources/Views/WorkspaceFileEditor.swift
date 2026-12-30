@@ -66,6 +66,8 @@ struct WorkspaceBrowser: View {
     // callback here means the same Up control also works at the initial folder.
     var onRootBack: (() -> Void)? = nil
     var trash: ((WorkspaceEntry) async throws -> String)? = nil
+    var importScope = ""
+    var importFile: WorkspaceImportTransfer? = nil
 
     @State private var history: [String] = [""]
     @State private var entries: [WorkspaceEntry] = []
@@ -82,6 +84,12 @@ struct WorkspaceBrowser: View {
     @State private var pendingTrash: WorkspaceEntry?
     @State private var showTrashConfirmation = false
     @State private var trashReceipt: String?
+    @State private var showingImport = false
+    @State private var importDestination: String?
+    @State private var importReceiptScope = ""
+    @State private var importTask: Task<Void, Never>?
+    @State private var importProgress: Double?
+    @State private var importStatus: String?
 
 
     private var current: String { history.last ?? "" }
@@ -123,6 +131,17 @@ struct WorkspaceBrowser: View {
                 Section {
                     Label("Старая версия сервера: чтение и скачивание доступны. Обновите сервер для редактирования.", systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let importStatus {
+                Section {
+                    Text(verbatim: importStatus).font(.caption)
+                    if let importProgress {
+                        ProgressView(value: importProgress).tint(AppTheme.accent)
+                    }
+                    if importTask != nil {
+                        Button("Отмена") { importTask?.cancel() }
+                    }
                 }
             }
             if let problem {
@@ -209,6 +228,16 @@ struct WorkspaceBrowser: View {
                         Button { newName = ""; createKind = true; showingCreate = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
                         Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
                     }
+                    if importFile != nil {
+                        Button {
+                            importDestination = current
+                            importReceiptScope = importScope
+                            showingImport = true
+                        } label: {
+                            Label(CatalogLanguage.text("Импорт файлов", "Import files", "Імпорт файлів"), systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(loading)
+                    }
                     Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
                 } label: { Image(systemName: "plus.circle").accentActionForeground() }
                     .disabled(busy || root.isEmpty)
@@ -250,8 +279,18 @@ struct WorkspaceBrowser: View {
                                 ask: ask.map { callback in { data in callback(entry, data) } })
         }
         .sheet(item: $export) { item in ActivityView(items: [item.url]) }
+        .fileImporter(isPresented: $showingImport, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard importReceiptScope == importScope, importDestination == current else { return }
+            switch result {
+            case .success(let urls): beginImport(urls)
+            case .failure(let error): problem = L10n.error(error)
+            }
+        }
+        .onChange(of: importScope) { _ in importTask?.cancel(); importDestination = nil }
+        .onChange(of: current) { _ in importTask?.cancel(); importDestination = nil; importStatus = nil }
+        .onDisappear { if importTask != nil { importTask?.cancel(); importDestination = nil } }
         .task(id: current) { await load() }
-        .refreshable { await load() }
+        .refreshable { if !busy { await load() } }
     }
 
     /// Draw suffix separately, so even very long names or large text sizes
@@ -301,6 +340,62 @@ struct WorkspaceBrowser: View {
             entries = []
             loadedPath = requested
             loading = false
+        }
+    }
+
+    @MainActor private func beginImport(_ urls: [URL]) {
+        guard let importFile, !busy, !urls.isEmpty, let destination = importDestination,
+              importReceiptScope == importScope, destination == current else { return }
+        busy = true
+        problem = nil
+        importStatus = nil
+        importProgress = nil
+        let expectedScope = importReceiptScope
+        importTask = Task { @MainActor in
+            var completed = 0
+            var failed: [String] = []
+            defer { busy = false; importTask = nil; importProgress = nil; importDestination = nil }
+            for (index, url) in urls.enumerated() {
+                guard !Task.isCancelled, expectedScope == importScope, destination == current else { break }
+                let name = url.lastPathComponent
+                let reader = WorkspaceImportReader(url)
+                importStatus = "\(index + 1)/\(urls.count) · " + name
+                importProgress = nil
+                do {
+                    let size = try await reader.prepare()
+                    try Task.checkCancellation()
+                    guard expectedScope == importScope, destination == current,
+                          WorkspaceImportLimits.validName(name) else { throw WorkspaceImportError.invalidName }
+                    let path = destination.isEmpty ? name : (destination as NSString).appendingPathComponent(name)
+                    importProgress = size == 0 ? 1 : 0
+                    try await importFile(path, reader, size) { bytes in
+                        if expectedScope == importScope, destination == current {
+                            importProgress = size == 0 ? 1 : min(1, Double(bytes) / Double(size))
+                        }
+                    }
+                    completed += 1
+                } catch is CancellationError {
+                    await reader.close()
+                    break
+                } catch {
+                    failed.append(name + ": " + L10n.error(error))
+                }
+                await reader.close()
+            }
+            guard expectedScope == importScope, destination == current else { return }
+            let cancelled = Task.isCancelled
+            importStatus = (cancelled
+                ? CatalogLanguage.text("Импорт остановлен", "Import stopped", "Імпорт зупинено")
+                : CatalogLanguage.text("Импортировано", "Imported", "Імпортовано"))
+                + " · \(completed)/\(urls.count)"
+            // Keep the already loaded list visible; refresh only this folder.
+            if !cancelled { await load() }
+            else if completed > 0, importDestination == destination {
+                // Cancelled tasks cannot refresh the network themselves.
+                // Only refresh when the user cancelled within this view.
+                Task { @MainActor in await load() }
+            }
+            if !failed.isEmpty { problem = failed.joined(separator: "\n") }
         }
     }
 

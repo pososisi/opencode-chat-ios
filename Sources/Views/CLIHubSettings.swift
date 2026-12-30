@@ -63,6 +63,7 @@ struct CLIHubSettings: View {
     @State private var inventoryChecked = false
     @State private var checkingInventory = false
     @State private var inventoryError = ""
+    private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var connected: Bool { api.map { $0.ready && $0.terminalToolsSupported } ?? (store.connection != nil) }
 
@@ -159,7 +160,7 @@ struct CLIHubSettings: View {
         do {
             var output = ""
             if let api {
-                let start = try await api.call("terminal/start", ["command": CLIHubCatalog.inventory, "cwd": directory, "direct": true, "fullAccess": false])
+                let start = try await api.call("terminal/start", ["command": CLIHubCatalog.inventory(engine: engine), "cwd": directory, "direct": true, "fullAccess": false])
                 guard let id = start["id"] as? String else { throw GatewayError("No CLI inventory job") }
                 while scope == original && !Task.isCancelled {
                     let state = try await api.call("terminal/status", ["id": id])
@@ -172,7 +173,7 @@ struct CLIHubSettings: View {
                 if directory.isEmpty { path = try await store.openCodeProjectsRoot() }
                 else { path = directory }
                 guard scope == original, path.hasPrefix("/"), path != "/" else { throw CancellationError() }
-                let job = try await store.createShell(command: CLIHubCatalog.inventory, directory: path)
+                let job = try await store.createShell(command: CLIHubCatalog.inventory(engine: engine), directory: path)
                 while scope == original && !Task.isCancelled {
                     let state = try await store.shellStatus(id: job.id, directory: path)
                     if !state.isRunning {
@@ -253,13 +254,14 @@ private struct CLIHubDetail: View {
     @State private var jobID: String?
     @State private var jobDirectory = ""
 
+    private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var key: String { OpenCodeXtool.key(scope, "cli-hub." + tool.id) }
     private var connected: Bool { api.map { $0.ready && $0.terminalToolsSupported } ?? (store.connection != nil) }
     private var mayPrepare: Bool {
         connected && tool.canInstall && !busy && jobID == nil && probe?.installed != true
     }
-    private var executablePath: String { "$HOME/" + tool.relativeExecutable }
+    private var executablePath: String { "$HOME/.local/share/openedchat/integration-isolator.py run " + engine + " cli-hub:" + tool.id + " --workspace … --" }
 
     var body: some View {
         List {
@@ -279,6 +281,7 @@ private struct CLIHubDetail: View {
                 Text(verbatim: "CLI " + tool.version)
                     .font(.caption).foregroundStyle(.secondary)
             }.listRowBackground(AppTheme.cardBackground)
+            if probe?.installed == true { ManagedIntegrationToggle(activation: .cli(tool), api: api, directory: directory, parentBusy: busy || jobID != nil) }
             Section {
                 if let probe {
                     Label(probe.os + " · " + probe.arch, systemImage: "server.rack")
@@ -517,7 +520,7 @@ private struct CLIHubDetail: View {
         status = cliText("Проверяем сервер…", "Checking server…", "Перевіряємо сервер…")
         defer { busy = false }
         do {
-            let output = try await readOnlyJob(CLIHubCatalog.check(tool), original: original)
+            let output = try await readOnlyJob(CLIHubCatalog.check(tool, engine: engine), original: original)
             guard let result = CLIHubProbe(output), output.contains("OPENED_CLI_CHECK_OK") else { throw GatewayError("Не удалось прочитать состояние сервера") }
             guard scope == original, !Task.isCancelled else { return }
             probe = result; log = ""; status = ""
@@ -598,7 +601,7 @@ private struct CLIHubDetail: View {
 
     private func install(_ preview: CLIHubInstallPreview) async {
         guard mayPrepare, scope == preview.scope,
-              let command = CLIHubCatalog.install(tool, packages: preview.requestedPackages, approvedPlanHash: preview.hash) else { return }
+              let command = CLIHubCatalog.install(tool, engine: engine, packages: preview.requestedPackages, approvedPlanHash: preview.hash) else { return }
         let original = scope, savedKey = key
         busy = true; log = ""
         status = cliText("Устанавливаем…", "Installing…", "Встановлюємо…")

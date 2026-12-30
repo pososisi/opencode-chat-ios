@@ -71,6 +71,8 @@ export GATEWAY_PORT="$(free_port)"
 # Refuse to disrupt any pre-existing service in the test environment.
 node -e 'const s=require("net").createServer();s.once("error",()=>process.exit(1));s.listen(23000,"127.0.0.1",()=>s.close())'
 bash ensemble-setup.sh start >"$tmp/out"
+cmp Gateway/integration-isolator.py "$HOME/.local/share/openedchat/integration-isolator.py"
+test "$(cat "$HOME/.local/share/openedchat/integration-state/ensemble/workspace-root")" = "$HOME/work"
 grep -q 'https://ensemble.example.invalid#oc1.system.' "$tmp/out"
 node -e 'fetch("http://127.0.0.1:23000/api/v1/health").then(r=>r.json()).then(x=>{if(x.status!=="healthy")process.exit(1)})'
 node -e 'fetch("http://127.0.0.1:"+process.env.GATEWAY_PORT+"/health").then(r=>r.json()).then(x=>{if(!x.ok)process.exit(1)})'

@@ -19,7 +19,11 @@ assert 'nativeMode != .blocked' in desk
 for method in ['openVoiceConversation()', 'submitVoiceTranscript(_ text:', 'send(confirmedNative:']:
     assert 'guard nativeLaunchAllowed' in desk.split('func '+method,1)[1].split('\n    }',1)[0]
 assert 'guard confirmedNative || !needsNativeLaunchConfirmation else' in desk
-assert 'api.nativeAccessRequired && api.engineID != "hermes"' in desk
+assert 'api.nativeAccessRequired && !["hermes", "ensemble"].contains(api.engineID)' in desk
+assert 'if ["hermes", "ensemble"].contains(api.engineID) && mode == .confirm' in menu
+assert 'guard api.nativeToolsAvailable else' in desk
+assert 'OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS' in read("Gateway/install.sh")
+assert 'Each team run requires confirmation' not in read("Sources/Views/ServicePicker.swift")
 assert 'Запись технически не заблокирована' in desk
 assert 'nativeMode.policy' in desk
 gateway=read('Sources/Network/CodexGateway.swift')

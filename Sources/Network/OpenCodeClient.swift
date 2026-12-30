@@ -62,6 +62,16 @@ final class ProjectVideoNoRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// Only XIP uploads use this typed HTTP limit signal. Other binary writes
+/// retain their existing error and request behavior.
+private enum XcodeChunkUploadError: LocalizedError {
+    case payloadTooLarge
+
+    var errorDescription: String? {
+        CatalogLanguage.text("Сервер ограничивает размер части XIP.", "The server limits XIP chunk size.", "Сервер обмежує розмір частини XIP.")
+    }
+}
+
 struct OpenCodeClient {
     let baseURL: URL
     let password: String
@@ -847,7 +857,8 @@ struct OpenCodeClient {
         body: Data?,
         contentType: String?,
         timeout: TimeInterval = 30,
-        missingConfigPath: String? = nil
+        missingConfigPath: String? = nil,
+        detectXcodeChunkLimit: Bool = false
     ) async throws -> Data {
         guard !Task.isCancelled, lease?.isActive != false else { throw CancellationError() }
         let startedAt = Date()
@@ -906,6 +917,10 @@ struct OpenCodeClient {
             throw OpenCodeError.conflict
         }
 
+        if detectXcodeChunkLimit && http.statusCode == 413 {
+            throw XcodeChunkUploadError.payloadTooLarge
+        }
+
         guard (200..<300).contains(http.statusCode) else {
             if let expected = missingConfigPath,
                let payload = try? JSONDecoder().decode(ServerErrorPayload.self, from: data),
@@ -929,6 +944,70 @@ struct OpenCodeClient {
 
         outcome = .success
         return data
+    }
+
+    func requireIntegrationManager(engine: String, directory: String?) async throws {
+        guard ["opencode", "opencode-free"].contains(engine) else { throw OpenCodeError.decoding }
+        let result = try await workspaceShell(directory: directory ?? "/",
+            command: ManagedIntegrationActivation.manager + " status " + engine + " agent-skills")
+        guard ManagedIntegrationActivation.parse(result)?.isolation == "managed-reference" else {
+            throw GatewayError("Mandatory integration manager unavailable; update server")
+        }
+    }
+
+    private struct NativePluginInventory: Decodable {
+        struct Row: Decodable {
+            struct State: Decodable { let status: String }
+            let id: String
+            let state: State
+        }
+        let data: [Row]
+    }
+
+    func contextModeRuntime(directory: String?) async throws -> Bool? {
+        let result: NativePluginInventory = try await get("/api/plugin", query: locationQuery(directory))
+        guard result.data.contains(where: { $0.id.hasPrefix("opencode.") && $0.state.status == "active" }) else { return nil }
+        let matches = result.data.filter { $0.id == "context-mode" }
+        guard matches.count <= 1 else { return nil }
+        if let row = matches.first { return row.state.status == "active" ? true : nil }
+        return false
+    }
+
+    func contextModeConfig(directory: String?) async throws -> (OpenCodeConfigSnapshot, [String], Bool)? {
+        let documents: [ConfigDocumentInfo] = try await get("/api/config", query: locationQuery(directory))
+        var candidate: (OpenCodeConfigSnapshot, [String], Bool)?
+        var seen = Set<String>()
+        for document in documents where document.type == "document" && OpenCodeConfigSnapshot.validPath(document.path) {
+            guard seen.insert(document.path).inserted else { continue }
+            guard let text = try await readConfigFile(path: document.path) else { continue }
+            // Do not rewrite JSONC, legacy syntax, complex options, or any ambiguous entry.
+            let snapshot = try OpenCodeConfigSnapshot(path: document.path, text: text)
+            if snapshot.root["plugin"] != nil { return nil }
+            guard let raw = snapshot.root["plugins"] else { continue }
+            guard let entries = raw as? [String] else { return nil }
+            let matches = entries.filter { $0.lowercased().contains("context-mode") }
+            guard !matches.isEmpty else { continue }
+            guard candidate == nil, document.path.hasSuffix("/opencode/opencode.json") || document.path.hasSuffix("/opencode/opencode.jsonc"),
+                  matches.filter({ $0 == "context-mode" }).count == 1, matches.filter({ $0 == "-context-mode" }).count <= 1,
+                  matches.allSatisfy({ $0 == "context-mode" || $0 == "-context-mode" }),
+                  !entries.contains(where: { $0 == "-*" || $0 == "*" || $0.hasSuffix(".*") }) else { return nil }
+            candidate = (snapshot, entries, !entries.contains("-context-mode"))
+        }
+        return candidate
+    }
+
+    func setContextModeConfig(directory: String?, enabled: Bool) async throws {
+        guard let (snapshot, entries, previous) = try await contextModeConfig(directory: directory) else { throw GatewayError("Context Mode configuration not uniquely verified") }
+        guard previous != enabled else { return }
+        var root = snapshot.root
+        var updated = entries.filter { $0 != "-context-mode" }
+        if !enabled { updated.append("-context-mode") }
+        root["plugins"] = updated
+        try await writeConfiguration(snapshot, root: root)
+        guard let (_, _, observed) = try await contextModeConfig(directory: directory), observed == enabled else { throw OpenCodeError.conflict }
+        // A native hook belongs to the engine; reload is not a promise that it
+        // has unloaded in existing sessions. The UI checks live inventory.
+        try await reloadLocations()
     }
 
     func fetchConfigDocuments() async throws -> [ConfigDocumentInfo] {
@@ -974,7 +1053,8 @@ struct OpenCodeClient {
         for index in stride(from: 0, to: fields.count, by: 2) {
             guard let type = String(data: fields[index], encoding: .utf8),
                   let name = String(data: fields[index + 1], encoding: .utf8),
-                  !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
+                  !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+                  !name.hasPrefix(".opened-import-") else { continue }
             let child = path.isEmpty ? name : (path as NSString).appendingPathComponent(name)
             entries.append(RemoteFileEntry(path: child, type: type == "d" ? "directory" : "file"))
         }
@@ -991,7 +1071,7 @@ struct OpenCodeClient {
             home=$(realpath -e -- "$HOME") || return 1
             uid=$(id -u) || return 1
             test "$uid" != 0 || return 1
-            case "$p/" in */.reverse-api/*) return 1;; esac
+            case "$p/" in */.reverse-api/*|*/.opened-import-*/*) return 1;; esac
             if test -n "${RAE_HOME:-}"; then
                 private=$(realpath -e -- "$RAE_HOME" 2>/dev/null) || private=""
                 case "$private" in /*) if test "$private" != / && test "$private" != "$home"; then
@@ -1203,6 +1283,116 @@ struct OpenCodeClient {
         }
     }
 
+    /// Upload only into the owner-selected directory, using the existing
+    /// authenticated binary write API. Every chunk goes to a private staging
+    /// directory; only the verified completed part is linked into place.
+    func importWorkspaceFile(directory: String, path: String, serverBrowsing: Bool,
+                             reader: WorkspaceImportReader, size: Int64,
+                             progress: @escaping @MainActor (Int64) -> Void) async throws {
+        guard size >= 0 && size <= WorkspaceImportLimits.maxBytes,
+              WorkspaceImportLimits.validName((path as NSString).lastPathComponent) else { throw WorkspaceImportError.invalidFile }
+        let absolute = try workspaceAbsolutePath(root: directory, relative: path)
+        let parent = (absolute as NSString).deletingLastPathComponent
+        let stage = (parent as NSString).appendingPathComponent(".opened-import-" + UUID().uuidString.lowercased())
+        let part = stage + "/part", chunk = stage + "/chunk"
+        let qParent = workspaceQuote(parent), qStage = workspaceQuote(stage), qPart = workspaceQuote(part)
+        let qChunk = workspaceQuote(chunk), target = workspaceQuote(absolute)
+        let scope = ownerBrowseCheck(parent, enabled: serverBrowsing) + workspaceParentCheck(root: directory, absolute: absolute)
+            + "; test \"$(realpath -e -- " + qParent + ")\" = " + qParent
+        let absent = "; if test -e " + target + " || test -L " + target + "; then echo 'Destination exists'; exit 1; fi"
+        // Sweep only our own stale private stages in this particular folder.
+        // A profile change cannot wake the old server for cleanup; retrying
+        // import here will remove incomplete expired stages.
+        let sweep = """
+        find \(qParent) -mindepth 1 -maxdepth 1 -type d -uid "$(id -u)" -name '.opened-import-????????-????-????-????-????????????' -mmin +30 -exec sh -c '
+          for d do
+            name=${d##*/}
+            printf "%s\\n" "$name" | grep -Eq "^\\.opened-import-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" || continue
+            test "$(stat -c %a -- "$d")" = 700 || continue
+            for f in "$d/part" "$d/chunk"; do
+              if test -f "$f" && test ! -L "$f" && test "$(stat -c %u:%h -- "$f")" = "$(id -u):1"; then rm -- "$f"; fi
+            done
+            rmdir -- "$d" 2>/dev/null || true
+          done
+        ' sh {} +
+        """
+        let begin = "set -eu; " + scope + absent + "; " + sweep + "; " +
+            "test $(find " + qParent + " -mindepth 1 -maxdepth 1 -type d -uid $(id -u) -name '.opened-import-????????-????-????-????-????????????' -printf x | wc -c) -lt 2; " +
+            "df -Pk -- " + qParent + " | awk -v n=" + String((size + 1024 * 1024 + 1023) / 1024) + " 'NR==2 {if($4<n) exit 1}'; " +
+            "(umask 077; mkdir -- " + qStage + "; set -C; : > " + qPart + "); stat -c '%d:%i' -- " + qStage
+        let stamp = try await workspaceShell(directory: directory, command: begin)
+        guard stamp.range(of: #"^[0-9]+:[0-9]+$"#, options: .regularExpression) != nil else { throw WorkspaceImportError.unconfirmed }
+        let stageCheck = "test ! -L " + qStage + "; test \"$(realpath -e -- " + qStage + ")\" = " + qStage +
+            "; test \"$(stat -c %d:%i -- " + qStage + ")\" = " + workspaceQuote(stamp) +
+            "; test \"$(stat -c %u:%a -- " + qStage + ")\" = \"$(id -u):700\""
+        let check = "set -eu; " + scope + absent + "; " + stageCheck +
+            "; test -f " + qPart + "; test ! -L " + qPart +
+            "; test \"$(stat -c %u:%h -- " + qPart + ")\" = \"$(id -u):1\""
+        let cleanup = "set -eu; " + stageCheck + "; rm -f -- " + qPart + " " + qChunk + "; rmdir -- " + qStage
+        do {
+            var offset: Int64 = 0
+            while offset < size {
+                let bytes = try await reader.next()
+                try Task.checkCancellation()
+                guard !bytes.isEmpty, offset + Int64(bytes.count) <= size else { throw WorkspaceImportError.changed }
+                _ = try await workspaceShell(directory: directory, command: check + "; test ! -e " + qChunk + "; test ! -L " + qChunk)
+                try await writeFileData(path: chunk, data: bytes)
+                let append = check + "; test -f " + qChunk + "; test ! -L " + qChunk +
+                    "; test \"$(stat -c %u:%h -- " + qChunk + ")\" = \"$(id -u):1\"" +
+                    "; test $(wc -c < " + qPart + ") -eq " + String(offset) +
+                    "; test $(wc -c < " + qChunk + ") -eq " + String(bytes.count) +
+                    "; cat -- " + qChunk + " >> " + qPart + "; rm -- " + qChunk
+                _ = try await workspaceShell(directory: directory, command: append)
+                offset += Int64(bytes.count)
+                await progress(offset)
+            }
+            let digest = try await reader.digest()
+            let finish = check + "; test $(wc -c < " + qPart + ") -eq " + String(size) +
+                "; test \"$(sha256sum < " + qPart + " | cut -d ' ' -f 1)\" = " + workspaceQuote(digest) +
+                "; ln -T -- " + qPart + " " + target + "; rm -- " + qPart + "; rmdir -- " + qStage
+            _ = try await workspaceShell(directory: directory, command: finish, timeout: 600)
+        } catch {
+            // Run only against this immutable client and its still-active lease.
+            Task { if lease?.isActive != false { _ = try? await workspaceShell(directory: directory, command: cleanup) } }
+            throw error
+        }
+    }
+
+    /// Check/create only the fixed project vault. No note data, arbitrary path
+    /// or broader filesystem access is sent to the server.
+    func obsidianVault(project: String, enable: Bool) async throws -> String {
+        guard project.hasPrefix("/"), project != "/", !project.contains("\0"),
+              !project.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw WorkspaceError.invalidPath }
+        let script = #"""
+        set -eu
+        root=$(realpath -e -- "${OPENED_PROJECTS_ROOT:-$HOME/work}")
+        test "$root" != /
+        test "$(dirname -- "$1")" = "$root"
+        case "${1##*/}" in .*|'') exit 1;; esac
+        test ! -L "$1" && test -d "$1" && test "$(realpath -e -- "$1")" = "$1"
+        cd -P -- "$1"
+        test "$(pwd -P)" = "$1"
+        test "$(stat -c '%d:%i' -- .)" = "$(stat -c '%d:%i' -- "$1")"
+        if test -L obsidian-vault || { test -e obsidian-vault && ! test -d obsidian-vault; }; then
+          printf conflict
+        elif test -d obsidian-vault; then
+          test "$(realpath -e -- obsidian-vault)" = "$1/obsidian-vault"
+          printf ready
+        elif test "$2" = enable; then
+          (umask 077; mkdir -- obsidian-vault) || { test -d obsidian-vault && ! test -L obsidian-vault; }
+          test -d obsidian-vault && ! test -L obsidian-vault && test "$(realpath -e -- obsidian-vault)" = "$1/obsidian-vault"
+          printf ready
+        else
+          printf absent
+        fi
+        test "$(pwd -P)" = "$1" && test "$(stat -c '%d:%i' -- .)" = "$(stat -c '%d:%i' -- "$1")"
+        """#
+        let command = "bash -c " + workspaceQuote(script) + " sh " + workspaceQuote(project) + " " + (enable ? "enable" : "status")
+        let result = try await workspaceShell(directory: project, command: command)
+        guard ["ready", "absent", "conflict"].contains(result) else { throw WorkspaceError.unavailable }
+        return result
+    }
+
     func createWorkspaceItem(directory: String, path: String, isDirectory: Bool, serverBrowsing: Bool = false) async throws {
         let absolute = try workspaceAbsolutePath(root: directory, relative: path)
         guard !path.isEmpty else { throw WorkspaceError.invalidPath }
@@ -1312,7 +1502,7 @@ struct OpenCodeClient {
 
     private func workspaceAbsolutePath(root: String, relative: String) throws -> String {
         guard root.hasPrefix("/"), !relative.hasPrefix("/"),
-              !relative.contains("\0"), !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+              !relative.contains("\0"), !relative.split(separator: "/").contains(where: { $0 == "." || $0 == ".." || $0.hasPrefix(".opened-import-") })
         else { throw WorkspaceError.invalidPath }
         return relative.isEmpty ? root : (root as NSString).appendingPathComponent(relative)
     }
@@ -1708,6 +1898,24 @@ struct OpenCodeClient {
         return try OpenCodeConfigSnapshot(path: path, text: text)
     }
 
+    /// Read only the Steel session's server-advertised configuration folder.
+    /// Never search other profiles or use their saved integration keys.
+    func steelConfigurationSnapshot(folder: String) async throws -> OpenCodeConfigSnapshot? {
+        guard OpenCodeConfigSnapshot.validPath(folder) else { throw GatewayError("Invalid browser configuration") }
+        let documents = try await fetchConfigDocuments()
+        for document in documents.reversed() where document.type == "document" &&
+            OpenCodeConfigSnapshot.validPath(document.path) && (document.path as NSString).deletingLastPathComponent == folder {
+            if let text = try await readConfigFile(path:document.path) {
+                return try OpenCodeConfigSnapshot(path:document.path,text:text)
+            }
+        }
+        guard documents.contains(where: { $0.type == "directory" && $0.path == folder }) else {
+            return nil
+        }
+        let path = (folder as NSString).appendingPathComponent("opencode.json")
+        return try OpenCodeConfigSnapshot(path:path,text:try await readConfigFile(path:path))
+    }
+
     /// Enumerate only server-advertised config documents, in precedence
     /// order, for an explicit credential backup. Missing files are skipped.
     func configurationSnapshots() async throws -> [OpenCodeConfigSnapshot] {
@@ -1771,6 +1979,18 @@ struct OpenCodeClient {
         )
     }
 
+    private func writeXcodeChunk(path: String, data: Data) async throws {
+        _ = try await performRaw(
+            path: "/api/experimental/fs/write",
+            method: "POST",
+            query: [URLQueryItem(name: "path", value: path)],
+            body: data,
+            contentType: "application/octet-stream",
+            timeout: 240,
+            detectXcodeChunkLimit: true
+        )
+    }
+
     func beginXcodeArchive(size: Int64) async throws -> String {
         guard size >= 4, size <= XtoolArchiveReader.maxBytes else { throw GatewayError("Invalid Xcode archive size (maximum 32 GB)") }
         let begin = #"""
@@ -1799,7 +2019,7 @@ struct OpenCodeClient {
         stage=$(mktemp -d "$downloads/.opened-xip.XXXXXXXX")
         (set -C; : > "$stage/archive.part")
         printf '%s\n' "$stage"
-        """#.replacingOccurrences(of: "SIZE_KB", with: String((size + 4 * 1024 * 1024 + 1023) / 1024))
+        """#.replacingOccurrences(of: "SIZE_KB", with: String((size + 16 * 1024 * 1024 + 1023) / 1024))
         let stage = try await workspaceShell(directory: "/", command: begin)
         let parts = stage.split(separator: "/")
         guard stage.hasPrefix("/"), !stage.contains("\n"), !stage.contains("\0"),
@@ -1849,10 +2069,15 @@ struct OpenCodeClient {
         defer { try? handle.close() }
         try handle.seek(toOffset: UInt64(initial))
         var offset = initial
+        // Each chunk previously required two shell jobs (each job has several
+        // HTTP round trips) plus the binary upload. A bounded 16 MiB window
+        // amortizes that overhead, with 8/4 MiB compatibility fallback.
+        let minimumChunk = 4 * 1024 * 1024
+        var chunkLimit = 16 * 1024 * 1024
         await progress(offset, size)
         while offset < size {
             try await ensureActive()
-            let count = Int(min(size - offset, 4 * 1024 * 1024))
+            let count = Int(min(size - offset, Int64(chunkLimit)))
             var bytes = Data()
             bytes.reserveCapacity(count)
             while bytes.count < count {
@@ -1862,7 +2087,17 @@ struct OpenCodeClient {
             try await ensureActive()
             _ = try await workspaceShell(directory: "/", command: prefix + partGuard + "if test -e " + qChunk + " || test -L " + qChunk + "; then test -f " + qChunk + "; test ! -L " + qChunk + "; test $(stat -c %u -- " + qChunk + ") -eq $(id -u); test $(stat -c %h -- " + qChunk + ") -eq 1; rm -- " + qChunk + "; fi")
             try await ensureActive()
-            try await writeFileData(path: paths.chunk, data: bytes)
+            do {
+                try await writeXcodeChunk(path: paths.chunk, data: bytes)
+            } catch XcodeChunkUploadError.payloadTooLarge where count > minimumChunk {
+                // An oversized request may have left an uncommitted chunk
+                // on the server. Never advance the confirmed archive offset.
+                // The next preflight removes only that checked private file.
+                chunkLimit = max(minimumChunk, min(chunkLimit / 2, count / 2))
+                try await ensureActive()
+                try handle.seek(toOffset: UInt64(offset))
+                continue
+            }
             let append = prefix + partGuard + "test -f " + qChunk + "; test ! -L " + qChunk +
                 "; test $(stat -c %h -- " + qChunk + ") -eq 1; test $(stat -c %u -- " + qChunk + ") -eq $(id -u)" +
                 "; test $(wc -c < " + qChunk + ") -eq " + String(bytes.count) +

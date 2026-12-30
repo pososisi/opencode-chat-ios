@@ -54,7 +54,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
   const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
   const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
-    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/agent-skills.mjs" <<\'OPENED_SKILLS\'\n'+readFileSync(new URL('agent-skills.mjs',import.meta.url),'utf8')+'\nOPENED_SKILLS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+script.slice(script.indexOf('cd "$dir"'))
+    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/agent-skills.mjs" <<\'OPENED_SKILLS\'\n'+readFileSync(new URL('agent-skills.mjs',import.meta.url),'utf8')+'\nOPENED_SKILLS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+'cat > "$dir/integration-isolator.py" <<\'OPENED_ISOLATOR\'\n'+readFileSync(new URL('integration-isolator.py',import.meta.url),'utf8')+'\nOPENED_ISOLATOR\n/usr/bin/python3 -I "$dir/integration-isolator.py" install "$engine" --workspace-root "$WORKSPACE"\n'+script.slice(script.indexOf('cd "$dir"'))
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
@@ -216,7 +216,21 @@ echo @missing
   assert.equal((await call('xtool/status',{})).state,'idle')
   assert.equal((await call('xtool/start',{cwd:path,configuration:'release'})).state,'running')
   assert.equal((await call('xtool/start',{cwd:path,configuration:'debug'})).status,400)
+  // Disable after starting: the existing build runs to completion and the
+  // persisted automatic-build preference is not changed by the integration switch.
+  const markerDir=home+'/.local/share/openedchat/integration-state/codex'
+  mkdirSync(markerDir,{recursive:true})
+  const marker=markerDir+'/xtool.disabled'
+  writeFileSync(marker,'openedchat-disabled-v1\n')
+  assert.equal((await call('status',{})).xtoolEnabled,false)
   const built=await waitBuild()
+  assert.equal((await call('xtool/start',{cwd:path,configuration:'release'})).status,400)
+  assert.equal((await call('xtool/enable',{})).status,400)
+  // Keep the tool name registered so re-enabling works in existing chats,
+  // but the actual handler refuses to emit a confirmation marker while off.
+  assert.equal((await call('thread/start',{cwd:path})).dynamicTools.some(x=>x.name==='xtool_build'),true)
+  unlinkSync(marker)
+  assert.equal((await call('status',{})).xtoolEnabled,true)
   assert.equal(built.state,'finished')
   assert.ok(built.log.includes('dev build --ipa --configuration release'))
   assert.ok(!built.log.includes('--sign'))
@@ -256,7 +270,7 @@ echo @missing
       answer=await call('thread/read',{})
       if(answer.success===success&&answer.contentItems?.[0]?.text?.includes(expected))break
     }
-    assert.equal(answer.success,success)
+    assert.equal(answer.success,success, JSON.stringify({tool,args,answer}))
     assert(answer.contentItems[0].text.includes(expected))
     assert(!JSON.stringify(answer).includes('private-token'))
     if(args.service==='agent-skills'&&success){
@@ -293,6 +307,18 @@ echo @missing
   await call('xtool/start',{cwd:path,configuration:'debug'})
   assert.equal((await waitBuild()).state,'failed')
   assert.equal((await call('xtool/pending',{})).id,undefined)
+  writeFileSync(marker,'openedchat-disabled-v1\n')
+  await call('turn/start',{threadId:'disabled-agent-thread',cwd:path,sandboxPolicy:{type:'readOnly'},testTool:true})
+  let disabledReply
+  for(let n=0;n<40;n++){
+    await new Promise(resolve=>setTimeout(resolve,45))
+    disabledReply=await call('thread/read',{})
+    if(disabledReply.contentItems?.[0]?.text?.includes('xtool integration disabled'))break
+  }
+  assert.equal(disabledReply.success,false)
+  assert.match(disabledReply.contentItems[0].text,/xtool integration disabled/)
+  assert.doesNotMatch(disabledReply.contentItems[0].text,/\[\[xtool-build:/)
+  unlinkSync(marker)
   assert.equal((await call('thread/read',{crash:true})).status,400)
   // The HTTP listener survives process exit, the paired device still works,
   // and no potentially side-effecting call is replayed.

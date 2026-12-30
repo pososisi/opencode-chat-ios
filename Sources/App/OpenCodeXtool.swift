@@ -7,6 +7,7 @@ enum OpenCodeXtool {
     static let pathPrefix = #"export LD_LIBRARY_PATH="$HOME/.opened-chat/personal/ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; "#
     static let agentInstruction = """
     Opened Chat provides owner-confirmed xtool installation and iOS builds directly in this chat.
+    Check the current live xtool catalog first. If disabled, do not propose setup or build, reinstall it, or bypass the disabled integration. Only the owner can re-enable it.
     When the owner requests installation, reply with [[xtool-setup]] on its own line.
     When the owner requests an iOS build, finish the project edits, explain what will be built,
     then reply with [[xtool-build: release]] on its own line (debug only if requested).
@@ -73,8 +74,13 @@ enum OpenCodeXtool {
         return "bash -lc " + quote(command)
     }
 
-    static func buildCommand(configuration: String) -> String {
-        let command = pathPrefix + """
+    static func buildCommand(configuration: String, isFree: Bool = false) -> String {
+        let engine = isFree ? "opencode-free" : "opencode"
+        let guardCommand = """
+        marker="$HOME/.local/share/openedchat/integration-state/\(engine)/xtool.disabled"
+        if [ -e "$marker" ] || [ -L "$marker" ]; then echo @integrationDisabled; exit 4; fi
+        """
+        let command = guardCommand + "\n" + pathPrefix + """
         if ! swift --version >/dev/null 2>&1 || ! xtool --version >/dev/null 2>&1; then
             echo @needsSetup
             exit 2

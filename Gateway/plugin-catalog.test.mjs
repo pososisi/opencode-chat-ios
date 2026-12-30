@@ -15,7 +15,7 @@ function fixture(name,installed=false){
 const marketplace=(name,path,plugins)=>({marketplaces:[{name,path,plugins}],marketplaceLoadErrors:[]})
 function setup(rpc){
   const context=vm.createContext({rpc,createHash,randomBytes,isAbsolute,URL,Date})
-  vm.runInContext(block+'\nglobalThis.command=pluginCommand;globalThis.nativeInventory=nativePluginToolResult;globalThis.details=pluginDetails',context)
+  vm.runInContext(block+'\nmanagedIsolationPresent=()=>true;globalThis.command=pluginCommand;globalThis.nativeInventory=nativePluginToolResult;globalThis.details=pluginDetails',context)
   context.command.nativeInventory=context.nativeInventory
   context.command.details=context.details
   return context.command
@@ -138,6 +138,7 @@ test('plugin enablement writes only the catalog plugin config and rejects uninst
   const job=command('plugin/action',{key:good.key,confirmed:true,action:'disable',keyPath:'attacker'})
   await sleep(5)
   assert.equal(command('plugin/actionStatus',{job:job.id}).state,'ready')
+  assert.equal(command('plugin/actionStatus',{job:job.id}).enabled,false)
   assert.equal(calls[0].keyPath,'plugins.good@fixture')
   assert.equal(calls[0].value.enabled,false)
   assert.equal(command('plugin/catalog',{}).local.entries.find(e=>e.name==='good').enabled,false)
@@ -239,4 +240,39 @@ test('plugin details exposes only official app install pages, not opaque ID labe
   assert.equal(details.apps[1].installUrl,null)
   assert.equal(details.apps[2].installUrl,null)
   await assert.rejects(command.details({key:'unlisted'}),/catalog/)
+})
+
+// Exact native Context Mode identity, no raw third-party CLI fallback.
+test('Context Mode lifecycle verifies exact marketplace, plugin, and readback',async()=>{
+  let enabled=true,duplicate=false,spoof=false,verified=true,mutations=0,ignore=false
+  const rpc=async(method,params)=>{
+    if(method==='plugin/list') {
+      const row={...fixture('context-mode',true),id:'context-mode@context-mode',enabled}
+      return marketplace(spoof?'foreign':'context-mode','/fixture/marketplace.json',duplicate?[row,row]:[row])
+    }
+    if(method==='config/value/write'){
+      assert.equal(params.keyPath,'plugins.context-mode@context-mode')
+      mutations++
+      if(!ignore)enabled=params.value.enabled
+      return {}
+    }
+    throw Error('unexpected RPC')
+  }
+  const context=vm.createContext({rpc,createHash,randomBytes,isAbsolute,URL,Date,activeTurns:new Set(),writableTurns:new Set()})
+  vm.runInContext(block+'\nmanagedIsolationPresent=()=>true;contextModeMarketplaceOrigin=()=>globalThis.verified;codexControlMutations=1;globalThis.native=contextModeNative;globalThis.match=contextModeMarketplaceMatches',context)
+  context.verified=true
+  assert(context.match({marketplaces:[{name:'context-mode',marketplaceSource:{source:'mksglu/context-mode'}}]}))
+  assert(!context.match({marketplaces:[{name:'context-mode',marketplaceSource:{source:'https://github.com.example.invalid/mksglu/context-mode'}}]}))
+  assert.equal((await context.native('integration/contextModeStatus',{})).enabled,true)
+  assert.equal((await context.native('integration/contextModeToggle',{enabled:false})).enabled,false)
+  assert.equal(mutations,1)
+  context.verified=false
+  await assert.rejects(context.native('integration/contextModeToggle',{enabled:true}),/identity/)
+  context.verified=true;duplicate=true
+  await assert.rejects(context.native('integration/contextModeToggle',{enabled:true}),/ambiguous/)
+  duplicate=false;spoof=true
+  await assert.rejects(context.native('integration/contextModeToggle',{enabled:true}),/ambiguous/)
+  spoof=false;ignore=true
+  await assert.rejects(context.native('integration/contextModeToggle',{enabled:true}),/unverified/)
+  assert.equal(mutations,2)
 })

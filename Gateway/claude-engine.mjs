@@ -376,7 +376,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     switch(method) {
       case 'account/read': return auth()
       case 'egm/pluginStatus': if(!exactAuthParams(params,[]))throw Error('Invalid EGM status request');return nativePlugin.status()
-      case 'egm/pluginInstall': if(runs.size||review.busy()||authChanging||accountLogin.busy())throw Error('Wait for current Claude operation');return nativePlugin.install(params)
+      case 'egm/pluginInstall': case 'egm/pluginToggle': if(runs.size||review.busy()||authChanging||accountLogin.busy())throw Error('Wait for current Claude operation');return method==='egm/pluginToggle'?nativePlugin.toggle(params):nativePlugin.install(params)
       case 'egm/options':case 'egm/status':case 'egm/cancel':case 'egm/start':return review.rpc(method,params)
       case 'claude/auth/apiKey': return changeAPIKey(params)
       case 'claude/auth/removeAPIKey': return changeAPIKey(params,true)

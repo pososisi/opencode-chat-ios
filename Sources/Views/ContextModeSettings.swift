@@ -19,13 +19,16 @@ struct ContextModeSettings: View {
     @State private var jobPath = ""
     @State private var installedPreviously = false
     @State private var observation = UUID()
+    @State private var nativeEnabled: Bool?
+    @State private var nativeStatus = ""
+    @State private var nativeBusy = false
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
-    private var engine: String { api?.engineID ?? "opencode" }
+    private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var address: String { api?.serverAddress ?? store.connection?.baseURL ?? "" }
-    private var scope: String { OpenCodeXtool.key(address, "context-mode." + engine) }
+    private var scope: String { OpenCodeXtool.key(address, "context-mode." + engine + "|" + (api?.nativeAuthScope ?? store.menuReceiptScope)) }
     private var supported: Bool {
-        if let api { return api.engineID == "codex" && api.providerID == "chatgpt" && api.ready && api.terminalToolsSupported }
+        if let api { return api.engineID == "codex" && api.providerID == "chatgpt" && api.ready && api.terminalToolsSupported && api.integrationIsolationSupported }
         return store.connection != nil
     }
     private var supportInfo: String {
@@ -40,10 +43,10 @@ struct ContextModeSettings: View {
 
     private func installation(forceReinstall: Bool, keepExisting: Bool) -> String {
         let preflight = IntegrationNodeRuntime.ensureScript(contextMode: true, forceReinstall: forceReinstall, allowInstall: !keepExisting)
-        let native = engine == "opencode"
+        let native = api == nil
             ? "opencode plugin add context-mode"
             : "codex plugin marketplace add mksglu/context-mode && codex plugin add context-mode@context-mode"
-        let script = preflight + "\n" + native
+        let script = "set -e\n" + ManagedIntegrationActivation.manager + " status " + engine + " agent-skills >/dev/null\n" + preflight + "\n" + native
         return "bash -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
@@ -51,6 +54,20 @@ struct ContextModeSettings: View {
         List {
             Section {
                 IntegrationDetailHeader(title: "Context Mode", detail: t("Локальный плагин сохраняет большие результаты инструментов отдельно и предоставляет агенту поиск по ним. Уменьшает расход контекста; экономия зависит от задачи.", "A local plugin stores large tool outputs separately and lets the agent search them. Context savings depend on the task.", "Локальний плагін зберігає великі результати інструментів окремо й надає агенту пошук. Економія контексту залежить від завдання."), symbol: "brain.head.profile", metadata: .service("context-mode"))
+            }
+            if supported && (nativeEnabled != nil || nativeBusy || installedPreviously || !nativeStatus.isEmpty) {
+                Section {
+                    Toggle(isOn: Binding(get: { nativeEnabled == true }, set: { wanted in
+                        guard !nativeBusy, !busy, nativeEnabled != nil else { return }
+                        Task { await nativeActivation(wanted) }
+                    })) {
+                        Label(t("Включено для агента", "Enabled for agent", "Увімкнено для агента"), systemImage: "switch.2")
+                    }.tint(AppTheme.accent).disabled(nativeEnabled == nil || nativeBusy || busy)
+                    if nativeBusy { ProgressView().controlSize(.small) }
+                    if !nativeStatus.isEmpty { Text(verbatim: nativeStatus).font(.caption).foregroundStyle(.secondary) }
+                    Button(t("Проверить состояние", "Check status", "Перевірити стан")) { Task { await nativeActivation(nil) } }.disabled(nativeBusy || busy)
+                    Text(verbatim: t("Нативные хуки выполняются внутри движка; применяется управление активацией, не изоляция процесса.", "Native hooks run inside the engine; lifecycle activation, not process isolation.", "Нативні хуки виконуються всередині рушія; керування активацією, а не ізоляція процесу.")).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section {
                 Text(verbatim: supportInfo).font(.footnote).foregroundStyle(.secondary)
@@ -106,7 +123,36 @@ struct ContextModeSettings: View {
                 Text(verbatim: t("Установим проверенный Node.js и подключим сторонний плагин к выбранному движку. Старые файлы не удаляются.", "Install verified Node.js and connect the third-party plugin to the selected engine, preserving old files.", "Встановимо перевірений Node.js та підключимо сторонній плагін до вибраного рушія, зберігши старі файли."))
             }
         }
-        .task(id: observation) { await resume() }
+        .task(id: scope + observation.uuidString) { nativeEnabled = nil; nativeStatus = ""; await resume(); await nativeActivation(nil) }
+    }
+
+    @MainActor private func nativeActivation(_ wanted: Bool?) async {
+        guard supported, !busy, !nativeBusy else { return }
+        let original = scope
+        nativeBusy = true
+        defer { nativeBusy = false }
+        do {
+            if let api {
+                let result = try await api.call(wanted == nil ? "integration/contextModeStatus" : "integration/contextModeToggle",
+                                                wanted.map { ["enabled": $0] } ?? [:], allowWakeRetry: false)
+                guard original == scope, !Task.isCancelled else { return }
+                nativeEnabled = result["installed"] as? Bool == true ? result["enabled"] as? Bool : nil
+                nativeStatus = nativeEnabled != nil ? t("Настройка подтверждена. Откройте новую сессию.", "Configuration confirmed. Start a new session.", "Налаштування підтверджено. Відкрийте нову сесію.") : ""
+            } else {
+                let result = try await store.contextModeActivation(directory: directory, enabled: wanted)
+                guard original == scope, !Task.isCancelled else { return }
+                nativeEnabled = result?.configured
+                if let result {
+                    nativeStatus = result.runtime == result.configured && result.configured
+                        ? t("Активен в выбранном проекте.", "Active in selected project.", "Активний у вибраному проєкті.")
+                        : t("Настройка сохранена. Перезапустите движок и проверьте новую сессию.", "Configuration saved. Restart engine and check a new session.", "Налаштування збережено. Перезапустіть рушій і перевірте нову сесію.")
+                } else { nativeStatus = "" }
+            }
+        } catch {
+            guard original == scope, !Task.isCancelled else { return }
+            nativeEnabled = nil
+            nativeStatus = t("Состояние не подтверждено. Проверьте сервер и конфигурацию.", "State not confirmed. Check server and configuration.", "Стан не підтверджено. Перевірте сервер та конфігурацію.")
+        }
     }
 
     @MainActor private func probeNode(contextMode: Bool, expected: String) async throws -> IntegrationNodeRuntime.Installed? {
@@ -251,6 +297,7 @@ struct ContextModeSettings: View {
                 }
                 status = success ? t("Установлен · требуется перезапуск и проверка", "Installed · restart and check required", "Встановлено · потрібен перезапуск і перевірка") : t("Установка не завершена. См. журнал.", "Installation did not complete. See log.", "Встановлення не завершено. Див. журнал.")
                 onObserved?(success ? .installed : .unverified)
+                if success { observation = UUID() }
                 return
             }
             status = t("Установка…", "Installing…", "Встановлення…")

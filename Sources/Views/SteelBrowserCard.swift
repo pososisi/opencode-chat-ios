@@ -53,7 +53,7 @@ struct SteelBrowserSession: Equatable, Identifiable {
         guard UUID(uuidString: id) != nil,
               let url = URL(string: value), url.scheme == "https", url.host == "api.steel.dev",
               url.port == nil, url.user == nil, url.password == nil,
-              url.path.hasPrefix("/v1/sessions/" + id + "/player/"),
+              (url.path == "/v1/sessions/" + id + "/player" || url.path.hasPrefix("/v1/sessions/" + id + "/player/")),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         var items = components.queryItems ?? []
         items.removeAll { $0.name == "interactive" }
@@ -111,6 +111,7 @@ struct SteelBrowserCard: View {
     @State private var controller = "agent"
     @State private var handoffReason = ""
     @State private var controlAvailable = false
+    @State private var openCodeControlSupported: Bool?
     @State private var ownerLease = UUID().uuidString.lowercased()
     @State private var attemptedTakeover = false
     @State private var controlError = false
@@ -157,7 +158,7 @@ struct SteelBrowserCard: View {
                             viewFailure = reason; unavailable = true
                         })
                             .id(viewerRevision)
-                            .frame(height: 220)
+                            .frame(height: 340)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .allowsHitTesting(false)
                             .overlay(alignment: .bottomTrailing) {
@@ -241,7 +242,7 @@ struct SteelBrowserCard: View {
             controller = session?.controller ?? "agent"
             handoffReason = session?.handoffReason ?? ""
             ownerLease = UUID().uuidString.lowercased()
-            attemptedTakeover = false; controlError = false; controlBusy = false; controlAvailable = false
+            attemptedTakeover = false; controlError = false; controlBusy = false; controlAvailable = false; openCodeControlSupported = nil
         }
         .onChange(of: session?.controller) { value in
             if let value, !controlBusy, !attemptedTakeover { controller = value; handoffReason = session?.handoffReason ?? "" }
@@ -302,13 +303,13 @@ struct SteelBrowserCard: View {
                 } else if unavailable || !live || controlError || manual.failed {
                     VStack(spacing: 10) {
                         Image(systemName: live ? "wifi.exclamationmark" : "checkmark.circle").font(.largeTitle)
-                        Text(verbatim: live ? (controlError && !controlAvailable
-                            ? CatalogLanguage.text("Обновите сервер или переподключите Steel", "Update the server or reconnect Steel", "Оновіть сервер або перепідключіть Steel")
+                        Text(verbatim: live ? (controlError && api == nil && openCodeControlSupported == false
+                            ? CatalogLanguage.text("Для старой сессии доступен только просмотр. Обновите Steel в интеграциях и откройте новый браузер после завершения этой сессии.", "An older session supports viewing only. Update Steel in integrations and open a new browser after this session ends.", "Для старого сеансу доступний лише перегляд. Оновіть Steel в інтеграціях і відкрийте новий браузер після завершення цього сеансу.")
                             : (viewFailure ?? CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне"))) :
                              CatalogLanguage.text("Браузер завершил работу", "Browser finished", "Браузер завершив роботу"))
                         if live {
                             Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
-                                Task { if ownerMode && attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
+                                Task { if attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
                             }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                         }
                     }.foregroundStyle(.white).padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -409,6 +410,9 @@ struct SteelBrowserCard: View {
         if let mode = result["controller"] as? String { controller = mode }
         if let reason = result["handoffReason"] as? String { handoffReason = reason }
         if let available = result["canControl"] as? Bool { controlAvailable = available }
+        if api == nil, result["status"] as? String == "live" {
+            openCodeControlSupported = result["controlProtocol"] as? Int == 1
+        }
         if controller != "owner" && manual.connected { keyboardVisible = false; manual.disconnect() }
     }
 
@@ -470,7 +474,13 @@ struct SteelBrowserCard: View {
                 throw GatewayError("Browser control unavailable")
             }
             throw GatewayError("Browser is still busy")
-        } catch { if self.session?.id == id { controlError = true } }
+        } catch {
+            if self.session?.id == id {
+                controlError = true
+                controlBusy = false
+                await refreshControl()
+            }
+        }
     }
 
     @MainActor private func returnControl() async {

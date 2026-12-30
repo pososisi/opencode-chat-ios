@@ -1,7 +1,7 @@
 import { createEGMReview, reviewProviderHost } from './egm-review.mjs'
 import { advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync, statSync, lstatSync, fstatSync, readFileSync, writeFileSync, renameSync, accessSync, constants, existsSync, mkdirSync, unlinkSync, openSync, closeSync } from 'node:fs'
+import { realpathSync, statSync, lstatSync, fstatSync, readFileSync, writeFileSync, renameSync, accessSync, constants, existsSync, mkdirSync, unlinkSync, openSync, closeSync, mkdtempSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { isIP } from 'node:net'
 import { execFile, spawn } from 'node:child_process'
@@ -30,6 +30,9 @@ const opencodeProviderPresets=[
 const exactParams=(p,keys)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>keys.includes(k))
 const shellArg=s=>"'"+String(s).replaceAll("'","'\\''")+"'"
 const cleanID=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,159}$/.test(x)&&!/(?:^|[/:])(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(x)
+// Native collaboration control traffic is not an assistant response.
+const controlMessage=text=>typeof text==='string'&&text.trim()==='<<COLLAB_DONE>>'
+const publicFeedItem=i=>i.type!=='agentMessage'||(i.openedMember!=='ensemble'&&!controlMessage(i.text))
 const privateKeyValid=x=>typeof x==='string'&&x.length>=4&&x.length<=4096&&!/[\x00-\x20\x7f]/.test(x)
 const officialCodexURL='https://auth.openai.com/codex/device'
 const absentCustomProvider=Symbol('absent custom provider')
@@ -112,6 +115,92 @@ function captureMember(bin,args,options,timeout=12000,acceptExit1=false){return 
     ok(output)
   })
 })}
+// Read the public provider catalogue from this exact installed member CLI.
+// The discovery process has an empty HOME/config/data scope: no account keys,
+// project files, user plugins or arbitrary MCP hooks are loaded. Bind only to
+// loopback on an ephemeral port protected by a fresh random Basic credential.
+// The server is short-lived and never receives inference or auth mutations.
+async function nativeOpenCodePublicCatalog(bin,memberDir,env,version){
+  const p=mkdtempSync(resolve(memberDir,'catalog-'))
+  const password=randomBytes(32).toString('hex'),authorization='Basic '+Buffer.from('opencode:'+password).toString('base64')
+  let child,port,timer,finished=false
+  try{
+    for(const name of ['config','data','cache','state'])mkdirSync(resolve(p,name),{mode:0o700})
+    const childEnv={HOME:p,PATH:env.PATH,LANG:env.LANG??'C.UTF-8',USER:env.USER??'agent',XDG_CONFIG_HOME:resolve(p,'config'),XDG_DATA_HOME:resolve(p,'data'),XDG_CACHE_HOME:resolve(p,'cache'),XDG_STATE_HOME:resolve(p,'state'),OPENCODE_TEST_HOME:p,OPENCODE_DISABLE_PROJECT_CONFIG:'1',OPENCODE_DISABLE_AUTOUPDATE:'1',OPENCODE_PURE:'1',OPENCODE_SERVER_USERNAME:'opencode',OPENCODE_SERVER_PASSWORD:password,OPENCODE_PASSWORD:password}
+    child=spawn(bin,['serve','--hostname','127.0.0.1','--port','0'],{cwd:p,env:childEnv,stdio:['ignore','pipe','ignore'],detached:true})
+    // Keep stdout private: parse only the exact localhost startup announcement.
+    port=await new Promise((ok,fail)=>{
+      let buffer='';const reject=()=>fail(Error('OpenCode public catalogue startup failed'))
+      timer=setTimeout(reject,12000);timer.unref()
+      child.once('error',reject);child.once('exit',()=>{finished=true;reject()})
+      child.stdout.setEncoding('utf8');const onData=chunk=>{
+        buffer+=chunk
+        if(buffer.length>65536)return reject()
+        const m=buffer.match(/(?:^|\n)(?:opencode )?server listening on http:\/\/127\.0\.0\.1:(\d{1,5})\/?(?:[ \t\r]|\n)/)
+        if(m&&Number(m[1])>0&&Number(m[1])<=65535){clearTimeout(timer);buffer='';child.stdout.off('data',onData);child.stdout.resume();ok(Number(m[1]))}
+      };child.stdout.on('data',onData)
+    })
+    async function get(path,authenticated=true){
+      const result=await fetch('http://127.0.0.1:'+port+path,{headers:authenticated?{Authorization:authorization}:{},redirect:'error',signal:AbortSignal.timeout(15000)})
+      if(!authenticated){if(result.status!==401&&result.status!==403)throw Error('OpenCode discovery authentication failed');await result.body?.cancel();return}
+      if(!result.ok)throw Error('OpenCode catalogue endpoint unavailable')
+      const chunks=[];let size=0
+      for await(const chunk of result.body){size+=chunk.length;if(size>32*1024*1024)throw Error('OpenCode native catalogue too large');chunks.push(chunk)}
+      return JSON.parse(Buffer.concat(chunks,size).toString('utf8'))
+    }
+    if(/^1\./.test(version)){
+      await get('/provider',false)
+      const [catalog,auth]=await Promise.all([get('/provider'),get('/provider/auth')])
+      if(!Array.isArray(catalog?.all)||!auth||typeof auth!=='object'||Array.isArray(auth))throw Error('Unexpected OpenCode catalogue')
+      return {version:1,providers:catalog.all,auth}
+    }
+    if(/^2\./.test(version)){
+      await get('/api/integration',false)
+      const integrations=await get('/api/integration')
+      if(!Array.isArray(integrations?.data))throw Error('Unexpected OpenCode integration catalogue')
+      return {version:2,providers:integrations.data,auth:{}}
+    }
+    throw Error('Unknown OpenCode version')
+  }finally{
+    clearTimeout(timer)
+    if(child?.pid&&!finished&&child.exitCode===null){try{process.kill(-child.pid,'SIGTERM')}catch{}
+      await new Promise(ok=>{const end=setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL')}catch{};ok()},1500);child.once('exit',()=>{clearTimeout(end);ok()})})}
+    rmSync(p,{recursive:true,force:true})
+  }
+}
+function publicOpenCodeEndpoint(value){
+  if(typeof value!=='string'||value.length>2048||/[{}$\x00-\x20\x7f]/.test(value))return null
+  try{const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.port||isIP(u.hostname)||!/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(u.hostname)||/\.(?:local|internal|localhost)$/i.test(u.hostname))return null;return u.href.replace(/\/+$/,'')}catch{return null}
+}
+function safeOpenCodePublicRows(native,containsSecret){
+  if(native.providers.length>2000)throw Error('OpenCode native provider catalogue too large')
+  const seen=new Set(),out=[]
+  for(const row of native.providers){
+    const id=row?.id,name=row?.name
+    // Native reserved IDs may be displayed, but must never be used for a
+    // managed custom provider overwrite. Unknown auth methods stay read-only.
+    if(typeof id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(id)||['__proto__','constructor','prototype'].includes(id.toLowerCase())||seen.has(id)||typeof name!=='string'||!name.trim()||name.length>100||/[\x00-\x1f\x7f]/.test(name)||containsSecret(id)||containsSecret(name))continue
+    seen.add(id)
+    const methods=native.version===1?(Object.hasOwn(native.auth,id)&&Array.isArray(native.auth[id])?native.auth[id]:[]):Array.isArray(row.methods)?row.methods:[]
+    const envKey=Array.isArray(row.env)&&row.env.length===1&&typeof row.env[0]==='string'&&/^[A-Z][A-Z0-9_]*(?:KEY|TOKEN)$/.test(row.env[0])
+    // In V1, absence of an explicit auth hook means the normal API key form
+    // for providers with a single key variable; custom protocol/provider
+    // plugins, org forms, OAuth etc remain CLI-only. Never infer a URL.
+    const plainKey=methods.length===0?envKey:methods.some(x=>x?.type==='api'&&(!x.prompts||Array.isArray(x.prompts)&&x.prompts.length===0))
+    const keyMethod=plainKey||methods.some(x=>x?.type==='api'||x?.type==='key')
+    const hasOAuth=methods.some(x=>x?.type==='oauth')
+    const url=publicOpenCodeEndpoint(row.api)
+    const sdk=new Set(['@ai-sdk/openai-compatible','@ai-sdk/openai','@ai-sdk/anthropic','@ai-sdk/google','@ai-sdk/groq','@ai-sdk/deepseek','@ai-sdk/mistral','@ai-sdk/xai','@ai-sdk/cerebras','@ai-sdk/togetherai','@ai-sdk/fireworks'])
+    const models=Object.values(row.models??{})
+    const modelURLsSafe=models.every(m=>{const override=m?.provider?.api??m?.api?.url,packageOverride=m?.provider?.npm??m?.api?.npm;return (override===undefined||publicOpenCodeEndpoint(override)===url)&&(packageOverride===undefined||sdk.has(packageOverride))})
+    // Use OpenCode's stock API-key credential format; do not replace its
+    // model definitions or its SDK/transport with an OpenAI-compatible shim.
+    const compatible=native.version===1&&plainKey&&sdk.has(row.npm)&&url&&models.length>0&&modelURLsSafe&&!containsSecret(url)
+    const credentialMode=compatible?'apiKey':hasOAuth?'oauth':keyMethod?'nativeKey':'cli'
+    out.push({id,name:name.trim(),...(compatible?{baseURL:url,native:true}:{}),credentialMode,connectable:!!compatible})
+  }
+  return out
+}
 function codexAuthWorker(bin,options){
   const child=spawn(bin,['app-server'],{...options,stdio:['pipe','pipe','ignore'],detached:true})
   let alive=true,next=0,buffer='';const pending=new Map(),completion=new Map()
@@ -180,6 +269,10 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
   }
   function memberEnv(program,p){
     const result={...pathEnv}
+    // The managed bridge and team-say must use the same private directory.
+    // Derive it from the owned state, never inherit an arbitrary path or secret
+    // from the launching process. env -i still isolates provider credentials.
+    if(managed)result.COLLAB_RUNTIME_ROOT=privateDir(resolve(stateDir,'ensemble-data','runtime'),true)
     if(program==='codex')result.CODEX_HOME=p
     if(program==='claude')result.CLAUDE_CONFIG_DIR=p
     if(program==='opencode')Object.assign(result,{XDG_CONFIG_HOME:resolve(p,'config'),XDG_DATA_HOME:resolve(p,'data'),XDG_CACHE_HOME:resolve(p,'cache'),XDG_STATE_HOME:resolve(p,'state'),OPENCODE_DISABLE_PROJECT_CONFIG:'1'})
@@ -203,6 +296,9 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     }
     if(program==='codex'){
       const file=resolve(p,'custom-provider.json'),home=resolve(p,'custom-home')
+      const collabSetting='shell_environment_policy.set.COLLAB_RUNTIME_ROOT='+JSON.stringify(childEnv.COLLAB_RUNTIME_ROOT)
+      // Account/CLI probes do not run collaboration shell commands.
+      body+='case "${1:-}" in login|logout|app-server|--version|--help) ;; *) set -- -c '+shellArg(collabSetting)+' "$@";; esac\n'
       body+='if [ -e '+shellArg(file)+' ] || [ -L '+shellArg(file)+' ]; then\nexec '+shellArg(process.execPath)+' -e '+shellArg('('+codexMemberProxy.toString()+')()')+' '+shellArg(file)+' '+shellArg(home)+' '+shellArg(bin)+' "$@"\nfi\n'
     }
     if(program==='opencode'&&roleAlias===null){
@@ -335,7 +431,14 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
   function opencodeProviderEntry({name,baseURL,models}){return {name,npm:'@ai-sdk/openai-compatible',options:{baseURL},models:Object.fromEntries(models.map(id=>[id,{name:id}]))}}
   async function requireOpenCodeProviderVersion(p){if(!/^1\.\d+\.\d+(?:[-+].*)?$/.test(await opencodeVersion(p)))throw Error('OpenCode provider editing is unavailable for this CLI version')}
   function opencodeProviderEditable(config,auth,providerID){try{storedOpenCodeProvider(config,auth,providerID);return !!statusOptions('opencode')}catch{return false}}
-  async function opencodeCatalog(){
+  let publicCatalogCache=null,publicCatalogPending=null
+  async function publicProviderCatalog(p,secretFilter){
+    const version=await opencodeVersion(p),bin=executable('opencode')
+    if(publicCatalogCache?.bin===bin&&publicCatalogCache.version===version&&Date.now()-publicCatalogCache.at<300000)return safeOpenCodePublicRows(publicCatalogCache.raw,secretFilter)
+    if(!publicCatalogPending)publicCatalogPending=nativeOpenCodePublicCatalog(bin,p,memberEnv('opencode',p),version).then(raw=>{publicCatalogCache={bin,version,raw,at:Date.now()};return raw}).finally(()=>{publicCatalogPending=null})
+    return safeOpenCodePublicRows(await publicCatalogPending,secretFilter)
+  }
+  async function opencodeCatalog(includeAvailable=false){
     const p=paths('opencode'),{config,auth}=opencodeFiles(p),conf=readPrivate(config,{}),credentials=readPrivate(auth,{})
     const bin=executable('opencode')
     const data=await captureMember(bin,['models'],{cwd:p,env:memberEnv('opencode',p)},20000)
@@ -366,8 +469,17 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     // File shape alone cannot advertise edit support on an incompatible CLI.
     if(providers.some(x=>x.editable))try{await requireOpenCodeProviderVersion(p)}catch{for(const group of providers)group.editable=false}
     const selectedModel=cleanID(conf.model)&&providers.some(x=>x.models.some(m=>m.id===conf.model))?conf.model:undefined
-    const availableProviders=opencodeProviderPresets.filter(x=>!Object.hasOwn(conf.provider??{},x.id)&&!Object.hasOwn(credentials,x.id))
-    return {providers,availableProviders,...(selectedModel?{selectedModel}:{})}
+    let availableProviders=[],catalogSource='notRequested'
+    if(includeAvailable){
+      try{availableProviders=await publicProviderCatalog(p,containsSecret);if(!availableProviders.length)throw Error('Empty native catalogue');catalogSource='native'}catch{
+        // Keep the existing vetted presets when native introspection is not
+        // available, but tell the client this is only the limited fallback.
+        availableProviders=opencodeProviderPresets.map(x=>({...x,credentialMode:'apiKey',connectable:true}));catalogSource='presets'
+      }
+      const configuredIDs=new Set(providers.filter(x=>x.configured).map(x=>x.id))
+      availableProviders=availableProviders.filter(x=>!configuredIDs.has(x.id)&&!Object.hasOwn(conf.provider??{},x.id)&&!Object.hasOwn(credentials,x.id)&&!containsSecret(x.id)&&!containsSecret(x.name)&&(!x.baseURL||!containsSecret(x.baseURL)))
+    }
+    return {providers,availableProviders,catalogSource,...(selectedModel?{selectedModel}:{})}
   }
   async function opencodeSelect(model){return change(async()=>{
     if(!cleanID(model))throw Error('Invalid OpenCode model')
@@ -377,6 +489,29 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     launcher('opencode',p);writePrivate(files.config,{...conf,model})
     if(readPrivate(files.config,{}).model!==model)throw Error('OpenCode model configuration readback failed')
     return {selectedModel:model}
+  })}
+  async function opencodeNativeSave(params){return change(async()=>{
+    if(!exactParams(params,['providerID','baseURL','key','native','confirmed'])||params.native!==true||!privateKeyValid(params.key)||typeof params.providerID!=='string'||typeof params.baseURL!=='string')throw Error('Invalid native OpenCode provider fields')
+    const {providerID,key,baseURL}=params,p=paths('opencode')
+    await requireOpenCodeProviderVersion(p)
+    const files=opencodeFiles(p),config=readPrivate(files.config,{}),auth=readPrivate(files.auth,{})
+    if(Object.hasOwn(config.provider??{},providerID)||Object.hasOwn(auth,providerID))throw Error('Provider already exists; use its native CLI to edit credentials')
+    const secrets=[...opencodeSecrets(config,auth),key],containsSecret=x=>secrets.some(secret=>x.includes(secret))
+    const rows=await publicProviderCatalog(p,containsSecret),selected=rows.find(x=>x.id===providerID&&x.native&&x.connectable)
+    if(!selected||selected.baseURL!==baseURL||containsSecret(providerID)||containsSecret(baseURL))throw Error('Native provider catalogue or endpoint changed; choose it again')
+    // Native v1 auth.json uses provider ID -> {type:"api",key}; do not
+    // set model, provider options, endpoint, npm package or any auth hook.
+    launcher('opencode',p)
+    try{
+      writePrivate(files.auth,{...auth,[providerID]:{type:'api',key}})
+      const loaded=await opencodeCatalog(),group=loaded.providers.find(x=>x.id===providerID)
+      const receipt=readPrivate(files.auth,{})[providerID]
+      if(!group?.configured||!group.models.length||receipt?.type!=='api'||receipt.key!==key)throw Error('Native provider readback failed')
+      return {providerID,name:selected.name,baseURL: selected.baseURL,native:true,configured:true,models:[]}
+    }catch{
+      try{writePrivate(files.auth,auth)}catch{throw Error('OpenCode could not restore the previous provider credentials')}
+      throw Error('OpenCode could not load the native provider credentials')
+    }
   })}
   async function opencodeSave(params){return change(async()=>{
     const checked=checkedOpenCodeProviderFields(params),{providerID,key}=checked
@@ -439,7 +574,7 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
       if(program==='codex'){entry.deviceAuth=ready;entry.customProvider=ready&&await codexCustomCompatible(paths('codex'))}
       if(program==='claude'){entry.apiKey=ready;entry.accountLogin=ready&&(await claudeLogin.capabilities()).accountLogin}
       if(program==='opencode'){entry.catalog=ready;entry.modelSelect=ready;entry.providerSave=false;entry.providerEdit=false
-        if(ready)try{await requireOpenCodeProviderVersion(paths('opencode'));entry.providerSave=true;entry.providerEdit=true}catch{}
+        if(ready)try{await requireOpenCodeProviderVersion(paths('opencode'));entry.providerSave=true;entry.providerEdit=true;entry.nativeProviderSave=true}catch{}
       }
       return entry
     }))}
@@ -463,9 +598,9 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
       case 'ensemble/claude/apiStatus':if(!exactParams(params,[]))throw Error('Invalid request');return claudeStatus()
       case 'ensemble/claude/apiSave':confirm(['key']);return claudeSave(params.key)
       case 'ensemble/claude/apiRemove':confirm([]);return claudeSave('',true)
-      case 'ensemble/opencode/catalog':if(!exactParams(params,[])||mutation)throw Error('Wait for member configuration to finish');return opencodeCatalog()
+      case 'ensemble/opencode/catalog':if(!exactParams(params,[])||mutation)throw Error('Wait for member configuration to finish');return opencodeCatalog(true)
       case 'ensemble/opencode/modelSelect':confirm(['model']);return opencodeSelect(params.model)
-      case 'ensemble/opencode/providerSave':confirm(['providerID','name','baseURL','models','key']);return opencodeSave(params)
+      case 'ensemble/opencode/providerSave':confirm(['providerID','name','baseURL','models','key','native']);if(params.native===true)return opencodeNativeSave(params);if(params.native!==undefined)throw Error('Invalid provider setup');return opencodeSave(params)
       case 'ensemble/opencode/providerDetails':if(!exactParams(params,['providerID']))throw Error('Invalid provider details request');return opencodeProviderDetails(params.providerID)
       case 'ensemble/opencode/providerUpdate':confirm(['providerID','name','baseURL','models','key']);return opencodeProviderUpdate(params)
     }
@@ -519,6 +654,7 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
       return {program,models,...(models.some(x=>x.id===selected)?{defaultModel:selected}:{})}
     }catch{throw Error('Could not refresh '+titles[program]+' model catalogue')}
   }
+  function refreshBaseLaunch(program){launcher(program,paths(program))}
   function roleLaunch(program,model,turnId){
     const alias=program+'-opened-role-'+turnId.replaceAll('-','')
     const p=paths(program)
@@ -571,7 +707,7 @@ function createMembers({root,stateDir,env,programs,managed,executable,idle,verif
     return null
   }
   function launchConfigured(program,requested){if(!statusOptions(program))return false;if(program!=='opencode')return true;try{return cleanID(requested)||cleanID(readPrivate(opencodeFiles(paths(program)).config,{}).model)}catch{return false}}
-  return{rpc,statusOptions,launchConfigured,reviewRoute,roleCatalog,roleLaunch,removeRoleLaunch,opencodeAPIConfigured,codexMode:()=>{try{return statusOptions('codex')?codexCustomStatus(paths('codex')).mode:'invalid'}catch{return 'invalid'}},busy:()=>mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy(),close(){closed=true;clearAttempt('cancelled');claudeLogin.close()}}
+  return{rpc,statusOptions,launchConfigured,reviewRoute,roleCatalog,refreshBaseLaunch,roleLaunch,removeRoleLaunch,opencodeAPIConfigured,codexMode:()=>{try{return statusOptions('codex')?codexCustomStatus(paths('codex')).mode:'invalid'}catch{return 'invalid'}},busy:()=>mutation||attempt?.state==='awaitingApproval'||claudeLogin.busy(),close(){closed=true;clearAttempt('cancelled');claudeLogin.close()}}
 }
 
 async function fetchClaudeModels(key){
@@ -692,7 +828,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
     healthAt=Date.now();return healthy
   }
   function publicThread(t,includeTurns=false){
-    return {id:t.id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,createdAt:t.createdAt,updatedAt:t.updatedAt,...(includeTurns?{turns:t.turns.map(({finalReplyUntil,_roleAliases,...turn})=>({...turn,...(turn.status==='completed'&&Number.isFinite(finalReplyUntil)&&finalReplyUntil>Date.now()?{openedFinalPending:true}:{})}))}: {})}
+    return {id:t.id,cwd:t.cwd,name:t.name,preview:t.preview,model:t.model,createdAt:t.createdAt,updatedAt:t.updatedAt,...(includeTurns?{turns:t.turns.map(({finalReplyUntil,_roleAliases,...turn})=>({...turn,items:turn.items.filter(publicFeedItem),...(turn.status==='completed'&&Number.isFinite(finalReplyUntil)&&finalReplyUntil>Date.now()?{openedFinalPending:true}:{})}))}: {})}
   }
   const updatingTeams=new Map()
   async function update(t){
@@ -718,9 +854,20 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
       }
       if(t.turns.at(-1)!==turn||!recovering&&turn.status!=='inProgress'||recovering&&!finished.has(details.team.status))return
       const previous=JSON.stringify(turn)
-      const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&m.content.trim()&&typeof m.from==='string'&&m.from!=='user'&&m.from!=='opened-chat')
-      const results=new Map(turn.items.filter(i=>i.type==='agentMessage'&&i.id!==turn.id+'-summary').map(i=>[i.id,i]))
-      for(const m of messages)results.set(m.id,{id:m.id,type:'agentMessage',text:m.content.slice(0,48000),openedMember:m.from.slice(0,80),...(modelLabel(m.model)?{openedActualModel:modelLabel(m.model)}:{})})
+      const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&m.content.trim()&&identifier(m.from)&&!['user','opened-chat','ensemble'].includes(m.from)&&!controlMessage(m.content))
+      const results=new Map(turn.items.filter(i=>i.type==='agentMessage'&&publicFeedItem(i)&&i.id!==turn.id+'-summary').map(i=>[i.id,i]))
+      const team=validModel(turn.model),agents=Array.isArray(details.team.agents)?details.team.agents:[]
+      for(const m of messages){
+        const member=agents.find(a=>a?.name===m.from)
+        const role=member?.role==='lead'?'main':member?.role==='worker'?'reviewer':null
+        const program=role&&team?.openedEnsembleMembers[role==='main'?0:1]
+        const alias=program&&program+'-opened-role-'+turn.id.replaceAll('-','')
+        const validMember=program&&(member.program===program||member.program===alias)
+        const requested=validMember&&member.program===alias?modelLabel(turn.openedRequestedRoleModels?.[role]):undefined
+        results.set(m.id,{id:m.id,type:'agentMessage',text:m.content.slice(0,48000),openedMember:m.from,
+          ...(validMember?{openedMemberProgram:program}:{}),...(requested?{openedRequestedModel:requested}:{}),
+          ...(modelLabel(m.model)?{openedActualModel:modelLabel(m.model)}:{})})
+      }
       const oldSummary=turn.items.find(i=>i.id===turn.id+'-summary')
       turn.items=[...turn.items.filter(i=>i.type==='userMessage'||i.type==='teamStart'),...results.values()]
       if(finished.has(details.team.status)){
@@ -807,12 +954,13 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         if(!prompt||prompt.length>120000)throw Error('Invalid Ensemble prompt')
         const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,openedTeam:model.displayName,
           items:[{id:randomUUID(),type:'userMessage',content:[{type:'text',text:prompt}]}],uncertain:true}
-        const history=prior?.items?.filter(i=>i.type==='agentMessage').slice(-3).map(i=>i.text).join('\n').slice(-6000)
+        const history=prior?.items?.filter(i=>i.type==='agentMessage'&&publicFeedItem(i)).slice(-3).map(i=>i.text).join('\n').slice(-6000)
         const instructions=await toolInstructions?.({threadId:t.id,writable:!planning})||''
         const description=[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
           params.openedClientReceiptContext||'',
-          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Send final findings to the team feed.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
+          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Use the provided team-say command to post your actual user-facing answer to the team feed (not just a completion marker); terminal-only output is not visible in Opened Chat. Do not send duplicate answers.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
         const launches=[]
+        if(managed)for(let i=0;i<2;i++)if(requestedRoleModels?.[roles[i]]===undefined)members.refreshBaseLaunch(model.openedEnsembleMembers[i])
         if(requestedRoleModels&&Object.keys(requestedRoleModels).length){
           try{
             for(let i=0;i<2;i++)if(requestedRoleModels[roles[i]]!==undefined)launches.push(members.roleLaunch(model.openedEnsembleMembers[i],requestedRoleModels[roles[i]],turn.id))

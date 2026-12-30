@@ -35,6 +35,7 @@ struct EnsembleMemberConnectionView: View {
         let catalog: Bool
         let providerSave: Bool
         let providerEdit: Bool
+        let nativeProviderSave: Bool
     }
 
     private struct LoginAttempt: Equatable {
@@ -46,6 +47,9 @@ struct EnsembleMemberConnectionView: View {
         let id: String
         let name: String
         let baseURL: String
+        let native: Bool
+        let credentialMode: String
+        let connectable: Bool
     }
 
     @State private var capability: Capability?
@@ -68,9 +72,10 @@ struct EnsembleMemberConnectionView: View {
     @State private var claudeKey = ""
     @State private var removeClaudeKey = false
     @State private var availableProviders: [AvailableProvider] = []
+    @State private var providerCatalogSource = ""
     @State private var search = ""
     @State private var showProviderEditor = false
-    @State private var didEditProviderID = false
+    @State private var knownProviderIDs = Set<String>()
     @State private var providerPreset: AvailableProvider?
     @State private var originalProviderURL: String?
     @State private var providerSaved = false
@@ -92,12 +97,11 @@ struct EnsembleMemberConnectionView: View {
     private var mode: EnsembleMemberConnectionMode { pageMode ?? target.mode }
     private var updatingOpenCode: Bool { target.program == "opencode" && mode == .manage && target.providerID != nil }
     private var editingOpenCode: Bool { target.program == "opencode" && (mode == .customAPI || showProviderEditor || updatingOpenCode) }
-    private var savingForm: Bool { editingOpenCode || (target.program == "codex" && mode == .customAPI) }
+    private var savingForm: Bool { editingOpenCode || mode == .customAPI }
     private var pageTitle: String {
-        if updatingOpenCode { return providerName.isEmpty ? t("Провайдер", "Provider", "Провайдер") : providerName }
-        if editingOpenCode { return providerPreset?.name ?? t("Custom key", "Custom key", "Custom key") }
+        if editingOpenCode { return providerPreset?.name ?? "Custom Key" }
         if mode == .providers && target.program == "opencode" { return t("Провайдеры", "Providers", "Провайдери") }
-        if mode == .customAPI { return target.program == "codex" ? "Custom API" : t("API-ключ", "API key", "API-ключ") }
+        if mode == .customAPI { return "Custom Key" }
         if mode == .account { return target.program == "codex" ? "ChatGPT" : "Claude Code" }
         return title
     }
@@ -258,7 +262,7 @@ struct EnsembleMemberConnectionView: View {
                     connectionRow("ChatGPT", subtitle: codexProviderMode == "custom" ? nil : stateTitle, symbol: "person.crop.circle") { pageMode = .account }
                 }
                 if capability?.customProvider == true {
-                    connectionRow("Custom API", subtitle: codexCustomConfigured ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
+                    connectionRow("Custom Key", subtitle: codexCustomConfigured ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
                 }
             }.listRowBackground(AppTheme.cardBackground)
         } else {
@@ -287,36 +291,17 @@ struct EnsembleMemberConnectionView: View {
         }.buttonStyle(.plain).disabled(busy || !current)
     }
 
-    private func editorField<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(verbatim: title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                .accessibilityHidden(true)
-            content()
-                .accessibilityLabel(Text(verbatim: title))
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AppTheme.glassStroke, lineWidth: 0.6).allowsHitTesting(false) }
-        }
-    }
-
-    private func saveFieldAction(enabled: Bool, action: @escaping () -> Void) -> some View {
-        WelcomeAction(title: busy ? t("Сохраняем…", "Saving…", "Зберігаємо…") : t("Сохранить", "Save", "Зберегти"), action: action)
-            .disabled(!enabled)
-    }
-
     private var codexCustomContent: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 17) {
-                editorField("HTTPS · Responses API") {
+        CustomKeyFormSection {
+                CustomKeyField("HTTPS · Responses API") {
                     TextField("https://…", text: $codexCustomURL)
                         .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-                editorField(t("API-ключ", "API key", "API-ключ")) {
+                CustomKeyField(t("API-ключ", "API key", "API-ключ")) {
                     SecureField(t("API-ключ", "API key", "API-ключ"), text: $codexCustomKey)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
                 }
-                editorField(t("ID модели", "Model ID", "ID моделі")) {
+                CustomKeyField(t("ID модели", "Model ID", "ID моделі")) {
                     TextField("model-1.0", text: $codexCustomModel, axis: .vertical)
                         .lineLimit(1...3).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
@@ -324,11 +309,8 @@ struct EnsembleMemberConnectionView: View {
                     ProviderModelSuggestions(baseURL: codexCustomURL, key: codexCustomKey, mode: .openAI,
                         models: $codexCustomModel, selectionLimit: 1, codexRules: true)
                 }
-                saveFieldAction(enabled: codexCustomCanSave) { submitCodexCustom() }
-            }
-            .padding(.vertical, 10)
-            .listRowSeparator(.hidden)
-        }.listRowBackground(AppTheme.cardBackground)
+                CustomKeySaveButton(enabled: codexCustomCanSave, busy: busy) { submitCodexCustom() }
+        }
     }
 
     private var codexDeviceContent: some View {
@@ -380,14 +362,12 @@ struct EnsembleMemberConnectionView: View {
                 }
             }.listRowBackground(AppTheme.cardBackground)
         } else if mode == .customAPI && capability?.apiKey == true {
-            Section {
-                ModelProviderEditorHeading(title: "Anthropic API", detail: claudeConfigured == true
-                    ? t("API-ключ настроен", "API key configured", "API-ключ налаштовано")
-                    : t("Ключ из Anthropic Console.", "Key from Anthropic Console.", "Ключ з Anthropic Console."))
-            }.listRowBackground(AppTheme.cardBackground)
-            Section {
-                ClaudeAPIKeyField(key: $claudeKey)
-                WelcomeAction(title: claudeConfigured == true ? t("Заменить API-ключ", "Replace API key", "Замінити API-ключ") : ClaudeAPIKeyField.loginTitle) {
+            CustomKeyFormSection {
+                CustomKeyField(t("API-ключ", "API key", "API-ключ")) {
+                    SecureField("sk-ant-api…", text: $claudeKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
+                }
+                CustomKeySaveButton(enabled: current && !busy && claudeKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-ant-api") && claudeKey.count <= 522, busy: busy) {
                 let key = claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 claudeKey = ""
                 startAction {
@@ -400,11 +380,11 @@ struct EnsembleMemberConnectionView: View {
                     await refreshMemberState()
                     if errorText == nil { dismiss() }
                 }
-                }.disabled(busy || !current || !claudeKey.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("sk-ant-api") || claudeKey.count > 522)
+                }
                 if claudeConfigured == true {
                     Button(t("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { removeClaudeKey = true }.disabled(busy)
                 }
-            } header: { Text("API") }.listRowBackground(AppTheme.cardBackground)
+            }
         } else { fallbackContent }
     }
 
@@ -423,7 +403,7 @@ struct EnsembleMemberConnectionView: View {
             }
         } else if editingOpenCode && capability?.providerSave == true {
             openCodeEditor
-        } else if mode == .providers && capability?.providerSave == true {
+        } else if mode == .providers && capability?.catalog == true {
             providerPicker
         } else if mode == .manage {
             Text(verbatim: t("Выберите конкретного провайдера в меню моделей.", "Select a specific provider from the models menu.", "Виберіть конкретного провайдера в меню моделей."))
@@ -438,20 +418,34 @@ struct EnsembleMemberConnectionView: View {
             CatalogSearchRow(text: $search, placeholder: t("Поиск провайдера", "Search provider", "Пошук провайдера"))
             Section {
                 ForEach(matches) { preset in
-                    connectionRow(preset.name, subtitle: URL(string: preset.baseURL)?.host, symbol: "server.rack") {
+                    let supported = preset.connectable && (preset.native ? capability?.nativeProviderSave == true : capability?.providerSave == true)
+                    connectionRow(preset.name, subtitle: providerSubtitle(preset, supported: supported), symbol: "server.rack") {
+                        guard supported else { return }
                         providerPreset = preset; providerID = preset.id; providerName = preset.name
                         baseURL = preset.baseURL; providerModels = ""; providerKey = ""
                         showProviderEditor = true
                     }
+                    .disabled(!supported)
                 }
                 if matches.isEmpty {
                     Text(verbatim: availableProviders.isEmpty
-                        ? t("Нет доступных провайдеров. Используйте Custom key или обновите сервер.", "No available providers. Use Custom key or update the server.", "Немає доступних провайдерів. Використайте Custom key або оновіть сервер.")
+                        ? t("Нет доступных провайдеров. Используйте Custom Key или обновите сервер.", "No available providers. Use Custom Key or update the server.", "Немає доступних провайдерів. Використайте Custom Key або оновіть сервер.")
                         : t("Ничего не найдено", "No results", "Нічого не знайдено"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }.listRowBackground(AppTheme.cardBackground)
+            if providerCatalogSource == "presets" {
+                Text(verbatim: t("Показан резервный список. Полный каталог OpenCode на сервере недоступен.", "Showing fallback providers. The server’s full OpenCode catalog is unavailable.", "Показано резервний список. Повний каталог OpenCode на сервері недоступний."))
+                    .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+            }
         }
+    }
+
+    private func providerSubtitle(_ preset: AvailableProvider, supported: Bool) -> String {
+        if supported { return URL(string: preset.baseURL)?.host ?? preset.id }
+        if preset.credentialMode == "oauth" { return t("OAuth · через CLI", "OAuth · via CLI", "OAuth · через CLI") }
+        if preset.credentialMode == "nativeKey" || preset.credentialMode == "apiKey" { return t("API-ключ · через CLI", "API key · via CLI", "API-ключ · через CLI") }
+        return t("Настройка через CLI", "Setup via CLI", "Налаштування через CLI")
     }
 
     private var canRetainProviderKey: Bool {
@@ -460,31 +454,14 @@ struct EnsembleMemberConnectionView: View {
     }
 
     private var openCodeEditor: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 17) {
+        CustomKeyFormSection {
                 if providerPreset == nil {
-                    editorField(t("Название", "Name", "Назва")) {
+                    CustomKeyField(t("Название", "Name", "Назва")) {
                         TextField(t("Мой сервер", "My server", "Мій сервер"), text: $providerName)
                             .textInputAutocapitalization(.words)
-                            .onChange(of: providerName) { value in
-                                if !updatingOpenCode && !didEditProviderID { providerID = providerSlug(value) }
-                            }
-                    }
-                    editorField(t("ID провайдера", "Provider ID", "ID провайдера")) {
-                        if updatingOpenCode {
-                            Text(verbatim: providerID).foregroundStyle(.secondary).accessibilityValue(Text(verbatim: providerID))
-                        } else {
-                            TextField("my-server", text: Binding(
-                                get: { providerID },
-                                set: { value in
-                                    didEditProviderID = true
-                                    providerID = value.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }
-                                }))
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        }
                     }
                 }
-                editorField("HTTPS · Chat Completions") {
+                CustomKeyField(providerPreset?.native == true ? "HTTPS" : "HTTPS · Chat Completions") {
                     if providerPreset != nil {
                         Text(verbatim: baseURL).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true).accessibilityValue(Text(verbatim: baseURL))
@@ -493,33 +470,21 @@ struct EnsembleMemberConnectionView: View {
                             .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                 }
-                editorField(t("API-ключ", "API key", "API-ключ")) {
+                CustomKeyField(t("API-ключ", "API key", "API-ключ")) {
                     SecureField(canRetainProviderKey ? t("Новый ключ (необязательно)", "New key (optional)", "Новий ключ (необов’язково)") : t("API-ключ", "API key", "API-ключ"), text: $providerKey)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.password)
                 }
-                editorField(t("Модели", "Models", "Моделі")) {
-                    TextField("model-1.0, model-4.5", text: $providerModels, axis: .vertical)
-                        .lineLimit(2...6).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if providerPreset?.native != true {
+                    CustomKeyField(t("Модели", "Models", "Моделі")) {
+                        TextField("model-1.0, model-4.5", text: $providerModels, axis: .vertical)
+                            .lineLimit(2...6).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    if ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil {
+                        ProviderModelSuggestions(baseURL: baseURL, key: providerKey, mode: .openAI, models: $providerModels, selectionLimit: 32)
+                    }
                 }
-                if ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil {
-                    ProviderModelSuggestions(baseURL: baseURL, key: providerKey, mode: .openAI, models: $providerModels, selectionLimit: 32)
-                }
-                saveFieldAction(enabled: providerCanSave) { submitProvider() }
-            }
-            .padding(.vertical, 10)
-            .listRowSeparator(.hidden)
-        }.listRowBackground(AppTheme.cardBackground)
-    }
-
-    private func providerSlug(_ name: String) -> String {
-        let transformed = name.applyingTransform(.toLatin, reverse: false) ?? name
-        let folded = transformed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-        let chars = folded.map { character -> Character in
-            if character.isASCII && (character.isLetter || character.isNumber) { return character }
-            return "-"
+                CustomKeySaveButton(enabled: providerCanSave, busy: busy) { submitProvider() }
         }
-        let result = String(chars).split(separator: "-").joined(separator: "-")
-        return result.isEmpty ? "custom" : String(result.prefix(80))
     }
 
     private var fallbackContent: some View {
@@ -594,12 +559,24 @@ struct EnsembleMemberConnectionView: View {
         await refreshMemberState()
     }
 
+    private var resolvedProviderID: String {
+        if updatingOpenCode || providerPreset != nil { return providerID }
+        return CustomProviderIdentifier.unique(name: providerName, occupied: knownProviderIDs)
+    }
+
     private var providerCanSave: Bool {
-        let id = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = resolvedProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
         let models = ProviderModelDiscovery.ids(in: providerModels)
         let name = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = providerKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preset = providerPreset, preset.native {
+            return current && !busy && !providerSaved && capability?.nativeProviderSave == true
+                && preset.connectable && id == preset.id && address == preset.baseURL && !updatingOpenCode
+                && (4...4096).contains(key.utf8.count)
+                && !key.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 })
+                && !([id, name, address]).contains(where: { $0.contains(key) })
+        }
         guard current, !busy, !providerSaved,
               (updatingOpenCode ? capability?.providerEdit == true : capability?.providerSave == true),
               id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$", options: .regularExpression) != nil,
@@ -624,7 +601,13 @@ struct EnsembleMemberConnectionView: View {
         actionTask = Task { @MainActor in
             defer { busy = false; actionTask = nil }
             do { try await operation() }
-            catch { if current && !Task.isCancelled { errorText = requestIssue } }
+            catch {
+                if current && !Task.isCancelled {
+                    errorText = editingOpenCode && !updatingOpenCode && providerPreset == nil
+                        ? t("Не удалось сохранить провайдера. Проверьте настройки или выберите другое название.", "Could not save provider. Check settings or choose a different name.", "Не вдалося зберегти провайдера. Перевірте налаштування або виберіть іншу назву.")
+                        : requestIssue
+                }
+            }
         }
     }
 
@@ -638,7 +621,7 @@ struct EnsembleMemberConnectionView: View {
     private func refresh() async throws {
         capability = nil; capabilityChecked = false
         defer { capabilityChecked = true }
-        claudeConfigured = nil; availableProviders = []; originalProviderURL = nil
+        claudeConfigured = nil; availableProviders = []; providerCatalogSource = ""; originalProviderURL = nil
         codexProviderMode = nil; codexCustomConfigured = false; codexCustomKey = ""
         await refreshMemberState()
         let result = try await scopedCall("ensemble/memberCapabilities")
@@ -649,7 +632,8 @@ struct EnsembleMemberConnectionView: View {
         }
         capability = Capability(deviceAuth: entry["deviceAuth"] as? Bool == true,
             customProvider: entry["customProvider"] as? Bool == true, apiKey: entry["apiKey"] as? Bool == true, accountLogin: entry["accountLogin"] as? Bool == true, catalog: entry["catalog"] as? Bool == true,
-            providerSave: entry["providerSave"] as? Bool == true, providerEdit: entry["providerEdit"] as? Bool == true)
+            providerSave: entry["providerSave"] as? Bool == true, providerEdit: entry["providerEdit"] as? Bool == true,
+            nativeProviderSave: entry["nativeProviderSave"] as? Bool == true)
         capabilityChecked = true
         if target.program == "codex", capability?.customProvider == true {
             let status = try await scopedCall("ensemble/codex/providerStatus")
@@ -660,8 +644,9 @@ struct EnsembleMemberConnectionView: View {
         } else if target.program == "opencode" {
             if updatingOpenCode {
                 if capability?.providerEdit == true { try await refreshOpenCodeProviderDetails() }
-            } else if mode == .providers && capability?.catalog == true {
-                try await refreshOpenCodeCatalog()
+            } else if capability?.catalog == true {
+                if mode == .providers { try await refreshOpenCodeCatalog() }
+                else if mode == .customAPI { try? await refreshOpenCodeCatalog() }
             }
         }
     }
@@ -729,17 +714,25 @@ struct EnsembleMemberConnectionView: View {
         let configuredIDs = Set(rows.compactMap { row -> String? in
             row["configured"] as? Bool == true ? row["id"] as? String : nil
         })
+        knownProviderIDs = Set(rows.compactMap { $0["id"] as? String })
         var seenAvailable = Set<String>()
+        providerCatalogSource = result["catalogSource"] as? String ?? "presets"
         availableProviders = (result["availableProviders"] as? [CodexJSON] ?? []).compactMap { row -> AvailableProvider? in
             guard let id = row["id"] as? String,
                   id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$", options: .regularExpression) != nil,
-                  !["__proto__", "constructor", "prototype", "opencode", "openai", "chatgpt"].contains(id.lowercased()),
+                  !["__proto__", "constructor", "prototype"].contains(id.lowercased()),
                   !configuredIDs.contains(id),
-                  let name = row["name"] as? String, !name.isEmpty,
-                  let baseURL = row["baseURL"] as? String, ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil,
+                  let name = row["name"] as? String, !name.isEmpty, name.count <= 100,
                   seenAvailable.insert(id).inserted else { return nil }
-            return AvailableProvider(id: id, name: name, baseURL: baseURL)
+            let baseURL = row["baseURL"] as? String ?? ""
+            let native = row["native"] as? Bool == true
+            let connectable = (row["connectable"] as? Bool ?? !baseURL.isEmpty)
+                && (native || !["opencode", "openai", "chatgpt"].contains(id.lowercased()))
+                && ProviderModelDiscovery.endpoint(baseURL, mode: .openAI) != nil
+            return AvailableProvider(id: id, name: name, baseURL: baseURL, native: native,
+                credentialMode: row["credentialMode"] as? String ?? "apiKey", connectable: connectable)
         }.sorted { menuNameOrder($0.name, $0.id, $1.name, $1.id) }
+        knownProviderIDs.formUnion(availableProviders.map(\.id))
     }
 
     private func refreshOpenCodeProviderDetails() async throws {
@@ -754,20 +747,35 @@ struct EnsembleMemberConnectionView: View {
               models.allSatisfy({ $0.range(of: "^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,159}$", options: .regularExpression) != nil }) else {
             throw GatewayError("Invalid provider details")
         }
-        providerID = id; didEditProviderID = true
+        providerID = id
         providerName = name; baseURL = address; providerModels = models.joined(separator: ", ")
         providerKey = ""; originalProviderURL = address
     }
 
     private func submitProvider() {
         guard providerCanSave else { return }
-        let id = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = resolvedProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let models = ProviderModelDiscovery.ids(in: providerModels)
         let key = providerKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let updating = updatingOpenCode
         providerKey = ""
+        if let preset = providerPreset, preset.native {
+            startAction {
+                guard capability?.nativeProviderSave == true, preset.connectable, !updating, id == preset.id, address == preset.baseURL else {
+                    throw GatewayError("Unsupported native provider setup")
+                }
+                let result = try await scopedCall("ensemble/opencode/providerSave", ["providerID": id, "baseURL": address, "key": key, "native": true, "confirmed": true])
+                guard result["configured"] as? Bool == true, result["native"] as? Bool == true,
+                      result["providerID"] as? String == id, result["name"] as? String == name,
+                      result["baseURL"] as? String == address, result["models"] as? [String] == [] else { throw GatewayError("Unconfirmed native provider setup") }
+                providerSaved = true
+                saveLocalKey(id: "ensemble-native-opencode-" + id, name: name, url: address, models: [], key: key, runtime: "ensemble-opencode-native")
+                if errorText == nil { dismiss() }
+            }
+            return
+        }
         startAction {
             guard (updating ? capability?.providerEdit == true && target.providerID == id : capability?.providerSave == true) else {
                 throw GatewayError("Unsupported provider setup")
@@ -832,6 +840,6 @@ struct EnsembleMemberConnectionView: View {
 
     private func clearProviderEditor() {
         providerID = ""; providerName = ""; baseURL = ""; providerModels = ""; providerKey = ""
-        showProviderEditor = false; providerPreset = nil; didEditProviderID = false; providerSaved = false
+        showProviderEditor = false; providerPreset = nil; providerSaved = false
     }
 }

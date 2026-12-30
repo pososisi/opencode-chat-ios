@@ -18,7 +18,7 @@ assert '.navigationTitle("CLI")' in view and 'IntegrationDetailHeader(title: "CL
 assert 'tool.privacyNotice' in view and 'https://reverseapi.dev/' in view
 assert 'Python 3.11+' in view and 'Node.js 20.19+' in view
 assert 'pypiWheel' in catalog and 'be3438ec3e0f8fe1f57ce4df9a1f3fc3e21da1a1b32761685f45a0ffbfdbd8bd' in catalog
-assert 'PIP_CONFIG_FILE=/dev/null' in catalog and '--only-binary=:all:' in catalog
+assert r'stage \(engine)' in catalog and 'PIP_CONFIG_FILE' in (root/'Gateway/integration-isolator.py').read_text() and '--only-binary=:all:' in catalog
 for name in ('Sources/Cloud/CloudBackupPrivacy.swift','Gateway/server.mjs','Sources/Network/OpenCodeClient.swift','Gateway/agent-instructions.mjs'):
     assert '.reverse-api' in (root/name).read_text(),name
 assert 'n.hasSuffix(".har")' in (root/'Sources/Cloud/CloudBackupPrivacy.swift').read_text()

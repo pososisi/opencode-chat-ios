@@ -18,3 +18,6 @@ assert 'if engineID == "ensemble"' in chat and 'Команда' in chat
 assert 'noteCodexMetadata(selectedID,params.threadId,tid,{requested:params.model' in server
 assert 'model/rerouted' in server and 'enrichCodexHistory(selectedID,response)' in server
 print('Message attribution: shared label, assistant/error rows, prior model, native reroute, unknown history')
+
+assert 'openedMemberProgram' in chat and 'openedRequestedModel' in chat and 'выбрана' in chat
+assert 'cleanEnsembleFeed(finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns)' in desk

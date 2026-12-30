@@ -16,13 +16,16 @@ gateway = (root / "Gateway/agent-instructions.mjs").read_text()
 import json
 entries = json.loads(re.search(r'const cliHubTools = Object.freeze\((.+)\)\n', gateway)[1])
 assert {slug: exe for slug, exe, _ in installable} == {key: value["entry"] for key, value in entries.items()}
-inventory = re.search(r'static var inventory: String \{[\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
+inventory = re.search(r'static func inventory\(engine: String\) -> String \{[\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 check = re.search(r'static func check\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 plan = re.search(r'static func plan\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 install = re.search(r'static func install\([\s\S]*?return shell\("""\n([\s\S]*?)\n        """\)', swift)[1]
 prepare = re.search(r'let prepare = packages.isEmpty \? "" : """\n([\s\S]*?)\n        """', swift)[1]
 slug, exe, source = next(row for row in installable if row[0] == "shotcut")
 replacements = {
+    r'\(quote(tool.canInstall ? "yes" : "no"))': 'yes',
+    r'\(engine)': 'codex',
+    r'\(quote("cli-hub:" + tool.id))': shlex.quote('cli-hub:'+slug),
     r'\(items)': ' '.join(shlex.quote(a + ':' + b) for a, b, _ in installable),
     r"""\(deps.isEmpty ? "''" : deps)""": "'melt' 'ffmpeg'",
     r'\(tool.relativeExecutable)': ".local/share/openedchat/cli-hub/" + slug + "/bin/" + exe,
@@ -38,7 +41,7 @@ def render(template, overrides=None):
     for token, value in {**replacements, **(overrides or {})}.items():
         template = template.replace(token, value)
     assert r'\(' not in template
-    return template.replace(r'\\n', r'\n')
+    return template.replace(r'\\n', r'\n').replace('/usr/bin/python3','python3')
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
@@ -59,6 +62,19 @@ if [ "$1" = "-c" ]; then exit 0; fi
 if [ "$1" = "-I" ]; then
   shift
   if [ "$1" = "-c" ]; then [ "${FIXTURE_OLD_PYTHON:-0}" != 1 ]; exit; fi
+fi
+if [ "$(basename -- "$1")" = integration-isolator.py ]; then
+  shift
+  if [ "$1" = status ]; then
+    slug=${3#cli-hub:}; root="$HOME/.local/share/openedchat/cli-hub/$slug"
+    if [ "$slug" = agent-skills ]; then echo OPENED_INTEGRATION_INSTALLED=1; echo OPENED_INTEGRATION_ENABLED=1; echo OPENED_ISOLATION=managed-reference; exit 0; fi
+    if [ "$slug" = reverse-api-engineer ]; then entry=$slug; [ "$(cat "$root/bin/rae-version" 2>/dev/null || true)" = 0.20.0 ] || entry=invalid
+    else entry=cli-anything-$slug; fi
+    if [ -x "$root/bin/$entry" ] && [ "$(cat "$root/.opened-ready" 2>/dev/null || true)" = 34f519533bc175d2fe287ab8316b0dd99bb9cc43 ]; then echo OPENED_INTEGRATION_INSTALLED=1; echo OPENED_INTEGRATION_ENABLED=1
+    else echo OPENED_INTEGRATION_INSTALLED=0; fi
+    echo OPENED_ISOLATION=ready; exit 0
+  fi
+  [ "$1" = stage ]; shift 6; exec "$@"
 fi
 [ "$1" = "-m" ] && [ "$2" = "venv" ]
 shift 2
@@ -102,6 +118,7 @@ chmod +x "$1/bin/python"
     rae_wheel = re.search(r'return "(https://files.pythonhosted.org/[^"\n]+reverse_api_engineer-0\.20\.0-py3-none-any\.whl#sha256=[a-f0-9]{64})"', swift)[1]
     rae_slug = "reverse-api-engineer"
     rae_args = {
+        r'\(quote("cli-hub:" + tool.id))': shlex.quote("cli-hub:"+rae_slug),
         r'\(quote(source))': shlex.quote(rae_wheel),
         r'\(tool.id)': rae_slug,
         r'\(quote(tool.id))': shlex.quote(rae_slug),

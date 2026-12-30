@@ -215,7 +215,7 @@ struct CodexDesk: View {
     private var nativeLaunchAllowed: Bool {
         !api.nativeAccessRequired || (nativeMode != .blocked && (nativeMode != .plan || api.supportsAdvisoryPlan))
     }
-    private var needsNativeLaunchConfirmation: Bool { api.nativeAccessRequired && api.engineID != "hermes" }
+    private var needsNativeLaunchConfirmation: Bool { api.nativeAccessRequired && !["hermes", "ensemble"].contains(api.engineID) }
     private var nativeConfirmationMessage: String {
         let warning = api.engineID == "ensemble"
             ? CatalogLanguage.text("Ensemble запустит несколько агентов с правами сервера. Каждый использует свой тариф.", "Ensemble launches several agents with server permissions. Each uses its own plan.", "Ensemble запустить кілька агентів із правами сервера. Кожен використовує свій тариф.")
@@ -226,6 +226,7 @@ struct CodexDesk: View {
         return warning
     }
     @State private var confirmNativeTurn = false
+    @State private var sendIssue: String?
     @State private var id = ""
     @State private var threadTitle = ""
     @State private var restoredCanChooseProvider = false
@@ -378,6 +379,17 @@ struct CodexDesk: View {
                     Button("Сохранить") { renameCurrentChat() }
                     Button("Отмена", role: .cancel) {}
                 }
+                .alert(
+                    Text(verbatim: CatalogLanguage.text("Подтвердить запуск", "Confirm launch", "Підтвердити запуск")),
+                    isPresented: $confirmNativeTurn
+                ) {
+                    Button(CatalogLanguage.text("Разрешить один запуск", "Allow one launch", "Дозволити один запуск")) {
+                        send(confirmedNative: true)
+                    }
+                    Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
+                } message: {
+                    Text(verbatim: nativeConfirmationMessage)
+                }
                 .confirmationDialog(removeChatTitle, isPresented: $showRemoveChat, titleVisibility: .visible) {
                     Button(removeChatTitle, role: .destructive) { removeCurrentChat() }
                     Button("Отмена", role: .cancel) {}
@@ -479,17 +491,6 @@ struct CodexDesk: View {
             }.ignoresSafeArea()
         }
         .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: api, directory: currentFolder))
-        .confirmationDialog(
-            Text(verbatim: CatalogLanguage.text("Подтвердить запуск", "Confirm launch", "Підтвердити запуск")),
-            isPresented: $confirmNativeTurn, titleVisibility: .visible
-        ) {
-            Button(CatalogLanguage.text("Разрешить один запуск", "Allow one launch", "Дозволити один запуск")) {
-                send(confirmedNative: true)
-            }
-            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
-        } message: {
-            Text(verbatim: nativeConfirmationMessage)
-        }
         .onChange(of: voice.problem) { if let issue = $0, !showVoiceMode { api.error = issue } }
         .onDisappear {
             returnRefreshTask?.cancel()
@@ -572,7 +573,7 @@ struct CodexDesk: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AppTheme.actionInk)
                         .frame(width: 38, height: 38)
-                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
+                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
                         Text(verbatim: projectName(currentFolder)).font(.body.weight(.semibold)).lineLimit(1)
@@ -582,9 +583,7 @@ struct CodexDesk: View {
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(JuiceCardBackground(cornerRadius: 18))
-                .contentShape(Rectangle())
+                .projectPickerCard()
         } content: {
             let paths = projects
             ProjectPickerPanel(canCreate: api.projectsEnabled, rowCount: paths.count, create: {
@@ -1072,6 +1071,21 @@ struct CodexDesk: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
+            if let sendIssue {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AppTheme.danger)
+                    Text(verbatim: L10n.diagnostic(sendIssue))
+                        .font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { self.sendIssue = nil } label: {
+                        Image(systemName: "xmark").font(.caption.weight(.semibold)).padding(8)
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Закрыть", "Close", "Закрити")))
+                }
+                .padding(10)
+                .background(GlassRoundedBackground(cornerRadius: 16))
+                .accessibilityElement(children: .contain)
+            }
             if (readOnly && !api.nativeAccessRequired) || (api.nativeAccessRequired && (nativeMode != .confirm || !nativeLaunchAllowed)) {
                 Label(api.nativeAccessRequired ? nativeMode.title :
                       (api.engineID == "claude" ? "Plan" : L10n.text("Только чтение")), systemImage: "hand.raised")
@@ -1315,8 +1329,8 @@ struct CodexDesk: View {
               fileText.isEmpty, filename.isEmpty, documentAttachments.isEmpty, api.visibleIDs.contains(api.model) else { return false }
         draft = text
         if api.nativeAccessRequired {
-            // Respect the server opt-in. Ensemble keeps its launch confirmation;
-            // Hermes sends directly under the user-selected native access mode.
+            // Hermes and Ensemble send directly under the selected native
+            // access mode, but still require the explicit server opt-in.
             guard api.nativeToolsAvailable else {
                 showVoiceMode = false
                 api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches on this server.", "Дозвольте нативні запуски на сервері.")
@@ -1528,6 +1542,8 @@ struct CodexDesk: View {
         showAttachmentPopup = false
         isDropTargeted = false; isTranscriptDropTargeted = false
         composerTool = nil
+        confirmNativeTurn = false
+        sendIssue = nil
         speakNextReply = false
         unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
         folder = path
@@ -1696,16 +1712,17 @@ struct CodexDesk: View {
     }
 
     private func send(confirmedNative: Bool = false) {
+        sendIssue = nil
         guard nativeLaunchAllowed else {
-            api.error = CatalogLanguage.text("Проверьте режим доступа в «…».", "Check agent access in ….", "Перевірте режим доступу в «…».")
+            sendIssue = CatalogLanguage.text("Проверьте режим доступа в «…».", "Check agent access in ….", "Перевірте режим доступу в «…».")
             return
         }
         if api.nativeAccessRequired {
             guard api.nativeToolsAvailable else {
-                api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches for this engine on the server.", "Дозвольте нативні запуски вибраного рушія на сервері.")
+                sendIssue = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches for this engine on the server.", "Дозвольте нативні запуски вибраного рушія на сервері.")
                 return
             }
-            guard confirmedNative || !needsNativeLaunchConfirmation else { confirmNativeTurn = true; return }
+            guard confirmedNative || !needsNativeLaunchConfirmation else { focus = false; confirmNativeTurn = true; return }
         }
         let pickedDocuments = documentAttachments
         var legacyDocuments: [String] = []
@@ -1714,7 +1731,7 @@ struct CodexDesk: View {
             for item in pickedDocuments {
                 bytes += item.byteCount
                 guard bytes <= 48000, let text = String(data: item.data, encoding: .utf8), !text.contains("\0") else {
-                    api.error = CatalogLanguage.text("Обновите сервер для отправки любых файлов.", "Update the server to send arbitrary files.", "Оновіть сервер для надсилання будь-яких файлів.")
+                    sendIssue = CatalogLanguage.text("Обновите сервер для отправки любых файлов.", "Update the server to send arbitrary files.", "Оновіть сервер для надсилання будь-яких файлів.")
                     return
                 }
                 legacyDocuments.append("Файл " + item.name + "\n" + text)
@@ -1724,7 +1741,7 @@ struct CodexDesk: View {
         let original = draft
         let wasNew = id.isEmpty
         guard image == nil || api.supportsImages else {
-            api.error = CatalogLanguage.text("Прикрепите фото заново на выбранном движке.", "Reattach the photo on the selected engine.", "Прикріпіть фото знову на вибраному рушії.")
+            sendIssue = CatalogLanguage.text("Прикрепите фото заново на выбранном движке.", "Reattach the photo on the selected engine.", "Прикріпіть фото знову на вибраному рушії.")
             return
         }
         let jpg = api.supportsImages ? image : nil
@@ -1733,11 +1750,11 @@ struct CodexDesk: View {
         let pickedToken = attachmentImportToken
         let directory = currentFolder
         guard projects.contains(directory), ProjectLayout.isDirectChild(directory, root: home) else {
-            api.error = L10n.text("Нет проекта")
+            sendIssue = L10n.text("Нет проекта")
             return
         }
         if pickedMovie != nil && !api.supportsVideoAttachments {
-            api.error = CatalogLanguage.text("Обновите сервер для отправки видео.", "Update the server to send video.", "Оновіть сервер для надсилання відео.")
+            sendIssue = CatalogLanguage.text("Обновите сервер для отправки видео.", "Update the server to send video.", "Оновіть сервер для надсилання відео.")
             return
         }
         let policy = api.nativeAccessRequired ? nativeMode.policy : (readOnly ? "readOnly" : "workspaceWrite")
@@ -1745,7 +1762,7 @@ struct CodexDesk: View {
         let effort = api.effort
         let fast = api.supportsFast ? (api.fast ? "fast" : "default") : nil
         guard !model.isEmpty, api.visibleIDs.contains(model) else {
-            api.error = "Включите хотя бы одну доступную модель."
+            sendIssue = "Включите хотя бы одну доступную модель."
             return
         }
         guard !api.busy, !loadingPhotoAttachment, active.isEmpty else { return }
@@ -1760,7 +1777,7 @@ struct CodexDesk: View {
                   selectedEnsembleRoles.allSatisfy({ role, selected in
                       api.ensembleRoleModelVisible(selected, role: role, program: members[role == "main" ? 0 : 1])
                   }) else {
-                api.error = CatalogLanguage.text("Выбранная модель скрыта. Выберите другую в «…» или сбросьте выбор.", "A selected model is hidden. Choose another in the chat menu or clear selection.", "Вибрану модель приховано. Оберіть іншу в меню чату або скиньте вибір.")
+                sendIssue = CatalogLanguage.text("Выбранная модель скрыта. Выберите другую в «…» или сбросьте выбор.", "A selected model is hidden. Choose another in the chat menu or clear selection.", "Вибрану модель приховано. Оберіть іншу в меню чату або скиньте вибір.")
                 return
             }
         }
@@ -1803,105 +1820,112 @@ struct CodexDesk: View {
                     }
                 }
             }
-            if !resumed {
-                var options: CodexJSON = ["cwd":directory, "model":model]
-                if !id.isEmpty { options["threadId"] = id }
-                let response = try await api.call(id.isEmpty ? "thread/start" : "thread/resume", options)
-                guard let thread = response["thread"] as? CodexJSON, let key = thread["id"] as? String
-                else { throw GatewayError("Не удалось открыть чат") }
-                guard opening == selection else { return }
-                resumed = true
-                if wasNew {
-                    api.migrateEGMReviewer(from: opening.uuidString, to: key)
-                    api.migrateEnsembleRoleSelections(from: opening.uuidString, to: key, team: model)
+            do {
+                if !resumed {
+                    var options: CodexJSON = ["cwd":directory, "model":model]
+                    if !id.isEmpty { options["threadId"] = id }
+                    let response = try await api.call(id.isEmpty ? "thread/start" : "thread/resume", options)
+                    guard let thread = response["thread"] as? CodexJSON, let key = thread["id"] as? String
+                    else { throw GatewayError("Не удалось открыть чат") }
+                    guard opening == selection else { return }
+                    resumed = true
+                    if wasNew {
+                        api.migrateEGMReviewer(from: opening.uuidString, to: key)
+                        api.migrateEnsembleRoleSelections(from: opening.uuidString, to: key, team: model)
+                    }
+                    id = key
+                    recoveryKey = key
+                    if wasNew { markNewTitle(key) }
+                    api.bindThread(key)
                 }
-                id = key
-                recoveryKey = key
-                if wasNew { markNewTitle(key) }
-                api.bindThread(key)
-            }
-            var reference: DeskMovieReference?
-            if let pickedMovie {
-                guard opening == selection, pickedToken == attachmentImportToken else { return }
-                if let receipt = movieReceipt {
-                    reference = receipt
-                } else {
-                    mediaUploadProgress = 0
-                    let receipt = try await api.uploadChatMovie(data: pickedMovie.data, ext: pickedMovie.fileExtension,
-                                                               frames: frames, directory: directory,
-                                                               stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
-                                                               progress: { sent, total in mediaUploadProgress = Double(sent) / Double(total) })
+                var reference: DeskMovieReference?
+                if let pickedMovie {
                     guard opening == selection, pickedToken == attachmentImportToken else { return }
-                    let uploaded = DeskMovieReference(id: receipt.id, ext: pickedMovie.fileExtension, frameCount: receipt.frameCount)
-                    reference = uploaded
-                    movieReceipt = uploaded
-                }
-            }
-            var documentInstructions = legacyDocuments
-            if api.supportsFileAttachments {
-                let total = max(1, pickedDocuments.reduce(0) { $0 + $1.byteCount })
-                var prior = 0
-                for file in pickedDocuments {
-                    guard opening == selection, pickedToken == attachmentImportToken, currentFolder == directory else { return }
-                    let path: String
-                    if let receipt = documentReceipts[file.id] { path = receipt }
-                    else {
-                        mediaUploadProgress = Double(prior) / Double(total)
-                        path = try await api.uploadChatAttachment(file, directory: directory,
-                            stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
-                            progress: { sent, _ in mediaUploadProgress = Double(prior + sent) / Double(total) })
+                    if let receipt = movieReceipt {
+                        reference = receipt
+                    } else {
+                        mediaUploadProgress = 0
+                        let receipt = try await api.uploadChatMovie(data: pickedMovie.data, ext: pickedMovie.fileExtension,
+                                                                   frames: frames, directory: directory,
+                                                                   stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
+                                                                   progress: { sent, total in mediaUploadProgress = Double(sent) / Double(total) })
                         guard opening == selection, pickedToken == attachmentImportToken else { return }
-                        documentReceipts[file.id] = path
-                    }
-                    prior += file.byteCount
-                    documentInstructions.append("User attached a file in the project: " + String(reflecting: directory + "/" + path))
-                    if file.mimeType.hasPrefix("image/") || file.mimeType.hasPrefix("video/") {
-                        documentInstructions.append("This is a user-selected media file. Use available file/vision tools when appropriate, and say if visual interpretation is unavailable.")
+                        let uploaded = DeskMovieReference(id: receipt.id, ext: pickedMovie.fileExtension, frameCount: receipt.frameCount)
+                        reference = uploaded
+                        movieReceipt = uploaded
                     }
                 }
+                var documentInstructions = legacyDocuments
+                if api.supportsFileAttachments {
+                    let total = max(1, pickedDocuments.reduce(0) { $0 + $1.byteCount })
+                    var prior = 0
+                    for file in pickedDocuments {
+                        guard opening == selection, pickedToken == attachmentImportToken, currentFolder == directory else { return }
+                        let path: String
+                        if let receipt = documentReceipts[file.id] { path = receipt }
+                        else {
+                            mediaUploadProgress = Double(prior) / Double(total)
+                            path = try await api.uploadChatAttachment(file, directory: directory,
+                                stillSelected: { opening == selection && pickedToken == attachmentImportToken && currentFolder == directory },
+                                progress: { sent, _ in mediaUploadProgress = Double(prior + sent) / Double(total) })
+                            guard opening == selection, pickedToken == attachmentImportToken else { return }
+                            documentReceipts[file.id] = path
+                        }
+                        prior += file.byteCount
+                        documentInstructions.append("User attached a file in the project: " + String(reflecting: directory + "/" + path))
+                        if file.mimeType.hasPrefix("image/") || file.mimeType.hasPrefix("video/") {
+                            documentInstructions.append("This is a user-selected media file. Use available file/vision tools when appropriate, and say if visual interpretation is unavailable.")
+                        }
+                    }
+                }
+                if let reference, !api.supportsImages {
+                    documentInstructions.append("Video files and frames are in: " + String(reflecting: directory + "/OpenedChatMedia/" + reference.id))
+                }
+                let prompt = ([text, reference?.instruction ?? ""] + documentInstructions).filter { !$0.isEmpty }.joined(separator: "\n\n")
+                var input: [CodexJSON] = []
+                if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
+                if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
+                var params: CodexJSON = ["threadId":id,"model":model,"input":input,
+                                          "cwd":directory,"sandboxPolicy":["type":policy]]
+                if !selectedEnsembleRoles.isEmpty {
+                    // The selected models are exact, not advisory. Recheck the
+                    // current signed gateway before the turn can reach an old adapter.
+                    try await api.confirmEnsembleRoleLaunch(team: model, selections: selectedEnsembleRoles, expectedScope: roleAuthScope)
+                    guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
+                    params["openedRoleModels"] = selectedEnsembleRoles
+                }
+                if speakNextReply && showVoiceMode && api.supportsVoiceConversationContext {
+                    params["openedVoiceConversation"] = true
+                }
+                if !effort.isEmpty { params["effort"] = effort }
+                if let fast { params["serviceTierForTurn"] = fast }
+                guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
+                    throw GatewayError("Сократите сообщение или уменьшите вложение")
+                }
+                let result = try await api.call("turn/start", params)
+                guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
+                else { throw GatewayError("Нет идентификатора ответа") }
+                submitted = true
+                guard opening == selection else { return }
+                restoredCanChooseProvider = false
+                active = key
+                submittedModelSnapshots[id + ":" + key] = model
+                let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
+                processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
+                // Convert the temporary echo to the active turn identity.
+                // Keep it until the authoritative history includes the user item.
+                if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
+                    messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
+                                                  movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first)
+                }
+                clearAttachment()
+                documentAttachments = []; documentReceipts = [:]
+            } catch {
+                if opening == selection, api.nativeAuthScope == roleAuthScope, !(error is CancellationError) {
+                    sendIssue = L10n.error(error)
+                }
+                throw error
             }
-            if let reference, !api.supportsImages {
-                documentInstructions.append("Video files and frames are in: " + String(reflecting: directory + "/OpenedChatMedia/" + reference.id))
-            }
-            let prompt = ([text, reference?.instruction ?? ""] + documentInstructions).filter { !$0.isEmpty }.joined(separator: "\n\n")
-            var input: [CodexJSON] = []
-            if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
-            if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
-            var params: CodexJSON = ["threadId":id,"model":model,"input":input,
-                                      "cwd":directory,"sandboxPolicy":["type":policy]]
-            if !selectedEnsembleRoles.isEmpty {
-                // The selected models are exact, not advisory. Recheck the
-                // current signed gateway before the turn can reach an old adapter.
-                try await api.confirmEnsembleRoleLaunch(team: model, selections: selectedEnsembleRoles, expectedScope: roleAuthScope)
-                guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
-                params["openedRoleModels"] = selectedEnsembleRoles
-            }
-            if speakNextReply && showVoiceMode && api.supportsVoiceConversationContext {
-                params["openedVoiceConversation"] = true
-            }
-            if !effort.isEmpty { params["effort"] = effort }
-            if let fast { params["serviceTierForTurn"] = fast }
-            guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
-                throw GatewayError("Сократите сообщение или уменьшите вложение")
-            }
-            let result = try await api.call("turn/start", params)
-            guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
-            else { throw GatewayError("Нет идентификатора ответа") }
-            submitted = true
-            guard opening == selection else { return }
-            restoredCanChooseProvider = false
-            active = key
-            submittedModelSnapshots[id + ":" + key] = model
-            let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
-            processHistory = ProcessHistory.merge(old: processHistory, fresh: pending)
-            // Convert the temporary echo to the active turn identity.
-            // Keep it until the authoritative history includes the user item.
-            if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
-                messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
-                                              movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first)
-            }
-            clearAttachment()
-            documentAttachments = []; documentReceipts = [:]
         }
     }
 
@@ -1918,7 +1942,21 @@ struct CodexDesk: View {
         else { throw GatewayError("История недоступна") }
         if !sentActive.isEmpty && rawTurns.last?["id"] as? String != sentActive { return }
         let cacheScope = scope + "|" + expected
-        let turns = finalReplyCache.reconciled(rawTurns, scope: cacheScope)
+        func cleanEnsembleFeed(_ turns: [CodexJSON]) -> [CodexJSON] {
+            guard api.engineID == "ensemble" else { return turns }
+            return turns.map { turn in
+                var clean = turn
+                if let items = turn["items"] as? [CodexJSON] {
+                    clean["items"] = items.filter { item in
+                        guard item["type"] as? String == "agentMessage" else { return true }
+                        return item["openedMember"] as? String != "ensemble"
+                            && (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != "<<COLLAB_DONE>>"
+                    }
+                }
+                return clean
+            }
+        }
+        let turns = cleanEnsembleFeed(finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns), scope: cacheScope))
         let restoredCanChoose = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
         if restoredCanChooseProvider != restoredCanChoose { restoredCanChooseProvider = restoredCanChoose }
         updateContextualTitle(for: expected, turns: turns, thread: thread)

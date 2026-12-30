@@ -40,7 +40,7 @@ struct OpenedMenuCard: View {
         case "github-bind": return tr("Привязать GitHub", "Link GitHub", "Прив'язати GitHub")
         case "codemagic-bind": return tr("Подключить проект к Codemagic", "Connect project to Codemagic", "Підключити проєкт до Codemagic")
         default: return [
-            "telegram": "Telegram", "accounts": tr("Аккаунты", "Accounts", "Акаунти"), "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "graphify": "Graphify", "agent-skills": "Agent Skills", "egm-review": "Elephant Goldfish", "context7": "Context7", "playwright-cli": "Playwright CLI", "chrome-devtools": "Chrome DevTools", "cli-hub": "CLI", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
+            "telegram": "Telegram", "accounts": tr("Аккаунты", "Accounts", "Акаунти"), "github": "GitHub", "codemagic": "Codemagic", "xtool": "xtool", "context-mode": "Context Mode", "graphify": "Graphify", "obsidian": "Obsidian", "agent-skills": "Agent Skills", "egm-review": "Elephant Goldfish", "context7": "Context7", "playwright-cli": "Playwright CLI", "chrome-devtools": "Chrome DevTools", "cli-hub": "CLI", "open-ui": "Open UI", "exa": "Exa", "brave": "Brave Search",
             "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",

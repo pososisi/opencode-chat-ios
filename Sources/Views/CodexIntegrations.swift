@@ -284,6 +284,11 @@ private struct IntegrationCategoryView: View {
                         IntegrationCatalogRow(title: "Graphify", detail: tr("Граф архитектуры и связей кода проекта.", "Project code architecture and dependency graph.", "Граф архітектури та зв’язків коду проєкту."), symbol: "point.3.connected.trianglepath.dotted", metadata: .service("graphify"))
                     }
                     NavigationLink {
+                        ObsidianSettings(api: api, directory: directory)
+                    } label: {
+                        IntegrationCatalogRow(title: "Obsidian", detail: tr("Заметки и знания агентов в папке проекта.", "Agent notes and knowledge in the project folder.", "Нотатки й знання агентів у теці проєкту."), symbol: "note.text", metadata: .service("obsidian"))
+                    }
+                    NavigationLink {
                         AgentSkillsSettings(api: api, directory: directory)
                     } label: {
                         IntegrationCatalogRow(title: "Agent Skills", detail: tr("29 навыков и методик, чтение по запросу.", "29 skills and reference workflows, read on demand.", "29 навичок і методик, читання за запитом."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"))
@@ -737,6 +742,7 @@ struct OpenedMenuDestination: View {
         case "context7": Context7Settings(api: api, onObserved: onXtoolObserved)
         case "playwright-cli": BrowserDevelopmentCLISettings(tool: .playwright, api: api, directory: directory, onObserved: onXtoolObserved)
         case "chrome-devtools": BrowserDevelopmentCLISettings(tool: .chrome, api: api, directory: directory, onObserved: onXtoolObserved)
+        case "obsidian": ObsidianSettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "graphify": GraphifySettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "context-mode": ContextModeSettings(api: api, directory: directory, onObserved: onXtoolObserved)
         case "cli-hub": CLIHubSettings(api: api, directory: directory, requested: plugin, onObserved: onXtoolObserved)

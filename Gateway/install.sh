@@ -4,7 +4,7 @@ umask 077
 die() { echo "$*" >&2; exit 1; }
 [[ $(id -u) != 0 ]] || die "Запустите от отдельного пользователя без прав root."
 [[ $(uname -s) == Linux ]] || die "Нужен Linux."
-for cmd in openssl flock; do
+for cmd in openssl flock python3; do
   command -v "$cmd" >/dev/null || die "Установите openssl и util-linux."
 done
 engine="${OPENED_ENGINE:-codex}"
@@ -52,7 +52,7 @@ if ! flock -n 9; then
       echo "Сервер остановлен."
       [[ "$action" == restart ]] || exit 0
       ;;
-    start|status) [[ ! -s "$dir/pair-link" ]] || cat "$dir/pair-link"; exit 0 ;;
+    start|status) echo "Restart this engine to install or update the integration manager."; [[ ! -s "$dir/pair-link" ]] || cat "$dir/pair-link"; exit 0 ;;
     *) die "Неизвестное действие" ;;
   esac
 else
@@ -143,6 +143,9 @@ for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-r
   module_file="$(dirname "$0")/$module"
   if [[ -s "$module_file" && "$module_file" != "$dir/$module" ]]; then cp "$module_file" "$dir/$module"; fi
 done
+isolator_source="$(dirname "$0")/integration-isolator.py"
+[[ -f "$isolator_source" && ! -L "$isolator_source" ]] || die "Missing mandatory integration manager. Use the current verified installer."
+bash "$(dirname "$0")/integration-isolator-bootstrap.sh" "$engine" "$WORKSPACE" || die "Integration manager installation failed."
 cd "$dir"
 if [[ "$engine" == codex ]]; then
   case "${OPENED_CODEX_UPDATE:-0}" in
@@ -167,7 +170,7 @@ if [[ "$engine" == ensemble ]]; then
   [[ "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" =~ ^[01]$ ]] || die "Invalid Ensemble permission setting."
   if [[ "$OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS" == 0 ]] && (true </dev/tty) 2>/dev/null; then
     echo "Ensemble starts native agents using its own server-side permissions. Opened Chat cannot enforce per-tool approvals for Ensemble."
-    echo "Enable only on a dedicated non-root server after configuring restricted local agent profiles. Every launch is separately confirmed on iPhone."
+    echo "Enable only on a dedicated non-root server after configuring restricted local agent profiles. After server opt-in, Opened Chat Work mode can launch teams directly. Older clients may still show per-run confirmation."
     read -r -p "Allow native Ensemble launches from Opened Chat? [y/N]: " ensemble_consent </dev/tty
     case "$ensemble_consent" in y|Y|д|Д) OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS=1 ;; esac
   fi

@@ -24,6 +24,7 @@ final class MegaCloudController: ObservableObject {
         let projectCount: Int
     }
     @Published private(set) var backups: [BackupEntry] = []
+    @Published private(set) var hasLoadedBackupIndex = false
     private let indexPath = "OpenedChat/backups-index.json"
 
 
@@ -116,6 +117,10 @@ final class MegaCloudController: ObservableObject {
             // never answer at all), and the previous code showed "Входим…"
             // until that request timed out. Show the account immediately and
             // refresh the quota in the background.
+            if account?.email.caseInsensitiveCompare(email) != .orderedSame {
+                backups = []
+                hasLoadedBackupIndex = false
+            }
             account = Account(
                 email: email,
                 name: name,
@@ -173,6 +178,7 @@ final class MegaCloudController: ObservableObject {
         _ = try? await bridge.call(method: "logout", timeout: 30)
         account = nil
         backups = []
+        hasLoadedBackupIndex = false
         crypto = nil
         credentials = nil
         needsRelogin = false
@@ -300,6 +306,7 @@ final class MegaCloudController: ObservableObject {
             _ = try await bridge.call(method: "savePath", arguments: ["\(backupRoot)/manifest.json", Self.jsonString(manifest)], timeout: 60)
             guard current == operation else { return false }
             let existing = try await readIndex()
+            guard current == operation, !Task.isCancelled else { return false }
             var next = existing
             next.append(.init(id: bundle.id, profileID: info.profileID, kind: info.kind, createdAt: bundle.createdAt,
                               sessionCount: bundle.sessionCount, projectCount: bundle.projectCount))
@@ -307,6 +314,7 @@ final class MegaCloudController: ObservableObject {
             _ = try await bridge.call(method: "savePath", arguments: [indexPath, String(decoding: indexed, as: UTF8.self)], timeout: 60)
             guard current == operation else { return false }
             backups = next.sorted { $0.createdAt > $1.createdAt }
+            hasLoadedBackupIndex = true
 
             let latest: [String: Any] = [
                 "app": "OpenedChat",
@@ -361,11 +369,18 @@ final class MegaCloudController: ObservableObject {
         guard account != nil, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
+        let current = operation
+        let email = account?.email
         do {
             try await renewSessionIfNeeded()
             try await prepareTree()
-            backups = try await readIndex().sorted { $0.createdAt > $1.createdAt }
-        } catch { errorMessage = error.localizedDescription }
+            let entries = try await readIndex().sorted { $0.createdAt > $1.createdAt }
+            guard current == operation, email == account?.email else { return }
+            backups = entries
+            hasLoadedBackupIndex = true
+        } catch {
+            if current == operation, email == account?.email { errorMessage = error.localizedDescription }
+        }
     }
 
     func downloadBundle(backupID selectedID: String? = nil) async -> MemoryBackupBundle? {

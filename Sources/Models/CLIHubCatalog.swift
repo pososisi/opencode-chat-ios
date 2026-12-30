@@ -119,16 +119,16 @@ enum CLIHubCatalog {
 
     static func shell(_ script: String) -> String { "sh -c " + quote(script) }
 
-    static var inventory: String {
+    static func inventory(engine: String) -> String {
         let items = tools.filter(\.canInstall).map { quote($0.id + ":" + $0.executable) }.joined(separator: " ")
         return shell("""
         base="$HOME/.local/share/openedchat/cli-hub"
+        /usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) agent-skills >/dev/null || exit 1
         for item in \(items); do
           slug=${item%%:*}; executable=${item#*:}
-          if [ -x "$base/$slug/bin/$executable" ] && [ "$(cat "$base/$slug/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then
-            if [ "$slug" = reverse-api-engineer ]; then
-              "$base/$slug/bin/python" -I -c 'import importlib.metadata as m; assert m.version("reverse-api-engineer") == "0.20.0"' >/dev/null 2>&1 || continue
-            fi
+          [ -f "$base/$slug/.opened-ready" ] || continue
+          state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) "cli-hub:$slug") || continue
+          if printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_INSTALLED=1; then
             printf 'OPENED_CLI_FOUND=%s\\n' "$slug"
           fi
         done
@@ -136,7 +136,7 @@ enum CLIHubCatalog {
         """)
     }
 
-    static func check(_ tool: CLIHubTool) -> String {
+    static func check(_ tool: CLIHubTool, engine: String) -> String {
         let deps = tool.dependencies.map(quote).joined(separator: " ")
         return shell("""
         printf 'OPENED_CLI_OS=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
@@ -159,8 +159,10 @@ enum CLIHubCatalog {
           printf 'OPENED_CLI_BROWSER=%s\\n' "$browser"
         fi
         if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null && { [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && sudo -n true >/dev/null 2>&1; }; }; then echo OPENED_CLI_APT=1; fi
-        if [ -x "$HOME/\(tool.relativeExecutable)" ] && [ "$(cat "$HOME/.local/share/openedchat/cli-hub/\(tool.id)/.opened-ready" 2>/dev/null)" = \(quote(revision)) ]; then
-          if [ \(quote(tool.id)) != reverse-api-engineer ] || "$HOME/.local/share/openedchat/cli-hub/reverse-api-engineer/bin/python" -I -c 'import importlib.metadata as m; assert m.version("reverse-api-engineer") == "0.20.0"' >/dev/null 2>&1; then echo OPENED_CLI_INSTALLED=1; fi
+        if [ \(quote(tool.canInstall ? "yes" : "no")) = yes ]; then
+        state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) \(quote("cli-hub:" + tool.id))) || exit 1
+        printf '%s\\n' "$state"
+        if printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_INSTALLED=1; then echo OPENED_CLI_INSTALLED=1; fi
         fi
         echo OPENED_CLI_CHECK_OK
         """)
@@ -198,7 +200,7 @@ enum CLIHubCatalog {
         """)
     }
 
-    static func install(_ tool: CLIHubTool, packages: [String] = [], approvedPlanHash: String? = nil) -> String? {
+    static func install(_ tool: CLIHubTool, engine: String, packages: [String] = [], approvedPlanHash: String? = nil) -> String? {
         guard validPackages(packages, for: tool) else { return nil }
         if !packages.isEmpty {
             guard let approvedPlanHash, approvedPlanHash.count == 64,
@@ -221,6 +223,8 @@ enum CLIHubCatalog {
         return shell("""
         set -eu
         [ "$(uname -s)" = Linux ] || { echo 'Linux setup only'; exit 1; }
+        manager="$HOME/.local/share/openedchat/integration-isolator.py"
+        /usr/bin/python3 -I "$manager" status \(engine) \(quote("cli-hub:" + tool.id)) >/dev/null
         \(prepare)
         command -v python3 >/dev/null
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
@@ -239,6 +243,7 @@ enum CLIHubCatalog {
         trap 'rmdir -- "$lock"' EXIT
         trap 'exit 130' INT TERM
         [ ! -L "$target" ] || exit 1
+        [ ! -e "$target/bin/\(tool.executable).opened-disabled" ] && [ ! -L "$target/bin/\(tool.executable).opened-disabled" ] || { echo 'Enable the installed CLI before reinstalling'; exit 1; }
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
           [ -O "$base" ] && [ "$(realpath -e -- "$base")" = "$base" ] || { echo 'Invalid CLI storage folder'; exit 1; }
           if [ -e "$target" ]; then
@@ -250,21 +255,21 @@ enum CLIHubCatalog {
           rm -f -- "$target/.opened-ready"
           # Rebuild only this explicitly confirmed, app-managed environment. Never
           # reuse arbitrary installed Python packages or project-local imports.
-          python3 -I -m venv --clear "$target" || { printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"; exit 1; }
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- /usr/bin/python3 -I -m venv --clear "$target" || { printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"; exit 1; }
           printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"
         else
           mkdir -p -- "$target"
           rm -f -- "$target/.opened-ready"
-          python3 -m venv "$target"
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- /usr/bin/python3 -I -m venv "$target"
         fi
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
-          PIP_CONFIG_FILE=/dev/null "$target/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input install --index-url https://pypi.org/simple --only-binary=:all: \(quote(source))
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input install --index-url https://pypi.org/simple --only-binary=:all: \(quote(source))
           test -x "$target/bin/\(tool.executable)"
-          "$target/bin/python" -I -c 'import importlib.metadata as m; d=m.distribution("reverse-api-engineer"); assert d.version == "0.20.0" and any(x.group == "console_scripts" and x.name == "reverse-api-engineer" for x in d.entry_points)'
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/python" -I -c 'import importlib.metadata as m; d=m.distribution("reverse-api-engineer"); assert d.version == "0.20.0" and any(x.group == "console_scripts" and x.name == "reverse-api-engineer" for x in d.entry_points)'
         else
-          "$target/bin/python" -m pip --isolated --disable-pip-version-check install \(quote(source))
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/python" -I -m pip --isolated --disable-pip-version-check install \(quote(source))
           test -x "$target/bin/\(tool.executable)"
-          "$target/bin/\(tool.executable)" --help >/dev/null
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/\(tool.executable)" --help >/dev/null
         fi
         printf '%s\\n' \(quote(revision)) > "$target/.opened-ready"
         du -sk "$target" 2>/dev/null | awk '{print "OPENED_CLI_INSTALLED_KIB=" $1}' || true

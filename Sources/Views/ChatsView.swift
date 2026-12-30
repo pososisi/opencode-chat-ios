@@ -433,7 +433,7 @@ struct ChatsView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AppTheme.actionInk)
                         .frame(width: 38, height: 38)
-                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 11))
+                        .background(AppTheme.actionGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("ПРОЕКТ").font(AppFont.micro(9)).tracking(0.4).foregroundStyle(.secondary)
                         Text(verbatim: selectedProject?.displayName ?? L10n.text("Нет проекта"))
@@ -451,9 +451,7 @@ struct ChatsView: View {
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(JuiceCardBackground(cornerRadius: 18))
-                .contentShape(Rectangle())
+                .projectPickerCard()
         } content: {
             let closed = store.projects.filter { store.closedProjectIDs.contains($0.id) }
             ProjectPickerPanel(rowCount: max(1, visibleProjects.count) + closed.count,

@@ -269,7 +269,7 @@ struct EngineWakeBanner: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(JuiceCardBackground(cornerRadius: 18))
+            .projectPickerCardSurface()
         }
     }
 }

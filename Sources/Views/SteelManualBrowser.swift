@@ -102,7 +102,8 @@ final class SteelManualBrowser: ObservableObject {
             }
         }
         do {
-            _ = try await request("Target.setDiscoverTargets", ["discover": true])
+            _ = try? await request("Target.setDiscoverTargets", ["discover": true])
+            guard generation == stamp, socket != nil else { return }
             let result = try await request("Target.getTargets")
             guard generation == stamp else { return }
             tabs = (result["targetInfos"] as? [CodexJSON] ?? []).compactMap(Self.tab)
@@ -200,7 +201,11 @@ final class SteelManualBrowser: ObservableObject {
                let w = meta["deviceWidth"] as? Double, let h = meta["deviceHeight"] as? Double,
                w > 0, h > 0 {
                 let scale = max(0.1, meta["pageScaleFactor"] as? Double ?? 1)
-                viewport = CGSize(width: w / scale, height: h / scale)
+                let candidate = CGSize(width:w / scale,height:h / scale)
+                // The physical monitor size can differ from the emulated
+                // page viewport. Only update from screencast metadata whose
+                // aspect agrees with the actual remote frame.
+                if SteelGestureGeometry.sameAspect(candidate,frame.size) { viewport = candidate }
             }
             if viewport.width <= 0 || viewport.height <= 0 { viewport = frame.size }
             image = frame
@@ -246,6 +251,13 @@ final class SteelManualBrowser: ObservableObject {
         }
     }
 
+    private static func cssViewport(_ metrics: CodexJSON) -> CGSize? {
+        guard let visual = metrics["cssVisualViewport"] as? CodexJSON,
+              let width = visual["clientWidth"] as? Double, let height = visual["clientHeight"] as? Double,
+              width.isFinite, height.isFinite, width >= 1, height >= 1 else { return nil }
+        return CGSize(width:width,height:height)
+    }
+
     private func attach(_ id: String, activate: Bool) async throws {
         let stamp = generation
         func checkAttachment() throws {
@@ -269,14 +281,61 @@ final class SteelManualBrowser: ObservableObject {
         pageSession = target; activeTab = id
         _ = try await request("Page.enable", session: target)
         try checkAttachment()
-        let metrics = try await request("Page.getLayoutMetrics", session: target)
+        var metrics = try await request("Page.getLayoutMetrics", session: target)
         try checkAttachment()
-        if let v = metrics["cssVisualViewport"] as? CodexJSON,
-           let width = v["clientWidth"] as? Double, let height = v["clientHeight"] as? Double {
-            viewport = CGSize(width: width, height: height)
+        // New Steel sessions request a 900×1600 desktop display. For a
+        // legacy landscape session, resize the *same* Chrome window first.
+        // If the host's window manager cannot expand it, change the actual
+        // page CSS viewport (not the screenshot) via standard CDP emulation;
+        // desktop UA, mouse input and page/tab identity stay unchanged.
+        if let size = Self.cssViewport(metrics), size.width >= size.height {
+            if let window = try? await request("Browser.getWindowForTarget", ["targetId":id]),
+               let windowID = window["windowId"] as? Int {
+                try checkAttachment()
+                if let bounds = window["bounds"] as? CodexJSON, bounds["windowState"] as? String != "normal" {
+                    _ = try? await request("Browser.setWindowBounds", ["windowId":windowID,"bounds":["windowState":"normal"]])
+                    try checkAttachment()
+                }
+                _ = try? await request("Browser.setWindowBounds", ["windowId":windowID,"bounds":["width":900,"height":1600]])
+                try checkAttachment()
+                if let resized = try? await request("Page.getLayoutMetrics", session:target) { metrics = resized }
+                try checkAttachment()
+            }
+            // Standard Chrome desktop emulation alters window.innerWidth/
+            // innerHeight and media queries. It is not a crop/rotation.
+            if let resized = Self.cssViewport(metrics), resized.width >= resized.height {
+                _ = try? await request("Emulation.setDeviceMetricsOverride", [
+                    "width":900,"height":1600,"deviceScaleFactor":1,"mobile":false,
+                    "screenWidth":900,"screenHeight":1600,
+                    "screenOrientation":["type":"portraitPrimary","angle":0]
+                ], session:target)
+                try checkAttachment()
+                if let emulated = try? await request("Page.getLayoutMetrics", session:target) { metrics = emulated }
+                try checkAttachment()
+            }
         }
+        if let size = Self.cssViewport(metrics) { viewport = size }
         _ = try await request("Page.startScreencast", ["format":"jpeg", "quality":80, "maxWidth":1440, "maxHeight":1800, "everyNthFrame":1], session: target)
         try checkAttachment()
+        // A static document may produce no further screencast repaint. Seed
+        // the first image from the page viewport if the stream has not yet
+        // provided one (never substitute the browser's full desktop image).
+        if image == nil,
+           let result = try? await request("Page.captureScreenshot", ["format":"jpeg","quality":80,"fromSurface":true,"captureBeyondViewport":false], session:target),
+           let encoded = result["data"] as? String, encoded.utf8.count <= 8 * 1024 * 1024,
+           let bytes = Data(base64Encoded:encoded), let screenshot = UIImage(data:bytes) {
+            try checkAttachment()
+            if image == nil {
+                if viewport.width <= 0 || viewport.height <= 0 { viewport = screenshot.size }
+                image = screenshot
+            }
+        }
+        try checkAttachment()
+        if image == nil {
+            try await Task.sleep(nanoseconds:1_500_000_000)
+            try checkAttachment()
+            guard image != nil else { throw GatewayError("Browser frame unavailable") }
+        }
     }
 
     func switchTab(_ id: String) async {
@@ -473,7 +532,8 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
         pixels.frame = rect; offset = clamped
     }
     private func remote(_ p: CGPoint, clamp: Bool = false) -> CGPoint? {
-        SteelGestureGeometry.point(p, imageRect:pixels.frame, viewport:viewport, clamp:clamp)
+        guard let size = pixels.image?.size, SteelGestureGeometry.sameAspect(size,viewport) else { return nil }
+        return SteelGestureGeometry.point(p, imageRect:pixels.frame, viewport:viewport, clamp:clamp)
     }
     @objc private func left(_ gesture: UITapGestureRecognizer) {
         let p = gesture.location(in:self); if let remote = remote(p) { feedback(at:p); onClick?(remote,false) }

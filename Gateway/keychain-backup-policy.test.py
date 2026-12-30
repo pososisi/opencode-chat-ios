@@ -29,7 +29,7 @@ assert 'opened.backup.integration.' in keychain and 'backupSlot(name, scope: sco
 assert 'name.hasPrefix("opened.backup.integration.")' in keychain
 assert 'SharedIntegrationCredentials.saveBackup' in recovery and "SharedIntegrationCredentials.key(name)" in recovery
 assert "SharedIntegrationCredentials.isSyncSuppressed" in recovery and "integration/delete" in gateway
-assert "ProviderKeyVault.records(scope: source.storageScope)" in recovery
+assert "ProviderKeyVault.records(scope: scope)" in recovery and "credentialScope ?? source.storageScope" in recovery
 assert "integrationNodeAvailable()" in recovery and "installIntegrationNode(" not in recovery
 assert 'guard let configured = (configuration[name] as? CodexJSON)?["configured"] as? Bool, !configured' in recovery
 capture = store.split("func captureCurrentServerCredentials(", 1)[1].split("func makeMemoryBackupBundle(", 1)[0]

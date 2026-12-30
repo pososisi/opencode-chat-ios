@@ -215,6 +215,7 @@ struct IntegrationMetadata {
         case "chrome-devtools": return .init(address: "github.com/ChromeDevTools/chrome-devtools-mcp", hashtags: ["#cli", "#browser"])
         case "egm-review": return .init(address: "github.com/google/elephant-goldfish-model", hashtags: ["#review", "#agent"])
         case "agent-skills": return .init(address: "github.com/addyosmani/agent-skills", hashtags: ["#skills", "#local", "#code"])
+        case "obsidian": return .init(address: "github.com/obsidianmd/obsidian-skills", hashtags: ["#markdown", "#skills", "#local"])
         case "graphify": return .init(address: "github.com/Graphify-Labs/graphify", hashtags: ["#cli", "#local", "#code"])
         case "context-mode": return .init(address: "github.com/mksglu/context-mode", hashtags: ["#mcp", "#context", "#local"])
         case "xtool": return .init(address: "github.com/xtool-org/xtool", hashtags: ["#swift", builds, "#ios"])
