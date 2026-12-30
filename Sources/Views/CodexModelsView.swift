@@ -514,33 +514,72 @@ struct CodexModelsView: View {
 
     @ToolbarContentBuilder
     private var catalogToolbar: some ToolbarContent {
-            if api.engineID == "ensemble" {
-                ToolbarItem(placement: .principal) {
-                    Picker(CatalogLanguage.text("Роль", "Role", "Роль"), selection: $ensembleRoleTab) {
-                        Text(verbatim: CatalogLanguage.text("Основной", "Main", "Основний"))
-                            .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Основной агент", "Main agent", "Основний агент")))
-                            .tag(EnsembleRoleTab.main)
-                        Text(verbatim: CatalogLanguage.text("Ревьюер", "Reviewer", "Рев’юер"))
-                            .tag(EnsembleRoleTab.reviewer)
-                    }.pickerStyle(.segmented).frame(maxWidth: 270)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    ensembleAddMenu
-                }
-            } else if api.engineID == "claude" && api.claudeAPIKeySupported {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { claudeKeySheet = true } label: {
-                        Image(systemName: "plus.circle").accentActionForeground()
-                    }.disabled(api.busy).accessibilityLabel(Text(verbatim: "Custom Key"))
-                }
-            } else if (api.engineID == "codex" && api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty)) || (api.engineID == "hermes" && api.hermesProvidersSupported) {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { openEditor(nil) } label: {
-                        Image(systemName: "plus.circle").accentActionForeground()
-                    }
-                    .accessibilityLabel("Добавить провайдера")
-                }
+        if api.engineID == "ensemble" {
+            ensembleCatalogToolbar
+        } else {
+            regularCatalogToolbar
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var ensembleCatalogToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            ensembleRolePicker
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            ensembleAddMenu
+        }
+    }
+
+    private var ensembleRolePicker: some View {
+        let title = CatalogLanguage.text("Роль", "Role", "Роль")
+        let mainLabel = Text(verbatim: CatalogLanguage.text("Основной", "Main", "Основний"))
+            .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Основной агент", "Main agent", "Основний агент")))
+            .tag(EnsembleRoleTab.main)
+        let reviewerLabel = Text(verbatim: CatalogLanguage.text("Ревьюер", "Reviewer", "Рев’юер"))
+            .tag(EnsembleRoleTab.reviewer)
+        return Picker(title, selection: $ensembleRoleTab) {
+            mainLabel
+            reviewerLabel
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 270)
+    }
+
+    private var canAddRegularCatalogProvider: Bool {
+        switch api.engineID {
+        case "codex": return api.providersSupported && (api.multiProviderSupported || api.customProviders.isEmpty)
+        case "hermes": return api.hermesProvidersSupported
+        default: return false
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var regularCatalogToolbar: some ToolbarContent {
+        if api.engineID == "claude" && api.claudeAPIKeySupported {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                claudeCatalogAddButton
             }
+        } else if canAddRegularCatalogProvider {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                regularCatalogAddButton
+            }
+        }
+    }
+
+    private var claudeCatalogAddButton: some View {
+        Button { claudeKeySheet = true } label: {
+            Image(systemName: "plus.circle").accentActionForeground()
+        }
+        .disabled(api.busy)
+        .accessibilityLabel(Text(verbatim: "Custom Key"))
+    }
+
+    private var regularCatalogAddButton: some View {
+        Button { openEditor(nil) } label: {
+            Image(systemName: "plus.circle").accentActionForeground()
+        }
+        .accessibilityLabel("Добавить провайдера")
     }
 
     private var catalogLifecycle: some View {
