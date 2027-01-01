@@ -199,6 +199,8 @@ private struct CLIHubProbe {
     let os: String
     let arch: String
     let cores: String
+    let nativeHint: String?
+    let distro: String?
     let ramKiB: Int64?
     let python: Bool
     let git: Bool
@@ -216,6 +218,8 @@ private struct CLIHubProbe {
         guard let os = value("OPENED_CLI_OS"), let arch = value("OPENED_CLI_ARCH") else { return nil }
         self.os = os; self.arch = arch
         cores = value("OPENED_CLI_CORES") ?? "—"
+        nativeHint = value("OPENED_CLI_NATIVE_HINT")
+        distro = value("OPENED_CLI_DISTRO")
         ramKiB = value("OPENED_CLI_RAM").flatMap { Int64($0) }
         python = value("OPENED_CLI_PYTHON") == "1"
         git = value("OPENED_CLI_GIT") == "1"
@@ -564,7 +568,7 @@ private struct CLIHubDetail: View {
             manual.append(tool.localizedRequirements)
         }
         if !packages.isEmpty && !probe.apt {
-            status = cliText("Не хватает Python или Git; автоматическая установка APT недоступна.", "Python or Git is missing and APT installation is unavailable.", "Бракує Python або Git; автоматичне встановлення APT недоступне.")
+            status = probe.nativeHint.flatMap { $0.isEmpty ? nil : $0 } ?? cliText("Не хватает Python или Git; автоматическая установка APT недоступна.", "Python or Git is missing and APT installation is unavailable.", "Бракує Python або Git; автоматичне встановлення APT недоступне.")
             return
         }
         packages = Array(Set(packages)).sorted()

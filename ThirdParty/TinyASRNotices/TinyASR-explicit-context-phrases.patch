@@ -1,0 +1,110 @@
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -39,6 +39,19 @@
+         return "";
+     }
+     unsafe { CStr::from_ptr(p) }.to_str().unwrap_or("")
++}
++
++/// Validate an explicit phrase array before changing the recognizer.
++/// # Safety: for nonzero count, phrases points to count readable pointers to NUL-terminated strings.
++unsafe fn context_phrases<'a>(phrases: *const *const c_char, count: usize, score: f32) -> Option<Vec<&'a str>> {
++    if count > 64 || !score.is_finite() { return None; }
++    if count == 0 { return Some(Vec::new()); }
++    if phrases.is_null() { return None; }
++    let raw = unsafe { core::slice::from_raw_parts(phrases, count) };
++    raw.iter().map(|&p| {
++        if p.is_null() { return None; }
++        unsafe { CStr::from_ptr(p) }.to_str().ok()
++    }).collect()
+ }
+ 
+ /// The reason of a failure, NUL-terminated, cut to fit (at a character's start).
+@@ -468,7 +481,7 @@
+ /// Set context biasing for a live session's full-context re-decodes from raw text (any may be NULL/empty):
+ /// `title` (highest priority: chat/contact/channel name), `description` (chat description / user bio),
+ /// `caption` (media caption). Common 1-piece words are automatically filtered out using the model's BPE vocabulary.
+-/// `score <= 0` uses the default (`1.5`). Passing all NULL/empty clears biasing.
++/// `score <= 0` uses the default (`1.3`). Passing all NULL/empty clears biasing.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_set_context(
+     s: *mut CSession,
+@@ -486,7 +499,19 @@
+     s.s.set_context(&sources, score);
+ }
+ 
++/// Set explicit hotword phrases (up to 64 inputs); zero count clears. Returns 1 on valid input,
++/// 0 without changing context on invalid input. The graph owns its resulting token data.
+ #[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_set_context_phrases(
++    s: *mut CSession, phrases: *const *const c_char, count: usize, score: f32,
++) -> i32 {
++    let Some(s) = (unsafe { s.as_mut() }) else { return 0; };
++    let Some(phrases) = (unsafe { context_phrases(phrases, count, score) }) else { return 0; };
++    s.s.set_context_phrases(&phrases, score);
++    1
++}
++
++#[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_free(s: *mut CSession) {
+     if !s.is_null() {
+         // SAFETY: s came from tinyasr_session_new.
+@@ -516,7 +541,7 @@
+ /// Set context biasing for a file transcription from raw text (any may be NULL/empty):
+ /// `title` (highest priority: chat/contact/channel name), `description` (chat description / user bio),
+ /// `caption` (video caption). Common 1-piece words are automatically filtered out using the model's BPE vocabulary.
+-/// `score <= 0` uses the default (`1.5`). Passing all NULL/empty clears biasing.
++/// `score <= 0` uses the default (`1.3`). Passing all NULL/empty clears biasing.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_file_set_context(
+     f: *mut CFile,
+@@ -534,6 +559,18 @@
+     f.f.set_context(&sources, score);
+ }
+ 
++/// Set explicit hotword phrases (up to 64 inputs); zero count clears. Returns 1 on valid input,
++/// 0 without changing context on invalid input. The graph owns its resulting token data.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_file_set_context_phrases(
++    f: *mut CFile, phrases: *const *const c_char, count: usize, score: f32,
++) -> i32 {
++    let Some(f) = (unsafe { f.as_mut() }) else { return 0; };
++    let Some(phrases) = (unsafe { context_phrases(phrases, count, score) }) else { return 0; };
++    f.f.set_context_phrases(&phrases, score);
++    1
++}
++
+ /// Append `n` samples (16 kHz mono float) to the file transcription.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_file_push(f: *mut CFile, pcm: *const f32, n: usize) {
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -147,9 +147,17 @@
+ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code for the session's language (valid while the models are loaded) */
+ /* Context biasing from raw text (any may be NULL/empty): chat/contact title (highest priority), chat description/bio,
+  * media caption. Common 1-piece words are filtered out automatically using the model's BPE vocabulary.
+- * score <= 0 uses the default (1.5). Passing all NULL/empty clears biasing. */
++ * score <= 0 uses the default (1.3). Passing all NULL/empty clears biasing. */
+ void tinyasr_session_set_context(tinyasr_session *s, const char *title, const char *description,
+                                  const char *caption, float score);
++/* Explicit phrase list, bypassing raw-text candidate extraction. At most 64 input UTF-8
++ * NUL-terminated strings. This is not a guarantee that all are usable by the selected language/model.
++ * Returns 1 for valid input, 0 for NULL object, >64 entries, NULL array/entry (when count > 0),
++ * malformed UTF-8 or non-finite score; on failure context is unchanged. count=0 clears; finite
++ * score <= 0 uses default 1.3. Input pointers and strings need only live through the call.
++ * Like other recognizer methods, do not call concurrently on the same object. */
++int tinyasr_session_set_context_phrases(tinyasr_session *s, const char *const *phrases,
++                                        size_t count, float score);
+ void tinyasr_session_free(tinyasr_session *s);
+ 
+ /* A recorded file, fed in chunks (16 kHz mono float; lang (exactly one), beam and err as for sessions): only the full-context pass,
+@@ -160,6 +168,9 @@
+ tinyasr_file *tinyasr_file_new(const tinyasr_models *m, const char *lang, uint32_t beam, char *err, size_t err_len);
+ void tinyasr_file_set_context(tinyasr_file *f, const char *title, const char *description,
+                               const char *caption, float score);
++/* Same explicit phrase contract as tinyasr_session_set_context_phrases. */
++int tinyasr_file_set_context_phrases(tinyasr_file *f, const char *const *phrases,
++                                     size_t count, float score);
+ void tinyasr_file_push(tinyasr_file *f, const float *pcm, size_t n);
+ void tinyasr_file_finish(tinyasr_file *f);
+ const char *tinyasr_file_lang(const tinyasr_file *f);

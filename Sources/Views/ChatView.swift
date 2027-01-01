@@ -88,8 +88,7 @@ struct ChatView: View {
     @State private var fileSearchTask: Task<Void, Never>?
     @State private var runningShell: String?
     @State private var pickedMentions: Set<String> = []
-    @State private var showVoice = false
-    @State private var showVoiceSetup = false
+    @StateObject private var voiceNotes = VoiceMessageRecorder()
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -338,6 +337,7 @@ struct ChatView: View {
             && !isBusy
             && !isPreparingSession
             && !isLoadingAttachments
+            && !switchingAccess
             && !canSend
     }
 
@@ -363,7 +363,7 @@ struct ChatView: View {
             return "Отправить ответ"
         }
         if voiceButtonVisible {
-            return "Голосовой диалог"
+            return "Голосовое сообщение"
         }
         return isBusy ? "Остановить ответ" : "Отправить сообщение"
     }
@@ -596,7 +596,19 @@ struct ChatView: View {
             .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
             .onChange(of: isBusy) { busy in
-                if busy { isPreparingSession = false }
+                if busy {
+                    isPreparingSession = false
+                    voiceNotes.cancel()
+                }
+            }
+            .onChange(of: voiceNotes.busy) { recording in
+                if recording {
+                    NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
+                    composerFocused = false; showAttachmentPopup = false
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background { voiceNotes.cancel() }
             }
             .onChange(of: selectedProcessID) { key in
                 processDetailTask?.cancel()
@@ -636,6 +648,7 @@ struct ChatView: View {
                 ChatPresence.shared.enterChat()
             }
             .onDisappear {
+                voiceNotes.cancel()
                 historyTask?.cancel()
                 processDetailTask?.cancel()
                 fileSearchTask?.cancel()
@@ -750,22 +763,7 @@ struct ChatView: View {
                         .environmentObject(store)
                 }
             }
-            .sheet(isPresented: $showVoiceSetup, onDismiss: {
-                if store.voiceProviderConfigured {
-                    openVoice()
-                }
-            }) {
-                NavigationStack {
-                    VoiceSettingsView()
-                        .environmentObject(store)
-                }
-            }
-            .fullScreenCover(isPresented: $showVoice) {
-                VoiceView(sessionID: activeID, onClose: {
-                    showVoice = false
-                })
-                .environmentObject(store)
-            }
+
     }
 
     private var scrollingMessages: some View {
@@ -928,8 +926,15 @@ struct ChatView: View {
         ForEach(outgoing.filter { item in
             !messages.contains { item.matches($0) }
         }) { item in
-            MessageBubble(isUser: true, files: item.files.map(\.name), text: item.text)
-                .id(item.id)
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(item.files.filter { $0.mimeType.hasPrefix("audio/") }) { file in
+                    SentVoiceMessageTile(name: file.name, data: file.data)
+                        .disabled(voiceNotes.busy)
+                }
+                MessageBubble(isUser: true, files: item.files.filter { !$0.mimeType.hasPrefix("audio/") }.map(\.name), text: item.text)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .id(item.id)
         }
     }
 
@@ -1006,7 +1011,7 @@ struct ChatView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(Array(inlineMedia.enumerated()), id: \.offset) { _, file in
-                            OpenCodeSentMediaTile(file: file)
+                            OpenCodeSentMediaTile(file: file).disabled(voiceNotes.busy)
                         }
                     }
                 }
@@ -1740,7 +1745,17 @@ struct ChatView: View {
         ChatEmptyState(title: currentSession.displayTitle, model: modelName, provider: providerName)
     }
 
+    private var voiceScope: String { store.storageKey(activeID) + "|" + store.menuReceiptScope }
+
     private var composer: some View {
+        let scope = voiceScope
+        return VoiceMessageComposer(recorder: voiceNotes, microphoneVisible: voiceButtonVisible,
+            scopeID: scope, isCurrentScope: { voiceScope == scope },
+            onSendText: sendVoiceText, onSendAudio: sendVoiceAudio,
+            normalContent: { normalComposer })
+    }
+
+    private var normalComposer: some View {
         VStack(spacing: 8) {
             if activeAgentForm == nil, dropHighlighted {
                 Label("Отпустите файл, чтобы прикрепить", systemImage: "arrow.down.doc.fill")
@@ -1831,6 +1846,9 @@ struct ChatView: View {
                         .padding(.vertical, 9)
                         .frame(minHeight: 40, alignment: .center)
 
+                    if voiceButtonVisible {
+                        Color.clear.frame(width: 40, height: 40).accessibilityHidden(true)
+                    } else {
                     Button {
                         if activeAgentForm != nil {
                             submitAgentForm()
@@ -1838,8 +1856,6 @@ struct ChatView: View {
                             stop()
                         } else if canSend {
                             send()
-                        } else if voiceButtonVisible {
-                            openVoice()
                         }
                     } label: {
                         ZStack {
@@ -1860,10 +1876,6 @@ struct ChatView: View {
                                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                                     .fill(Color.black.opacity(0.76))
                                     .frame(width: 12, height: 12)
-                            } else if voiceButtonVisible {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundStyle(sendArrowColor)
                             } else {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 16, weight: .bold))
@@ -1875,6 +1887,7 @@ struct ChatView: View {
                     .buttonStyle(.plain)
                     .disabled(composerSendDisabled)
                     .accessibilityLabel(composerSendLabel)
+                    }
                 }
             }
             .padding(.horizontal, 7)
@@ -2189,50 +2202,35 @@ struct ChatView: View {
         return references
     }
 
-    private func openVoice() {
-        guard activeAgentForm == nil,
-              !isBusy,
-              !switchingAccess,
-              !isPreparingSession,
-              !isLoadingAttachments else { return }
-
-        AppHaptics.medium()
-
-        guard store.voiceProviderConfigured else {
-            showVoiceSetup = true
-            return
-        }
-
-        let pending = currentSession
-        if pending.isDraft {
-            isPreparingSession = true
-
-            Task { @MainActor in
-                let project = store.projects.first { $0.id == pending.projectID }
-                guard let created = await store.createSession(
-                    in: project,
-                    directory: pending.location?.directory,
-                    model: pending.model,
-                    agent: pending.agent.flatMap(OpenCodeAgentMode.init(rawValue:))
-                ) else {
-                    isPreparingSession = false
-                    store.errorMessage = store.errorMessage
-                        ?? "Не удалось создать чат для голосового диалога."
-                    return
-                }
-
-                draftSession = created
-                activeID = created.id
-                await store.syncProjectInstructions(sessionID: created.id, session: created)
-                isPreparingSession = false
-                showVoice = true
-            }
-        } else {
-            showVoice = true
-        }
+    private var voiceSendAllowed: Bool {
+        activeAgentForm == nil && !isBusy && !switchingAccess && !isPreparingSession && !isLoadingAttachments
     }
 
-    private func send() {
+    private func sendVoiceText(_ transcript: String) -> Bool {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard voiceSendAllowed, !text.isEmpty else { return false }
+        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: " ")
+        send(forcePrompt: true)
+        return true
+    }
+
+    private func sendVoiceAudio(_ recording: VoiceMessageDraft) -> Bool {
+        guard voiceSendAllowed, !recording.data.isEmpty else { return false }
+        let attachment = PromptAttachment(name: recording.filename, mimeType: recording.mimeType, data: recording.data)
+        let previousCount = attachments.count
+        appendAttachments([attachment], errors: [])
+        guard attachments.count == previousCount + 1 else { return false }
+        let transcript = recording.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = CatalogLanguage.text("Голосовое сообщение", "Voice message", "Голосове повідомлення")
+        let text = transcript.isEmpty
+            ? label + "\n" + CatalogLanguage.text("Расшифровка недоступна; модель может не поддерживать аудио.", "Transcript unavailable; the model may not support audio.", "Розшифрування недоступне; модель може не підтримувати аудіо.")
+            : label + "\n" + CatalogLanguage.text("Расшифровка:", "Transcript:", "Розшифрування:") + " " + transcript
+        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        send(forcePrompt: true)
+        return true
+    }
+
+    private func send(forcePrompt: Bool = false) {
         guard canSend else { return }
 
         let text = draft
@@ -2252,14 +2250,14 @@ struct ChatView: View {
         store.clearDraft(sessionID: activeID)
         AppHaptics.light()
 
-        performSend(text: text, files: files)
+        performSend(text: text, files: files, forcePrompt: forcePrompt)
     }
 
-    private func performSend(text: String, files: [PromptAttachment]) {
+    private func performSend(text: String, files: [PromptAttachment], forcePrompt: Bool = false) {
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
-        let kind = submission(for: text)
+        let kind: SubmissionKind = forcePrompt ? .prompt : submission(for: text)
         let echo = OutgoingMessage(text: text, files: files,
                                    baselineUserIDs: Set(messages.filter(\.isUser).map(\.id)))
 
@@ -2302,7 +2300,7 @@ struct ChatView: View {
                     store.clearError()
                     outgoing.removeAll { $0.id == echo.id }
                     runningShell = nil
-                    failures.append(FailedMessage(text: text, attachments: files, message: message))
+                    failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt))
                     return
                 }
                 draftSession = created
@@ -2314,7 +2312,7 @@ struct ChatView: View {
 
             switch kind {
             case .prompt:
-                let references = mentionReferences(in: text)
+                let references = forcePrompt ? [] : mentionReferences(in: text)
                 let outcome = await store.sendPrompt(
                     text,
                     attachments: files,
@@ -2327,7 +2325,7 @@ struct ChatView: View {
                     purgeOutgoing(with: store.messagesBySession[session.id])
                 case .failed(let message):
                     outgoing.removeAll { $0.id == echo.id }
-                    failures.append(FailedMessage(text: text, attachments: files, message: message))
+                    failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt))
                 }
 
             case .command(let invocation):
@@ -2358,7 +2356,7 @@ struct ChatView: View {
             return
         }
         failures.removeAll { $0.id == item.id }
-        performSend(text: item.text, files: item.attachments)
+        performSend(text: item.text, files: item.attachments, forcePrompt: item.forcePrompt)
     }
 
     private func purgeOutgoing(with updated: [OpenCodeMessage]?) {
@@ -2587,36 +2585,45 @@ private final class ChatTimelineCache {
     // original card. A reused session keeps its first timeline identity.
     private func collectBrowsers(_ raw: [OpenCodeMessage]) -> [ChatTimelineEntry] {
         var groups: [(date: Date, activity: SteelBrowserActivity)] = []
-        var grouping = SteelBrowserGrouping()
+        let grouping = SteelBrowserGrouping()
         var groupIndexes: [String: Int] = [:]
         var turnID = "initial"
         let ordered = raw.enumerated().sorted { lhs, rhs in
             let l = lhs.element.createdAt ?? .distantPast, r = rhs.element.createdAt ?? .distantPast
             return l == r ? lhs.offset < rhs.offset : l < r
         }.map { $0.element }
-        // Resolve a session reference before rendering the first tool row.
-        // An earlier failed start in the same request must not leave a
-        // second error card when the agent resumes an existing session.
-        var firstReference: [String: String] = [:]
-        for message in ordered {
-            if message.isUser && !message.isAgentEvent { turnID = message.id }
-            guard message.isAssistant, firstReference[turnID] == nil else { continue }
-            for part in (message.content ?? []) where part.isSteelBrowserTool {
-                if let reference = SteelBrowserSession.parse(part.steelBrowserResult)?.id ??
-                    part.state?.input?.firstString(["sessionId"]), UUID(uuidString: reference) != nil {
-                    firstReference[turnID] = reference
-                    break
-                }
-            }
+
+        // Unknown historical calls are not allowed to swallow another UUID.
+        // Resolve explicit references up front only to distinguish a pending
+        // start from failed/unidentified legacy commands in the same turn.
+        func evidence(_ part: OpenCodeMessage.ContentPart) -> (String?, SteelBrowserSession?) {
+            let result = SteelBrowserSession.parse(part.steelBrowserResult)
+            let supplied = SteelBrowserGrouping.canonicalSession(part.state?.input?.firstString(["sessionId"]))
+            let actual = SteelBrowserGrouping.canonicalSession(result?.id)
+            if let supplied, let actual, supplied != actual { return (supplied, nil) }
+            return (supplied ?? actual, result)
         }
-        turnID = "initial"
+        var referencesByTurn: [String: Set<String>] = [:]
         for message in ordered {
             if message.isUser && !message.isAgentEvent { turnID = message.id }
             guard message.isAssistant else { continue }
             for part in (message.content ?? []) where part.isSteelBrowserTool {
-                let result = SteelBrowserSession.parse(part.steelBrowserResult)
-                let reference = result?.id ?? part.state?.input?.firstString(["sessionId"]) ?? firstReference[turnID]
-                let groupID = grouping.group(for: turnID, session: reference)
+                if let reference = evidence(part).0 { referencesByTurn[turnID, default: []].insert(reference) }
+            }
+        }
+
+        turnID = "initial"
+        for message in ordered {
+            if message.isUser && !message.isAgentEvent { turnID = message.id }
+            guard message.isAssistant else { continue }
+            for (partIndex, part) in (message.content ?? []).enumerated() where part.isSteelBrowserTool {
+                let (reference, result) = evidence(part)
+                let stepStatus = SteelBrowserActivity.toolStatus(part.state?.status)
+                let pendingStart = reference == nil && part.state?.input?.firstString(["action"]) == "start"
+                    && (stepStatus == .running || stepStatus == .checking)
+                if reference == nil, !pendingStart, referencesByTurn[turnID]?.isEmpty == false { continue }
+                let operation = pendingStart ? message.id + ":" + (part.id ?? String(partIndex)) : nil
+                let groupID = grouping.group(for: turnID, session: reference, pendingOperation: operation)
                 let index: Int
                 if let known = groupIndexes[groupID] { index = known }
                 else {
@@ -2626,13 +2633,13 @@ private final class ChatTimelineCache {
                                    SteelBrowserActivity(id: groupID, session: nil, status: .checking)))
                 }
                 if let result {
-                    if let prior = groups[index].activity.session, prior.id == result.id && prior.status != "live" && result.status == "live" {
-                        // Old replayed navigation results cannot resurrect a stopped session.
-                    } else {
+                    let prior = groups[index].activity.session
+                    if SteelBrowserGrouping.mayReplace(previousStatus: prior?.status, previousExpiry: prior?.expiresAt,
+                                                       incomingStatus: result.status) {
                         groups[index].activity.session = result
                     }
                 }
-                groups[index].activity.status = SteelBrowserActivity.toolStatus(part.state?.status)
+                groups[index].activity.status = stepStatus
             }
         }
         return groups.map { group in
@@ -2699,6 +2706,7 @@ private struct FailedMessage: Identifiable {
     let text: String
     let attachments: [PromptAttachment]
     let message: String
+    var forcePrompt = false
 }
 
 private struct FailedBubble: View {

@@ -1574,7 +1574,8 @@ struct OpenCodeClient {
         set -eu
         umask 077
         node=\(workspaceQuote(node.path))
-        "$node" -e 'const [a,b,c]=process.versions.node.split(".").map(Number);process.exit((a===22&&(b>22||(b===22&&c>=2)))||(a>=24&&a<27)?0:1)'
+        pair=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/host-profile.py" node omniroute opencode-free --verify --selected "$node")
+        npm=$(printf '%s\\n' "$pair" | sed -n '2p')
         export PATH="$(dirname "$node"):$PATH"
         prefix="$HOME/.opened-chat/omniroute"
         mkdir -p "$prefix"
@@ -1630,10 +1631,11 @@ struct OpenCodeClient {
         stage=$(mktemp -d "$HOME/.opened-chat/omniroute-stage.XXXXXXXX")
         trap 'rm -rf -- "$stage"' EXIT
         paths "$stage"
-        npm install --prefix "$stage" --save-exact --ignore-scripts --include=optional --no-audit --no-fund omniroute@3.8.56 >&2
+        "$node" "$npm" install --prefix "$stage" --save-exact --ignore-scripts --include=optional --no-audit --no-fund omniroute@3.8.56 >&2
         (cd "$package"; "$node" scripts/build/postinstall.mjs) >&2
         repair_cli
         repair_runtime
+        printf '%s\\n' "$node" > "$stage/.opened-node-path"
         "$cli" --version | grep -Fxq '3.8.56'
         backup=$(mktemp -d "$HOME/.opened-chat/omniroute-repair.XXXXXXXX")
         rmdir "$backup"
@@ -1996,6 +1998,9 @@ struct OpenCodeClient {
         let begin = #"""
         set -eu
         umask 077
+        export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+        export LD_LIBRARY_PATH="$HOME/.opened-chat/personal/ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null && xtool --version >/dev/null 2>&1 && "$HOME/.opened-chat/personal/ios/bin/opened-native-check" >/dev/null 2>&1 || { echo "Install Swift and xtool first."; exit 1; }
         home=$(realpath -e -- "$HOME")
         downloads="$home/Downloads"
         mkdir -p -- "$downloads"
@@ -2062,8 +2067,9 @@ struct OpenCodeClient {
         try await ensureActive()
         let position = try await workspaceShell(directory: "/", command: prefix +
             "if test -e " + qTarget + " || test -L " + qTarget + "; then " + verify + "; echo DONE; " +
-            "else " + partGuard + " wc -c < " + qPart + "; fi", timeout: 600, executionTimeoutMS: 600000)
+            "elif test ! -e " + paths.folder + "; then echo EXPIRED; else " + partGuard + " wc -c < " + qPart + "; fi", timeout: 600, executionTimeoutMS: 600000)
         if position == "DONE" { await progress(size, size); return }
+        if position == "EXPIRED" { throw GatewayError("Import expired or unavailable") }
         guard let initial = Int64(position), initial >= 0, initial <= size else { throw GatewayError("Unexpected import offset.") }
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }

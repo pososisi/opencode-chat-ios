@@ -274,3 +274,55 @@ test('owner refresh replaces cached capability and rejects cross-session or org-
   assert.equal(fetched.filter(x=>x.endsWith('/sessions')).length,1)
   assert.equal(fetched.filter(x=>x.endsWith('/live-details')).length,1)
 })
+
+test('a late takeover callback cannot resurrect a browser stopped by its owner; replacement UUID is separate',async()=>{
+  let starts=0, releaseGet, beginGet
+  const began=new Promise(resolve=>{beginGet=resolve})
+  const get=new Promise(resolve=>{releaseGet=resolve})
+  const replacement='12345678-1234-1234-1234-123456789abd'
+  const b=new SteelBrowser({fetcher:async(url)=>{
+    if(url.endsWith('/sessions')){starts++;return Response.json({id:starts===1?id:replacement,status:'live',debugUrl:starts===1?debug:'',websocketUrl:starts===1?control:''})}
+    if(url.endsWith('/'+id)){beginGet();return get}
+    if(url.endsWith('/release'))return Response.json({success:true})
+    if(url.endsWith('/live-details'))return Response.json({})
+    throw Error('Unexpected endpoint')
+  }})
+  await b.run('chat','key',{action:'start'})
+  const takeover=b.ownerControl('chat',id,'key','take',lease)
+  await began
+  assert.equal((await b.stopByOwner('chat',id,'key')).status,'ended')
+  releaseGet(Response.json({id,status:'live',websocketUrl:control}))
+  const stale=await takeover
+  assert.equal(stale.status,'ended')
+  assert.equal(stale.canControl,false)
+  assert.equal(stale.controlURL,undefined)
+  const second=await b.run('chat','key',{action:'start'})
+  assert.equal(second.sessionId,replacement)
+  assert.equal(second.status,'live')
+  assert.deepEqual(b.records('chat').map(s=>[s.sessionId,s.status]),[[id,'ended'],[replacement,'live']])
+})
+
+test('a previous UUID may not be reused by an idempotent start or stale remote response',async()=>{
+  const b=new SteelBrowser({fetcher:async(url)=>{
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/release'))return Response.json({success:true})
+    throw Error('Unexpected endpoint')
+  }})
+  await b.run('chat','key',{action:'start'})
+  await b.run('chat','key',{action:'stop',sessionId:id})
+  await assert.rejects(b.run('chat','key',{action:'start'}),/reused a previous session ID/)
+  assert.equal(b.records('chat').length,1)
+  assert.equal(b.records('chat')[0].status,'ended')
+  assert.equal((await b.view('chat',id,'key')).canControl,false)
+})
+
+test('live-details readiness metadata is not a terminal lifecycle status',async()=>{
+  const b=new SteelBrowser({fetcher:async(url)=>{
+    if(url.endsWith('/sessions')||url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:debug})
+    if(url.endsWith('/live-details'))return Response.json({status:'ready',wsUrl:control})
+    throw Error('Unexpected endpoint')
+  }})
+  await b.run('chat','key',{action:'start'})
+  assert.equal((await b.ownerControl('chat',id,'key','take',lease)).controlURL,new URL(control).href)
+  assert.equal(b.ownerState('chat',id).status,'live')
+})

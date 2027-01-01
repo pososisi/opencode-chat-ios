@@ -250,8 +250,16 @@ class Broker:
             raise Blocked("Reference integration has no executable")
         return safe_child(self.base, spec.relative_root.format(engine=self.engine))
 
+    def host_tool(self,*args):
+        helper=self.base/"host-profile.py"
+        result=subprocess.run(["/usr/bin/python3","-I",str(helper),*args], stdin=subprocess.DEVNULL,
+                              capture_output=True,text=True,timeout=60)
+        if result.returncode:
+            raise Blocked(result.stderr.strip() or "Host profile unavailable; update the engine")
+        return result.stdout.strip()
+
     def verify_telegram_binary(self,path: Path):
-        expected=TELEGRAM_HASHES.get(os.uname().machine)
+        expected=TELEGRAM_HASHES.get(self.host_tool("field","arch"))
         if expected is None:
             raise Blocked("Unsupported Telegram architecture")
         fd=regular(path,128*1024*1024)
@@ -419,6 +427,32 @@ class Broker:
                                               "--account","default",*args],root,project,data,
                                         account_masks=masks)
             project = self.workspace(workspace)
+            if spec.id in BROWSER_PROOFS:
+                kind="playwright" if spec.id=="playwright-cli" else "chrome"
+                selection=[]
+                if exists(root/".opened-node-path"):
+                    fd=regular(root/".opened-node-path",4096)
+                    with os.fdopen(fd,"r") as stream:
+                        selection=["--selected",stream.read().strip()]
+                node,npm,npx=self.host_tool("node",kind,self.engine,*selection).splitlines()
+                managed=self.managed_node_roots()
+                return self.execute(spec,[node,str(launcher.resolve(strict=True)),*args],root,project,data,
+                                    managed=managed,preferred_node=Path(node))
+            if spec.id=="cli-hub:reverse-api-engineer":
+                selection=[]
+                if exists(root/".opened-node-path"):
+                    fd=regular(root/".opened-node-path",4096)
+                    with os.fdopen(fd,"r") as stream:
+                        selection=["--selected",stream.read().strip()]
+                try:
+                    node,npm,npx=self.host_tool("node","reverse",self.engine,*selection).splitlines()
+                    return self.execute(spec,[str(launcher),*args],root,project,data,preferred_node=Path(node))
+                except Blocked:
+                    if selection:
+                        raise
+                    # The Python CLI itself can be present without agent/browser mode.
+                    # Do not expose unverified managed Node runtimes.
+                    return self.execute(spec,[str(launcher),*args],root,project,data,managed=[])
             return self.execute(spec, [str(launcher), *args], root, project, data)
 
     def telegram_account_paths(self, root: Path):
@@ -459,6 +493,7 @@ class Broker:
             if spec.id=="telegram":
                 if stage.parent!=root or not re.fullmatch(r"\.install\.[A-Za-z0-9]{6}",stage.name):
                     raise Blocked("Invalid Telegram install stage")
+                self.host_tool("verify")
                 self.verify_telegram_binary(stage/"tg")
                 if argv[0]!=str(stage/"tg") or argv[1:]!=["--help"]:
                     raise Blocked("Unsupported Telegram stage command")
@@ -494,11 +529,22 @@ class Broker:
                 raise Blocked("Installation tool outside approved toolchain")
             if not canonical.is_file() or not os.access(canonical,os.X_OK):
                 raise Blocked("Invalid installation executable")
+            preferred_node=None
+            if argv[1:4]==["-I","-m","venv"]:
+                kind="graphify" if spec.id=="graphify" else "reverse" if spec.id=="cli-hub:reverse-api-engineer" else "cli-hub"
+                if str(canonical)!=self.host_tool("python",kind,"--verify"):
+                    raise Blocked("Use the verified distro Python runtime")
+            if spec.id in BROWSER_PROOFS:
+                kind="playwright" if spec.id=="playwright-cli" else "chrome"
+                node,npm,npx=self.host_tool("node",kind,self.engine,"--verify","--selected",str(canonical)).splitlines()
+                if len(argv)<2 or argv[1]!=npm:
+                    raise Blocked("Use the verified Node/npm pair")
+                preferred_node=Path(node)
             # Downloads are explicit network-shared, with no project or user state.
             return self.execute(spec, [str(executable), *argv[1:]], stage, None, None, install=True,
-                                managed=managed)
+                                managed=managed,preferred_node=preferred_node)
 
-    def execute(self, spec, argv, package, project, data, install=False, managed=None, account_masks=None):
+    def execute(self, spec, argv, package, project, data, install=False, managed=None, account_masks=None, preferred_node=None):
         network = install or spec.network
         if not probe(network):
             raise Blocked("Required Linux isolation profile unavailable")
@@ -512,7 +558,7 @@ class Broker:
             cmd += ["--tmpfs", "/sandbox-home"]
         cmd += ["--setenv","HOME","/sandbox-home","--setenv","USER","agent","--setenv","LOGNAME","agent","--setenv","XDG_CONFIG_HOME","/sandbox-home/.config",
                 "--setenv","XDG_DATA_HOME","/sandbox-home/.local/share","--setenv","XDG_CACHE_HOME","/sandbox-home/.cache",
-                "--setenv","PATH",":".join([*(str(p/"bin") for p in managed),
+                "--setenv","PATH",":".join([*([str(preferred_node.parent)] if preferred_node else []), *(str(p/"bin") for p in managed),
                                             str(package/"bin"), SYSTEM_PATH]),
                 "--setenv","PIP_CONFIG_FILE","/dev/null","--setenv","PYTHONNOUSERSITE","1",
                 "--setenv","NPM_CONFIG_USERCONFIG","/dev/null","--setenv","NPM_CONFIG_GLOBALCONFIG","/dev/null",
@@ -528,11 +574,29 @@ class Broker:
             cmd += ["--bind",str(project),str(project),"--chdir",str(package if account_runtime else project)]
         else:
             cmd += ["--chdir",str(package)]
-        cmd += ["--",*argv]
-        # Preserve explicitly provided stdio only. No pass_fds, host env or
-        # fallback process; lock remains held for the actual invocation.
-        result = subprocess.run(cmd, env={}, close_fds=True)
-        return result.returncode if result.returncode >= 0 else 128-result.returncode
+        # Supply only a synthetic identity; never expose host /etc/passwd,
+        # /etc/group or login secrets. bwrap copies each memfd into its private
+        # /etc, and consumes the descriptor before executing the integration.
+        uid,gid=os.getuid(),os.getgid()
+        identity=(
+            ("/etc/passwd",f"agent:x:{uid}:{gid}:Opened Chat:/sandbox-home:/bin/sh\n"),
+            ("/etc/group",f"agent:x:{gid}:\n"),
+            ("/etc/nsswitch.conf","passwd: files\ngroup: files\nhosts: files dns\n"),
+        )
+        fds=[]
+        try:
+            for destination,contents in identity:
+                fd=os.memfd_create("openedchat-identity",os.MFD_CLOEXEC)
+                fds.append(fd)
+                os.write(fd,contents.encode("ascii"))
+                os.lseek(fd,0,os.SEEK_SET)
+                cmd += ["--file",str(fd),destination]
+            cmd += ["--",*argv]
+            result = subprocess.run(cmd, env={}, close_fds=True, pass_fds=tuple(fds))
+            return result.returncode if result.returncode >= 0 else 128-result.returncode
+        finally:
+            for fd in fds:
+                os.close(fd)
 
 def bubblewrap() -> str:
     # Do not resolve arbitrary PATH or accept a plugin-supplied bwrap.
@@ -578,7 +642,7 @@ def sandbox_base(network: bool) -> list[str]:
         if os.path.isdir(directory):
             cmd += ["--ro-bind", directory, directory]
     # Never mount /etc wholesale: e.g. shadow, SSH, tokens, provider configs.
-    files = ["/etc/ld.so.cache","/etc/localtime","/etc/nsswitch.conf","/etc/ssl/certs",
+    files = ["/etc/ld.so.cache","/etc/localtime","/etc/ssl/certs",
              "/etc/pki/tls/certs","/etc/fonts"]
     if network:
         files += ["/etc/resolv.conf","/etc/hosts"]

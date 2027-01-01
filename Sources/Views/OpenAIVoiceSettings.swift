@@ -24,19 +24,25 @@ struct OpenAIVoiceSettings: View {
                 }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if store.openAIVoiceKeyPresent {
+                    ClientVoiceServiceChoice(provider: .openAI)
                     Button("Удалить ключ", role: .destructive) {
                         KeychainStore.delete(OpenAIVoiceClient.keyName)
                         store.openAIVoiceKeyPresent = false
+                        if store.speechProvider == .openAI { store.selectAgentVoice(.system) }
+                        if ClientVoiceProvider.current == .openAI {
+                            UserDefaults.standard.set(ClientVoiceProvider.tinyASR.rawValue, forKey: ClientVoiceProvider.storageKey)
+                        }
                     }
                     Picker("Голос", selection: $store.openAIVoice) {
                         ForEach(OpenAIVoiceClient.voices, id: \.self) { Text($0.capitalized).tag($0) }
                     }
                 }
                 Button {
-                    store.speechProvider = .openAI
+                    store.selectAgentVoice(.openAI)
                 } label: {
-                    Label("Использовать в диалоге", systemImage: store.speechProvider == .openAI ? "checkmark.circle.fill" : "circle")
+                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: store.speechProvider == .openAI && store.voiceTTSEnabled ? "checkmark.circle.fill" : "circle")
                 }
+                .disabled(!store.openAIVoiceKeyPresent)
             } header: {
                 Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
             } footer: {

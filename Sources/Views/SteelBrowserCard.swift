@@ -12,11 +12,12 @@ struct SteelBrowserSession: Equatable, Identifiable {
     init?(_ data: CodexJSON) {
         guard let id = data["sessionId"] as? String, UUID(uuidString: id) != nil,
               let status = data["status"] as? String, ["live", "ended", "expired"].contains(status),
-              let expiresAt = data["expiresAt"] as? Double else { return nil }
+              let expiresAt = data["expiresAt"] as? Double, expiresAt.isFinite, expiresAt > 0 else { return nil }
         self.id = id
         self.status = status
         self.expiresAt = expiresAt
-        self.createdAt = data["createdAt"] as? Double ?? expiresAt - 300000
+        let created = data["createdAt"] as? Double ?? expiresAt - 300000
+        self.createdAt = created.isFinite ? created : expiresAt - 300000
         self.controller = data["controller"] as? String ?? "agent"
         self.handoffReason = data["handoffReason"] as? String ?? ""
     }
@@ -108,6 +109,7 @@ struct SteelBrowserCard: View {
     @State private var viewFailure: String?
     @State private var expanded = false
     @State private var requestGeneration = UUID()
+    @State private var controlGeneration = UUID()
     @State private var controller = "agent"
     @State private var handoffReason = ""
     @State private var controlAvailable = false
@@ -205,10 +207,19 @@ struct SteelBrowserCard: View {
         .chatIntegrationSurface()
         .fullScreenCover(isPresented: $expanded, onDismiss: {
             keyboardVisible = false
-            manual.disconnect()
+            controlGeneration = UUID(); controlBusy = false
+            // Closing the surface cancels unsent input and acknowledges a
+            // held-button release before detaching. Keep the owner lease.
+            Task {
+                let released = await manual.finish()
+                if !released && live && !expanded {
+                    controlError = true
+                    viewFailure = CatalogLanguage.text("Не удалось подтвердить отпускание кнопки. Повторите подключение.", "Mouse release could not be confirmed. Reconnect controls.", "Не вдалося підтвердити відпускання кнопки. Повторіть підключення.")
+                }
+            }
         }) { fullScreenViewer }
         .task(id: expiryKey + ":control") {
-            guard let session, session.live else { return }
+            guard let session, live else { return }
             controller = session.controller; handoffReason = session.handoffReason
             if let lease = SteelOwnerLeaseRegistry.lease(for:session.id) {
                 ownerLease = lease; attemptedTakeover = true
@@ -219,18 +230,16 @@ struct SteelBrowserCard: View {
             }
         }
         .task(id: expiryKey) {
-            guard let session else { return }
+            guard let session, !stopped, !expired else { return }
+            guard session.status == "live" else { terminateSession(session.status); return }
             let remaining = max(0, min(300, (session.expiresAt - Date().timeIntervalSince1970 * 1000) / 1000))
             do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
             catch { return }
-            expired = true
-            SteelOwnerLeaseRegistry.clear(session.id)
-            keyboardVisible = false
-            manual.disconnect()
-            viewer = nil; viewerRevision = UUID()
+            guard !Task.isCancelled, self.session?.id == session.id else { return }
+            terminateSession("expired")
         }
-        .onChange(of: session?.id) { _ in
-            requestGeneration = UUID()
+        .onChange(of: SteelBrowserGrouping.canonicalSession(session?.id)) { _ in
+            requestGeneration = UUID(); controlGeneration = UUID()
             loading = false
             stopped = false
             expired = false
@@ -248,13 +257,13 @@ struct SteelBrowserCard: View {
             if let value, !controlBusy, !attemptedTakeover { controller = value; handoffReason = session?.handoffReason ?? "" }
         }
         .onChange(of: session?.status) { value in
-            if value != "live" {
-                if let id = session?.id { SteelOwnerLeaseRegistry.clear(id) }
-                viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); loading = false; keyboardVisible = false; manual.disconnect()
-            }
+            if let value, value != "live" { terminateSession(value) }
         }
         .onDisappear {
-            if !expanded { viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); loading = false }
+            if !expanded {
+                viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); controlGeneration = UUID(); loading = false; controlBusy = false
+                Task { _ = await manual.finish() }
+            }
         }
     }
 
@@ -284,7 +293,7 @@ struct SteelBrowserCard: View {
                 Color.black
                 if live, ownerMode, let image = manual.image, manual.connected {
                     SteelManualSurface(image: image, viewport: manual.viewport, browser: manual)
-                        .allowsHitTesting(!controlBusy)
+                        .allowsHitTesting(!controlBusy && manual.inputReady)
                 } else if live, let viewer, let session {
                     SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
                             guard self.viewerRevision == viewerRevision else { return }
@@ -296,6 +305,11 @@ struct SteelBrowserCard: View {
                     VStack(spacing: 9) {
                         ProgressView().tint(.white)
                         Text(verbatim: CatalogLanguage.text("Подключаем управление…", "Connecting controls…", "Підключаємо керування…")).font(.footnote)
+                    }.foregroundStyle(.white).padding(15).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15))
+                } else if live && ownerMode && manual.connected && !manual.inputReady && !manual.failed {
+                    VStack(spacing: 9) {
+                        ProgressView().tint(.white)
+                        Text(verbatim: CatalogLanguage.text("Проверяем размер браузера…", "Checking browser viewport…", "Перевіряємо розмір браузера…")).font(.footnote)
                     }.foregroundStyle(.white).padding(15).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15))
                 } else if loading || controlBusy {
                     ProgressView().tint(.white).padding(18)
@@ -406,6 +420,15 @@ struct SteelBrowserCard: View {
             .background(.thinMaterial)
     }
 
+    @MainActor private func terminateSession(_ status: String) {
+        if status == "expired" { expired = true } else { stopped = true }
+        if let id = session?.id { SteelOwnerLeaseRegistry.clear(id) }
+        requestGeneration = UUID(); controlGeneration = UUID(); viewerRevision = UUID()
+        controlBusy = false; loading = false; keyboardVisible = false
+        controlAvailable = false; attemptedTakeover = false
+        viewer = nil; manual.disconnect()
+    }
+
     @MainActor private func applyControl(_ result: CodexJSON) {
         if let mode = result["controller"] as? String { controller = mode }
         if let reason = result["handoffReason"] as? String { handoffReason = reason }
@@ -418,7 +441,7 @@ struct SteelBrowserCard: View {
 
     @MainActor private func refreshControl() async {
         guard live, let session, !controlBusy else { return }
-        let id = session.id, generation = requestGeneration
+        let id = session.id, generation = requestGeneration, controlStamp = controlGeneration
         do {
             let result: CodexJSON
             if let api {
@@ -426,11 +449,13 @@ struct SteelBrowserCard: View {
             } else {
                 result = try await store.steelBrowserControlState(sessionID:id)
             }
-            guard self.session?.id == id, requestGeneration == generation, live, !controlBusy else { return }
+            guard self.session?.id == id, requestGeneration == generation, controlGeneration == controlStamp,
+                  live, !controlBusy else { return }
+            if let status = result["status"] as? String, ["ended","expired"].contains(status) {
+                terminateSession(status); return
+            }
             applyControl(result)
-            if let status = result["status"] as? String, status != "live" {
-                stopped = true; manual.disconnect(); viewer = nil
-            } else if api == nil, unavailable, !loading, !manual.connected, expanded, viewer == nil,
+            if api == nil, unavailable, !loading, !manual.connected, expanded, viewer == nil,
                       let link = result["debugUrl"] as? String, let recovered = SteelBrowserSession.viewerURL(link, id: id) {
                 // The existing browser can publish its viewer after the first preview failed.
                 // Read-only recovery never requests ownership or creates another session.
@@ -448,10 +473,12 @@ struct SteelBrowserCard: View {
         ownerLease = lease
         SteelOwnerLeaseRegistry.save(lease, session:id, expiresAt:session.expiresAt)
         attemptedTakeover = true; controlBusy = true; controlError = false
-        defer { controlBusy = false }
+        viewFailure = nil
+        let stamp = UUID(); controlGeneration = stamp
+        defer { if controlGeneration == stamp { controlBusy = false } }
         do {
             for _ in 0..<20 {
-                guard self.session?.id == id, ownerLease == lease, live, expanded else { throw CancellationError() }
+                guard controlGeneration == stamp, self.session?.id == id, ownerLease == lease, live, expanded else { throw CancellationError() }
                 let result: CodexJSON
                 if let api {
                     result = try await api.call("integration/browserControl", ["threadId":threadID,"sessionId":id,
@@ -459,13 +486,16 @@ struct SteelBrowserCard: View {
                 } else {
                     result = try await store.steelBrowserControl(sessionID:id, action:"take", ownerLease:lease)
                 }
-                guard self.session?.id == id, ownerLease == lease, expanded else { throw CancellationError() }
+                guard controlGeneration == stamp, self.session?.id == id, ownerLease == lease, live, expanded else { throw CancellationError() }
+                if let status = result["status"] as? String, ["ended","expired"].contains(status) {
+                    terminateSession(status); return
+                }
                 applyControl(result)
                 if result["busy"] as? Bool == true { try await Task.sleep(nanoseconds:500_000_000); continue }
                 guard controller == "owner", let link = result["controlURL"] as? String,
                       let url = SteelManualBrowser.controlURL(link, sessionID:id) else { throw GatewayError("Browser control unavailable") }
                 await manual.connect(to:url, preferredURL:result["pageURL"] as? String ?? "")
-                guard expanded, self.session?.id == id, ownerLease == lease else { manual.disconnect(); return }
+                guard controlGeneration == stamp, expanded, live, self.session?.id == id, ownerLease == lease else { return }
                 if manual.connected {
                     controlError = false; unavailable = false; viewFailure = nil
                     viewer = nil; viewerRevision = UUID()
@@ -475,8 +505,9 @@ struct SteelBrowserCard: View {
             }
             throw GatewayError("Browser is still busy")
         } catch {
-            if self.session?.id == id {
+            if controlGeneration == stamp, self.session?.id == id, live, expanded {
                 controlError = true
+                viewFailure = CatalogLanguage.text("Не удалось подключить управление Steel. Повторите попытку или верните управление.", "Could not connect Steel controls. Retry or return control.", "Не вдалося під'єднати керування Steel. Повторіть спробу або поверніть керування.")
                 controlBusy = false
                 await refreshControl()
             }
@@ -487,8 +518,15 @@ struct SteelBrowserCard: View {
         guard live, let session, attemptedTakeover, !controlBusy, !manual.changingTab, manual.dialog == nil else { return }
         let id = session.id, lease = ownerLease
         controlBusy = true; keyboardVisible = false
-        defer { controlBusy = false }
-        await manual.finish()
+        let stamp = UUID(); controlGeneration = stamp
+        defer { if controlGeneration == stamp { controlBusy = false } }
+        let released = await manual.finish()
+        guard controlGeneration == stamp, live, self.session?.id == id, ownerLease == lease else { return }
+        guard released else {
+            controlError = true
+            viewFailure = CatalogLanguage.text("Не удалось отпустить кнопку. Переподключите управление перед возвратом агенту.", "Mouse release unconfirmed. Reconnect controls before returning to the agent.", "Не вдалося відпустити кнопку. Перепідключіть керування перед поверненням агенту.")
+            return
+        }
         do {
             let result: CodexJSON
             if let api {
@@ -497,16 +535,17 @@ struct SteelBrowserCard: View {
             } else {
                 result = try await store.steelBrowserControl(sessionID:id, action:"return", ownerLease:lease)
             }
-            guard self.session?.id == id, ownerLease == lease, result["controller"] as? String == "agent" else { return }
+            guard controlGeneration == stamp, live, self.session?.id == id, ownerLease == lease,
+                  result["controller"] as? String == "agent" else { return }
             controller = "agent"; handoffReason = ""; attemptedTakeover = false; controlError = false
             SteelOwnerLeaseRegistry.clear(id)
             await show(fullScreen:true)
-        } catch { controlError = true }
+        } catch { if controlGeneration == stamp { controlError = true } }
     }
 
     @MainActor private func show(fullScreen: Bool) async {
         guard !loading, live, let session else { return }
-        let generation = UUID()
+        let generation = UUID(), controlStamp = controlGeneration
         requestGeneration = generation
         loading = true
         defer { if requestGeneration == generation { loading = false } }
@@ -519,11 +558,11 @@ struct SteelBrowserCard: View {
             let url: URL
             if let api {
                 let data = try await api.call("integration/browserView", ["threadId": threadID, "sessionId": session.id])
-                guard requestGeneration == generation else { return }
-                applyControl(data)
+                guard requestGeneration == generation, self.session?.id == session.id, live else { return }
                 if let returned = SteelBrowserSession(data), returned.status != "live" {
-                    stopped = true; viewer = nil; return
+                    terminateSession(returned.status); return
                 }
+                if controlGeneration == controlStamp && !controlBusy { applyControl(data) }
                 guard data["status"] as? String == "live", let value = data["debugUrl"] as? String,
                       let checked = SteelBrowserSession.viewerURL(value, id: session.id) else {
                     viewFailure = CatalogLanguage.text("Steel не вернул ссылку просмотра.", "Steel did not return a viewer link.", "Steel не повернув посилання перегляду.")
@@ -533,14 +572,18 @@ struct SteelBrowserCard: View {
             } else {
                 let data = try await store.steelBrowserControlState(sessionID: session.id)
                 guard requestGeneration == generation, self.session?.id == session.id, live else { return }
-                applyControl(data)
+                if let status = data["status"] as? String, ["ended","expired"].contains(status) {
+                    terminateSession(status); return
+                }
+                if controlGeneration == controlStamp && !controlBusy { applyControl(data) }
                 guard let value = data["debugUrl"] as? String, let checked = SteelBrowserSession.viewerURL(value, id:session.id) else {
                     viewFailure = CatalogLanguage.text("Steel не вернул ссылку просмотра.", "Steel did not return a viewer link.", "Steel не повернув посилання перегляду.")
                     unavailable = true; return
                 }
                 url = checked
             }
-            guard requestGeneration == generation, self.session?.id == session.id, live else { return }
+            guard requestGeneration == generation, self.session?.id == session.id, live,
+                  controlGeneration == controlStamp, !manual.connected else { return }
             viewer = url
             viewerRevision = UUID()
         } catch {
@@ -562,10 +605,7 @@ struct SteelBrowserCard: View {
             let result = try await api.call("integration/browserStop", ["threadId": threadID, "sessionId": session.id, "confirmed": true])
             guard requestGeneration == generation, self.session?.id == session.id else { return }
             guard result["status"] as? String == "ended" else { unavailable = true; return }
-            stopped = true
-            SteelOwnerLeaseRegistry.clear(session.id)
-            manual.disconnect(); keyboardVisible = false
-            viewer = nil
+            terminateSession("ended")
         } catch { if requestGeneration == generation { unavailable = true } }
     }
 }

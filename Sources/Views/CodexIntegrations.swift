@@ -74,7 +74,7 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .accounts: return "Telegram"
-        case .voice: return "OpenAI · Groq · Speechmatics · Deepgram"
+        case .voice: return "TinyASR · Apple · Supertonic · Azure · ElevenLabs"
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice · Open UI"
@@ -89,7 +89,7 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .accounts: return "person.crop.circle"
-        case .voice: return "waveform"
+        case .voice: return "mic.fill"
         case .search: return "magnifyingglass"
         case .images: return "photo.stack"
         case .design: return "paintbrush.pointed"
@@ -763,6 +763,12 @@ struct OpenedMenuDestination: View {
         case "groq": GroqSettingsView()
         case "speechmatics": SpeechmaticsSettingsView()
         case "deepgram": DeepgramSettingsView()
+        case "tinyasr": TinyASRVoiceSettings()
+        case "apple-voice": AppleVoiceSettings()
+        case "elevenlabs": ElevenLabsVoiceSettings()
+        case "supertonic": SupertonicVoiceSettings()
+        case "azure-speech": AzureSpeechVoiceSettings()
+        case "assemblyai": AssemblyAIVoiceSettings()
         case "models":
             if let api { CodexModelsView().environmentObject(api) }
             else if store.isOpenCodeFree { OmniRouteProviderListView() }

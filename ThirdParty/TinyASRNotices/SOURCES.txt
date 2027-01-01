@@ -1,0 +1,23 @@
+Opened Chat uses these pinned third-party components for offline voice message transcription:
+
+TinyASRSwift v0.3.0, source/Swift wrapper/XCFramework:
+https://github.com/cayde-6/TinyASRSwift/tree/706a0c8591e524e80a542babc6b07658ccfcd8cb
+License: Apache-2.0. See TinyASRSwift-LICENSE and TinyASRSwift-NOTICE.
+
+TinyASR native runtime, from upstream commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+(after Apache-2.0 relicensing commit ded454fb883c967cbb970a866170ada4b7f85fc9):
+https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+The wrapper ships an additive context-phrases C ABI patch, reproduced here.
+License: Apache-2.0. See TinyASR-native-LICENSE.
+
+Language pack en-ru-uk and bundled VAD model from revision 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239:
+https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+License information: TinyASR-models-LICENSE and Silero-VAD-LICENSE.
+https://github.com/snakers4/silero-vad
+Silero VAD is MIT-licensed.
+The pinned model files are downloaded and SHA-256 checked at build time.
+
+The pinned prebuilt XCFramework also contains Rust standard-library components;
+their notices and license texts are included in the Rust/ directory.
+
+No affiliation or endorsement by Telegram is implied.

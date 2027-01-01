@@ -53,7 +53,7 @@ struct SpeechmaticsSettingsView: View {
     }
 
     private var header: some View {
-        IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Распознавание речи для голосового диалога", "Speech recognition for voice conversations", "Розпізнавання мовлення для голосових діалогів"),
+        IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
                                 symbol: "waveform", metadata: .service("speechmatics"), confirmation: store.speechmaticsKeyPresent ? confirmation : nil)
     }
 
@@ -133,21 +133,22 @@ struct SpeechmaticsSettingsView: View {
 
     private var dialogSection: some View {
         Section {
-            if store.speechProvider == .speechmatics {
-                Label("Используется в голосовом диалоге", systemImage: "checkmark.circle.fill")
+            ClientVoiceServiceChoice(provider: .speechmatics)
+            if store.speechProvider == .speechmatics && store.voiceTTSEnabled {
+                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
             } else {
                 Button {
-                    store.speechProvider = .speechmatics
+                    store.selectAgentVoice(.speechmatics)
                     AppHaptics.light()
                 } label: {
-                    Label("Использовать в диалоге", systemImage: "waveform")
+                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
                 }
             }
         } header: {
-            Text("Голосовой диалог")
+            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text("Speechmatics расшифровывает вашу речь. Отвечает текстовая модель текущего чата — она не меняется. Groq и Deepgram, если подключены, остаются готовыми к переключению.")
+            Text(verbatim: CatalogLanguage.text("Speechmatics может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Speechmatics can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Speechmatics може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
         }
     }
 

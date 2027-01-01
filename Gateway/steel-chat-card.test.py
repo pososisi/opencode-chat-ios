@@ -5,11 +5,11 @@ desk=read('Sources/Views/CodexDesk.swift')
 chat=read('Sources/Views/ChatView.swift')
 card=read('Sources/Views/SteelBrowserCard.swift')
 model=read('Sources/Models/Models.swift')
-assert 'if isBrowserItem(item) { appendBrowser(); continue }' in desk
+assert 'if isBrowserItem(item) {' in desk and 'appendBrowser(reference: reference' in desk
 assert 'case "opened_browser", "mcp__steel__opened_browser": label' not in desk
-assert 'guard !browserInserted, let activity' in desk
-assert 'shownSessions.formUnion' in desk and 'referenced.isDisjoint(with: shownSessions)' in desk
-assert 'grouping.group(for: turnID, session: reference)' in chat
+assert 'guard shownGroups.insert(groupID).inserted' in desk
+assert 'referencedSessions' in desk and 'for record in bestSessions.values.sorted' in desk
+assert 'grouping.group(for: turnID, session: reference, pendingOperation: operation)' in chat
 assert 'sortedBrowserRevision != browserRevision' in chat
 assert 'SteelBrowserCard(activity:' in chat and 'SteelBrowserCard(activity:' in desk
 assert 'isSteelBrowserTool' in model and 'isSteelBrowserStart' not in model
@@ -18,7 +18,7 @@ assert 'SteelLiveView(url: viewer' in card and '.allowsHitTesting(false)' in car
 assert 'if let viewer, let session, !expanded' in card
 assert 'Link(destination:' not in card and 'app.steel.dev' not in card and 'Открыть в Steel' not in card
 assert 'interactive", value: "false"' in card and '.nonPersistent()' in card
-assert 'requestGeneration == generation' in card
+assert 'requestGeneration == generation' in card and 'controlGeneration == controlStamp' in card
 assert 'integration/browserView' in card and 'integration/browserStop' in card
 manual=read('Sources/Views/SteelManualBrowser.swift')
 geometry=read('Sources/Models/SteelGestureGeometry.swift')
@@ -43,7 +43,7 @@ client=read('Sources/Network/OpenCodeClient.swift')
 assert 'readSteelSessionFile(folder:' in client and 'readSteelSessionFile(folder:' in store
 assert '(name, folder), (encoded, "/"), ("/" + encoded, nil)' in client
 assert 'document.type == "directory"' in store
-assert "if(record.status==='live')" in mcp
+assert "record.status==='live'" in mcp and 'terminal tombstone' in mcp
 assert 'refreshMissingViewer' in gateway and '/live-details' in gateway
 assert 'viewFailure' in card and 'navigationResponse.isForMainFrame' in card
 assert 's.viewerRefreshing)return s.viewerRefreshing' in gateway
@@ -89,3 +89,29 @@ assert 'SteelManualBrowser.controlURL(cached, sessionID:sessionID)' in refresh
 assert 'finalRecord["controlProtocol"] as? Int == 1' in control
 assert 'guard !Task.isCancelled, isNetworkActive, finalScope == scope' in control
 print('Steel cached takeover capability: transient-only fallback and final owner/scope verification')
+
+# Restore the session UUID contract and sticky terminal records. A second start
+# in the same turn must get its own card, while tabs/steps never add cards.
+grouping = read('Sources/Models/SteelBrowserGrouping.swift')
+assert 'return "steel:" + session' in grouping and 'steel-pending:' in grouping
+assert 'byTurn' not in grouping and 'bySession' not in grouping
+assert 'SteelBrowserGrouping.mayReplace(' in chat and 'SteelBrowserGrouping.mayReplace(' in desk
+assert 'shownGroups.insert(groupID)' in desk and 'for record in records' in desk
+assert 'allowTerminal:true' in store and 'if raw["status"] as? String != "live" { return raw }' in store
+assert 'this.sessions.has(data.id)' in gateway and "if(s.status!=='live')return" in gateway
+assert 'controlGeneration == stamp' in card and 'terminateSession(status)' in card
+assert 'guard released else' in card and 'await manual.finish()' in card
+
+# Bounded noVNC-like gestures: only verified CSS viewport, ordered down/up,
+# coalesced wheel/motion, explicit teardown and no synthetic cursor overlay.
+assert 'SteelInputBuffer' in manual and 'SteelInputBuffer' in geometry
+assert 'case (.dragMove, .dragMove)' in geometry and 'case (.wheel(' in geometry
+assert 'inputTail' not in manual and 'inputWorker' in manual
+assert 'releaseHeldMouse(page:' in manual and 'heldTarget == activeTab' in manual
+assert 'viewport = frame.size' not in manual and 'viewport = screenshot.size' not in manual
+assert 'refreshViewport(session:' in manual and 'Page.getLayoutMetrics' in manual
+assert 'twoFingerMode == .scroll' in manual and 'twoFingerMode == .pinch' in manual
+assert 'dismantleUIView(_ uiView: SteelTouchSurface' in manual
+assert 'dot.backgroundColor' not in manual
+assert 'SteelGestureGeometry.validPoint' in manual and 'SteelGestureGeometry.clamp' in manual
+print('Steel UUID identity, terminal monotonicity, bounded input and confirmed pointer release passed')

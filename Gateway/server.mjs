@@ -11,7 +11,7 @@ import nodeTLS from 'node:tls'
 import { createPublicKey, verify, X509Certificate } from 'node:crypto'
 import http from 'node:http'
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -1239,12 +1239,12 @@ function startXtool(params) {
   if ((folder !== root && !folder.startsWith(root+'/')) || !statSync(folder).isDirectory())
     throw Error('Выберите папку рабочего пространства')
   const configuration = params.configuration
-  if (setupScript && setup.state !== 'ready') throw Error('Swift, xtool and iOS SDK must be ready. Confirm installation in chat, then retry.')
+  if (setupScript && (setup.state !== 'ready'||!nativeXtoolReady())) throw Error('Swift, xtool and iOS SDK must be ready. Confirm installation in chat, then retry.')
   const job = beginBuild(folder, configuration)
   // Build result belongs to the explicit chat card, not an unrelated recent chat.
   if (typeof params.threadId === 'string' && params.threadId.length <= 200) job.threadId = params.threadId
   const task = spawn('xtool',['dev','build','--ipa','--configuration',configuration],{
-    cwd:folder,env:{...env,LD_LIBRARY_PATH:[resolve(homedir(),'.opened-chat/personal/ios/runtime-libs'),env.LD_LIBRARY_PATH].filter(Boolean).join(':')},stdio:['ignore','pipe','pipe'],timeout:3600000
+    cwd:folder,env:{...env,...nativeXtoolEnvironment(),LD_LIBRARY_PATH:[resolve(homedir(),'.opened-chat/personal/ios/runtime-libs'),env.LD_LIBRARY_PATH].filter(Boolean).join(':')},stdio:['ignore','pipe','pipe'],timeout:3600000
   })
   for (const stream of [task.stdout,task.stderr]) {
     stream.setEncoding('utf8')
@@ -1346,7 +1346,7 @@ function bgFinishReceipt(job){
   if(src.dev!==dst.dev||src.ino!==dst.ino||src.size!==job.size)throw Error('Invalid background import publication')
   job.state='imported';job.offset=job.size;bgPersist(job)
   try{unlinkSync(temp)}catch{}
-  observed=attempted=archiveStamp()
+
 }
 function bgLoad(){
   if(bgImportLoaded)return bgImportJob
@@ -1385,8 +1385,11 @@ function bgNoArchive(home=homedir()){
 }
 function backgroundImportRPC(method,params){
   if(method==='xtool/importBackgroundStart'){
+    const requireTools=params?.requireTools===true
+    if(requireTools){params={...params};delete params.requireTools}
     if(!(bgFields(params,['size','sha256','confirmed'])||bgFields(params,['size','sha256','confirmed','requestId'])&&bgRequestID(params.requestId))||params.confirmed!==true||!bgSize(params.size)||!bgSHA(params.sha256))throw Error('Invalid confirmed background import request')
     const previous=bgExpire();if(params.requestId&&previous?.requestId===params.requestId.toLowerCase()&&previous.deviceHash===bgDevice()){if(previous.size!==params.size||previous.sha256!==params.sha256||previous.expiresAt<=Date.now()||['canceled','expired'].includes(previous.state)||bgImportActive)throw Error('Background import request cannot be reused');const token=randomBytes(32).toString('hex');previous.tokenHash=bgDigest(token);bgPersist(previous);return {...bgPublic(previous),token,path:'/xtool/importBackground/'+previous.id}}
+    if(!setup.toolsReady||!nativeXtoolReady())throw Error('Install Swift and xtool first')
     if(sdkImport||backgroundImportBusy()||['running','checking'].includes(setup.state)||build?.state==='running')throw Error('Finish the active setup, build or import first')
     if(env.OPENED_XCODE)throw Error('An explicit OPENED_XCODE path is configured; use that path on the server')
     const deviceHash=bgDevice();if(!deviceHash)throw Error('Pair the device first')
@@ -1471,11 +1474,12 @@ function clearSDKImport() {
 }
 function touchSDKImport(job) {
   clearTimeout(job.timer)
-  job.timer=setTimeout(()=>{ if(sdkImport===job) clearSDKImport() },30*60*1000).unref()
+  job.timer=setTimeout(()=>{ if(sdkImport===job) clearSDKImport() },48*60*60*1000).unref()
 }
 function sdkImportRPC(method,params) {
   const downloading=setup.state==='running'||setup.state==='checking'||build?.state==='running'
   if(method==='xtool/importStart') {
+    if(!setup.toolsReady||!nativeXtoolReady())throw Error('Install Swift and xtool first')
     if(params?.confirmed!==true)throw Error('Confirm the Xcode import first')
     if(downloading||sdkImport||backgroundImportBusy())throw Error('Finish the active setup, build or import first')
     if(env.OPENED_XCODE)throw Error('An explicit OPENED_XCODE path is configured; use that path on the server')
@@ -1528,50 +1532,56 @@ function sdkImportRPC(method,params) {
     try { linkSync(job.temp,job.target) }
     catch(e) { if(e.code==='EEXIST')throw Error('An archive already exists in Downloads'); throw e }
     clearSDKImport()
-    observed=attempted=archiveStamp()
     return{imported:true}
   }
   throw Error('Unknown import operation')
 }
 
+function nativeXtoolReady(){
+  const check=resolve(homedir(),'.opened-chat/personal/ios/bin/opened-native-check')
+  try{return spawnSync(check,[],{env,cwd:homedir(),stdio:'ignore',timeout:5000}).status===0}catch{return false}
+}
+function nativeXtoolEnvironment(){
+  const wrapper=resolve(homedir(),'.opened-chat/personal/ios/bin/opened-native-swiftc')
+  try{if(statSync(wrapper).isFile())return {SWIFT_EXEC:wrapper}}catch{}
+  return {}
+}
 function setupStatus() {
-  return {...setup, enabled:automationEnabled()}
+  const unavailable=setup.toolsReady===true&&!['running','checking'].includes(setup.state)&&!nativeXtoolReady()
+  return {...setup,...(unavailable?{state:'idle',toolsReady:false,message:'Swift native verification is stale. Install and verify tools again.'}:{}), archiveAvailable:availableSDKInput(), enabled:automationEnabled()}
 }
 
-// Ignore incomplete transfers. A changed file gets another chance after a failed import.
-function archiveStamp() {
-  const paths = env.OPENED_XCODE ? [env.OPENED_XCODE] :
-    sdkArchivePaths()
-  for (const path of paths) {
-    try {
-      const file = statSync(path)
-      // Directory inputs can still be uploading and prebuilt SDKs contain
-      // executable toolchain components. Never auto-import a directory: the
-      // owner explicitly confirms the install/retry from settings or chat.
-      if (path.toLowerCase().endsWith('.xip') && file.isFile() && file.size > 0) return [path,file.ino,file.size,file.mtimeMs].join(':')
-    } catch {}
+// Check owner-provided inputs without unpacking or executing anything.
+function availableSDKInput() {
+  const home=homedir()
+  const paths=env.OPENED_XCODE ? [env.OPENED_XCODE] : [
+    ...sdkArchivePaths(home), ...['','Downloads'].flatMap(dir => {
+      const folder=resolve(home,dir)
+      try { return readdirSync(folder).filter(name=>/^Xcode.*[.]app$/i.test(name)).map(name=>resolve(folder,name)) }
+      catch { return [] }
+    }),
+    resolve(home,'darwin.xtoolsdk'),resolve(home,'Downloads','darwin.xtoolsdk')]
+  for(const path of paths){
+    try{
+      if(path.toLowerCase().endsWith('.xip')){
+        const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+        try{const st=fstatSync(fd),header=Buffer.alloc(4);if(st.isFile()&&st.size>=4&&readSync(fd,header,0,4,0)===4&&header.toString()==='xar!')return true}finally{closeSync(fd)}
+      }else if(path.endsWith('.app')&&statSync(resolve(path,'Contents','Developer')).isDirectory()&&statSync(resolve(path,'Contents','Info.plist')).size>0)return true
+      else if(path.endsWith('.xtoolsdk')&&statSync(resolve(path,'info.json')).size>0&&statSync(resolve(path,'toolset.json')).size>0)return true
+    }catch{}
   }
+  return false
 }
-let observed, attempted
-function checkArchive() {
-  if (sdkImport || backgroundImportBusy() || !automationEnabled() || build?.state === 'running' ||
-      !(setup.state === 'missing' || (setup.state === 'failed' && setup.stage === 'import'))) return
-  const stamp = archiveStamp()
-  if (stamp && stamp === observed && stamp !== attempted) setupTools()
-  observed = stamp
-}
-if (setupScript) {
-  setInterval(checkArchive, 5000).unref()
-  if (automationEnabled()) setupTools()
-}
+// SDK installation is always explicit. Startup only checks installed tools.
+if (setupScript && automationEnabled() && !backgroundImportBusy()) setupTools(true)
 
-function setupTools(check = false) {
+function setupTools(check = false, phase = 'tools') {
+  if (!['tools','sdk','install'].includes(phase)) throw Error('Invalid xtool setup phase')
   if (sdkImport||backgroundImportBusy()) throw Error('Finish or cancel the Xcode import first')
   if (setup.state === 'running' || setup.state === 'checking') return setup
   if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
-  if (!check) attempted = archiveStamp()
-  const job = setup = {state:check?'checking':'running', stage:'check'}
-  const task = spawn('bash', [setupScript, check?'check':'install'], {
+  const job = setup = {state:check?'checking':'running', stage:'check', toolsReady:false}
+  const task = spawn('bash', [setupScript, check?'check':phase], {
     env, cwd:homedir(), stdio:['ignore','pipe','pipe']
   })
   let missing = false
@@ -1579,6 +1589,7 @@ function setupTools(check = false) {
   lines.on('line', line => {
     if (!/^@[a-zA-Z]+$/.test(line)) return
     job.stage = line.slice(1)
+    if (line === '@toolsReady') job.toolsReady = true
     delete job.percent
     if (line === '@missing') missing = true
   })
@@ -1589,7 +1600,7 @@ function setupTools(check = false) {
     if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
       job.percent = Math.min(100, Math.floor(Number(match[1])))
     if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
-    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Missing Swift runtime|^Swift runtime unavailable|^Swift was downloaded/.test(line))
+    if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Swift native|^Missing Swift runtime|^Swift runtime unavailable|^Swift was downloaded/.test(line))
       job.message = line.slice(0,400)
     if (line.trim() && !match) job.diagnostic = ((job.diagnostic || '')+'\n'+line).slice(-1600)
   })
@@ -2547,7 +2558,7 @@ async function dispatchCore(method, params) {
   const loggedIn = account?.type === (codexMode?'chatgpt':openedEngine)
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
-      toolSetup:!!setupScript,xtoolImport:!!setupScript,xtoolBackgroundImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
+      toolSetup:!!setupScript,xtoolPhasedSetup:!!setupScript,xtoolImport:!!setupScript,xtoolBackgroundImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
       workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceImport:true,workspaceProtocol:2,terminalProtocol:2,integrationActivation:managedIsolationPresent(),integrationIsolation:managedIsolationPresent(),fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       egmNativePlugin:['codex','claude'].includes(openedEngine),egmBundled:openedEngine==='ensemble',ensembleRoleModels:openedEngine==='ensemble'&&(await getAlternateEngine()).roleModelsAvailable===true,advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
@@ -2561,7 +2572,7 @@ async function dispatchCore(method, params) {
     if(referenceIntegrationDisabled('xtool',openedEngine))throw Error('xtool integration disabled by owner')
     if (build?.state === 'running') throw Error('Дождитесь окончания сборки')
     if (!automationEnabled()) save({...device,autoXtool:true})
-    if (!['ready','missing'].includes(setup.state)) setupTools()
+    if (!['ready','missing'].includes(setup.state) && !sdkImport && !backgroundImportBusy()) setupTools(true)
     return setupStatus()
   }
   if (loggedIn && automationEnabled() && method === 'xtool/pending') {
@@ -2571,11 +2582,13 @@ async function dispatchCore(method, params) {
   if (loggedIn && setupScript && ['xtool/importBackgroundStart','xtool/importBackgroundStatus','xtool/importBackgroundCancel'].includes(method)) return backgroundImportRPC(method,params)
   if (loggedIn && setupScript && ['xtool/importStart','xtool/importChunk','xtool/importFinish','xtool/importCancel'].includes(method)) return sdkImportRPC(method,params)
   if (loggedIn && setupScript && method === 'xtool/setup') {
-    setupTools()
+    const phase=params?.phase ?? 'install' // compatibility with old clients, explicit only
+    if (!['tools','sdk','install'].includes(phase)) throw Error('Invalid xtool setup phase')
+    setupTools(false,phase)
     return setupStatus()
   }
   if (loggedIn && setupScript && method === 'xtool/setupStatus') {
-    if (setup.state === 'idle' && !setup.stage && build?.state !== 'running') setupTools(true)
+    if ((params?.refresh===true || setup.state === 'idle' && !setup.stage) && build?.state !== 'running' && !sdkImport && !backgroundImportBusy()) setupTools(true)
     return setupStatus()
   }
   if (loggedIn && method === 'xtool/feather') return featherTicket(params)

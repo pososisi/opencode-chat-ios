@@ -697,6 +697,9 @@ struct VoiceView: View {
         case groq
         case speechmatics
         case deepgram
+        case elevenLabs
+        case azureSpeech
+        case supertonic
     }
 
     private func speechEngine(for text: String) -> SpeechEngine? {
@@ -705,6 +708,10 @@ struct VoiceView: View {
             return nil
         }
         switch store.speechProvider {
+        case .system: return nil
+        case .elevenLabs: return .elevenLabs
+        case .azureSpeech: return store.voiceUsesProviderTTS(for: text) ? .azureSpeech : nil
+        case .supertonic: return store.voiceUsesProviderTTS(for: text) ? .supertonic : nil
         case .openAI: return .openAI
         case .groq: return .groq
         case .speechmatics: return .speechmatics
@@ -781,6 +788,12 @@ struct VoiceView: View {
             return try await store.speechmaticsSpeech(text: text)
         case .deepgram:
             return try await store.deepgramSpeech(text: text)
+        case .elevenLabs:
+            return try await store.elevenLabsSpeech(text: text)
+        case .azureSpeech:
+            return try await store.azureSpeech(text: text)
+        case .supertonic:
+            return try await SupertonicVoiceClient.synthesize(text: text, language: AgentSynthesisLanguage.detect(text))
         }
     }
 

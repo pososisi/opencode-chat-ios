@@ -49,20 +49,23 @@ ensemble_prepare_tmux() {
     export PATH="$tmux_root/usr/bin:$PATH"
     tmux -V >/dev/null 2>&1 && return 0
   fi
-  # Optional rootless install from existing distro-authenticated APT indexes.
-  # Do not invoke sudo, apt install, apt update, or modify system libraries.
-  if command -v apt-get >/dev/null && command -v dpkg-deb >/dev/null && [[ ! -e "$tmux_root" && ! -L "$tmux_root" ]]; then
+  # Rootless extraction from reviewed, signed native distro repositories.
+  # Explicit engine install verifies live identity; no system package changes.
+  local profile="$HOME/.local/share/openedchat/host-profile.py"
+  if [[ ! -e "$tmux_root" && ! -L "$tmux_root" ]]; then
     stage=$(mktemp -d "$base/tmux-stage.XXXXXXXX") || return 1
-    if (cd "$stage" && apt-get download tmux >/dev/null 2>&1 &&
-        shopt -s nullglob && packages=(tmux_*.deb) && [[ ${#packages[@]} == 1 ]] &&
-        dpkg-deb -x "${packages[0]}" runtime && runtime/usr/bin/tmux -V >/dev/null 2>&1); then
-      mv -T "$stage/runtime" "$tmux_root" || return 1
+    mkdir -m 700 "$stage/runtime"
+    if /usr/bin/python3 -I "$profile" extract-deb tmux "$stage/runtime" &&
+       [[ -f "$stage/runtime/usr/bin/tmux" && ! -L "$stage/runtime/usr/bin/tmux" ]] &&
+       "$stage/runtime/usr/bin/tmux" -V >/dev/null 2>&1; then
+      mv -T --no-clobber "$stage/runtime" "$tmux_root" || { rm -rf "$stage"; return 1; }
       rm -rf -- "$stage"
       export PATH="$tmux_root/usr/bin:$PATH"
-      return 0
+      tmux -V >/dev/null 2>&1 && return 0
     fi
     rm -rf -- "$stage"
   fi
+  /usr/bin/python3 -I "$profile" hint tmux >&2 || true
   echo "Ensemble requires tmux. Install tmux using your server's package manager and rerun the same command." >&2
   return 1
 }
@@ -106,13 +109,47 @@ PYROLE
   export OPENED_ENSEMBLE_ROLE_MODELS
 }
 
+# Adapt only the audited upstream service. Unmanaged/external Ensemble is
+# untouched; unknown bytes never receive a partially matching patch.
+ensemble_chat_mode_patch() {
+  local source="$1/services/ensemble-service.ts"
+  OPENED_ENSEMBLE_CHAT_MODE=0
+  if [[ -f "$source" && ! -L "$source" && -O "$source" ]] && python3 - "$source" <<'PYCHAT'
+import hashlib, json, os, sys, tempfile
+p=sys.argv[1]
+oldhash='07f8a289c8fb02d41d5310a935117b952b84899f1cd8fba0bfe06c6dd317c151'
+newhash='7a6f7872032df846b9e5d9877cfa203ecfc77efe36499a0285b3ebcfbf6cb661'
+with open(p,'rb') as f: original=f.read()
+digest=lambda b:hashlib.sha256(b).hexdigest()
+if digest(original)==newhash: sys.exit(0)
+if digest(original)!=oldhash: sys.exit(1)
+ops=json.loads('[["class EnsembleService {","// Opened Chat owns only these UUID-scoped team names. Keep ordinary\\n// upstream copy, completion heuristics, and CLI workflows unchanged.\\nfunction isOpenedChatTeam(name: string): boolean {\\n  return /^opened-chat-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)\\n}\\n\\nclass EnsembleService {"],["          await writeDisbandSummary(team.id)\\n          await disbandTeam(team.id, undefined, \'ok\')","          if (!isOpenedChatTeam(team.name)) await writeDisbandSummary(team.id)\\n          await disbandTeam(team.id, undefined, \'ok\')"],["  private shouldAutoDisband(team: EnsembleTeam): boolean {\\n    const messages = getMessages(team.id)","  // The client polls a complete message snapshot. Start cleanup as soon as\\n  // we observe every participant\'s explicit marker instead of waiting for\\n  // the unrelated 15-second idle timer. The snapshot stays authoritative:\\n  // it reports active until the single-flight disband actually finishes.\\n  finishOpenedChatTeamIfDone(team: EnsembleTeam, messages: EnsembleMessage[]): void {\\n    if (!isOpenedChatTeam(team.name) || team.status !== \'active\' ||\\n        this.disbandingTeams.has(team.id) || !this.shouldAutoDisband(team, messages)) return\\n    this.disbandingTeams.add(team.id)\\n    void disbandTeam(team.id, undefined, \'ok\').catch(err => {\\n      console.error(\'[Ensemble] Opened Chat completion cleanup failed:\', err)\\n    }).finally(() => {\\n      this.disbandingTeams.delete(team.id)\\n      this.deadlineWarnings.delete(team.id)\\n    })\\n  }\\n\\n  private shouldAutoDisband(team: EnsembleTeam, messages: EnsembleMessage[] = getMessages(team.id)): boolean {\\n    const opened = isOpenedChatTeam(team.name)"],["        if (!activeNames.has(message.from)) continue\\n        const content = isExplicitDone(message.content)","        if (!activeNames.has(message.from)) continue\\n        // A final addressed to the user is not outstanding teammate work.\\n        // A private message requires only its intended active recipient;\\n        // a team broadcast still requires every other participant.\\n        if (opened && (message.to === \'user\' ||\\n            (knownNames.has(message.to) && message.to !== name))) continue\\n        const content = isExplicitDone(message.content)"],["    // All agents may have finished while one of them has not yet answered\\n","    // Opened Chat never declares a team successful by conversational\\n    // wording alone or while a private follow-up remains outstanding.\\n    // The normal watchdog/deadline/cancel mechanisms still stop failures.\\n    if (opened) return false\\n\\n    // All agents may have finished while one of them has not yet answered\\n"],["  if (params.teammateNames.length === 0) {\\n","  if (isOpenedChatTeam(params.teamName)) {\\n    const answer = `${scriptsDir}/team-say.sh ${params.teamId} ${params.agentName} user`\\n    const lead = params.agentIndex === 0\\n    return [\\n      `You are ${params.agentName} in Opened Chat.`,\\n      ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),\\n      `User request and project context: ${params.description}`,\\n      lead\\n        ? `You are the primary assistant. Answer greetings, small talk, and simple questions directly and concisely in the user\'s language. Do not invent tasks, greet the worker, write a plan, request review or delegate unless the actual user request benefits from collaboration. For real multi-agent work, coordinate only necessary concrete findings and tasks with ${params.teammateNames.join(\', \') || \'yourself\'}.`\\n        : `You are the second participant. For greetings, small talk and simple questions that the primary assistant can answer, do not greet or ask the lead for a plan, do not create work, send only your own completion marker. For real complex or explicitly collaborative requests, contribute concrete relevant work and respond to directed follow-ups. Do not invent tasks or force a review loop.`,\\n      `Private team coordination when necessary: ${teamSayCmd} \\"specific task or finding\\". Read actual teammate messages via ${teamReadCmd}; do not send repetitive status messages or mandatory planning chatter.`,\\n      `The primary assistant posts the complete actual user-facing answer with ${answer} \\"your answer\\". If the user asks for your separate answer, also address it to user. A private team finding is not a final answer. Never only print the final answer in the terminal.`,\\n      `When your own work is complete and you have no unresolved task addressed to you, send ${answer} \\"<<COLLAB_DONE>>\\". The exact separate marker records your own completion. If a new private task/broadcast for you arrives later, respond to it and then send your own marker again. A user-directed answer by a teammate never needs a repeat marker or acknowledgment from you.`,\\n      `Use tools only for the actual request; no compulsory tool calls for small talk. Start by addressing the user request, not by greeting the other agent.`,\\n    ].join(\' \')\\n  }\\n\\n  if (params.teammateNames.length === 0) {\\n"],["  return { data: { team, messages: getMessages(teamId) }, status: 200 }\\n}\\n\\nexport function listEnsembleTeams","  const messages = getMessages(teamId)\\n  ensembleService.finishOpenedChatTeamIfDone(team, messages)\\n  return { data: { team, messages }, status: 200 }\\n}\\n\\nexport function listEnsembleTeams"],["export async function disbandTeam(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n","const disbandFlights = new Map<string, Promise<ServiceResult<{ team: EnsembleTeam }>>>()\\n\\nexport async function disbandTeam(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n  const current = disbandFlights.get(teamId)\\n  if (current) return current\\n  const flight = disbandTeamOnce(teamId, failureReason, finishStatus)\\n  disbandFlights.set(teamId, flight)\\n  try { return await flight }\\n  finally { if (disbandFlights.get(teamId) === flight) disbandFlights.delete(teamId) }\\n}\\n\\nasync function disbandTeamOnce(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n"]]')
+updated=original
+for before,after in ops:
+    old,new=before.encode(),after.encode()
+    if updated.count(old)!=1: sys.exit(1)
+    updated=updated.replace(old,new,1)
+if digest(updated)!=newhash: sys.exit(1)
+fd,temp=tempfile.mkstemp(prefix='.opened-chat-',dir=os.path.dirname(p))
+try:
+    with os.fdopen(fd,'wb') as f: f.write(updated)
+    os.chmod(temp,os.stat(p,follow_symlinks=False).st_mode & 0o777)
+    os.replace(temp,p)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+PYCHAT
+  then OPENED_ENSEMBLE_CHAT_MODE=1
+  else echo "Ensemble direct chat adaptation unavailable for this runtime; ordinary team execution remains available."; fi
+  export OPENED_ENSEMBLE_CHAT_MODE
+}
+
 ensemble_prepare() {
   local base="$1" state=0 runtime="$1/ensemble-runtime" stage
   ensemble_port_state || state=$?
   case "$state" in
     1)
       ensemble_health || { echo "Port 23000 is occupied by a different local service." >&2; return 1; }
-      export OPENED_ENSEMBLE_MANAGED=0 OPENED_ENSEMBLE_ROLE_MODELS=0
+      export OPENED_ENSEMBLE_MANAGED=0 OPENED_ENSEMBLE_ROLE_MODELS=0 OPENED_ENSEMBLE_CHAT_MODE=0
       echo "Existing loopback Ensemble detected; Opened Chat will not stop it."
       return 0 ;;
     2) echo "Port 23000 is not loopback-only. Refusing to connect." >&2; return 1 ;;
@@ -145,6 +182,7 @@ ensemble_prepare() {
   ensemble_private_dir "$base/ensemble-tmux" || return 1
   export OPENED_ENSEMBLE_MANAGED=1
   ensemble_role_alias_patch "$runtime"
+  ensemble_chat_mode_patch "$runtime"
   # The actual upstream agent CLIs still require the user's own authorization.
   # Reuse a separately installed, user-owned Codex CLI when available.
   local codex_bin="$HOME/.opened-chat/personal/node_modules/.bin"

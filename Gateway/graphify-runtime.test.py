@@ -23,6 +23,12 @@ with tempfile.TemporaryDirectory() as temp:
     fake.write_text("""#!/bin/bash
 set -eu
 if [ "$1" = -I ]; then shift; fi
+if [[ "$1" = */host-profile.py ]]; then
+  shift
+  [ "$1" = python ] && [ "$2" = graphify ]
+  command -v python3
+  exit
+fi
 if [[ "$1" = */integration-isolator.py ]]; then
   shift
   if [ "$1" = status ]; then

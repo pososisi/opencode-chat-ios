@@ -12,6 +12,13 @@ final class ChatWordLedger {
 struct ChatWordScope {
     let ledger: ChatWordLedger
     let messageID: String
+    let isEnsembleSnapshot: Bool
+
+    init(ledger: ChatWordLedger, messageID: String, isEnsembleSnapshot: Bool = false) {
+        self.ledger = ledger
+        self.messageID = messageID
+        self.isEnsembleSnapshot = isEnsembleSnapshot
+    }
 
     func key(_ field: String) -> String { messageID + "\u{1f}" + field }
 }
@@ -53,10 +60,16 @@ struct ChatWordReveal<Content: View>: View {
         let text: String
         let key: String?
         let reduceMotion: Bool
+        let ensembleSnapshot: Bool
+    }
+
+    private var immediateSnapshot: Bool {
+        scope?.isEnsembleSnapshot == true &&
+            (text.utf8.count >= 1200 || text.contains("```") || text.contains("~~~"))
     }
 
     private var display: String {
-        guard let scope, let key, !reduceMotion, !voiceOver else { return text }
+        guard let scope, let key, !reduceMotion, !voiceOver, !immediateSnapshot else { return text }
         if shownKey == key, let shown, text.hasPrefix(shown) { return shown }
         if let previous = scope.ledger.value(key), text.hasPrefix(previous) { return previous }
         return ""
@@ -64,7 +77,7 @@ struct ChatWordReveal<Content: View>: View {
 
     var body: some View {
         content(display)
-            .task(id: Job(text: text, key: key, reduceMotion: reduceMotion || voiceOver)) {
+            .task(id: Job(text: text, key: key, reduceMotion: reduceMotion || voiceOver, ensembleSnapshot: scope?.isEnsembleSnapshot == true)) {
                 await reveal()
             }
             .onDisappear {
@@ -74,7 +87,7 @@ struct ChatWordReveal<Content: View>: View {
     }
 
     @MainActor private func reveal() async {
-        guard let scope, let key, !reduceMotion, !voiceOver else {
+        guard let scope, let key, !reduceMotion, !voiceOver, !immediateSnapshot else {
             shown = text
             shownKey = key
             if let scope, let key { scope.ledger.set(text, for: key) }
@@ -99,7 +112,9 @@ struct ChatWordReveal<Content: View>: View {
         }
         if boundaries.isEmpty { boundaries.append(text.endIndex) }
         // At most ~12 updates for an arbitrarily large server snapshot.
-        let stride = max(1, (boundaries.count + 11) / 12)
+        let frames = scope.isEnsembleSnapshot ? 4 : 12
+        let delay: UInt64 = scope.isEnsembleSnapshot ? 16_000_000 : 24_000_000
+        let stride = max(1, (boundaries.count + frames - 1) / frames)
         var count = 0
         while count < boundaries.count {
             guard !Task.isCancelled else { return }
@@ -108,7 +123,7 @@ struct ChatWordReveal<Content: View>: View {
             shown = value
             scope.ledger.set(value, for: key)
             if count < boundaries.count {
-                do { try await Task.sleep(nanoseconds: 24_000_000) }
+                do { try await Task.sleep(nanoseconds: delay) }
                 catch { return }
             }
         }

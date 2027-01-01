@@ -7,8 +7,9 @@ if [[ ${OPENED_TEST_ISOLATED:-0} != 1 ]]; then
   exec env -i PATH="$PATH" OPENED_TEST_ISOLATED=1 OPENED_REAL_CODEX_BIN="${OPENED_REAL_CODEX_BIN:-}" bash "$0" "$@"
 fi
 cd "$(dirname "$0")/.."
-export SRC="$PWD"
 tmp=$(mktemp -d)
+source Gateway/installer-test-fixture.sh
+opened_installer_fixture "$PWD" "$tmp/installer"
 export HOME="$tmp/home"
 mkdir -p "$HOME/bin"
 export PATH="$HOME/bin:$PATH"
@@ -113,11 +114,17 @@ cmp "$tmp/original-pair" "$codexdir/pair-link"
 health "$GATEWAY_PORT" codex
 # An explicit CLI upgrade is opt-in and targets only this user's managed install.
 if [[ -z ${OPENED_REAL_CODEX_BIN:-} ]]; then
+  # A same-prefix Node/npm/npx fixture. npm's implementation must be JS
+  # because the installer verifies it by invoking it with its paired Node.
+  ln -s "$(command -v node)" "$HOME/bin/node"
+  ln -s "$(command -v npx)" "$HOME/bin/npx"
   cat > "$HOME/bin/npm" <<'MOCKNPM'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ "$*" == "install --no-audit --no-fund --prefix $HOME/.opened-chat/personal @openai/codex@latest" ]]
-printf '%s\n' upgrade >> "$HOME/npm-upgrade.log"
+#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if(args[0]==='--version') {console.log('11.21.3');process.exit(0)}
+if(args.join(' ')!=='install --no-audit --no-fund --prefix '+process.env.HOME+'/.opened-chat/personal @openai/codex@latest')process.exit(1)
+fs.appendFileSync(process.env.HOME+'/npm-upgrade.log','upgrade\n')
 MOCKNPM
   chmod +x "$HOME/bin/npm"
   bash codex-setup.sh restart > "$tmp/out"
@@ -125,7 +132,7 @@ MOCKNPM
   OPENED_CODEX_UPDATE=1 bash codex-setup.sh restart > "$tmp/out"
   [[ $(cat "$HOME/npm-upgrade.log") == upgrade ]]
   health "$GATEWAY_PORT" codex
-  rm -f "$HOME/bin/npm"
+  rm -f "$HOME/bin/"{node,npm,npx}
 fi
 cmp "$tmp/original-pair" "$codexdir/pair-link"
 bash codex-setup.sh stop > "$tmp/out"

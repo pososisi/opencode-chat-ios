@@ -22,7 +22,7 @@ struct OpenedMenuRequest: Hashable {
     static let services = [
         "telegram", "github", "codemagic", "xtool", "context-mode", "graphify", "obsidian", "agent-skills", "egm-review", "context7", "playwright-cli", "chrome-devtools", "cli-hub", "exa", "brave", "tavily", "perplexity",
         "firecrawl", "steel", "openai", "cloudflare", "stability", "recraft", "gemini",
-        "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram"
+        "openrouter-images", "juice", "open-ui", "openai-voice", "groq", "speechmatics", "deepgram", "tinyasr", "assemblyai", "apple-voice", "elevenlabs", "supertonic", "azure-speech"
     ]
     // Public capabilities only; mirrored by Gateway/agent-instructions.mjs. No account state.
     static let descriptions: [String: String] = [
@@ -53,10 +53,16 @@ struct OpenedMenuRequest: Hashable {
         "openrouter-images": "Generate image assets through OpenRouter's supported image model.",
         "open-ui": "Free public Open UI design references and recorded interactions; no account or API key. Search and inspect guides only when enabled.",
         "juice": "Generate UI and web-page designs as HTML; useful for layout, prototypes and visual design.",
-        "openai-voice": "Speech input and spoken replies in the app; separate from image and chat model settings.",
-        "groq": "Whisper speech recognition for voice input; useful for dictation and transcription.",
-        "speechmatics": "Speech recognition and transcription in supported languages.",
-        "deepgram": "Speech recognition and spoken output for voice conversations.",
+        "openai-voice": "Optional final transcription and spoken agent replies in the iPhone app. Separate choices; owner selects service.",
+        "groq": "Optional Whisper final transcription and Orpheus spoken replies in the iPhone app. Owner selects service.",
+        "speechmatics": "Optional cloud final transcription and spoken replies in the iPhone app in supported languages.",
+        "deepgram": "Optional cloud final transcription and spoken replies in the iPhone app. Owner selects service.",
+        "tinyasr": "On-device live transcription of client voice messages. No API key. English, Russian and Ukrainian.",
+        "assemblyai": "Optional cloud final transcription on explicit send of a client voice recording. Owner selects and supplies its API key.",
+        "apple-voice": "On-device Apple speech synthesis for spoken agent replies, without an API key.",
+        "elevenlabs": "Optional cloud synthesis of spoken agent replies using Flash v2.5 with the owner's API key.",
+        "supertonic": "Optional on-device multilingual neural synthesis for spoken agent replies, after the owner downloads the local model. No API key.",
+        "azure-speech": "Optional Microsoft Azure neural speech synthesis for spoken agent replies. Requires a regional Speech key; F0 has a limited free monthly quota.",
     ]
 
     static var describedServices: String {

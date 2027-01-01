@@ -14,8 +14,10 @@ enum OpenedMenuEvidence {
     }
 
     static func localSnapshot(service: String, project: Project?, api: CodexGateway?, store: AppStore) -> Result? {
-        func voice(_ configured: Bool, _ provider: SpeechProvider) -> Result {
-            Result(state: !configured ? .notConfigured : store.speechProvider == provider ? .enabled : .configured)
+        func voice(_ configured: Bool, _ agent: SpeechProvider?, _ client: ClientVoiceProvider?) -> Result {
+            let agentSelected = agent.map { store.effectiveAgentVoiceProvider == $0 } ?? false
+            let clientSelected = client.map { ClientVoiceProvider.current == $0 } ?? false
+            return Result(state: !configured ? .notConfigured : (agentSelected || clientSelected) ? .enabled : .configured)
         }
         switch service {
         case "github":
@@ -29,10 +31,16 @@ enum OpenedMenuEvidence {
             guard project != nil else { return Result(state: .unverified) }
             guard codemagic.isProjectConnected(project) else { return Result(state: .notConfigured) }
             return Result(state: codemagic.isAvailable ? .configured : .disabled)
-        case "openai-voice": return voice(store.openAIVoiceKeyPresent, .openAI)
-        case "groq": return voice(store.groqKeyPresent, .groq)
-        case "speechmatics": return voice(store.speechmaticsKeyPresent, .speechmatics)
-        case "deepgram": return voice(store.deepgramKeyPresent, .deepgram)
+        case "openai-voice": return voice(store.openAIVoiceKeyPresent, .openAI, .openAI)
+        case "groq": return voice(store.groqKeyPresent, .groq, .groq)
+        case "speechmatics": return voice(store.speechmaticsKeyPresent, .speechmatics, .speechmatics)
+        case "deepgram": return voice(store.deepgramKeyPresent, .deepgram, .deepgram)
+        case "tinyasr": return Result(state: TinyASRVoiceSettings.modelsAvailable ? .enabled : .notConfigured)
+        case "apple-voice": return voice(true, .system, nil)
+        case "elevenlabs": return voice(store.elevenLabsKeyPresent, .elevenLabs, nil)
+        case "supertonic": return voice(SupertonicVoiceClient.isInstalled, .supertonic, nil)
+        case "azure-speech": return voice(store.azureSpeechKeyPresent, .azureSpeech, nil)
+        case "assemblyai": return voice(AssemblyAIClient.hasKey, nil, .assemblyAI)
         case "cloudflare" where api == nil:
             return local(store.cloudflareConnected, store.cloudflareIntegrationEnabled)
         case "juice" where api == nil:

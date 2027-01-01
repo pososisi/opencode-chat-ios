@@ -82,6 +82,57 @@ private struct DeskSentMovieTile: View {
     }
 }
 
+private struct DeskVoiceReference: Equatable {
+    let path: String
+    let size: Int
+    let hash: String
+    private static let pathPattern = #"OpenedChatAttachments/[a-f0-9]{32}/voice-[a-zA-Z0-9-]{1,80}\.m4a"#
+
+    static func isVoice(_ file: PromptAttachment) -> Bool {
+        file.mimeType == "audio/mp4" && file.name.range(of: #"^voice-[a-zA-Z0-9-]{1,80}\.m4a$"#, options: .regularExpression) != nil
+    }
+
+    init?(path: String, data: Data) {
+        guard path.range(of: "^" + Self.pathPattern + "$", options: .regularExpression) != nil,
+              !data.isEmpty, data.count <= 20 * 1024 * 1024 else { return nil }
+        self.path = path
+        self.size = data.count
+        self.hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private init(path: String, size: Int, hash: String) {
+        self.path = path; self.size = size; self.hash = hash
+    }
+
+    var instruction: String {
+        "[Opened Chat voice attachment: \(path); bytes=\(size); sha256=\(hash). Use transcript if audio inference is unavailable. Do not commit or share the attachment without owner instruction.]"
+    }
+
+    static func extract(_ text: String) -> (text: String, voice: DeskVoiceReference?) {
+        let prefix = #"^\[Opened Chat voice attachment: ("# + pathPattern + #"); bytes=([0-9]{1,8}); sha256=([a-f0-9]{64})\. Use transcript if audio inference is unavailable\. Do not commit or share the attachment without owner instruction\.\]$"#
+        guard let regex = try? NSRegularExpression(pattern: prefix, options: [.anchorsMatchLines]),
+              let match = regex.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).last,
+              let full = Range(match.range, in: text),
+              let path = Range(match.range(at: 1), in: text),
+              let sizeRange = Range(match.range(at: 2), in: text),
+              let hash = Range(match.range(at: 3), in: text),
+              let size = Int(text[sizeRange]), (1...20 * 1024 * 1024).contains(size) else { return (text, nil) }
+        let voice = DeskVoiceReference(path: String(text[path]), size: size, hash: String(text[hash]))
+        var remaining = text
+        remaining.removeSubrange(full)
+        return (remaining.trimmingCharacters(in: .whitespacesAndNewlines), voice)
+    }
+
+    func validated(_ result: CodexJSON) throws -> Data {
+        guard let encoded = result["dataBase64"] as? String, encoded.utf8.count <= ((size + 2) / 3) * 4,
+              let bytes = Data(base64Encoded: encoded), bytes.count == size,
+              SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == hash else {
+            throw VoiceAudioError.playbackFailed
+        }
+        return bytes
+    }
+}
+
 private struct DeskMessage: Identifiable, Equatable {
     enum Kind: Equatable { case user, assistant, tool, command, error, browser }
     let id: String
@@ -94,6 +145,8 @@ private struct DeskMessage: Identifiable, Equatable {
     var browser: SteelBrowserActivity? = nil
     var movie: DeskMovieReference? = nil
     var moviePoster: Data? = nil
+    var voice: DeskVoiceReference? = nil
+    var voiceData: Data? = nil
 }
 private final class DeskFinalReplyCache {
     private var outputs: [String: [CodexJSON]] = [:]
@@ -161,12 +214,9 @@ struct CodexDesk: View {
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var engines = EngineRegistry.shared
     @ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared
-    @StateObject private var voice = CodexVoiceController()
+    @StateObject private var voiceNotes = VoiceMessageRecorder()
     @EnvironmentObject private var store: AppStore
     @State private var submittedModelSnapshots: [String: String] = [:]
-    @State private var showVoiceMode = false
-    @State private var speakNextReply = false
-    @State private var voiceNeedsNativeConfirmation = false
     @State private var library = DeskLibrary()
     @State private var folders: [String] = []
     @State private var recent: [DeskEntry] = []
@@ -422,7 +472,7 @@ struct CodexDesk: View {
             returnRefreshTask = nil
             if !visible {
                 focus = false
-                voice.stop()
+                voiceNotes.cancel()
                 returnRefreshTask = Task {
                     do { try await Task.sleep(nanoseconds: reduceMotion ? 0 : 350_000_000) }
                     catch { return }
@@ -453,13 +503,6 @@ struct CodexDesk: View {
             ProjectIntegrationSheet(destination: destination, syncOpenCodeInstructions: false)
                 .environmentObject(store)
         }
-        .fullScreenCover(isPresented: $showVoiceMode, onDismiss: {
-            voice.stop()
-            speakNextReply = false
-            voiceNeedsNativeConfirmation = false
-        }) {
-            gatewayVoicePanel
-        }
         .sheet(isPresented: $chooseCamera) {
             CameraPicker(onCancel: { chooseCamera = false }) { captured in
                 chooseCamera = false
@@ -475,14 +518,7 @@ struct CodexDesk: View {
                     if active.isEmpty { Task { await reload(); poll = UUID() } }
                 }
             }
-            if next == .background {
-                if !showVoiceMode { voice.stop() }
-                if voiceNeedsNativeConfirmation {
-                    voiceNeedsNativeConfirmation = false
-                    showVoiceMode = false
-                }
-                speakNextReply = false
-            }
+            if next == .background { voiceNotes.cancel() }
         }
         .sheet(isPresented: $showFile) {
             DocumentPicker { urls in
@@ -491,12 +527,18 @@ struct CodexDesk: View {
             }.ignoresSafeArea()
         }
         .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: api, directory: currentFolder))
-        .onChange(of: voice.problem) { if let issue = $0, !showVoiceMode { api.error = issue } }
+        .onChange(of: voiceNotes.busy) { recording in
+            if recording {
+                NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
+                focus = false; showAttachmentPopup = false
+            }
+        }
+        .onChange(of: active) { turn in
+            if !turn.isEmpty { voiceNotes.cancel() }
+        }
         .onDisappear {
             returnRefreshTask?.cancel()
-            // Full-screen conversation owns the microphone while its cover
-            // is visible; it tears down when the cover actually disappears.
-            if !showVoiceMode { voice.stop() }
+            voiceNotes.cancel()
         }
         .task {
             if initial {
@@ -525,7 +567,7 @@ struct CodexDesk: View {
             guard !active.isEmpty else { return }
             var failures = 0
             while !Task.isCancelled && !active.isEmpty {
-                let delay: UInt64 = awaitingFinalResponse ? 700_000_000 : (showVoiceMode ? 700_000_000 : 2_000_000_000)
+                let delay: UInt64 = (awaitingFinalResponse || api.engineID == "ensemble") ? 700_000_000 : 2_000_000_000
                 do { try await Task.sleep(nanoseconds: delay) } catch { return }
                 guard !Task.isCancelled, !active.isEmpty else { return }
                 await reload(quiet: true)
@@ -533,10 +575,6 @@ struct CodexDesk: View {
                 if retry {
                     failures += 1
                     if failures < 6 { continue }
-                    if speakNextReply {
-                        speakNextReply = false
-                        voice.conversationFailed("Не удалось получить ответ. Проверьте чат.")
-                    }
                     return
                 }
                 failures = 0
@@ -789,7 +827,7 @@ struct CodexDesk: View {
                            canChooseProvider: id.isEmpty || restoredCanChooseProvider, turnRunning: !active.isEmpty,
                            canManageChat: !id.isEmpty && !loading && !retry,
                            readOnly: $readOnly, nativeMode: nativeModeBinding,
-                           accessLocked: loading || retry || confirmNativeTurn || showVoiceMode,
+                           accessLocked: loading || retry || confirmNativeTurn || voiceNotes.busy,
                            chatScope: id + "|" + currentFolder,
                            actionScopeIsCurrent: {
                                id == menuChat && selection == menuOpening && currentFolder == menuFolder && api.nativeAuthScope == menuServer
@@ -904,6 +942,16 @@ struct CodexDesk: View {
                                 .background(Capsule().fill(AppTheme.cardBackground.opacity(0.9)))
                                 .overlay(Capsule().strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1))
                             }.buttonStyle(.plain)
+                        } else if api.engineID == "ensemble" && api.busy && messages.last?.id.hasPrefix("pending:") == true {
+                            HStack(spacing: 7) {
+                                ThinkingGlyph(size: 15)
+                                Text(verbatim: CatalogLanguage.text("Запускаем команду…", "Starting team…", "Запускаємо команду…"))
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(AppTheme.working)
+                            }
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(Capsule().fill(AppTheme.cardBackground.opacity(0.9)))
+                            .overlay(Capsule().strokeBorder(AppTheme.working.opacity(0.16), lineWidth: 1))
                         } else if let summary = processHistory.last, !summary.isRunning,
                                   !messages.contains(where: { $0.id == summary.assistantMessageID }) {
                             ProcessPill(progress: summary) {
@@ -974,7 +1022,7 @@ struct CodexDesk: View {
     private func wordScope(for item: DeskMessage) -> ChatWordScope? {
         guard item.kind != .user, item.kind != .error, let wordBaseline,
               !wordBaseline.contains(item.id) else { return nil }
-        return ChatWordScope(ledger: wordLedger, messageID: item.id)
+        return ChatWordScope(ledger: wordLedger, messageID: item.id, isEnsembleSnapshot: api.engineID == "ensemble")
     }
 
     @ViewBuilder
@@ -984,6 +1032,9 @@ struct CodexDesk: View {
             VStack(alignment: .trailing, spacing: 6) {
                 if item.movie != nil || item.moviePoster != nil {
                     DeskSentMovieTile(project: currentFolder, reference: item.movie, initialPoster: item.moviePoster)
+                }
+                if item.voice != nil || item.voiceData != nil {
+                    deskVoiceTile(item).disabled(voiceNotes.busy)
                 }
                 if !item.text.isEmpty { MessageBubble(isUser: true, text: item.text) }
             }
@@ -1069,7 +1120,33 @@ struct CodexDesk: View {
         }
     }
 
+    private func deskVoiceTile(_ item: DeskMessage) -> some View {
+        let opening = selection
+        let directory = currentFolder
+        let scope = api.nativeAuthScope
+        return SentVoiceMessageTile(name: item.voice.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "voice.m4a", data: item.voiceData, loadData: {
+            guard let reference = item.voice, opening == selection, scope == api.nativeAuthScope,
+                  ProjectLayout.isDirectChild(directory, root: home), directory == currentFolder else {
+                throw CancellationError()
+            }
+            let result = try await api.readVoiceAttachment(path: directory + "/" + reference.path, expectedScope: scope)
+            guard !Task.isCancelled, opening == selection, scope == api.nativeAuthScope,
+                  directory == currentFolder else { throw CancellationError() }
+            return try reference.validated(result)
+        })
+    }
+
+    private var voiceScope: String { readScope + "|" + selection.uuidString + "|" + id }
+
     private var composer: some View {
+        let scope = voiceScope
+        return VoiceMessageComposer(recorder: voiceNotes, microphoneVisible: voiceShortcut,
+            scopeID: scope, isCurrentScope: { voiceScope == scope },
+            onSendText: sendVoiceText, onSendAudio: sendVoiceAudio,
+            normalContent: { normalComposer })
+    }
+
+    private var normalComposer: some View {
         VStack(spacing: 8) {
             if let sendIssue {
                 HStack(alignment: .top, spacing: 8) {
@@ -1163,41 +1240,34 @@ struct CodexDesk: View {
 
                     TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
                         .font(.body).textFieldStyle(.plain)
-                        .lineLimit(1...6).focused($focus).disabled(voice.recording)
+                        .lineLimit(1...6).focused($focus)
                         .padding(.vertical, 9).frame(minHeight: 40, alignment: .center)
 
-                    if voice.recording {
-                        Button {
-                            voice.toggle(store: store) { text in draft += (draft.isEmpty ? "" : " ") + text }
-                        } label: {
-                            ChatComposerGlyph(symbol: "waveform.circle.fill", tint: .red)
-                        }.accessibilityLabel(Text(verbatim: L10n.text("Завершить запись")))
-                    }
-
+                    if voiceShortcut {
+                        Color.clear.frame(width: 40, height: 40).accessibilityHidden(true)
+                    } else {
                     Button {
                         if !active.isEmpty && !awaitingFinalResponse {
-                            voice.stop()
                             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
                         } else if canSend {
                             send()
-                        } else if voiceShortcut {
-                            openVoiceConversation()
                         }
                     } label: {
                         ZStack {
-                            Circle().fill(canSend || voiceShortcut ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
+                            Circle().fill(canSend ? AnyShapeStyle(AppTheme.actionGradient) : AnyShapeStyle(AppTheme.controlFill))
                                 .frame(width: 40, height: 40)
-                                .shadow(color: (canSend || voiceShortcut) ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
+                                .shadow(color: canSend ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
                             if api.busy || awaitingFinalResponse {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Image(systemName: !active.isEmpty ? "stop.fill" : (voiceShortcut ? "waveform" : "arrow.up"))
+                                Image(systemName: !active.isEmpty ? "stop.fill" : "arrow.up")
                                     .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(canSend || voiceShortcut ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
+                                    .foregroundStyle(canSend ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
                             }
                         }
-                    }.buttonStyle(.plain).disabled(awaitingFinalResponse || (!canSend && !voiceShortcut) || voice.recording)
-                    .accessibilityLabel(Text(verbatim: awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text(!active.isEmpty ? "Остановить ответ" : (voiceShortcut ? "Голосовой диалог" : "Отправить сообщение"))))
+                    }.buttonStyle(.plain).disabled(awaitingFinalResponse || !canSend)
+                    .accessibilityLabel(Text(verbatim: awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text(!active.isEmpty ? "Остановить ответ" : "Отправить сообщение")))
+                    }
                 }
             }
             .padding(.horizontal, 7).padding(.vertical, 6)
@@ -1285,67 +1355,45 @@ struct CodexDesk: View {
         draft += text + " "
     }
 
-    private var gatewayVoicePanel: some View {
-        CodexVoicePanel(voice: voice, audio: voice.audio, waiting: api.busy || !active.isEmpty,
-            canInterrupt: !active.isEmpty && !api.busy && !awaitingFinalResponse,
-            model: api.modelTitle(api.model),
-            provider: store.voiceProviderConfigured ? store.voiceDialogueProviderTitle : "Apple",
-            speechModel: store.voiceProviderConfigured ? store.voiceDialogueSpeechModel : "iOS Speech",
-            submit: submitVoiceTranscript,
-            nativeConfirmation: $voiceNeedsNativeConfirmation,
-            nativeConfirmationMessage: nativeConfirmationMessage,
-            approveNative: {
-                guard showVoiceMode, voice.conversationActive, voice.phase == .waiting, !api.busy, active.isEmpty else { return }
-                speakNextReply = true
-                send(confirmedNative: true)
-                if !api.busy { speakNextReply = false; voice.conversationFailed("Не удалось запустить голосовой запрос.") }
-            },
-            cancelNative: {
-                voice.pauseTurn()
-                showVoiceMode = false
-            },
-            interrupt: {
-                speakNextReply = false
-                guard !active.isEmpty, !awaitingFinalResponse else { return }
-                api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
-            },
-            close: { showVoiceMode = false })
+    private var voiceSendAllowed: Bool {
+        showingThread && nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry
+            && !awaitingFinalResponse && !confirmNativeTurn && active.isEmpty
     }
 
-    private func openVoiceConversation() {
-        guard nativeLaunchAllowed, !api.busy, active.isEmpty, !loading, !loadingPhotoAttachment, !retry else { return }
-        guard prepared.isEmpty, image == nil, movie == nil, filename.isEmpty, documentAttachments.isEmpty else {
-            api.error = CatalogLanguage.text("Сначала отправьте или уберите черновик и вложения.", "Send or remove the draft and attachments first.", "Спочатку надішліть або приберіть чернетку та вкладення.")
-            return
-        }
-        focus = false
-        voice.stop()
-        showVoiceMode = true
+    private func sendVoiceText(_ transcript: String) -> Bool {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard voiceSendAllowed, !text.isEmpty else { return false }
+        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: " ")
+        if canSend { send() }
+        return true
     }
 
-    private func submitVoiceTranscript(_ text: String) -> Bool {
-        guard nativeLaunchAllowed, showVoiceMode, !api.busy, active.isEmpty, !loading, !retry,
-              !loadingPhotoAttachment, image == nil, movie == nil,
-              fileText.isEmpty, filename.isEmpty, documentAttachments.isEmpty, api.visibleIDs.contains(api.model) else { return false }
-        draft = text
-        if api.nativeAccessRequired {
-            // Hermes and Ensemble send directly under the selected native
-            // access mode, but still require the explicit server opt-in.
-            guard api.nativeToolsAvailable else {
-                showVoiceMode = false
-                api.error = CatalogLanguage.text("Разрешите нативные запуски выбранного движка на сервере.", "Enable native launches on this server.", "Дозвольте нативні запуски на сервері.")
-                return true
-            }
-            if needsNativeLaunchConfirmation { voiceNeedsNativeConfirmation = true; return true }
+    private func sendVoiceAudio(_ recording: VoiceMessageDraft) -> Bool {
+        guard voiceSendAllowed, !recording.data.isEmpty else { return false }
+        let item = PromptAttachment(name: recording.filename, mimeType: recording.mimeType, data: recording.data)
+        guard !TelegramSessionAttachment.looksLikeSession(name: item.name, data: item.data) else {
+            showTelegramSessionWarning = true
+            return false
         }
-        speakNextReply = true
-        send()
-        if !api.busy { speakNextReply = false; return false }
+        guard remainingAttachmentSlots > 0, attachmentBytes + item.byteCount <= 20 * 1024 * 1024 else {
+            sendIssue = CatalogLanguage.text("Достигнут лимит вложений 20 МБ.", "The 20 MB attachment limit has been reached.", "Досягнуто ліміт вкладень 20 МБ.")
+            return false
+        }
+        documentAttachments.append(item)
+        let label = CatalogLanguage.text("Голосовое сообщение", "Voice message", "Голосове повідомлення")
+        let transcript = recording.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = transcript.isEmpty
+            ? label + "\n" + CatalogLanguage.text("Расшифровка недоступна; модель может не поддерживать аудио.", "Transcript unavailable; the model may not support audio.", "Розшифрування недоступне; модель може не підтримувати аудіо.")
+            : label + "\n" + CatalogLanguage.text("Расшифровка:", "Transcript:", "Розшифрування:") + " " + transcript
+        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if canSend { send() }
         return true
     }
 
     private var voiceShortcut: Bool {
-        nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry && active.isEmpty && !voice.busy && prepared.isEmpty && image == nil && movie == nil && documentAttachments.isEmpty
+        nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry
+            && !awaitingFinalResponse && !confirmNativeTurn && active.isEmpty && prepared.isEmpty
+            && image == nil && movie == nil && filename.isEmpty && documentAttachments.isEmpty
     }
 
     private var prepared: String {
@@ -1538,13 +1586,12 @@ struct CodexDesk: View {
     }
 
     private func resetThread(at path: String, entry: DeskEntry? = nil) {
-        voice.stop()
+        voiceNotes.cancel()
         showAttachmentPopup = false
         isDropTargeted = false; isTranscriptDropTargeted = false
         composerTool = nil
         confirmNativeTurn = false
         sendIssue = nil
-        speakNextReply = false
         unsent[id.isEmpty ? "new." + (draftFolder.isEmpty ? currentFolder : draftFolder) : id] = draft
         folder = path
         draftFolder = path
@@ -1610,7 +1657,7 @@ struct CodexDesk: View {
         let nativeName = thread["name"] as? String
         let nativePreview = thread["preview"] as? String
         for turn in turns {
-            guard turn["status"] as? String == "completed",
+            guard ["completed", "finished", "success"].contains(turn["status"] as? String ?? ""),
                   turn["error"] == nil || turn["error"] is NSNull,
                   let items = turn["items"] as? [CodexJSON],
                   let user = items.first(where: { $0["type"] as? String == "userMessage" }),
@@ -1621,15 +1668,16 @@ struct CodexDesk: View {
             }.joined(separator: "\n")
             let answer = ConfirmedToolRequest.stripping(XtoolChatRequest.stripping(from: reply))
             guard !ChatContextTitle.stripping(from: answer).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let question = parts.compactMap { part in
-                part["text"] as? String ?? (part["type"] as? String == "image" ? L10n.text("Фото") : nil)
-            }.joined(separator: "\n")
+            // Attachment-only turns carry no UI-language placeholder.
+            // The title model falls back to the real assistant response.
+            let question = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
             if openingQuestion == nil {
                 openingQuestion = question
                 openingAnswer = answer
             }
             if let title = ChatContextTitle.make(question: openingQuestion ?? question, answer: answer,
-                                                 completed: true, nativeTitle: nativeName, nativePreview: nativePreview),
+                                                 completed: true, nativeTitle: nativeName, nativePreview: nativePreview,
+                                                 openingAnswer: openingAnswer, preserveNativeTitle: titles[index] == nil),
                ChatContextTitle.isNativeTitle(title, preview: nativePreview,
                                                 question: openingQuestion ?? question, answer: openingAnswer ?? answer) {
                 resolvedTitle = title
@@ -1782,14 +1830,14 @@ struct CodexDesk: View {
             }
         }
         readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false
-        let optimisticText = ([text] + pickedDocuments.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
+        let pickedVoice = pickedDocuments.first(where: DeskVoiceReference.isVoice)
+        let optimisticText = ([text] + pickedDocuments.filter { $0.id != pickedVoice?.id }.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
         let draftKey = wasNew ? "new." + directory : id
         // Commit the composer locally before any thread or upload request.
         // The request owns its snapshot, not the live text field.
         draft = ""
         unsent.removeValue(forKey: draftKey)
-        if voice.busy && !speakNextReply { voice.stop() }
         focus = false
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
@@ -1797,7 +1845,7 @@ struct CodexDesk: View {
         // The user's first message must be visible immediately, even while
         // the gateway creates the thread or waits for turn/start.
         messages.append(DeskMessage(id: optimisticID, kind: .user, text: optimisticText,
-                                    moviePoster: pickedMovie == nil ? nil : frames.first))
+                                    moviePoster: pickedMovie == nil ? nil : frames.first, voiceData: pickedVoice?.data))
         api.run {
             var submitted = false
             var recoveryKey = draftKey
@@ -1813,12 +1861,7 @@ struct CodexDesk: View {
                         unsent[recoveryKey] = [original, unsent[recoveryKey] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
                     }
                 }
-                if !submitted, opening == selection {
-                    if speakNextReply {
-                        speakNextReply = false
-                        voice.conversationFailed("Сообщение не отправлено. Проверьте подключение и повторите.")
-                    }
-                }
+
             }
             do {
                 if !resumed {
@@ -1856,6 +1899,7 @@ struct CodexDesk: View {
                     }
                 }
                 var documentInstructions = legacyDocuments
+                var voiceReference: DeskVoiceReference?
                 if api.supportsFileAttachments {
                     let total = max(1, pickedDocuments.reduce(0) { $0 + $1.byteCount })
                     var prior = 0
@@ -1872,6 +1916,11 @@ struct CodexDesk: View {
                             documentReceipts[file.id] = path
                         }
                         prior += file.byteCount
+                        if file.id == pickedVoice?.id, let reference = DeskVoiceReference(path: path, data: file.data) {
+                            voiceReference = reference
+                            documentInstructions.append(reference.instruction)
+                            continue
+                        }
                         documentInstructions.append("User attached a file in the project: " + String(reflecting: directory + "/" + path))
                         if file.mimeType.hasPrefix("image/") || file.mimeType.hasPrefix("video/") {
                             documentInstructions.append("This is a user-selected media file. Use available file/vision tools when appropriate, and say if visual interpretation is unavailable.")
@@ -1894,9 +1943,6 @@ struct CodexDesk: View {
                     guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
                     params["openedRoleModels"] = selectedEnsembleRoles
                 }
-                if speakNextReply && showVoiceMode && api.supportsVoiceConversationContext {
-                    params["openedVoiceConversation"] = true
-                }
                 if !effort.isEmpty { params["effort"] = effort }
                 if let fast { params["serviceTierForTurn"] = fast }
                 guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
@@ -1916,7 +1962,8 @@ struct CodexDesk: View {
                 // Keep it until the authoritative history includes the user item.
                 if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
                     messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
-                                                  movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first)
+                                                  movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first,
+                                                  voice: voiceReference, voiceData: pickedVoice?.data)
                 }
                 clearAttachment()
                 documentAttachments = []; documentReceipts = [:]
@@ -1991,51 +2038,70 @@ struct CodexDesk: View {
             }
             return nil
         }
-        // Server records describe actual browser sessions, independent of tabs.
-        // Assign each record once, to its originating turn. Older gateways may
-        // not provide turn timestamps; use the last browser turn in that case.
+        // Historical tool results and current server records describe actual
+        // Steel sessions, independent of turns or tabs. Merge metadata first,
+        // with ended/expired status sticky even across stale live results.
+        let grouping = SteelBrowserGrouping()
+        func evidence(_ item: CodexJSON) -> (String?, SteelBrowserSession?) {
+            let result = browserResult(item)
+            let supplied = SteelBrowserGrouping.canonicalSession(browserArguments(item)["sessionId"] as? String)
+            let actual = SteelBrowserGrouping.canonicalSession(result?.id)
+            if let supplied, let actual, supplied != actual { return (supplied, nil) }
+            return (supplied ?? actual, result)
+        }
+        var bestSessions: [String: SteelBrowserSession] = [:]
+        func mergeSession(_ session: SteelBrowserSession) {
+            guard let key = SteelBrowserGrouping.canonicalSession(session.id) else { return }
+            let prior = bestSessions[key]
+            if SteelBrowserGrouping.mayReplace(previousStatus: prior?.status, previousExpiry: prior?.expiresAt,
+                                               incomingStatus: session.status) {
+                bestSessions[key] = session
+            }
+        }
+        var referencedSessions = Set<String>()
+        var stepStatuses: [String: ChatIntegrationStatus] = [:]
+        for turn in turns {
+            for item in (turn["items"] as? [CodexJSON] ?? []) where isBrowserItem(item) {
+                let (reference, result) = evidence(item)
+                if let reference {
+                    referencedSessions.insert(reference)
+                    stepStatuses[reference] = SteelBrowserActivity.toolStatus(item["status"] as? String)
+                }
+                if let result { mergeSession(result) }
+            }
+        }
+        for browser in browsers { mergeSession(browser) }
+
+        // A record without a tool reference still gets a card at its recorded
+        // creation time. This covers gateways that omit browser tool history.
         var recordsByTurn: [Int: [SteelBrowserSession]] = [:]
         let lastBrowserTurn = turns.indices.last { index in
             (turns[index]["items"] as? [CodexJSON] ?? []).contains(where: isBrowserItem)
         }
-        for browser in browsers {
+        for browser in bestSessions.values where !referencedSessions.contains(SteelBrowserGrouping.canonicalSession(browser.id) ?? "") {
             let index = turns.indices.last { index in
                 turnStart(turns[index]).map { $0 <= browser.createdAt } ?? false
             } ?? lastBrowserTurn ?? turns.indices.last
             if let index { recordsByTurn[index, default: []].append(browser) }
         }
-        var previousBrowser: SteelBrowserSession?
-        var shownSessions = Set<String>()
+        var shownGroups = Set<String>()
+        func appendBrowser(reference: String?, turnKey: String, status: ChatIntegrationStatus,
+                           pendingOperation: String? = nil) {
+            let groupID = grouping.group(for: turnKey, session: reference, pendingOperation: pendingOperation)
+            guard shownGroups.insert(groupID).inserted else { return }
+            let key = SteelBrowserGrouping.canonicalSession(reference)
+            let activity = SteelBrowserActivity(id: groupID, session: key.flatMap { bestSessions[$0] },
+                                                status: key.flatMap { stepStatuses[$0] } ?? status)
+            history.append(DeskMessage(id: activity.id, kind: .browser, text: "", browser: activity))
+        }
         for (turnIndex, turn) in turns.enumerated() {
             let turnKey = turn["id"] as? String ?? String(turnIndex)
             let items = turn["items"] as? [CodexJSON] ?? []
             let browserItems = items.filter(isBrowserItem)
-            let records = (recordsByTurn[turnIndex] ?? []).filter { !shownSessions.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
-            let fromHistory = browserItems.compactMap(browserResult)
-            let knownNew = fromHistory.last(where: { !shownSessions.contains($0.id) })
-            let recorded = records.last(where: { $0.live }) ?? records.last
-            // Live server metadata wins over old results, especially after a stop.
-            let latest = recorded ?? knownNew.map { old in browsers.first(where: { $0.id == old.id }) ?? old }
-            let referenced = Set(browserItems.compactMap { item in
-                browserArguments(item)["sessionId"] as? String ?? browserResult(item)?.id
-            })
-            // A repeated tab/navigation command must not add a card even
-            // after the original browser has ended and history is rebuilt.
-            let reusing = latest == nil &&
-                (!referenced.isDisjoint(with: shownSessions) || previousBrowser?.live == true)
-            let activity: SteelBrowserActivity? = !reusing && (latest != nil || !browserItems.isEmpty)
-                ? SteelBrowserActivity(id: "steel-turn:" + turnKey, session: latest,
-                                       status: SteelBrowserActivity.toolStatus(browserItems.last?["status"] as? String))
-                : nil
-            shownSessions.formUnion(records.map(\.id))
-            shownSessions.formUnion(fromHistory.map(\.id))
-            if let latest { previousBrowser = latest }
-            var browserInserted = false
-            func appendBrowser() {
-                guard !browserInserted, let activity else { return }
-                history.append(DeskMessage(id: activity.id, kind: .browser, text: "", browser: activity))
-                browserInserted = true
+            let records = (recordsByTurn[turnIndex] ?? []).sorted {
+                $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt
             }
+            let knownInTurn = browserItems.contains { evidence($0).0 != nil } || !records.isEmpty
             // Some gateways expose assistant output before the user item is
             // returned by thread/read. Retain the echo above the answer.
             if !items.contains(where: { $0["type"] as? String == "userMessage" }),
@@ -2044,15 +2110,32 @@ struct CodexDesk: View {
             }
             for (itemIndex, item) in items.enumerated() {
                 let messageKey = item["id"] as? String ?? turnKey + ":" + String(itemIndex)
-                if isBrowserItem(item) { appendBrowser(); continue }
+                if isBrowserItem(item) {
+                    let reference = evidence(item).0
+                    let status = SteelBrowserActivity.toolStatus(item["status"] as? String)
+                    let pendingStart = reference == nil && browserArguments(item)["action"] as? String == "start"
+                        && (status == .running || status == .checking)
+                    if let reference {
+                        appendBrowser(reference: reference, turnKey: turnKey, status: status)
+                    } else if pendingStart && !records.contains(where: { $0.live }) {
+                        appendBrowser(reference: nil, turnKey: turnKey, status: status, pendingOperation: messageKey)
+                    } else if !knownInTurn {
+                        appendBrowser(reference: nil, turnKey: turnKey, status: status)
+                    }
+                    continue
+                }
                 switch item["type"] as? String {
                 case "userMessage":
                     let content = item["content"] as? [CodexJSON] ?? []
                     let raw = content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")
                     let parsed = DeskMovieReference.extract(raw)
+                    let voice = DeskVoiceReference.extract(parsed.text)
                     let poster = parsed.movie.flatMap { reference in messages.first(where: { $0.movie?.id == reference.id })?.moviePoster }
-                    history.append(DeskMessage(id: messageKey, kind: .user, text: parsed.text,
-                                               movie: parsed.movie, moviePoster: poster))
+                    let audio = voice.voice.flatMap { reference in
+                        messages.first(where: { $0.voice == reference })?.voiceData
+                    }
+                    history.append(DeskMessage(id: messageKey, kind: .user, text: voice.text,
+                                               movie: parsed.movie, moviePoster: poster, voice: voice.voice, voiceData: audio))
                 case "agentMessage":
                     history.append(DeskMessage(id: messageKey, kind: .assistant, text: ChatContextTitle.stripping(from: item["text"] as? String ?? ""),
                         modelLabel: MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn, item: item,
@@ -2083,18 +2166,33 @@ struct CodexDesk: View {
                 default: break
                 }
             }
-            appendBrowser()
+            for record in records {
+                appendBrowser(reference: record.id, turnKey: turnKey, status: .complete)
+            }
             if let failure = turn["error"] as? CodexJSON, let message = failure["message"] as? String {
                 history.append(DeskMessage(id: turnKey + ":error", kind: .error, text: message,
                     modelLabel: MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn,
                         requested: submittedModelSnapshots[expected + ":" + turnKey])))
             }
         }
-        if turns.isEmpty, let latest = browsers.last(where: { $0.live }) ?? browsers.last {
-            let activity = SteelBrowserActivity(id: "steel:" + latest.id, session: latest, status: .complete)
-            history.append(DeskMessage(id: activity.id, kind: .browser, text: "", browser: activity))
+        if turns.isEmpty {
+            for record in bestSessions.values.sorted(by: {
+                $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt
+            }) {
+                appendBrowser(reference: record.id, turnKey: "initial", status: .complete)
+            }
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
+        // Ensemble publishes complete snapshots; display them independently
+        // of the serial archive/trace queue. Other engines keep existing pacing.
+        if api.engineID == "ensemble" {
+            guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
+                  receipt == readReceipt, sentActive == active else { return }
+            finalReplyCache.remember(turns, scope: cacheScope)
+            if retry { retry = false }
+            if loading { loading = false }
+            if messages != history { messages = history }
+        }
         let fresh = await ProcessHistory.codexQueued(sessionID: expected, turns: turns)
         guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
               receipt == readReceipt, sentActive == active else { return }
@@ -2169,19 +2267,7 @@ struct CodexDesk: View {
         if active != nextActive { active = nextActive }
         if wasRunning && active.isEmpty {
             Task { await api.loadLimits(force: true) }
-            if speakNextReply {
-                speakNextReply = false
-                if showVoiceMode, voice.conversationActive {
-                    if success && !answer.isEmpty {
-                        voice.speak(ChatContextTitle.stripping(from: answer), store: store)
-                    } else if success {
-                        voice.conversationFailed(CatalogLanguage.text("Текст ответа пока не получен. Проверьте чат.", "Response text has not arrived yet. Check the chat.", "Текст відповіді ще не отримано. Перевірте чат."))
-                    } else {
-                        let message = (turns.last?["error"] as? CodexJSON)?["message"] as? String ?? "Ответ остановлен. Проверьте чат."
-                        voice.conversationFailed(message)
-                    }
-                }
-            }
+
         }
     }
 }

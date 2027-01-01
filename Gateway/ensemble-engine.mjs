@@ -31,7 +31,11 @@ const exactParams=(p,keys)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.ke
 const shellArg=s=>"'"+String(s).replaceAll("'","'\\''")+"'"
 const cleanID=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,159}$/.test(x)&&!/(?:^|[/:])(?:sk-|gsk_|xai-|gh[pousr]_|AIza|Bearer)/i.test(x)
 // Native collaboration control traffic is not an assistant response.
-const controlMessage=text=>typeof text==='string'&&text.trim()==='<<COLLAB_DONE>>'
+const doneMarker='<<COLLAB_DONE>>'
+const controlMessage=text=>typeof text==='string'&&text.trim()===doneMarker
+const terminalMarker=text=>typeof text==='string'&&text.trimEnd().endsWith(doneMarker)
+const messageContent=text=>terminalMarker(text)?text.trimEnd().slice(0,-doneMarker.length).trimEnd():text
+const eventStamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:undefined
 const publicFeedItem=i=>i.type!=='agentMessage'||(i.openedMember!=='ensemble'&&!controlMessage(i.text))
 const privateKeyValid=x=>typeof x==='string'&&x.length>=4&&x.length<=4096&&!/[\x00-\x20\x7f]/.test(x)
 const officialCodexURL='https://auth.openai.com/codex/device'
@@ -734,7 +738,13 @@ function verifyRoleAliasRuntime(stateDir){
     return st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&st.size<50000&&realpathSync(path)===path&&createHash('sha256').update(readFileSync(path)).digest('hex')==='7396ec937c9e756bc955a8d5adaafdd6516aefadac6b66c8e3237523f770fb93'
   }catch{return false}
 }
-export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructions,verifyMemberClaudeAPIKey=verifyClaudeAPIKey,listMemberClaudeModels=fetchClaudeModels,reviewRun,requestOverride,verifyRoleRuntime=verifyRoleAliasRuntime}={}){
+function verifyDirectChatRuntime(stateDir){
+  try{
+    const path=resolve(stateDir,'ensemble-runtime','services','ensemble-service.ts'),st=lstatSync(path)
+    return st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&st.size<150000&&realpathSync(path)===path&&createHash('sha256').update(readFileSync(path)).digest('hex')==='7a6f7872032df846b9e5d9877cfa203ecfc77efe36499a0285b3ebcfbf6cb661'
+  }catch{return false}
+}
+export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructions,verifyMemberClaudeAPIKey=verifyClaudeAPIKey,listMemberClaudeModels=fetchClaudeModels,reviewRun,requestOverride,verifyRoleRuntime=verifyRoleAliasRuntime,verifyChatRuntime=verifyDirectChatRuntime}={}){
   const root=realpathSync(cwd),file=resolve(stateDir,'ensemble-threads.json')
   const configured=String(env.OPENED_ENSEMBLE_PROGRAMS||'codex,claude').split(',').map(x=>x.trim())
   const programs=[...new Set(configured)].filter(x=>Object.hasOwn(titles,x))
@@ -759,6 +769,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
   // These probes read local auth state only, never trigger a model request.
   const managed=env.OPENED_ENSEMBLE_MANAGED==='1'
   const roleModelsAvailable=managed&&env.OPENED_ENSEMBLE_ROLE_MODELS==='1'&&verifyRoleRuntime(stateDir)
+  const directChatAvailable=managed&&env.OPENED_ENSEMBLE_CHAT_MODE==='1'&&verifyChatRuntime(stateDir)
   function executable(program){
     for(const dir of String(env.PATH||'').split(':').filter(x=>x.startsWith('/'))){
       const path=resolve(dir,program)
@@ -854,29 +865,77 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
       }
       if(t.turns.at(-1)!==turn||!recovering&&turn.status!=='inProgress'||recovering&&!finished.has(details.team.status))return
       const previous=JSON.stringify(turn)
-      const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&m.content.trim()&&identifier(m.from)&&!['user','opened-chat','ensemble'].includes(m.from)&&!controlMessage(m.content))
+      const direct=turn.openedDirectChat===true
+      if(direct&&details.team.name!=='opened-chat-'+turn.id)throw Error('Cannot confirm ownership of the Ensemble team')
+      const messages=details.messages.slice(-200).filter(m=>identifier(m.id)&&typeof m.content==='string'&&m.content.trim()&&identifier(m.from))
       const results=new Map(turn.items.filter(i=>i.type==='agentMessage'&&publicFeedItem(i)&&i.id!==turn.id+'-summary').map(i=>[i.id,i]))
+      const events=new Map(turn.items.filter(i=>i.type==='ensembleAgentEvent').map(i=>[i.id,i]))
       const team=validModel(turn.model),agents=Array.isArray(details.team.agents)?details.team.agents:[]
-      for(const m of messages){
-        const member=agents.find(a=>a?.name===m.from)
+      const memberDetails=name=>{
+        const member=agents.find(a=>a?.name===name)
         const role=member?.role==='lead'?'main':member?.role==='worker'?'reviewer':null
         const program=role&&team?.openedEnsembleMembers[role==='main'?0:1]
         const alias=program&&program+'-opened-role-'+turn.id.replaceAll('-','')
-        const validMember=program&&(member.program===program||member.program===alias)
-        const requested=validMember&&member.program===alias?modelLabel(turn.openedRequestedRoleModels?.[role]):undefined
-        results.set(m.id,{id:m.id,type:'agentMessage',text:m.content.slice(0,48000),openedMember:m.from,
-          ...(validMember?{openedMemberProgram:program}:{}),...(requested?{openedRequestedModel:requested}:{}),
+        if(!identifier(name)||!program||(member.program!==program&&member.program!==alias))return null
+        return {member,role,program,requested:member.program===alias?modelLabel(turn.openedRequestedRoleModels?.[role]):undefined}
+      }
+      // Upstream reports actual roster/delivery state and feed messages.
+      // Represent those only, without pretending to know terminal commands,
+      // file changes or tool calls not exposed by the Ensemble API.
+      const recordEvent=(id,phase,info,fields={})=>{
+        if(!info)return
+        const existing=events.get(id)
+        events.set(id,{...existing,id,type:'ensembleAgentEvent',openedPhase:phase,openedMember:info.member.name,
+          openedMemberProgram:info.program,openedMemberRole:info.role,...fields})
+      }
+      for(const member of agents){
+        const info=memberDetails(member?.name)
+        if(!info)continue
+        const join=messages.find(m=>m.from==='ensemble'&&m.content.startsWith(member.name+' (')&&m.content.endsWith(' has joined #'+details.team.name))
+        if(join||identifier(member.agentId)&&['active','done'].includes(member.status)){
+          recordEvent(turn.id+'-launch-'+member.name,'launch',info,{status:'completed',...(eventStamp(join?.timestamp??member.startedAt)?{startedAt:eventStamp(join?.timestamp??member.startedAt)}:{})})
+        }else if(member.status==='failed'||member.status==='idle'&&messages.some(m=>m.from==='ensemble'&&m.content.startsWith('Failed to spawn '+details.team.name+'-'+member.name+':'))){
+          recordEvent(turn.id+'-launch-'+member.name,'launch',info,{status:'failed'})
+        }
+        if(['pending','delivered','confirmed','silent','failed'].includes(member.delivery)){
+          const first=messages.find(m=>m.from===member.name)
+          const status=member.delivery==='failed'?'failed':member.delivery==='confirmed'?'completed':member.delivery==='pending'?'inProgress':''
+          recordEvent(turn.id+'-delivery-'+member.name,'delivery',info,{status,openedDelivery:member.delivery,
+            ...(member.delivery==='confirmed'&&eventStamp(first?.timestamp)?{completedAt:eventStamp(first.timestamp)}:{})})
+        }
+      }
+      for(const m of messages){
+        if(['user','opened-chat','ensemble'].includes(m.from))continue
+        const info=memberDetails(m.from)
+        const text=messageContent(m.content).slice(0,48000)
+        const at=eventStamp(m.timestamp)
+        const reply=m.to==='user'||!direct
+        if(info&&text.trim())recordEvent(m.id+'-event',m.to==='user'?'reply':'coordination',info,{status:'completed',
+          ...(at?{completedAt:at}:{}),...(m.to!=='user'?{text:text.slice(0,1200)}:{})})
+        if(info&&terminalMarker(m.content))recordEvent(m.id+'-done','completion',info,{status:'completed',...(at?{completedAt:at}:{})})
+        // Keep legacy/unmanaged feeds compatible. For the verified direct
+        // mode only explicit user-addressed content is a chat answer.
+        if(!text.trim()||!reply||direct&&!info)continue
+        results.set(m.id,{id:m.id,type:'agentMessage',text,openedMember:m.from,
+          ...(info?{openedMemberProgram:info.program}:{}),...(info?.requested?{openedRequestedModel:info.requested}:{}),
           ...(modelLabel(m.model)?{openedActualModel:modelLabel(m.model)}:{})})
       }
       const oldSummary=turn.items.find(i=>i.id===turn.id+'-summary')
-      turn.items=[...turn.items.filter(i=>i.type==='userMessage'||i.type==='teamStart'),...results.values()]
+      turn.items=[...turn.items.filter(i=>i.type==='userMessage'||i.type==='teamStart'),...events.values(),...results.values()]
       if(finished.has(details.team.status)){
         const summary=details.team.result?.summary
-        if(typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
-        else if(oldSummary)turn.items.push(oldSummary)
+        // A complete posted final is already the answer. Do not append a
+        // duplicate team summary in direct mode or await one unnecessarily.
+        if(!direct||results.size===0){
+          if(typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
+          else if(oldSummary)turn.items.push(oldSummary)
+        }
+        if(eventStamp(details.team.completedAt))turn.completedAt=details.team.completedAt
         if(!recovering){turn.status=details.team.status==='failed'?'failed':'completed';for(const entry of turn._roleAliases??[])members.removeRoleLaunch(entry);delete turn._roleAliases}
-        if(turn.status==='completed'&&!turn.items.some(i=>i.id===turn.id+'-summary')&&!turn.finalReplyUntil)turn.finalReplyUntil=Date.now()+45000
-        else if(turn.items.some(i=>i.id===turn.id+'-summary'))delete turn.finalReplyUntil
+        const hasAnswer=turn.items.some(i=>i.type==='agentMessage'&&publicFeedItem(i)&&typeof i.text==='string'&&i.text.trim())
+        const needsLate=direct?!hasAnswer:!turn.items.some(i=>i.id===turn.id+'-summary')
+        if(turn.status==='completed'&&needsLate&&!turn.finalReplyUntil)turn.finalReplyUntil=Date.now()+45000
+        else if(!needsLate)delete turn.finalReplyUntil
       }
       if(JSON.stringify(turn)!==previous){t.updatedAt=stamp();save()}
     })()
@@ -952,13 +1011,13 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         if(!Array.isArray(params.input)||params.input.some(b=>b?.type!=='text'||typeof b.text!=='string'))throw Error('Use project file attachments, not inline images')
         const prompt=params.input.map(b=>b.text).join('\n').trim()
         if(!prompt||prompt.length>120000)throw Error('Invalid Ensemble prompt')
-        const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,openedTeam:model.displayName,
+        const turn={id:randomUUID(),status:'inProgress',startedAt:stamp(),model:model.model,openedTeam:model.displayName,...(directChatAvailable?{openedDirectChat:true}:{}),
           items:[{id:randomUUID(),type:'userMessage',content:[{type:'text',text:prompt}]}],uncertain:true}
         const history=prior?.items?.filter(i=>i.type==='agentMessage'&&publicFeedItem(i)).slice(-3).map(i=>i.text).join('\n').slice(-6000)
         const instructions=await toolInstructions?.({threadId:t.id,writable:!planning})||''
         const description=[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
           params.openedClientReceiptContext||'',
-          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Use the provided team-say command to post your actual user-facing answer to the team feed (not just a completion marker); terminal-only output is not visible in Opened Chat. Do not send duplicate answers.',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
+          'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Use the provided team-say command to post your actual user-facing answer to the team feed (not just a completion marker); terminal-only output is not visible in Opened Chat. Do not send duplicate answers.',directChatAvailable?'Post the final answer to user. For ordinary small talk or simple questions respond directly without a forced implementation plan or reviewer loop. Coordinate only actual needed work.': '',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
         const launches=[]
         if(managed)for(let i=0;i<2;i++)if(requestedRoleModels?.[roles[i]]===undefined)members.refreshBaseLaunch(model.openedEnsembleMembers[i])
         if(requestedRoleModels&&Object.keys(requestedRoleModels).length){
@@ -1018,7 +1077,7 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const result=await request('/api/ensemble/teams/'+encodeURIComponent(turn.teamId)+'/disband','POST',{})
         if(result.team?.id!==turn.teamId||!finished.has(result.team.status))throw Error('Ensemble stop was not confirmed')
         const summary=result.team.result?.summary
-        if(!uncertain&&typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
+        if(!uncertain&&!(turn.openedDirectChat===true&&turn.items.some(i=>i.type==='agentMessage'&&publicFeedItem(i)))&&typeof summary==='string'&&summary.trim())turn.items.push({id:turn.id+'-summary',type:'agentMessage',text:summary.slice(0,48000)})
         turn.status=uncertain||result.team.status==='failed'?'failed':result.team.status==='disbanded'?'interrupted':'completed';turn.uncertain=false;for(const entry of turn._roleAliases??[])members.removeRoleLaunch(entry);delete turn._roleAliases;t.updatedAt=stamp();save();return{}
       }
       default:throw Error('Operation unavailable in Ensemble')

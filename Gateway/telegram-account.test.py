@@ -59,9 +59,10 @@ elif action=='run':
 else: sys.exit(55)
 """)
     manager.chmod(0o700)
+    (manager.parent/"host-profile.py").write_text("import sys\nassert sys.argv[1] in ('field','verified-field')\nprint({'arch':'x86_64','os':'Linux'}[sys.argv[2]])\n")
     env=dict(os.environ,HOME=str(home),PATH=str(binpath)+':'+os.environ['PATH'],FIXTURE_ARCHIVE=str(archive))
     def run(engine, body, **updates):
-        script='base="$HOME/.local/share/openedchat/accounts/'+engine+'/telegram"\nENGINE='+engine+'\nmanager="$HOME/.local/share/openedchat/integration-isolator.py"\n'+prelude+'\n'+body
+        script='base="$HOME/.local/share/openedchat/accounts/'+engine+'/telegram"\nENGINE='+engine+'\nmanager="$HOME/.local/share/openedchat/integration-isolator.py"\n'+('OPENED_TG_INSTALL=1\n' if body==installer else '')+prelude+'\n'+body
         p=subprocess.run(['bash','-c',script],env=dict(env,**updates),capture_output=True,text=True,timeout=60,check=True)
         assert 'PRIVATE_PHONE_AND_NAME' not in p.stdout+p.stderr
         return p.stdout.strip()

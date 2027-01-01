@@ -13,8 +13,9 @@ if [[ ${OPENED_TEST_ISOLATED:-0} != 1 ]]; then
   exec env -i PATH="$PATH" "${network[@]}" OPENED_TEST_ISOLATED=1 OPENED_REAL_ENSEMBLE_RUNTIME="${OPENED_REAL_ENSEMBLE_RUNTIME:-}" bash "$0"
 fi
 cd "$(dirname "$0")/.."
-export SRC="$PWD"
 tmp=$(mktemp -d)
+source Gateway/installer-test-fixture.sh
+opened_installer_fixture "$PWD" "$tmp/installer"
 export HOME="$tmp/home" OPENED_HOST=https://ensemble.example.invalid OPENED_IOS=0 OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS=0
 mkdir -p "$HOME/bin"
 export PATH="$HOME/bin:$PATH"

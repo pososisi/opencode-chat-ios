@@ -36,6 +36,7 @@ class IsolationTests(unittest.TestCase):
         for engine in iso.ENGINES:
             self.call("install", engine, "--workspace-root", str(self.work))
         self.runner = self.base / "integration-isolator.py"
+        (self.base/"host-profile.py").write_text("import sys; print('"+os.uname().machine+"') if sys.argv[1]=='field' else None\n")
         self.target = self.base / "cli-hub/openrefine"
         self.target.mkdir(parents=True)
         (self.target / ".opened-ready").write_text(iso.CLI_REVISION)

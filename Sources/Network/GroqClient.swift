@@ -30,7 +30,7 @@ struct GroqClient {
     private let baseURL: URL
     private let session: URLSession
 
-    init(session: URLSession = .shared, baseURL: URL = URL(string: "https://api.groq.com/openai/v1")!) {
+    init(session: URLSession = VoiceProviderHTTPS.session, baseURL: URL = URL(string: "https://api.groq.com/openai/v1")!) {
         self.session = session
         self.baseURL = baseURL
     }
@@ -139,43 +139,30 @@ struct GroqClient {
 
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
-            return try await session.data(for: request)
+            let host: String
+            switch baseURL.absoluteString {
+            case "https://api.groq.com/openai/v1": host = "api.groq.com"
+            case "https://api.openai.com/v1": host = "api.openai.com"
+            default: throw VoiceProviderHTTPS.TransportError.untrustedURL
+            }
+            return try await VoiceProviderHTTPS.data(for: request, allowedHosts: [host], session: session)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw GroqError.unreachable
         }
     }
 
     private func validate(response: URLResponse, data: Data) throws {
-        guard let http = response as? HTTPURLResponse else { return }
+        guard let http = response as? HTTPURLResponse else { throw GroqError.decoding }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
                 throw GroqError.invalidKey
             }
-            throw GroqError.server(Self.errorMessage(from: data))
+            // Error bodies can echo secrets, submitted text or media.
+            throw GroqError.server("Groq вернул ошибку HTTP \(http.statusCode).")
         }
-    }
-
-    private static func errorMessage(from data: Data) -> String {
-        struct Envelope: Decodable {
-            struct Detail: Decodable {
-                let message: String?
-            }
-            let error: Detail?
-            let message: String?
-        }
-
-        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
-            if let message = decoded.error?.message ?? decoded.message,
-               !message.isEmpty {
-                return message
-            }
-        }
-
-        let raw = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let raw, !raw.isEmpty, raw.count < 300 {
-            return raw
-        }
-        return "Groq вернул ошибку."
     }
 }

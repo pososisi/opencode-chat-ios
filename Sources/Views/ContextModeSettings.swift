@@ -42,7 +42,7 @@ struct ContextModeSettings: View {
     }
 
     private func installation(forceReinstall: Bool, keepExisting: Bool) -> String {
-        let preflight = IntegrationNodeRuntime.ensureScript(contextMode: true, forceReinstall: forceReinstall, allowInstall: !keepExisting)
+        let preflight = IntegrationNodeRuntime.ensureScript(contextMode: true, forceReinstall: forceReinstall, allowInstall: !keepExisting, engine: engine)
         let native = api == nil
             ? "opencode plugin add context-mode"
             : "codex plugin marketplace add mksglu/context-mode && codex plugin add context-mode@context-mode"
@@ -158,7 +158,7 @@ struct ContextModeSettings: View {
     @MainActor private func probeNode(contextMode: Bool, expected: String) async throws -> IntegrationNodeRuntime.Installed? {
         guard scope == expected, supported else { throw CancellationError() }
         if let api {
-            let script = IntegrationNodeRuntime.checkCommand(contextMode: contextMode)
+            let script = IntegrationNodeRuntime.checkCommand(contextMode: contextMode, engine: engine)
             let command = "bash -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"
             let r = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": true, "fullAccess": false])
             guard let id = r["id"] as? String else { throw GatewayError("No Node.js check job") }

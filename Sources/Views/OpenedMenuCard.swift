@@ -44,7 +44,7 @@ struct OpenedMenuCard: View {
             "tavily": "Tavily", "perplexity": "Perplexity", "firecrawl": "Firecrawl", "steel": "Steel", "openai": "OpenAI",
             "openai-voice": "OpenAI Voice", "cloudflare": "Cloudflare", "stability": "Stability AI", "recraft": "Recraft",
             "gemini": "Google Gemini", "openrouter-images": "OpenRouter Images", "juice": "Juice", "groq": "Groq",
-            "speechmatics": "Speechmatics", "deepgram": "Deepgram", "models": tr("Модели", "Models", "Моделі"),
+            "speechmatics": "Speechmatics", "deepgram": "Deepgram", "tinyasr": "TinyASR", "assemblyai": "AssemblyAI", "apple-voice": "Apple", "elevenlabs": "ElevenLabs", "supertonic": "Supertonic 3", "azure-speech": "Azure Speech", "models": tr("Модели", "Models", "Моделі"),
             "integrations": tr("Интеграции", "Integrations", "Інтеграції"), "mcp": tr("Инструменты MCP", "MCP tools", "Інструменти MCP"),
             "plugins": api == nil ? tr("Инструменты MCP", "MCP tools", "Інструменти MCP") : tr("GPT-плагины", "GPT plugins", "GPT-плагіни"), "voice": tr("Голос", "Voice", "Голос"),
             "search": tr("Веб-поиск и браузер", "Web search & browser", "Вебпошук і браузер"), "images": tr("Изображения", "Images", "Зображення"),

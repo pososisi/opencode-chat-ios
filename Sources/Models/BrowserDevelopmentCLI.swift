@@ -16,6 +16,7 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
     var source: String { self == .playwright ? "https://github.com/microsoft/playwright-cli" : "https://github.com/ChromeDevTools/chrome-devtools-mcp" }
     var relativeRoot: String { ".local/share/openedchat/browser-development/" + rawValue }
     var executablePath: String { "$HOME/.local/share/openedchat/integration-isolator.py" }
+    private var profileKind: String { self == .playwright ? "playwright" : "chrome" }
     private var nodeCheck: String {
         self == .playwright ? "const [a]=process.versions.node.split('.').map(Number);process.exit(a>=20?0:1)" : "const [a,b]=process.versions.node.split('.').map(Number);process.exit((a===20&&b>=19)||(a===22&&b>=12)||a>=23?0:1)"
     }
@@ -24,14 +25,24 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
     private var verify: String {
         // Read package metadata only; never invoke/import the installed CLI.
         let code = "const fs=require('node:fs'),p=require('node:path');const [root,n,v,b,e]=process.argv.slice(1);const pkg=p.join(root,'node_modules',n);const m=JSON.parse(fs.readFileSync(p.join(pkg,'package.json'),'utf8'));if(m.name!==n||m.version!==v||!m.bin||m.bin[b]!==e)process.exit(1);const target=p.join(pkg,e),normal=p.join(root,'node_modules','.bin',b),parked=normal+'.opened-disabled';const link=fs.existsSync(normal)?normal:parked;if(fs.existsSync(normal)&&fs.existsSync(parked))process.exit(1);if(fs.realpathSync(pkg)!==pkg||!fs.statSync(target).isFile()||fs.realpathSync(target)!==target||fs.realpathSync(link)!==target)process.exit(1);fs.accessSync(target,fs.constants.X_OK)"
-        return "env -u NODE_OPTIONS -u NODE_PATH node -e " + q(code) + " \"$target\" " + [package,version,executable,entry].map(q).joined(separator:" ")
+        return "env -u NODE_OPTIONS -u NODE_PATH \"$node_path\" -e " + q(code) + " \"$target\" " + [package,version,executable,entry].map(q).joined(separator:" ")
     }
     func probeScript(engine: String) -> String {
         """
-        printf 'OPENED_BROWSER_CLI_OS=%s\\n' "$(uname -s)"
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        printf 'OPENED_BROWSER_CLI_OS=%s\\n' "$(/usr/bin/python3 -I "$profile" field os || echo unknown)"
         target="$HOME/\(relativeRoot)"
-        if command -v node >/dev/null 2>&1 && env -u NODE_OPTIONS -u NODE_PATH node -e \(q(nodeCheck)) >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_NODE=1; fi
-        if command -v npm >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_NPM=1; fi
+        node_path=""
+        if [ -f "$target/.opened-node-path" ] && [ ! -L "$target/.opened-node-path" ]; then
+          pair=$(/usr/bin/python3 -I "$profile" node \(profileKind) \(engine) --selected "$(cat "$target/.opened-node-path")") || pair=""
+        else
+          pair=$(/usr/bin/python3 -I "$profile" node \(profileKind) \(engine)) || pair=""
+        fi
+        if [ -n "$pair" ]; then
+          node_path=$(printf '%s\\n' "$pair" | sed -n '1p')
+          echo OPENED_BROWSER_CLI_NODE=1
+          echo OPENED_BROWSER_CLI_NPM=1
+        fi
         if command -v curl >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_CURL=1; fi
         if [ -d "$target" ] && [ ! -L "$target" ] && [ -O "$target" ] && [ "$(realpath -e -- "$target")" = "$target" ] && [ -f "$target/.opened-ready" ] && [ ! -L "$target/.opened-ready" ] && [ "$(cat "$target/.opened-ready")" = \(q(marker)) ] && \(verify) >/dev/null 2>&1; then echo OPENED_BROWSER_CLI_INSTALLED=1; fi
         state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) \(rawValue)) || exit 1
@@ -43,9 +54,11 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         let hashCheck = "const fs=require('node:fs'),c=require('node:crypto');const [file,expected]=process.argv.slice(1);const bytes=fs.readFileSync(file);if(bytes.length>50000000||'sha512-'+c.createHash('sha512').update(bytes).digest('base64')!==expected)process.exit(1)"
         return """
         set -eu
-        [ "$(uname -s)" = Linux ]
-        command -v node >/dev/null; command -v npm >/dev/null; command -v curl >/dev/null
-        env -u NODE_OPTIONS -u NODE_PATH node -e \(q(nodeCheck))
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        pair=$(/usr/bin/python3 -I "$profile" node \(profileKind) \(engine) --verify)
+        node_path=$(printf '%s\\n' "$pair" | sed -n '1p')
+        npm_path=$(printf '%s\\n' "$pair" | sed -n '2p')
+        command -v curl >/dev/null
         umask 077
         manager="$HOME/.local/share/openedchat/integration-isolator.py"
         /usr/bin/python3 -I "$manager" status \(engine) \(rawValue) >/dev/null
@@ -74,8 +87,8 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         cd "$stage/install"
         printf '%s' '{"name":"opened-browser-dev","version":"1.0.0","private":true}' > package.json
         curl -q --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 50000000 --output "$stage/package.tgz" \(q(tarball))
-        env -u NODE_OPTIONS -u NODE_PATH node -e \(q(hashCheck)) "$stage/package.tgz" \(q(integrity))
-        /usr/bin/python3 -I "$manager" stage \(engine) \(rawValue) --stage "$stage" -- npm --userconfig "$stage/home/user.npmrc" --globalconfig "$stage/home/global.npmrc" --registry https://registry.npmjs.org --cache "$stage/home/.npm" --prefix "$stage/install" --ignore-scripts --no-audit --no-fund --no-update-notifier install --no-save --package-lock=false "$stage/package.tgz"
+        env -u NODE_OPTIONS -u NODE_PATH "$node_path" -e \(q(hashCheck)) "$stage/package.tgz" \(q(integrity))
+        /usr/bin/python3 -I "$manager" stage \(engine) \(rawValue) --stage "$stage" -- "$node_path" "$npm_path" --userconfig "$stage/home/user.npmrc" --globalconfig "$stage/home/global.npmrc" --registry https://registry.npmjs.org --cache "$stage/home/.npm" --prefix "$stage/install" --ignore-scripts --no-audit --no-fund --no-update-notifier install --no-save --package-lock=false "$stage/package.tgz"
         (target="$stage/install"; \(verify))
         if [ -e "$target/node_modules" ]; then mv -- "$target/node_modules" "$stage/old-node_modules"; fi
         if ! mv -- "$stage/install/node_modules" "$target/node_modules"; then
@@ -84,6 +97,8 @@ enum BrowserDevelopmentCLI: String, CaseIterable {
         fi
         \(verify)
         printf '%s\\n' \(q(marker)) > "$target/.opened-ready"
+        printf '%s\\n' "$node_path" > "$stage/node-path"
+        mv -Tf -- "$stage/node-path" "$target/.opened-node-path"
         echo OPENED_BROWSER_CLI_INSTALLED=1
         du -sk "$target/node_modules" 2>/dev/null | awk '{print "OPENED_BROWSER_CLI_KIB=" $1}' || true
         """

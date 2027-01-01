@@ -11,14 +11,15 @@ action="${1:-start}"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 base=https://raw.githubusercontent.com/pososisi/opencode-chat-ios/main/Gateway
-for file in opencode-install.sh omniroute-lifecycle.py integration-isolator.py integration-isolator-bootstrap.sh; do
+for file in opencode-install.sh omniroute-lifecycle.py integration-isolator.py integration-isolator-bootstrap.sh host-profile.py; do
   curl -fsS "$base/$file" -o "$tmp/$file"
 done
 (cd "$tmp" && sha256sum -c - <<'HASHES'
 3816e8ab53bbd6af27674ace16e2ba5a1e16524a34b6c2fdc13ee7458861b8ad  opencode-install.sh
-f9878dce114fcc6d3a9507d9daf64b7a085d3a0ccafc527022b58fa25afdf48d  omniroute-lifecycle.py
-20090be71efd16aa25585940d47350e88b4a672bd88c25540e13af9ff495166d  integration-isolator.py
-e7371d618cde5ff49df17b351daba7520365eb3a2a3a5300148a882224a31560  integration-isolator-bootstrap.sh
+bab6afde8ddba89d26b3fad4edff3ddb55f5bad0b52c3d0b791c9a5b7a1441a3  omniroute-lifecycle.py
+c3652eceb52fdd8a51615da03030db6a0305dfa11dd77ddf2eb4bbf18b7c5383  integration-isolator.py
+e0b5643114291f688d5714140ff724170aea254aee3c5ad6aeb223607d7c04d5  integration-isolator-bootstrap.sh
+d2b0b3a7147087dd522aec0a5315986380487e62797ca241f29f3a5098c58937  host-profile.py
 HASHES
 )
 command -v python3 >/dev/null || { echo "Python 3 is required." >&2; exit 1; }

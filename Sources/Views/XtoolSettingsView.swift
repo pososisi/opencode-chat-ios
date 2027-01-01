@@ -19,6 +19,8 @@ struct XtoolSettingsView: View {
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
+    @State private var archiveAvailable = false
+    @State private var toolsReady = false
     @State private var sdkReady = false
     @ObservedObject private var imports = XtoolImportCoordinator.shared
     private var importSnapshot: XtoolImportCoordinator.Snapshot? { imports.snapshot(for: imports.scope(host: host, store: store)) }
@@ -28,6 +30,7 @@ struct XtoolSettingsView: View {
     }
     @State private var percentage: Int?
     @State private var lostJob = false
+    @State private var refreshRequested = false
 
     private var busy: Bool { working || checking || installing || importing }
     private var scope: String {
@@ -45,6 +48,7 @@ struct XtoolSettingsView: View {
     private var activationEngine: String {
         activationAPI?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode")
     }
+    private var legacyGateway: Bool { activationAPI.map { !$0.supportsXtoolPhasedSetup } ?? false }
     private var availability: Bool {
         switch host {
         case .openCode: return store.connection != nil
@@ -66,30 +70,41 @@ struct XtoolSettingsView: View {
                 ManagedIntegrationToggle(activation: .reference("xtool", engine: activationEngine), api: activationAPI, directory: directory, parentBusy: busy)
             }
             Section {
+                if !sdkReady && !toolsReady {
+                    Button { confirmation = .install } label: {
+                        IntegrationCredentialActionLabel(title: CatalogLanguage.text("Установить", "Install", "Встановити"), busy: busy)
+                            .frame(minHeight: 44)
+                    }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob)
+                }
+                if !sdkReady && (toolsReady || importing) {
+                    if !archiveAvailable || importing {
+                        XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
+                            guard !sdkReady, !working, !installing, !checking else { return }
+                            issue = nil; refreshRequested = true; watch = UUID()
+                        })
+                    }
+                    if !importing {
+                        Button { confirmation = .install } label: {
+                            IntegrationCredentialActionLabel(title: CatalogLanguage.text("Продолжить", "Continue", "Продовжити"), busy: busy)
+                                .frame(minHeight: 44)
+                        }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob || !archiveAvailable)
+                    }
+                }
                 statusRow
                 if let issue {
                     Text(verbatim: L10n.diagnostic(issue))
-                        .font(.footnote).foregroundStyle(sdkMissing ? AppTheme.accent : .red).textSelection(.enabled)
+                        .font(.footnote).foregroundStyle(.red).textSelection(.enabled)
                 }
-                if !sdkReady || importing {
-                    Text(verbatim: CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
-                        guard !sdkReady, !working, !installing, !checking else { return }
-                        status = CatalogLanguage.text("Архив импортирован · подтвердите установку", "Archive imported · confirm installation", "Архів імпортовано · підтвердьте встановлення")
-                        issue = nil
-                    })
-                }
-                Button { confirmation = .install } label: {
-                    IntegrationCredentialActionLabel(title: L10n.text("Установить / проверить xtool"), busy: busy)
-                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob)
-                Button { watch = UUID() } label: {
+                Button { refreshRequested = true; watch = UUID() } label: {
                     Label("Проверить состояние", systemImage: "arrow.clockwise")
                 }.disabled(working || importing || !availability)
                 if lostJob {
                     Button(role: .destructive) { confirmation = .reset } label: {
                         Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
                     }
+                }
+                if legacyGateway && !sdkReady {
+                    Text(verbatim: CatalogLanguage.text("Обновите сервер, чтобы устанавливать инструменты и SDK отдельно.", "Update the server to install tools and SDK separately.", "Оновіть сервер, щоб встановлювати інструменти й SDK окремо.")).font(.caption).foregroundStyle(.secondary)
                 }
                 if !availability {
                     Text(verbatim: CatalogLanguage.text("Обновите сервер или проверьте подключение.",
@@ -110,10 +125,6 @@ struct XtoolSettingsView: View {
                 }
             }
             Section {
-                Text(verbatim: CatalogLanguage.text("Сборки запускаются из чатов, с отдельным подтверждением для выбранного проекта.",
-                                                    "Builds are started from chats, with separate confirmation for the selected project.",
-                                                    "Збірки запускаються з чатів із окремим підтвердженням для вибраного проєкту."))
-                    .font(.footnote).foregroundStyle(.secondary)
                 IntegrationDocumentationLink(title: "Swift", destination: URL(string: "https://www.swift.org/install/linux/")!)
                 IntegrationDocumentationLink(title: "Xcode", destination: URL(string: "https://developer.apple.com/download/all/?q=Xcode")!)
             } header: {
@@ -125,6 +136,10 @@ struct XtoolSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watch) {
             await observe()
+        }
+        .onChange(of: scope) { _ in
+            issue = nil; output = ""; toolsReady = false; sdkReady = false; sdkMissing = false; archiveAvailable = false
+            refreshRequested = true; watch = UUID()
         }
         .alert(
             confirmation == .reset ? CatalogLanguage.text("Сбросить локальный статус?", "Reset local status?", "Скинути локальний стан?") : L10n.text("Установить xtool?"),
@@ -148,7 +163,7 @@ struct XtoolSettingsView: View {
                                                     "Does not stop the server installation. Before reinstalling, make sure the previous installation finished.",
                                                     "Не зупиняє встановлення на сервері. Перед повторним встановленням переконайтеся, що попереднє завершилося."))
             } else {
-                Text(verbatim: CatalogLanguage.text("На сервер будут скачаны Swift и xtool. Для сборки нужен собственный Xcode или готовый Darwin SDK. Импортируйте только доверенные файлы, соответствующие Swift и архитектуре сервера.", "Swift and xtool will be downloaded to the server. Builds need your own Xcode or a prepared Darwin SDK. Import only trusted files matching Swift and the server architecture.", "На сервер буде завантажено Swift і xtool. Для збирання потрібен власний Xcode або готовий Darwin SDK. Імпортуйте лише довірені файли, сумісні зі Swift та архітектурою сервера."))
+                Text(verbatim: toolsReady ? CatalogLanguage.text("Установить iOS SDK из доверенного Xcode или Darwin SDK на сервере?", "Install the iOS SDK from trusted Xcode or Darwin SDK on the server?", "Встановити iOS SDK із довіреного Xcode або Darwin SDK на сервері?") : CatalogLanguage.text("На сервер будут скачаны Swift и xtool.", "Swift and xtool will be downloaded to the server.", "На сервер буде завантажено Swift і xtool."))
             }
         }
     }
@@ -177,14 +192,15 @@ struct XtoolSettingsView: View {
                 switch host {
                 case .openCode:
                     let path = try await resolvedDirectory()
-                    let command = try OpenCodeXtool.setupCommand()
+                    let command = try OpenCodeXtool.setupCommand(sdkOnly: toolsReady)
                     let result = try await store.createShell(command: command, directory: path)
                     // Only remember a server-issued identifier, never a model or user command.
                     UserDefaults.standard.set(result.id, forKey: scope + ".job")
                     UserDefaults.standard.set(path, forKey: scope + ".directory")
                     LiveWork.set("opencode.xtool." + scope, kind: .setup, count: result.isRunning ? 1 : 0)
                 case .codex(let api):
-                    _ = try await api.call("xtool/setup")
+                    if api.supportsXtoolPhasedSetup { _ = try await api.call("xtool/setup", ["phase": toolsReady ? "sdk" : "tools"]) }
+                    else { _ = try await api.call("xtool/setup") }
                 }
                 installing = true; watch = UUID()
             } catch {
@@ -217,13 +233,19 @@ struct XtoolSettingsView: View {
         do {
             switch host {
             case .codex(let api):
+                var refresh = refreshRequested && api.supportsXtoolPhasedSetup
+                refreshRequested = false
                 while !Task.isCancelled {
-                    let result = try await api.call("xtool/setupStatus")
+                    let result = try await api.call("xtool/setupStatus", refresh ? ["refresh": true] : [:])
+                    refresh = false
                     try Task.checkCancellation()
                     let state = result["state"] as? String ?? "failed"
                     output = result["diagnostic"] as? String ?? ""
                     issue = result["message"] as? String
                     percentage = result["percent"] as? Int
+                    if let verified = result["toolsReady"] as? Bool, verified || !["running", "checking"].contains(state) { toolsReady = verified }
+                    if let available = result["archiveAvailable"] as? Bool { archiveAvailable = available }
+                    else if legacyGateway { archiveAvailable = importSnapshot?.phase == .finished }
                     installing = state == "running"
                     checking = state == "checking"
                     if installing { status = L10n.text("Установка…") }
@@ -277,10 +299,15 @@ struct XtoolSettingsView: View {
             if !state.isRunning {
                 if install { clearOpenCodeJob() }
                 let lines = output.components(separatedBy: .newlines)
+                toolsReady = lines.contains("@toolsReady") || lines.contains("@missing") || lines.contains("@ready")
+                archiveAvailable = lines.contains("@archiveAvailable")
                 if !state.failed && lines.contains("@ready") { applyResult("ready") }
                 else if !state.failed && lines.contains("@missing") { applyResult("missing") }
                 else if !state.failed && lines.contains("@notReady") { applyResult("idle") }
-                else { applyResult("failed") }
+                else {
+                    issue = lines.reversed().first { !$0.isEmpty && !$0.hasPrefix("@") }
+                    applyResult("failed")
+                }
                 return
             }
             if install {
@@ -301,13 +328,14 @@ struct XtoolSettingsView: View {
         percentage = nil
         sdkMissing = state == "missing"
         sdkReady = state == "ready"
+        if sdkMissing || sdkReady { toolsReady = true }
         switch state {
         case "ready":
             status = L10n.text("Swift, xtool и iOS SDK готовы")
             issue = nil
         case "missing":
             status = CatalogLanguage.text("Ожидание iOS SDK", "Waiting for iOS SDK", "Очікування iOS SDK")
-            issue = CatalogLanguage.text("Импортируйте Xcode.xip с устройства или поместите Xcode.app/darwin.xtoolsdk в ~/Downloads сервера.", "Import Xcode.xip from your device or place Xcode.app/darwin.xtoolsdk in the server’s ~/Downloads.", "Імпортуйте Xcode.xip із пристрою або помістіть Xcode.app/darwin.xtoolsdk у ~/Downloads сервера.")
+            if archiveAvailable { status = CatalogLanguage.text("Архив готов к установке", "Archive ready to install", "Архів готовий до встановлення") }; issue = nil
         case "idle": status = CatalogLanguage.text("Требуется установка", "Installation required", "Потрібне встановлення")
         default: status = L10n.text("Ошибка установки")
         }

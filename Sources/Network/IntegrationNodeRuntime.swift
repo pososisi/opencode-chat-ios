@@ -8,32 +8,13 @@ enum IntegrationNodeRuntime {
     // https://nodejs.org/en/blog/release/v24.24.0
     private static let base = #"$HOME/.opened-chat/node-v24.24.0"#
 
-    static func probe(contextMode: Bool = false) -> String {
-        let expression = contextMode
-            ? "const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>24||(a===24&&b>=15)?0:1)"
-            : "process.exit(+process.versions.node.split(\".\")[0]>=22?0:1)"
+    static func probe(contextMode: Bool = false, engine: String = "opencode") -> String {
+        let kind = contextMode ? "context" : "gateway"
         return """
         opened_node() {
-          local p managed preferred="" marker="\(base)-preferred"
-          if [[ -f "$marker" && -O "$marker" && ! -L "$marker" ]]; then
-            IFS= read -r preferred < "$marker" || true
-            if [[ "$preferred" =~ ^node-v24[.]24[.]0-recovery[.][A-Za-z0-9]{8}$ ]]; then
-              preferred="$HOME/.opened-chat/$preferred/bin/node"
-            else
-              preferred=""
-            fi
-          fi
-          for p in "$(command -v node 2>/dev/null || true)" "$preferred" "\(base)/bin/node" "\(base)"-recovery.*/bin/node; do
-            [[ -n "$p" && "$p" = /* && -x "$p" ]] || continue
-            if [[ "$p" = "\(base)"-recovery.*/bin/node ]]; then
-              managed=${p%/bin/node}
-              [[ -O "$managed" && ! -L "$managed" && ! -L "$managed/bin" && ! -L "$p" && -O "$p" ]] || continue
-            fi
-            if "$p" -e '\(expression)' </dev/null >/dev/null 2>&1; then
-              if realpath -e -- "$p"; then return 0; fi
-            fi
-          done
-          return 1
+          local pair
+          pair=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/host-profile.py" node \(kind) \(CLIHubCatalog.quote(engine)) 2>/dev/null) || return 1
+          printf '%s\\n' "$pair" | sed -n '1p'
         }
         """
     }
@@ -65,8 +46,8 @@ enum IntegrationNodeRuntime {
         return Installed(path: path, version: version)
     }
 
-    static func checkCommand(contextMode: Bool = false) -> String {
-        probe(contextMode: contextMode) + #"""
+    static func checkCommand(contextMode: Bool = false, engine: String = "opencode") -> String {
+        probe(contextMode: contextMode, engine: engine) + #"""
 
         if p=$(opened_node); then
           v=$("$p" --version </dev/null) || { echo "Node.js version could not be verified." >&2; exit 1; }
@@ -79,23 +60,25 @@ enum IntegrationNodeRuntime {
 
     /// Only called after the owner confirms the exact dependency. The same
     /// fixed script can be prefixed to an already approved native install.
-    static func ensureScript(contextMode: Bool = false, forceReinstall: Bool = false, allowInstall: Bool = true) -> String {
-        probe(contextMode: contextMode) + #"""
+    static func ensureScript(contextMode: Bool = false, forceReinstall: Bool = false, allowInstall: Bool = true, engine: String = "opencode") -> String {
+        probe(contextMode: contextMode, engine: engine) + #"""
 
         set -Eeuo pipefail
         stage="preflight"
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        /usr/bin/python3 -I "$profile" verify >/dev/null
         force_reinstall=\#(forceReinstall ? "true" : "false")
         allow_install=\#(allowInstall ? "true" : "false")
         trap 'rc=$?; printf "Node.js installation failed at %s (exit %s)\n" "$stage" "$rc" >&2; exit "$rc"' ERR
         if [[ "$force_reinstall" = true ]] || ! opened_node_path=$(opened_node); then
           [[ "$allow_install" = true ]] || { echo "Existing Node.js is no longer compatible. Recheck and choose installation." >&2; exit 1; }
-          [[ "$(uname -s)" = Linux && "$(id -u)" != 0 ]] || { echo "Node runtime needs a dedicated non-root Linux user." >&2; exit 1; }
+          [[ "$(id -u)" != 0 ]] || { echo "Node runtime needs a dedicated non-root Linux user." >&2; exit 1; }
           for c in curl sha256sum tar gzip flock realpath mktemp; do
             command -v "$c" >/dev/null || { echo "Missing installer prerequisite: $c" >&2; exit 1; }
           done
-          case "$(uname -m)" in
-            x86_64) arch=x64; expected=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 ;;
-            aarch64|arm64) arch=arm64; expected=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8 ;;
+          case "$(/usr/bin/python3 -I "$profile" gnu-node)" in
+            x64) arch=x64; expected=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 ;;
+            arm64) arch=arm64; expected=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8 ;;
             *) echo "Unsupported architecture for managed Node runtime." >&2; exit 1 ;;
           esac
           umask 077
@@ -146,6 +129,9 @@ enum IntegrationNodeRuntime {
             if ! "$tmp/runtime/bin/node" -e 'process.exit(+process.versions.node.split(".")[0]>=22?0:1)' </dev/null; then
               echo "Node.js runtime execution check failed." >&2; exit 1
             fi
+            for cli in npm npx; do
+              "$tmp/runtime/bin/node" "$tmp/runtime/bin/$cli" --version >/dev/null
+            done
             stage="publishing runtime"
             echo "Publishing verified Node.js runtime"
             if [[ "$recovering" = true ]]; then

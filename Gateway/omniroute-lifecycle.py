@@ -82,24 +82,19 @@ def port_open():
 
 
 def node_runtime():
-    candidates = [shutil.which("node")]
-    base = ROOT / "node-v24.24.0"
-    candidates.append(base / "bin/node")
-    candidates.extend(sorted(ROOT.glob("node-v24.24.0-recovery.*/bin/node")))
-    for raw in candidates:
-        if not raw:
-            continue
-        path = Path(raw)
-        if not path.is_file() or not os.access(path, os.X_OK):
-            continue
-        if raw != candidates[0] and (path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink()
-                                     or path.stat().st_uid != UID):
-            continue
-        result = subprocess.run([str(path), "-e", 'const [a,b,c]=process.versions.node.split(".").map(Number);process.exit((a===22&&(b>22||(b===22&&c>=2)))||(a>=24&&a<27)?0:1)'],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
-        if result.returncode == 0:
-            return path.resolve()
-    raise RuntimeError("Compatible Node.js not found. Connect OpenCode FREE to repair its runtime.")
+    profile=ROOT.parent/".local/share/openedchat/host-profile.py"
+    selection=[]
+    marker=PREFIX/".opened-node-path"
+    if marker.exists():
+        st=marker.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=UID or st.st_mode&0o077 or st.st_size>4096:
+            raise RuntimeError("Invalid OmniRoute runtime selection")
+        selection=["--selected",marker.read_text().strip()]
+    result=subprocess.run(["/usr/bin/python3","-I",str(profile),"node","omniroute","opencode-free",*selection],
+                          stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=60)
+    if result.returncode:
+        raise RuntimeError("Compatible Node.js pair unavailable; update engine or repair OpenCode FREE.")
+    return Path(result.stdout.splitlines()[0])
 
 
 def start(marker):

@@ -26,7 +26,15 @@ import Foundation
         precondition(Set(TelegramAccount.engines.compactMap(TelegramAccount.base)).count == 6)
         precondition(TelegramAccount.command("../other", install: true) == nil)
         precondition(TelegramAccount.loginCommand("opencode-free")?.contains("/opencode-free/telegram") == true)
-        precondition(OpenedMenuRequest.catalog(engine: "codex").contains("/accounts/codex/telegram"))
+        for engine in TelegramAccount.engines {
+            let catalog = OpenedMenuRequest.catalog(engine: engine)
+            precondition(catalog.contains("integration-isolator.py"))
+            precondition(catalog.contains("run " + engine + " telegram --"))
+            precondition(catalog.contains("Never invoke raw account CLI"))
+            for other in TelegramAccount.engines where other != engine {
+                precondition(!catalog.contains("run " + other + " telegram --"))
+            }
+        }
         let cli = #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]]"#
         precondition(OpenedMenuRequest.parse(line: cli)?.plugin == "shotcut")
         precondition(CLIHubCatalog.tools.count == 80)
@@ -34,13 +42,30 @@ import Foundation
         precondition(reverseAPI.isReverseAPIEngineer && reverseAPI.canInstall && reverseAPI.executable == "reverse-api-engineer")
         let shotcut = CLIHubCatalog.tool("shotcut")!
         precondition(shotcut.canInstall && shotcut.relativeExecutable.hasSuffix("/shotcut/bin/cli-anything-shotcut"))
-        precondition(CLIHubCatalog.install(shotcut)?.contains(CLIHubCatalog.revision) == true)
-        precondition(CLIHubCatalog.install(shotcut)?.contains("apt-get install") == false)
         precondition(CLIHubCatalog.plan(shotcut, packages: ["ffmpeg"])?.contains("--print-uris") == true)
-        precondition(CLIHubCatalog.install(shotcut, packages: ["ffmpeg"]) == nil)
-        precondition(CLIHubCatalog.install(shotcut, packages: ["ffmpeg"], approvedPlanHash: String(repeating: "a", count: 64))?.contains("apt-get install") == true)
         precondition(CLIHubCatalog.plan(shotcut, packages: ["unreviewed"]) == nil)
-        precondition(CLIHubCatalog.install(CLIHubCatalog.tool("safari")!) == nil)
+        let approvedPlanHash = String(repeating: "a", count: 64)
+        for engine in TelegramAccount.engines {
+            let install = CLIHubCatalog.install(shotcut, engine: engine)
+            precondition(install?.contains(CLIHubCatalog.revision) == true)
+            precondition(install?.contains(" install -y --no-remove --no-upgrade") == false)
+            // The generated shell quotes nested literals, so check the broker
+            // command prefix together with the exact engine/tool identifiers.
+            precondition(install?.contains("integration-isolator.py") == true)
+            precondition(install?.contains("status " + engine + " ") == true)
+            precondition(install?.contains("stage " + engine + " ") == true)
+            precondition(install?.contains("cli-hub:shotcut") == true)
+            precondition(CLIHubCatalog.install(shotcut, engine: engine, packages: ["ffmpeg"]) == nil)
+            precondition(CLIHubCatalog.install(shotcut, engine: engine, packages: ["ffmpeg"], approvedPlanHash: "bad") == nil)
+            let approved = CLIHubCatalog.install(shotcut, engine: engine, packages: ["ffmpeg"], approvedPlanHash: approvedPlanHash)
+            precondition(approved?.contains("apt-get") == true)
+            precondition(approved?.contains(" install -y --no-remove --no-upgrade") == true)
+            precondition(approved?.contains("sha256sum") == true)
+            precondition(approved?.contains("The planned packages changed") == true)
+            precondition(approved?.contains(approvedPlanHash) == true)
+            precondition(CLIHubCatalog.install(shotcut, engine: engine, packages: ["unreviewed"], approvedPlanHash: approvedPlanHash) == nil)
+            precondition(CLIHubCatalog.install(CLIHubCatalog.tool("safari")!, engine: engine) == nil)
+        }
         for invalid in [
             #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"unknown"}]]"#,
             #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"safari"}]]"#,

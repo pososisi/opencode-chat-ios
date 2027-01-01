@@ -19,7 +19,9 @@ header = chat.split('struct ChatHeaderButtonGlyph:', 1)[1].split('struct ChatHea
 assert '.accentActionForeground()' in header and 'ChromeCircleBackground(diameter: 44, floatsOverContent: true)' in header
 composer = chat.split('struct ChatComposerGlyph:', 1)[1]
 assert 'var tint: Color? = nil' in composer and '.accentActionForeground(semanticTint: tint)' in composer
-assert 'ChatComposerGlyph(symbol: "waveform.circle.fill", tint: .red)' in read('Sources/Views/CodexDesk.swift')
+voice = read('Sources/Views/VoiceMessageComposer.swift')
+assert 'AppTheme.actionGradient' in voice or 'AppTheme.accent' in voice
+assert 'mic' in voice and ('Color.red' in voice or '.red' in voice)
 assert 'AppTheme.actionGradient' in chat
 welcome = read('Sources/Views/ServicePicker.swift').split('struct WelcomeAction: View', 1)[1].split('extension View', 1)[0]
 assert '.buttonStyle(AccentGradientPillButtonStyle())' in welcome
@@ -29,8 +31,6 @@ for filename, action in [
     ('IntegrationCredentialControls', 'Image(systemName: revealed ? "eye.slash" : "eye")'),
     ('MarkdownText', 'Image(systemName: copied ? "checkmark" : "doc.on.doc")'),
     ('ReasoningSlider', 'private func stepButton'),
-    ('VoiceView', 'private var topBar'),
-    ('CodexVoiceController', 'private var topBar'),
     ('SteelBrowserCard', 'private func circleButton'),
     ('ProjectVideoCard', 'Image(systemName: "xmark.circle.fill")'),
     ('CodexLimits', 'Image(systemName: "gauge")'),

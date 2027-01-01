@@ -103,8 +103,13 @@ export class SteelBrowser {
   setControl(s,state){if(this.writeControl)this.writeControl(s.id,state);else s.control=state;this.control(s);this.publish(s)}
   record(session){const c=this.control(session);return {sessionId:session.id,status:session.status,expiresAt:session.expiresAt,createdAt:session.createdAt,controller:c.controller,handoffReason:c.reason,busy:!!(session.busy||session.pendingExecution||session.uncertain)}}
   publish(session,strict=false){try{this.onRecord(this.record(session),session.status==='live'?session.debugUrl:'',{next:session.next,calls:session.calls,controlURL:session.status==='live'?session.controlURL:'',pageURL:session.pageURL||'',controlVersion:session.controlVersion,needsSnapshot:!!session.needsSnapshot,pendingExecution:session.pendingExecution||'',uncertain:!!session.uncertain})}catch{if(strict)throw Error('Browser control coordination unavailable')}}
+  end(s,status='ended'){
+    if(s.status!=='live')return
+    s.status=status;s.debugUrl='';s.controlURL='';s.pendingExecution=null;s.uncertain=false
+    this.publish(s)
+  }
   prune(){
-    for(const session of this.sessions.values())if(session.status==='live'&&Date.now()>=session.expiresAt){session.status='expired';session.debugUrl='';session.controlURL='';this.publish(session)}
+    for(const session of this.sessions.values())if(session.status==='live'&&Date.now()>=session.expiresAt)this.end(session,'expired')
     while(this.sessions.size>80){const old=[...this.sessions.values()].find(s=>s.status!=='live');if(!old)break;this.sessions.delete(old.id)}
   }
   records(scope){this.prune();return [...this.sessions.values()].filter(s=>s.scope===scope).map(s=>this.record(s))}
@@ -127,8 +132,14 @@ export class SteelBrowser {
     if(s.status!=='live')return this.record(s)
     if(s.busy)throw Error('Browser is busy; wait before stopping')
     s.busy=true;this.publish(s)
-    try{const result=await request(key,'/sessions/'+s.id+'/release',{},this.fetcher,randomUUID());if(result.success!==true)throw Error('Steel did not confirm release');s.status='ended';s.debugUrl='';s.controlURL='';return this.record(s)}
-    finally{s.busy=false;this.publish(s)}
+    try{
+      const result=await request(key,'/sessions/'+s.id+'/release',{},this.fetcher,randomUUID())
+      if(result.success!==true)throw Error('Steel did not confirm release')
+      this.end(s);return this.record(s)
+    }catch(e){
+      if(!/Steel HTTP (404|410)$/.test(String(e.message)))throw e
+      this.end(s);return this.record(s)
+    }finally{s.busy=false;this.publish(s)}
   }
   async stopOwned(key){
     this.prune()
@@ -142,7 +153,9 @@ export class SteelBrowser {
     const pending=(async()=>{
       try{
         const details=await request(key,'/sessions/'+s.id+'/live-details',undefined,this.fetcher,undefined,5000)
-        if(s.status!=='live'||Date.now()>=s.expiresAt)return
+        if(s.status!=='live'||Date.now()>=s.expiresAt){this.prune();return}
+        if((details.id!==undefined&&details.id!==s.id)||(details.sessionId!==undefined&&details.sessionId!==s.id))return
+        if(['ended','released','expired','failed','stopped','closed','terminated','completed'].includes(String(details.status||'').toLowerCase())){this.end(s,details.status==='expired'?'expired':'ended');return}
         const viewer=!s.debugUrl&&(steelViewerURL(details.debugUrl,s.id)||steelViewerURL(details.sessionViewerUrl,s.id))
         const control=(!s.controlURL||forceControl)&&(steelControlURL(details.websocketUrl,s.id)||steelControlURL(details.wsUrl,s.id))
         if(viewer)s.debugUrl=viewer
@@ -160,7 +173,7 @@ export class SteelBrowser {
         const current=await request(key,'/sessions/'+s.id,undefined,this.fetcher)
         if(current.id!==s.id)throw Error('Unexpected browser session')
         if(s.status!=='live'||Date.now()>=s.expiresAt){this.prune();return {...this.record(s),debugUrl:'',canControl:false}}
-        if(current.status!=='live'){s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)}
+        if(current.status!=='live'){this.end(s)}
         else {
           const fresh=steelViewerURL(current.debugUrl,s.id)
           const endpoint=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
@@ -170,11 +183,12 @@ export class SteelBrowser {
         }
       } catch(e) {
         if(!/Steel HTTP (404|410)$/.test(String(e.message)))throw e
-        s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)
+        this.end(s)
       }
     }
     if(s.status==='live'&&(!s.debugUrl||!s.controlURL))await this.refreshMissingViewer(s,key)
-    return {...this.record(s),debugUrl:s.status==='live'?s.debugUrl:'',canControl:!!s.controlURL}
+    this.prune()
+    return {...this.record(s),debugUrl:s.status==='live'?s.debugUrl:'',canControl:s.status==='live'&&!!s.controlURL}
   }
   watchExecution(s,key){
     if(!s.pendingExecution||s.executionWatcher)return
@@ -183,12 +197,14 @@ export class SteelBrowser {
       if(s.status!=='live'||Date.now()>=s.expiresAt||!s.pendingExecution){s.executionWatcher=false;return}
       try{
         const data=await request(key,'/sessions/'+s.id+'/commands/executions/'+s.pendingExecution,undefined,this.fetcher)
+        this.prune()
+        if(s.status!=='live'||!s.pendingExecution){s.executionWatcher=false;return}
         if(['completed','failed','cancelled','canceled','error'].includes(data.state)){
           if(typeof data.next==='string'&&data.next.length<=256)s.next=data.next
           if(typeof data.page?.url==='string')s.pageURL=data.page.url.slice(0,1500)
           s.pendingExecution=null;s.needsSnapshot=true;s.executionWatcher=false;this.publish(s);return
         }
-      }catch(e){if(/Steel HTTP (404|410)/.test(String(e.message))){s.uncertain=true;s.pendingExecution=null;s.executionWatcher=false;this.publish(s);return}}
+      }catch(e){if(s.status!=='live'){s.executionWatcher=false;return}if(/Steel HTTP (404|410)/.test(String(e.message))){s.uncertain=true;s.pendingExecution=null;s.executionWatcher=false;this.publish(s);return}}
       const timer=setTimeout(tick,1000);timer.unref?.()
     }
     const timer=setTimeout(tick,150);timer.unref?.()
@@ -206,7 +222,12 @@ export class SteelBrowser {
       try{
         // Refresh the scoped capability; never expose it to the agent tool.
         const current=await request(key,'/sessions/'+s.id,undefined,this.fetcher)
-        if(current.id!==s.id||current.status!=='live')throw Error('Browser ended')
+        this.prune()
+        if(s.status!=='live')return {...this.record(s),canControl:false}
+        if(current.id!==s.id)throw Error('Unexpected browser session')
+        if(current.status!=='live'){this.end(s);return {...this.record(s),canControl:false}}
+        // No stale capability update after owner return or a newer lease.
+        if(this.control(s).controller!=='owner'||this.control(s).lease!==lease)throw Error('Browser control changed')
         const fresh=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
         if(fresh){s.controlURL=fresh;this.publish(s)}
         else {
@@ -217,7 +238,11 @@ export class SteelBrowser {
         if(!endpoint)throw Error('Steel did not provide a session-scoped control link')
         if(s.status!=='live'||Date.now()>=s.expiresAt||s.busy||s.pendingExecution||s.uncertain||this.control(s).controller!=='owner'||this.control(s).lease!==lease)throw Error('Browser control changed')
         return {...this.record(s),controlURL:endpoint,pageURL:s.pageURL||'',canControl:true}
-      }catch(e){throw Error('Steel manual connection unavailable. Return control or retry.')}
+      }catch(e){
+        if(/Steel HTTP (404|410)$/.test(String(e.message)))this.end(s)
+        if(s.status!=='live')return {...this.record(s),canControl:false}
+        throw Error('Steel manual connection unavailable. Return control or retry.')
+      }
     }
     if(action==='return'){
       if(c.controller!=='owner'||c.lease!==lease)throw Error('Browser is not controlled by this viewer')
@@ -238,6 +263,11 @@ export class SteelBrowser {
         if(!attempt||Date.now()-attempt.time>300000){attempt={id:randomUUID(),time:Date.now()};this.startAttempts.set(scope,attempt)}
         const data=await request(key,'/sessions',{timeout:300000,inactivityTimeout:120000,headless:false,dimensions:{width:900,height:1600},solveCaptcha:false,useProxy:false,recording:false,debugConfig:{interactive:false,systemCursor:false}},this.fetcher,attempt.id)
         if(!uuid.test(data.id||'')||data.status!=='live')throw Error('Steel did not return a live browser')
+        // An idempotent retry may return an old UUID. Never overwrite its
+        // terminal record or transfer that session to a different chat.
+        if(this.sessions.has(data.id)||this.restore(data.id)?.sessionId===data.id){
+          this.startAttempts.delete(scope);throw Error('Steel reused a previous session ID; start a new browser')
+        }
         const s={id:data.id,scope,status:'live',debugUrl:steelViewerURL(data.debugUrl,data.id),expiresAt:Date.now()+300000,createdAt:Date.now(),next:'',calls:0,busy:false,controlURL:steelControlURL(data.websocketUrl,data.id)||steelControlURL(data.wsUrl,data.id),pageURL:'',control:initialControl()}
         this.sessions.set(s.id,s);this.startAttempts.delete(scope);if(this.writeControl)this.writeControl(s.id,initialControl());this.publish(s,true)
         const timer=setTimeout(()=>{this.prune()},300100);timer.unref?.()
@@ -250,6 +280,7 @@ export class SteelBrowser {
             await this.refreshMissingViewer(s,key)
           }
         }
+        this.prune()
         return {...this.record(s),action:'start'}
       }catch(e){if(/^Steel HTTP (?!409|429)4\d{2}$/.test(String(e.message)))this.startAttempts.delete(scope);throw e}finally{this.starting.delete(scope)}
     }
@@ -276,14 +307,18 @@ export class SteelBrowser {
       if(args.action==='stop'){
         const result=await request(key,'/sessions/'+s.id+'/release',{},this.fetcher,randomUUID())
         if(result.success!==true)throw Error('Steel did not confirm release')
-        s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s);return this.record(s)
+        this.end(s);return this.record(s)
       }
       if(++s.calls>40)throw Error('Browser command limit reached; stop this session')
       submitted=true
       let data=await request(key,'/sessions/'+s.id+'/commands',{...(s.next?{after:s.next}:{}),commands:[command],observe:{mode:'snapshot',interactive:false}},this.fetcher,randomUUID())
+      this.prune()
+      if(s.status!=='live')return {...this.record(s),ok:false,error:'Browser session ended'}
       for(let i=0;data.state==='running'&&i<3;i++){
         if(typeof data.id!=='string'||!executionID.test(data.id))throw Error('Invalid Steel execution ID')
         data=await request(key,'/sessions/'+s.id+'/commands/executions/'+data.id,undefined,this.fetcher)
+        this.prune()
+        if(s.status!=='live')return {...this.record(s),ok:false,error:'Browser session ended'}
       }
       if(data.state==='running'){
         if(!executionID.test(data.id||''))throw Error('Invalid Steel execution ID')
@@ -296,11 +331,13 @@ export class SteelBrowser {
       if(ok&&args.action==='snapshot')s.needsSnapshot=false
       if(typeof data.page?.url==='string')s.pageURL=data.page.url.slice(0,1500)
       if(!s.debugUrl)await this.refreshMissingViewer(s,key)
+      this.prune()
+      if(s.status!=='live')return {...this.record(s),ok:false,error:'Browser session ended'}
       const snapshot=String(data.observe?.snapshot??data.results?.find(r=>typeof r.snapshot==='string')?.snapshot??'').slice(0,10000)
       return {...this.record(s),ok,state:String(data.state||'unknown').slice(0,32),page:{tab:String(data.page?.tab||'').slice(0,80),title:String(data.page?.title||'').slice(0,200),url:String(data.page?.url||'').slice(0,1500)},snapshot,
         ...(args.action==='tabs'?{tabs:(data.results?.[0]?.tabs||[]).slice(0,20).map(t=>({tab:t.tab,title:String(t.title||'').slice(0,200),url:String(t.url||'').slice(0,1500)}))}:{}),
         ...(ok?{}:{error:'Action failed or is uncertain; inspect a fresh snapshot before retrying.'})}
-    }catch(e){if(/Steel HTTP (404|410)/.test(String(e.message))){s.status='ended';s.debugUrl='';s.controlURL='';this.publish(s)}else if(submitted&&!s.pendingExecution)s.uncertain=true;throw e}finally{s.busy=false;if(s.status==='live')this.publish(s)}
+    }catch(e){if(/Steel HTTP (404|410)/.test(String(e.message)))this.end(s);else if(s.status==='live'&&submitted&&!s.pendingExecution)s.uncertain=true;throw e}finally{s.busy=false;this.publish(s)}
   }
 }
 

@@ -35,7 +35,7 @@ workflows:
           build/telegram-session-attachment-test
           xcrun swiftc Sources/Models/TelegramSessionAttachment.swift Sources/Cloud/CloudBackupPrivacy.swift Support/cloud-backup-privacy.test.swift -o build/cloud-backup-privacy-test
           build/cloud-backup-privacy-test
-          xcrun swiftc Sources/Network/IntegrationNodeRuntime.swift Support/node-runtime.test.swift -o build/node-runtime-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Network/IntegrationNodeRuntime.swift Support/node-runtime.test.swift -o build/node-runtime-test
           build/node-runtime-test
           xcrun swiftc Sources/Network/OpenCodeConfigSnapshot.swift Support/opened-config.test.swift -o build/opened-config-test
           build/opened-config-test
@@ -71,6 +71,14 @@ workflows:
           build/native-menu-tree-test
           xcrun swiftc Sources/Network/GitHubDeviceOAuth.swift Support/github-device-oauth.test.swift -o build/github-device-oauth-test
           build/github-device-oauth-test
+
+      - name: Fetch and verify local TinyASR models
+        script: |
+          bash Support/fetch-tinyasr-models.sh
+
+      - name: Prepare verified Supertonic runtime
+        script: |
+          bash Support/prepare-supertonic-package.sh
 
       - name: Generate Xcode project
         script: |
@@ -117,7 +125,16 @@ workflows:
         script: |
           APP="build/dd/Build/Products/Release-iphoneos/$APP_NAME.app"
           test -s "$APP/install.sh" && test -s "$APP/server.mjs" || exit 1
+          test -s "$APP/host-profile.py" || exit 1
           test -s "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" || exit 1
+          test -s "$APP/TinyASRModels/en-ru-uk.tzf" || exit 1
+          test -s "$APP/TinyASRModels/silero_vad.onnx" || exit 1
+          test -s "$APP/TinyASRNotices/TinyASR-native-LICENSE" || exit 1
+          test -s "$APP/TinyASRNotices/Silero-VAD-LICENSE" || exit 1
+          test -s "$APP/SupertonicNotices/Model-OpenRAIL-M-LICENSE" || exit 1
+          test -s "$APP/SupertonicNotices/ONNX-ThirdPartyNotices.txt" || exit 1
+          printf '%s  %s\n' 78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69 "$APP/TinyASRModels/en-ru-uk.tzf" | shasum -a 256 -c -
+          printf '%s  %s\n' f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31 "$APP/TinyASRModels/silero_vad.onnx" | shasum -a 256 -c -
           /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP/Info.plist" | grep -q true
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" | grep -q com.apple.widgetkit-extension
           bash -n "$APP/install.sh"

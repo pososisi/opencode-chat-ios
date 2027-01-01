@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export SRC="$PWD"
 tmp=$(mktemp -d)
+source Gateway/installer-test-fixture.sh
+opened_installer_fixture "$PWD" "$tmp/installer"
 export HOME="$tmp/home" OPENED_HOST=https://fixture.invalid OPENED_IOS=0
 mkdir -p "$HOME/bin"
 export PATH="$HOME/bin:$PATH"

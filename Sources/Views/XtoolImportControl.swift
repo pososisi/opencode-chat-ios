@@ -85,6 +85,10 @@ struct XtoolImportControl: View {
             return tr("Сначала завершите установку, сборку или текущий импорт.", "Finish the active setup, build or import first.", "Спочатку завершіть встановлення, збірку або поточний імпорт.")
         case "An explicit OPENED_XCODE path is configured; use that path on the server", "An explicit OPENED_XCODE path is configured; use it on the server.":
             return tr("На сервере указан OPENED_XCODE. Импортируйте архив в эту папку вручную.", "OPENED_XCODE is set. Import the archive there manually.", "На сервері вказано OPENED_XCODE. Імпортуйте архів до цієї теки вручну.")
+        case "Server import expired. Choose the archive again.":
+            return tr("Импорт на сервере истёк. Выберите архив снова.", "Server import expired. Choose the archive again.", "Імпорт на сервері завершився за терміном. Виберіть архів знову.")
+        case "Install Swift and xtool first.", "Install Swift and xtool first":
+            return tr("Сначала установите Swift и xtool.", "Install Swift and xtool first.", "Спочатку встановіть Swift та xtool.")
         case "Not enough free space on the iPhone to stage the XIP.":
             return tr("На iPhone недостаточно свободного места для временной копии XIP.", "The iPhone has insufficient free space for a temporary XIP copy.", "На iPhone недостатньо вільного місця для тимчасової копії XIP.")
         case "Not enough disk space for Xcode import":
@@ -94,6 +98,17 @@ struct XtoolImportControl: View {
     }
     private var xipContentType: UTType {
         UTType(filenameExtension: "xip") ?? UTType(importedAs: "com.apple.xip-archive", conformingTo: .archive)
+    }
+
+    private var legacyServer: Bool {
+        if case .codex(let api) = host { return !api.supportsResumableXtoolImport }
+        return false
+    }
+    private var resumeTitle: String {
+        if snapshot?.restartsFromZero == true || (snapshot?.restartsFromZero == nil && legacyServer) {
+            return tr("Начать заново", "Restart upload", "Почати заново")
+        }
+        return tr("Продолжить импорт", "Resume import", "Продовжити імпорт")
     }
 
     private var unsupported: Bool {
@@ -131,7 +146,7 @@ struct XtoolImportControl: View {
                 if snapshot.phase == .paused || snapshot.phase == .failed {
                     if snapshot.canResume {
                         Button { coordinator.resume(scope: importScope, host: host, store: store) } label: {
-                            Label(tr("Продолжить импорт", "Resume import", "Продовжити імпорт"), systemImage: "arrow.clockwise")
+                            Label(resumeTitle, systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity)
                         }.nativeStretchActionButton().tint(AppTheme.accent).disabled(disabled || unsupported)
                     } else {
@@ -150,9 +165,9 @@ struct XtoolImportControl: View {
                 Text(verbatim: candidate.lastPathComponent)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
-                Text(verbatim: tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Карточку можно закрыть. Если iOS приостановит передачу, её можно продолжить. Установка SDK подтверждается отдельно.",
-                                   "The archive will be uploaded to Downloads on the selected server. Existing archives are not replaced. You can close the card. If iOS pauses the transfer, you can resume it. SDK installation is confirmed separately.",
-                                   "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Картку можна закрити. Якщо iOS призупинить передачу, її можна продовжити. Встановлення SDK підтверджується окремо."))
+                Text(verbatim: tr("Архив будет загружен в Downloads выбранного сервера. Существующие архивы не заменяются. Импорт можно продолжить позже. SDK устанавливается отдельно.",
+                                   "The archive will be uploaded to Downloads on the selected server. Existing archives are not replaced. You can resume the upload later. SDK installation is separate.",
+                                   "Архів буде завантажено до Downloads обраного сервера. Наявні архіви не замінюються. Імпорт можна продовжити пізніше. SDK встановлюється окремо."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button { start() } label: {
                     Label(tr("Подтвердить импорт", "Confirm import", "Підтвердити імпорт"), systemImage: "arrow.up.circle")
@@ -167,15 +182,15 @@ struct XtoolImportControl: View {
                     Text(verbatim: phaseTitle(snapshot.phase)).font(.caption).foregroundStyle(.secondary)
                 }
                 if coordinator.hasOtherTransfer(scope: importScope) {
-                    Text(verbatim: tr("Импорт XIP уже идёт на другом сервере.", "An XIP import is already active on another server.", "Імпорт XIP уже триває на іншому сервері."))
+                    Text(verbatim: tr("Завершается текущая операция на другом сервере.", "Finishing the current operation on another server.", "Завершується поточна операція на іншому сервері."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button {
                     openPicker()
                 } label: {
-                    Label(tr("Импортировать файл", "Import file", "Імпортувати файл"), systemImage: "square.and.arrow.down")
-                        .frame(maxWidth: .infinity)
-                }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent).disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
+                    Label(tr("Импортировать XIP", "Import XIP", "Імпортувати XIP"), systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
                 DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають")) {
                     Text(verbatim: tr("Если «Файлы» не открывают архив, переместите только XIP в «На iPhone → Opened chat → Xcode» и выберите его здесь.",
                                       "If Files cannot open the archive, move just the XIP to On My iPhone → Opened chat → Xcode and select it here.",
@@ -215,10 +230,11 @@ struct XtoolImportControl: View {
             }
             .ignoresSafeArea()
         }
-        .onAppear { refreshLocalArchives(); deliverCompletion() }
+        .onAppear { coordinator.reconnect(host: host, store: store); refreshLocalArchives(); deliverCompletion() }
         .onChange(of: completionKey) { _ in deliverCompletion() }
         .onChange(of: activeTransfer) { active in if active { clearCandidate(); choosing = false } }
         .onChange(of: importScope) { _ in
+            coordinator.reconnect(host: host, store: store)
             clearCandidate(); errorText = nil; pickerScope = nil; choosing = false
             deliverCompletion()
         }

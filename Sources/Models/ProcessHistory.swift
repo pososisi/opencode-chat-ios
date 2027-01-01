@@ -122,7 +122,8 @@ enum ProcessHistory {
             summary.timingKnown = started != nil && (running || ended != nil)
             summary.updatedAt = ended ?? started ?? .distantPast
             summary.steps = []
-            summary.reportedModel = ProcessTrace.name(turn["model"] as? String)
+            let ensembleTeam = turn["openedTeam"] as? String != nil
+            summary.reportedModel = ensembleTeam ? nil : ProcessTrace.name(turn["model"] as? String)
             summary.outcomeKnown = running || failed || interrupted || ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")
             for (itemIndex, item) in items.enumerated() {
                 let key = item["id"] as? String ?? identity + ":" + String(itemIndex)
@@ -134,14 +135,14 @@ enum ProcessHistory {
                 let exitFailed = type == "commandExecution" && status.isEmpty && ((item["exitCode"] as? Int).map { $0 != 0 } ?? false)
                 let itemFailed = ["failed", "error", "declined", "denied", "rejected"].contains(status) || item["success"] as? Bool == false || exitFailed
                 let toolName = item["tool"] as? String ?? item["name"] as? String ?? type
-                if summary.reportedModel == nil { summary.reportedModel = ProcessTrace.name(item["model"] as? String) }
+                if !ensembleTeam && summary.reportedModel == nil { summary.reportedModel = ProcessTrace.name(item["model"] as? String) }
                 if type == "userMessage" || type == "agentCommentary" { continue }
                 if type == "agentMessage" {
                     summary.answerCharacters += (item["text"] as? String ?? "").count
                     summary.assistantMessageID = key
                     continue
                 }
-                let fields = ProcessTrace.codexFields(item: item, type: type, tool: toolName)
+                var fields = ProcessTrace.codexFields(item: item, type: type, tool: toolName)
                 let kind: SessionProgress.Step.Kind
                 let title: String
                 let icon: String
@@ -175,6 +176,37 @@ enum ProcessHistory {
                     }
                     title = action.title; icon = action.icon
                     summary.toolCount += 1
+                case "ensembleAgentEvent":
+                    guard ensembleTeam, let member = ProcessTrace.name(item["openedMember"] as? String),
+                          let phase = item["openedPhase"] as? String else { continue }
+                    let action: String
+                    switch phase {
+                    case "launch":
+                        action = CatalogLanguage.text("Запуск", "Launch", "Запуск"); icon = "person.badge.plus"
+                    case "delivery":
+                        switch item["openedDelivery"] as? String {
+                        case "confirmed": action = CatalogLanguage.text("Запрос принят", "Request confirmed", "Запит прийнято")
+                        case "delivered": action = CatalogLanguage.text("Запрос отправлен", "Request delivered", "Запит надіслано")
+                        case "pending": action = CatalogLanguage.text("Доставка запроса", "Sending request", "Доставка запиту")
+                        case "silent": action = CatalogLanguage.text("Нет подтверждения", "No confirmation", "Немає підтвердження")
+                        case "failed": action = CatalogLanguage.text("Ошибка доставки", "Delivery failed", "Помилка доставки")
+                        default: continue
+                        }
+                        icon = "paperplane"
+                    case "coordination":
+                        action = CatalogLanguage.text("Координация", "Coordination", "Координація"); icon = "bubble.left.and.bubble.right"
+                    case "reply":
+                        action = CatalogLanguage.text("Ответ", "Reply", "Відповідь"); icon = "bubble.left"
+                    case "completion":
+                        action = CatalogLanguage.text("Завершение", "Completion", "Завершення"); icon = "checkmark.circle"
+                    default: continue
+                    }
+                    kind = .event
+                    title = member + " · " + action
+                    fields = [
+                        ProcessTrace.field(.agent, member),
+                        ProcessTrace.field(.summary, phase == "coordination" ? item["text"] as? String : nil)
+                    ].compactMap { $0 }
                 case "teamStart": kind = .event; title = "Команда агентов запущена"; icon = "person.2"
                 case "plan": kind = .event; title = "План работы"; icon = "checklist"
                 case "enteredReviewMode", "exitedReviewMode": kind = .event; title = "Проверка кода"; icon = "checkmark.seal"

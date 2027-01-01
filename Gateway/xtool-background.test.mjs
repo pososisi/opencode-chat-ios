@@ -12,8 +12,9 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms)),sha=x=>createHash('sha256').upd
 async function fixture(t){
  const home=mkdtempSync(join(tmpdir(),'opened-xip-bg-')),state=join(home,'state'),work=join(home,'work'),binary=join(home,'claude'),setup=join(home,'setup.sh')
  mkdirSync(state,{mode:0o700});mkdirSync(work,{mode:0o700})
+ mkdirSync(join(home,'.opened-chat/personal/ios/bin'),{recursive:true});writeFileSync(join(home,'.opened-chat/personal/ios/bin/opened-native-check'),'#!/bin/sh\nexit 0\n',{mode:0o700})
  writeFileSync(binary,`#!/usr/bin/env node\nif(process.argv[2]==='auth')console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'}));`,{mode:0o700})
- writeFileSync(setup,'#!/bin/sh\necho @missing\n',{mode:0o700})
+ writeFileSync(setup,'#!/bin/sh\necho @toolsReady\necho @missing\n',{mode:0o700})
  const pair='a'.repeat(64),{privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),keyId=publicKey.export({format:'der',type:'spki'}).toString('base64')
  let child,base
  async function start(){
@@ -36,6 +37,11 @@ async function until(read,predicate){for(let i=0;i<100;i++){const value=await re
 test('signed background XIP job scope, persist, resume, exact content, atomic publication and idempotent receipts', {timeout:30000},async t=>{
  const f=await fixture(t),archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(500000,0xa5)]),size=archive.length,hash=sha(archive),requestId=randomUUID(),target=join(f.home,'Downloads','Xcode.xip')
  assert.equal((await f.call('status')).xtoolBackgroundImport,true)
+ assert.equal((await f.call('status')).xtoolPhasedSetup,true)
+ assert.equal((await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId})).status,400)
+ assert.equal((await f.call('xtool/importStart',{size,confirmed:true})).status,400)
+ await f.call('xtool/setup',{phase:'tools'})
+ await until(()=>f.call('xtool/setupStatus'),r=>r.state==='missing'&&r.toolsReady)
  assert.equal((await f.call('xtool/importBackgroundStart',{size,sha256:hash})).status,400)
  const job=await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId});assert.equal(job.status,200);assert.equal(job.offset,0);assert.match(job.token,/^[a-f0-9]{64}$/);assert.match(job.path,/^\/xtool\/importBackground\/[a-f0-9]{48}$/)
  const stored=readFileSync(join(f.state,'xtool-background','job.json'),'utf8');assert.ok(!stored.includes(job.token));assert.equal(statSync(join(f.state,'xtool-background','job.json')).mode&0o777,0o600)
@@ -56,6 +62,14 @@ test('signed background XIP job scope, persist, resume, exact content, atomic pu
  assert.equal((await f.raw(reissued,'GET')).imported,true);assert.equal((await f.raw(reissued,'DELETE')).canceled,false);assert.ok(existsSync(target))
  assert.equal((await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId:randomUUID()})).status,400)
  unlinkSync(target)
+ const checker=join(f.home,'.opened-chat/personal/ios/bin/opened-native-check')
+ writeFileSync(checker,'#!/bin/sh\nexit 1\n',{mode:0o700})
+ assert.equal((await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId:randomUUID()})).status,400)
+ writeFileSync(checker,'#!/bin/sh\nexit 0\n',{mode:0o700})
+ // The prior receipt remains usable after restart without tools verification;
+ // a fresh job needs a new read-only check.
+ await f.call('xtool/setupStatus',{refresh:true})
+ await until(()=>f.call('xtool/setupStatus'),r=>r.state==='missing'&&r.toolsReady)
  const bad=await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId:randomUUID()});const corrupted=Buffer.from(archive);corrupted[42]^=0xff
  assert.equal((await f.raw(bad,'POST',corrupted)).status,400);assert.equal((await f.raw(bad)).offset,0);assert.equal(existsSync(target),false)
  assert.equal((await f.raw(bad,'POST',Buffer.alloc(size))).status,400);assert.equal((await f.raw(bad)).offset,0)

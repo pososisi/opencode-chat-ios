@@ -97,7 +97,33 @@ final class AppStore: ObservableObject {
     @Published var openAIVoice = UserDefaults.standard.string(forKey: "opened.voice.openai.voice") ?? "marin" {
         didSet { UserDefaults.standard.set(openAIVoice, forKey: "opened.voice.openai.voice") }
     }
-    @Published var speechProvider: SpeechProvider = .openAI {
+    @Published var elevenLabsKeyPresent = ElevenLabsVoiceClient.hasKey
+    @Published private(set) var elevenLabsVoices: [ElevenLabsVoice] = []
+    @Published var elevenLabsVoiceID = UserDefaults.standard.string(forKey: "opened.voice.elevenlabs.voice") ?? "" {
+        didSet { UserDefaults.standard.set(elevenLabsVoiceID, forKey: "opened.voice.elevenlabs.voice") }
+    }
+    @Published var elevenLabsSpeed: Double = {
+        let speed = UserDefaults.standard.object(forKey: "opened.voice.elevenlabs.speed") as? Double ?? 1
+        return speed.isFinite ? min(1.2, max(0.7, speed)) : 1
+    }() {
+        didSet { UserDefaults.standard.set(elevenLabsSpeed, forKey: "opened.voice.elevenlabs.speed") }
+    }
+    private var elevenLabsCredentialGeneration = UUID()
+    @Published var azureSpeechKeyPresent = AzureSpeechVoiceClient.hasKey
+    @Published private(set) var azureSpeechVoices: [AzureSpeechVoice] = []
+    @Published var azureSpeechVoiceIDs = UserDefaults.standard.dictionary(forKey: "opened.voice.azure.voices") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(azureSpeechVoiceIDs, forKey: "opened.voice.azure.voices") }
+    }
+    @Published var azureSpeechSpeed: Double = {
+        let speed = UserDefaults.standard.object(forKey: "opened.voice.azure.speed") as? Double ?? 1
+        return speed.isFinite ? min(1.2, max(0.7, speed)) : 1
+    }() {
+        didSet { UserDefaults.standard.set(azureSpeechSpeed, forKey: "opened.voice.azure.speed") }
+    }
+    private var azureSpeechCredentialGeneration = UUID()
+
+
+    @Published var speechProvider: SpeechProvider = .system {
         didSet { UserDefaults.standard.set(speechProvider.rawValue, forKey: Self.speechProviderKey) }
     }
     @Published private(set) var speechmaticsKeyPresent = false
@@ -826,7 +852,7 @@ final class AppStore: ObservableObject {
     // OpenCode's native MCP process and the iOS owner share one control
     // record. Manual input travels directly over Steel's scoped CDP socket;
     // no keys, typed text or clipboard contents are written to OpenCode files.
-    private func steelBrowserRecord(sessionID: String) async throws -> (OpenCodeClient, String, CodexJSON, String) {
+    private func steelBrowserRecord(sessionID: String, allowTerminal: Bool = false) async throws -> (OpenCodeClient, String, CodexJSON, String) {
         guard UUID(uuidString: sessionID) != nil, isNetworkActive, let client else { throw GatewayError("Invalid browser session") }
         let scope = menuReceiptScope
         let documents = try await client.fetchConfigDocuments()
@@ -840,10 +866,16 @@ final class AppStore: ObservableObject {
             guard let text = try? await client.readSteelSessionFile(folder: folder, sessionID: sessionID), text.utf8.count < 32_768,
                   let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? CodexJSON,
                   json["sessionId"] as? String == sessionID,
-                  json["status"] as? String == "live",
-                  let expiration = json["expiresAt"] as? Double,
-                  expiration > Date().timeIntervalSince1970 * 1000,
+                  let status = json["status"] as? String, ["live","ended","expired"].contains(status),
+                  let expiration = json["expiresAt"] as? Double, expiration.isFinite, expiration > 0,
                   isNetworkActive, scope == menuReceiptScope else { continue }
+            if status != "live" || expiration <= Date().timeIntervalSince1970 * 1000 {
+                guard allowTerminal else { continue }
+                let terminal: CodexJSON = ["sessionId":sessionID,"status":status == "live" ? "expired" : status,
+                    "expiresAt":expiration,"createdAt":json["createdAt"] as? Double ?? expiration-300000,
+                    "controller":"agent","handoffReason":"","busy":false,"canControl":false]
+                return (client, folder, terminal, scope)
+            }
             return (client, folder, json, scope)
         }
         throw GatewayError("Steel live view is no longer available")
@@ -869,7 +901,8 @@ final class AppStore: ObservableObject {
     }
 
     func steelBrowserControlState(sessionID: String) async throws -> CodexJSON {
-        let (client, folder, raw, scope) = try await steelBrowserRecord(sessionID: sessionID)
+        let (client, folder, raw, scope) = try await steelBrowserRecord(sessionID: sessionID, allowTerminal:true)
+        if raw["status"] as? String != "live" { return raw }
         let state = await steelOwnerState(client: client, folder: folder, sessionID: sessionID, fallback: raw)
         guard isNetworkActive, scope == menuReceiptScope else { throw CancellationError() }
         var result = raw
@@ -1411,7 +1444,11 @@ final class AppStore: ObservableObject {
                 model: modelRef,
                 agent: agent ?? defaultOpenCodeAgent
             )
+            guard currentMessageClient(client), !Task.isCancelled else { return nil }
             let session = result.withModel(isOpenCodeFree ? modelRef : (result.model ?? modelRef))
+            // This creation route supplies no manual title. Even a nonempty
+            // native title here is generated and may be localized later.
+            setTitleOwnership(.pending, sessionID: session.id, scope: menuReceiptScope)
             rememberModel(session.model)
 
             if let projectID = project?.id ?? projects.first(where: { $0.canonical == directoryValue })?.id {
@@ -1438,8 +1475,8 @@ final class AppStore: ObservableObject {
         do {
             let messages = try await fetchAndPublishMessages(sessionID: sessionID, client: client, allowBusy: false)
             if !busySessions.contains(sessionID), let session = session(id: sessionID),
-               ChatContextTitle.isPlaceholder(session.displayTitle),
-               messages.contains(where: { $0.isAssistant && $0.isFinished && ChatContextTitle.marker(in: $0.rawDisplayText) != nil }) {
+               needsContextualTitle(session),
+               messages.contains(where: { $0.isAssistant && $0.isFinished && !$0.isError && $0.hasVisibleAnswer }) {
                 await autoTitleSession(session, firstMessage: "")
             }
         } catch {
@@ -1946,14 +1983,34 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func renameSession(_ session: SessionInfo, title: String) async {
+    func renameSession(_ session: SessionInfo, title: String, automatically: Bool = false) async {
         guard let client else { return }
 
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let scope = menuReceiptScope
+        let previous = titleOwnership(sessionID: session.id, scope: scope)
+
+        if automatically {
+            guard needsContextualTitle(self.session(id: session.id) ?? session) else { return }
+        } else {
+            // A user rename wins even if a completion is concurrently
+            // fetching the native title or applying a generated title.
+            setTitleOwnership(.manual, sessionID: session.id, scope: scope)
+            while namingSessions.contains(scope + "|" + session.id) {
+                do { try await Task.sleep(nanoseconds: 50_000_000) }
+                catch { return }
+                guard menuReceiptScope == scope, currentMessageClient(client) else { return }
+            }
+        }
 
         do {
+            guard menuReceiptScope == scope, currentMessageClient(client), !Task.isCancelled else { return }
             try await client.renameSession(sessionID: session.id, title: trimmed)
+            guard menuReceiptScope == scope, currentMessageClient(client), !Task.isCancelled else { return }
+            if automatically, titleOwnership(sessionID: session.id, scope: scope) != .manual {
+                setTitleOwnership(.resolved, sessionID: session.id, scope: scope)
+            }
             if let projectID = projectID(containing: session.id),
                var sessions = sessionsByProject[projectID],
                let index = sessions.firstIndex(where: { $0.id == session.id }) {
@@ -1961,6 +2018,9 @@ final class AppStore: ObservableObject {
                 sessionsByProject[projectID] = sessions
             }
         } catch {
+            if !automatically, menuReceiptScope == scope {
+                setTitleOwnership(previous, sessionID: session.id, scope: scope)
+            }
             reportError(error)
         }
     }
@@ -2205,9 +2265,10 @@ final class AppStore: ObservableObject {
         await syncInstruction(client: client, sessionID: sessionID, key: "opened-client-identity",
             value: clientIdentity + " Telegram is an optional integration, not this conversation channel. Do not claim to be a Telegram bot; report only verified integrations and tools.")
         await syncInstruction(client: client, sessionID: sessionID, key: "xtool", value: OpenCodeXtool.agentInstruction)
-        let currentTitle = (self.session(id: sessionID) ?? session)?.displayTitle ?? ""
+        let titleSession = self.session(id: sessionID) ?? session
+        let awaitingTitle = titleSession.map { needsContextualTitle($0) } ?? true
         await syncInstruction(client: client, sessionID: sessionID, key: "opened-title",
-                              value: ChatContextTitle.isPlaceholder(currentTitle) ? ChatContextTitle.instruction : nil)
+                              value: awaitingTitle ? ChatContextTitle.instruction : nil)
         let agentMCP = try? await client.fetchMCPServers()
         let catalogConnected = agentMCP?.contains(where: { $0.name == "opened_agent_memory" && $0.isConnected }) == true
         do { try await ensureAgentMemoryTool(catalogConnected) } catch { }
@@ -2267,6 +2328,10 @@ final class AppStore: ObservableObject {
 
     private var voiceInstructionDescription: String {
         switch speechProvider {
+        case .system: return "Local iOS speech synthesis."
+        case .elevenLabs: return "ElevenLabs Flash v2.5 with iOS speech fallback."
+        case .azureSpeech: return "Azure Speech neural voices with iOS speech fallback."
+        case .supertonic: return "Local Supertonic 3 synthesis with iOS speech fallback."
         case .openAI: return "OpenAI voice with iOS speech fallback."
         case .groq:
             return "Groq Orpheus for English, the iOS system voice for Russian."
@@ -2358,9 +2423,13 @@ final class AppStore: ObservableObject {
     func deleteSession(_ session: SessionInfo) async -> Bool {
         guard let client else { return false }
         errorMessage = nil
+        let titleScope = menuReceiptScope
 
         do {
             try await client.deleteSession(sessionID: session.id)
+            if titleScope == menuReceiptScope {
+                setTitleOwnership(nil, sessionID: session.id, scope: titleScope)
+            }
             removeSessionLocally(sessionID: session.id)
             return true
         } catch {
@@ -2605,6 +2674,10 @@ final class AppStore: ObservableObject {
 
         KeychainStore.delete(groqKeyKey)
         groqKeyPresent = false
+        if speechProvider == .groq { speechProvider = .system }
+        if ClientVoiceProvider.current == .groq {
+            UserDefaults.standard.set(ClientVoiceProvider.tinyASR.rawValue, forKey: ClientVoiceProvider.storageKey)
+        }
         groqServerConnected = false
         groqServerError = nil
         groqModelsError = nil
@@ -2645,6 +2718,10 @@ final class AppStore: ObservableObject {
 
     var voiceProviderConfigured: Bool {
         switch speechProvider {
+        case .system: return true
+        case .elevenLabs: return elevenLabsKeyPresent && ElevenLabsVoiceClient.hasKey
+        case .azureSpeech: return azureSpeechReady
+        case .supertonic: return SupertonicVoiceClient.isInstalled
         case .openAI: return true
         case .groq:
             return groqKeyPresent
@@ -2660,7 +2737,14 @@ final class AppStore: ObservableObject {
     }
 
     var voiceSettingsSubtitle: String {
-        let status = speechProvider == .openAI && !openAIVoiceKeyPresent ? "локальная речь iOS" : (voiceProviderConfigured ? "подключено" : "нужен ключ")
+        if speechProvider == .supertonic && !SupertonicVoiceClient.isInstalled {
+            return "Supertonic 3 · " + CatalogLanguage.text("модель не установлена", "model not installed", "модель не встановлена")
+        }
+        if speechProvider == .azureSpeech && azureSpeechKeyPresent && !azureSpeechReady {
+            return "Azure Speech · " + CatalogLanguage.text("выберите голос", "choose a voice", "виберіть голос")
+        }
+        let local = speechProvider == .system || (speechProvider == .openAI && !openAIVoiceKeyPresent) || (speechProvider == .supertonic && SupertonicVoiceClient.isInstalled)
+        let status = local ? "локальная речь iOS" : (voiceProviderConfigured ? "подключено" : "нужен ключ")
         return "\(speechProvider.serviceTitle) · \(status)"
     }
 
@@ -2703,6 +2787,7 @@ final class AppStore: ObservableObject {
 
     var voiceSpeechModelTitle: String {
         switch speechProvider {
+        case .system, .elevenLabs, .azureSpeech, .supertonic: return "iOS"
         case .openAI: return openAIVoiceKeyPresent ? "gpt-transcribe" : "iOS"
         case .groq:
             return GroqModelInfo.displayName(for: groqTranscriptionModel)
@@ -2723,6 +2808,7 @@ final class AppStore: ObservableObject {
 
     var voiceDialogueSpeechModel: String {
         switch speechProvider {
+        case .system, .elevenLabs, .azureSpeech, .supertonic: return "iOS Speech"
         case .openAI: return openAIVoiceKeyPresent ? "gpt-transcribe" : "iOS Speech"
         case .groq: return GroqModelInfo.displayName(for: groqTranscriptionModel)
         case .speechmatics: return speechmaticsLanguage.isMultilingual ? "Melia 1" : speechmaticsModel.title
@@ -2736,6 +2822,13 @@ final class AppStore: ObservableObject {
 
     var voiceTTSSubtitle: String {
         switch speechProvider {
+        case .system: return "Системный голос iOS"
+        case .azureSpeech: return azureSpeechReady ? "Azure Speech · Neural" : "Системный голос iOS"
+        case .supertonic: return SupertonicVoiceClient.isInstalled ? "Supertonic 3 · " + SupertonicVoiceClient.selectedVoice : "Системный голос iOS"
+        case .elevenLabs:
+            guard voiceTTSEnabled else { return "Системный голос iOS" }
+            let voice = elevenLabsVoices.first { $0.voiceID == elevenLabsVoiceID }?.name
+            return "ElevenLabs Flash v2.5" + (voice.map { " · " + $0 } ?? "")
         case .openAI: return openAIVoiceKeyPresent ? "OpenAI · \(openAIVoice)" : "Системный голос iOS"
         case .groq:
             if groqKeyPresent, groqTTSMode == .groq {
@@ -2755,8 +2848,12 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func voiceSpeech(text: String) async throws -> Data {
+    func voiceSpeech(text: String, language: String? = nil) async throws -> Data {
         switch speechProvider {
+        case .system: return try await VoiceAudioEngine().synthesizeSystemSpeech(text: text)
+        case .elevenLabs: return try await elevenLabsSpeech(text: text)
+        case .azureSpeech: return try await azureSpeech(text: text, language: language)
+        case .supertonic: return try await SupertonicVoiceClient.synthesize(text: text, language: language ?? AgentSynthesisLanguage.detect(text))
         case .openAI: return try await OpenAIVoiceClient.speak(text: text, voice: openAIVoice)
         case .groq:
             return try await groqSpeech(text: text)
@@ -2767,8 +2864,34 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Call only for an explicit agent-voice selection. Saving an STT/TTS
+    /// credential never changes either the active voice or its speech mode.
+    func selectAgentVoice(_ provider: SpeechProvider) {
+        switch provider {
+        case .system, .openAI, .elevenLabs, .azureSpeech, .supertonic:
+            break
+        case .groq:
+            groqTTSMode = .groq
+        case .speechmatics:
+            speechmaticsTTSMode = .speechmatics
+        case .deepgram:
+            deepgramTTSMode = .deepgram
+        }
+        speechProvider = provider
+    }
+
+    /// The catalog shows the voice actually used for synthesis, not merely
+    /// the old provider preference when its TTS mode is local or unavailable.
+    var effectiveAgentVoiceProvider: SpeechProvider {
+        voiceTTSEnabled ? speechProvider : .system
+    }
+
     var voiceTTSEnabled: Bool {
         switch speechProvider {
+        case .system: return false
+        case .azureSpeech: return azureSpeechReady
+        case .supertonic: return SupertonicVoiceClient.isInstalled
+        case .elevenLabs: return elevenLabsKeyPresent && ElevenLabsVoiceClient.hasKey && ElevenLabsVoiceClient.validVoiceID(elevenLabsVoiceID)
         case .openAI: return openAIVoiceKeyPresent
         case .groq:
             return groqKeyPresent && groqTTSMode == .groq
@@ -2780,19 +2903,31 @@ final class AppStore: ObservableObject {
     }
 
     var voiceTTSRequiresEnglish: Bool {
-        speechProvider != .deepgram && speechProvider != .openAI
+        speechProvider == .groq || speechProvider == .speechmatics
     }
 
-    func voiceUsesRemoteTTS(for text: String) -> Bool {
+    /// A custom synthesis provider can be cloud-backed or fully local.
+    /// Supertonic never sends text off-device.
+    func voiceUsesProviderTTS(for text: String, language: String? = nil) -> Bool {
         guard voiceTTSEnabled else { return false }
-        if voiceTTSRequiresEnglish, containsCyrillic(text) {
-            return false
+        if speechProvider == .azureSpeech {
+            let language = language ?? AgentSynthesisLanguage.detect(text)
+            guard let voice = azureSpeechVoiceIDs[language] else { return false }
+            return AzureSpeechVoiceClient.voiceID(voice, matches: language)
         }
+        if speechProvider == .supertonic {
+            return SupertonicVoiceClient.supports(language: language ?? AgentSynthesisLanguage.detect(text))
+        }
+        if voiceTTSRequiresEnglish, containsCyrillic(text) { return false }
         return true
+    }
+    func voiceUsesRemoteTTS(for text: String) -> Bool {
+        speechProvider != .supertonic && voiceUsesProviderTTS(for: text)
     }
 
     func voiceTranscribe(fileURL: URL) async throws -> String {
         switch speechProvider {
+        case .system, .elevenLabs, .azureSpeech, .supertonic: return try await LocalFileSpeech.recognize(fileURL)
         case .openAI: if openAIVoiceKeyPresent { return try await OpenAIVoiceClient.transcribe(fileURL: fileURL) }
             return try await LocalFileSpeech.recognize(fileURL)
         case .groq:
@@ -2802,6 +2937,130 @@ final class AppStore: ObservableObject {
         case .deepgram:
             return try await deepgramTranscribe(fileURL: fileURL)
         }
+    }
+
+    var azureSpeechReady: Bool {
+        azureSpeechKeyPresent && AzureSpeechVoiceClient.hasKey &&
+            azureSpeechVoiceIDs.contains { AzureSpeechVoiceClient.voiceID($0.value, matches: $0.key) }
+    }
+
+    /// Authenticate the resource and select only voices returned by its own region.
+    func connectAzureSpeech(key rawKey: String, region: AzureSpeechRegion) async throws {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generation = UUID()
+        azureSpeechCredentialGeneration = generation
+        let voices = try await AzureSpeechVoiceClient.voices(key: key, region: region)
+        try Task.checkCancellation()
+        guard generation == azureSpeechCredentialGeneration else { throw CancellationError() }
+        guard !voices.isEmpty else { throw AzureSpeechVoiceClient.Failure.invalidVoice }
+        try AzureSpeechVoiceClient.save(key: key, region: region)
+        azureSpeechKeyPresent = true
+        applyAzureSpeechVoices(voices)
+    }
+
+    func refreshAzureSpeechVoices() async throws {
+        guard let credentials = AzureSpeechVoiceClient.credentials else {
+            azureSpeechKeyPresent = false
+            azureSpeechVoices = []
+            throw AzureSpeechVoiceClient.Failure.invalidKey
+        }
+        let generation = azureSpeechCredentialGeneration
+        let voices = try await AzureSpeechVoiceClient.voices(key: credentials.key, region: credentials.region)
+        try Task.checkCancellation()
+        guard generation == azureSpeechCredentialGeneration,
+            AzureSpeechVoiceClient.credentials?.key == credentials.key,
+            AzureSpeechVoiceClient.credentials?.region == credentials.region else { throw CancellationError() }
+        guard !voices.isEmpty else { throw AzureSpeechVoiceClient.Failure.invalidVoice }
+        azureSpeechKeyPresent = true
+        applyAzureSpeechVoices(voices)
+    }
+
+    private func applyAzureSpeechVoices(_ voices: [AzureSpeechVoice]) {
+        azureSpeechVoices = voices
+        var selected: [String: String] = [:]
+        for language in AzureSpeechVoiceClient.supportedLanguages {
+            let candidates = voices.filter { $0.language == language }
+            if let old = azureSpeechVoiceIDs[language], candidates.contains(where: { $0.shortName == old }) {
+                selected[language] = old
+            } else {
+                let preferred: String = language == "ru" ? "ru-RU-SvetlanaNeural" :
+                    language == "uk" ? "uk-UA-PolinaNeural" : "en-US-JennyNeural"
+                selected[language] = candidates.first { $0.shortName == preferred }?.shortName ?? candidates.first?.shortName
+            }
+        }
+        azureSpeechVoiceIDs = selected
+    }
+
+    func removeAzureSpeechKey() {
+        azureSpeechCredentialGeneration = UUID()
+        AzureSpeechVoiceClient.removeKey()
+        azureSpeechKeyPresent = AzureSpeechVoiceClient.hasKey
+        if !azureSpeechKeyPresent {
+            azureSpeechVoices = []
+            azureSpeechVoiceIDs = [:]
+            if speechProvider == .azureSpeech { speechProvider = .system }
+        }
+    }
+
+    func azureSpeech(text: String, language: String? = nil) async throws -> Data {
+        let language = language ?? AgentSynthesisLanguage.detect(text)
+        guard let voiceID = azureSpeechVoiceIDs[language], AzureSpeechVoiceClient.voiceID(voiceID, matches: language)
+        else { throw AzureSpeechVoiceClient.Failure.invalidVoice }
+        return try await AzureSpeechVoiceClient.speak(text: text, voiceID: voiceID, speed: azureSpeechSpeed)
+    }
+
+    /// Voice metadata verifies a candidate key without a paid generation.
+    func connectElevenLabs(key rawKey: String) async throws {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generation = UUID()
+        elevenLabsCredentialGeneration = generation
+        let voices = try await ElevenLabsVoiceClient.voices(key: key)
+        try Task.checkCancellation()
+        guard generation == elevenLabsCredentialGeneration else { throw CancellationError() }
+        guard !voices.isEmpty else { throw ElevenLabsVoiceClient.Failure.invalidVoice }
+        guard KeychainStore.save(key, for: ElevenLabsVoiceClient.keyName) else {
+            throw GatewayError(CatalogLanguage.text("Не удалось сохранить ключ в Keychain.", "Could not save the key to Keychain.", "Не вдалося зберегти ключ у Keychain."))
+        }
+        elevenLabsKeyPresent = true
+        applyElevenLabsVoices(voices)
+    }
+
+    func refreshElevenLabsVoices() async throws {
+        guard let key = KeychainStore.read(ElevenLabsVoiceClient.keyName), !key.isEmpty else {
+            elevenLabsKeyPresent = false
+            elevenLabsVoices = []
+            throw ElevenLabsVoiceClient.Failure.invalidKey
+        }
+        let generation = elevenLabsCredentialGeneration
+        let voices = try await ElevenLabsVoiceClient.voices(key: key)
+        try Task.checkCancellation()
+        guard generation == elevenLabsCredentialGeneration,
+              KeychainStore.read(ElevenLabsVoiceClient.keyName) == key else { throw CancellationError() }
+        guard !voices.isEmpty else { throw ElevenLabsVoiceClient.Failure.invalidVoice }
+        elevenLabsKeyPresent = true
+        applyElevenLabsVoices(voices)
+    }
+
+    private func applyElevenLabsVoices(_ voices: [ElevenLabsVoice]) {
+        elevenLabsVoices = voices
+        if !voices.contains(where: { $0.voiceID == elevenLabsVoiceID }) {
+            elevenLabsVoiceID = voices.first?.voiceID ?? ""
+        }
+    }
+
+    func removeElevenLabsKey() {
+        elevenLabsCredentialGeneration = UUID()
+        KeychainStore.delete(ElevenLabsVoiceClient.keyName)
+        elevenLabsKeyPresent = ElevenLabsVoiceClient.hasKey
+        if !elevenLabsKeyPresent {
+            elevenLabsVoices = []
+            elevenLabsVoiceID = ""
+            if speechProvider == .elevenLabs { speechProvider = .system }
+        }
+    }
+
+    func elevenLabsSpeech(text: String) async throws -> Data {
+        try await ElevenLabsVoiceClient.speak(text: text, voiceID: elevenLabsVoiceID, speed: elevenLabsSpeed)
     }
 
     func connectSpeechmatics(key rawKey: String) async -> Bool {
@@ -2820,7 +3079,6 @@ final class AppStore: ObservableObject {
             )
             KeychainStore.save(trimmedKey, for: speechmaticsKeyKey)
             speechmaticsKeyPresent = true
-            speechProvider = .speechmatics
             return true
         } catch {
             speechmaticsError = error.localizedDescription
@@ -2874,6 +3132,10 @@ final class AppStore: ObservableObject {
     func disconnectSpeechmatics() {
         KeychainStore.delete(speechmaticsKeyKey)
         speechmaticsKeyPresent = false
+        if speechProvider == .speechmatics { speechProvider = .system }
+        if ClientVoiceProvider.current == .speechmatics {
+            UserDefaults.standard.set(ClientVoiceProvider.tinyASR.rawValue, forKey: ClientVoiceProvider.storageKey)
+        }
         speechmaticsError = nil
     }
 
@@ -2890,7 +3152,6 @@ final class AppStore: ObservableObject {
             try await DeepgramClient().verifyKey(trimmedKey)
             KeychainStore.save(trimmedKey, for: deepgramKeyKey)
             deepgramKeyPresent = true
-            speechProvider = .deepgram
             return true
         } catch {
             deepgramError = error.localizedDescription
@@ -2939,6 +3200,10 @@ final class AppStore: ObservableObject {
     func disconnectDeepgram() {
         KeychainStore.delete(deepgramKeyKey)
         deepgramKeyPresent = false
+        if speechProvider == .deepgram { speechProvider = .system }
+        if ClientVoiceProvider.current == .deepgram {
+            UserDefaults.standard.set(ClientVoiceProvider.tinyASR.rawValue, forKey: ClientVoiceProvider.storageKey)
+        }
         deepgramError = nil
     }
 
@@ -3909,12 +4174,44 @@ final class AppStore: ObservableObject {
 
     private var namingSessions: Set<String> = []
 
+    /// Only chats created by this client in a known pending state may have a
+    /// non-placeholder native title corrected. Untracked remote titles may
+    /// be manual; never silently replace them.
+    private enum TitleOwnership: String {
+        case pending, manual, resolved
+    }
+
+    private func titleOwnershipKey(sessionID: String, scope: String) -> String {
+        "openedchat.contextualTitle." + scope + "." + sessionID
+    }
+
+    private func titleOwnership(sessionID: String, scope: String) -> TitleOwnership? {
+        guard !scope.isEmpty, let raw = UserDefaults.standard.string(forKey: titleOwnershipKey(sessionID: sessionID, scope: scope)) else { return nil }
+        return TitleOwnership(rawValue: raw)
+    }
+
+    private func setTitleOwnership(_ ownership: TitleOwnership?, sessionID: String, scope: String) {
+        guard !scope.isEmpty else { return }
+        let key = titleOwnershipKey(sessionID: sessionID, scope: scope)
+        if let ownership { UserDefaults.standard.set(ownership.rawValue, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    private func needsContextualTitle(_ session: SessionInfo) -> Bool {
+        switch titleOwnership(sessionID: session.id, scope: menuReceiptScope) {
+        case .manual, .resolved: return false
+        case .pending: return true
+        case nil: return ChatContextTitle.isPlaceholder(session.title ?? "")
+        }
+    }
+
     func autoTitleSession(_ session: SessionInfo, firstMessage: String) async {
-        guard ChatContextTitle.isPlaceholder((self.session(id: session.id) ?? session).displayTitle),
-              isNetworkActive, !Task.isCancelled, !namingSessions.contains(session.id) else { return }
         let scope = menuReceiptScope
-        namingSessions.insert(session.id)
-        defer { namingSessions.remove(session.id) }
+        let namingKey = scope + "|" + session.id
+        guard needsContextualTitle(self.session(id: session.id) ?? session),
+              isNetworkActive, !scope.isEmpty, !Task.isCancelled, !namingSessions.contains(namingKey) else { return }
+        namingSessions.insert(namingKey)
+        defer { namingSessions.remove(namingKey) }
         let messages = messagesBySession[session.id] ?? []
         let userIndices = messages.indices.filter { messages[$0].isUser }
         var openingQuestion: String?
@@ -3936,13 +4233,18 @@ final class AppStore: ObservableObject {
                 openingAnswer = answer
             }
             if let title = ChatContextTitle.make(question: openingQuestion ?? question,
-                                                 answer: answer, completed: true),
+                                                 answer: answer, completed: true, openingAnswer: openingAnswer),
                ChatContextTitle.isNativeTitle(title, question: openingQuestion ?? question, answer: openingAnswer ?? answer) {
                 generatedTitle = title
                 break
             }
         }
-        guard openingQuestion != nil else { return }
+        guard let openingQuestion, let openingAnswer else { return }
+        // Track existing placeholder sessions before the engine can assign
+        // an English native title to this first successful turn.
+        if titleOwnership(sessionID: session.id, scope: scope) == nil {
+            setTitleOwnership(.pending, sessionID: session.id, scope: scope)
+        }
         if let projectID = projectID(containing: session.id), let client,
            let project = projects.first(where: { $0.id == projectID }),
            let fresh = try? await client.fetchSessions(project: project),
@@ -3951,9 +4253,17 @@ final class AppStore: ObservableObject {
         }
         guard !Task.isCancelled, isNetworkActive, scope == menuReceiptScope else { return }
         let current = self.session(id: session.id) ?? session
-        guard ChatContextTitle.isPlaceholder(current.displayTitle),
-              let generatedTitle else { return }
-        await renameSession(current, title: generatedTitle)
+        guard needsContextualTitle(current) else { return }
+        let native = current.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if ChatContextTitle.isNativeTitle(native, question: openingQuestion, answer: openingAnswer),
+           ChatContextTitle.isLanguageCompatible(native, question: openingQuestion, answer: openingAnswer) {
+            setTitleOwnership(.resolved, sessionID: session.id, scope: scope)
+            return
+        }
+        let corrected = generatedTitle ?? ChatContextTitle.make(question: openingQuestion,
+                                                                answer: openingAnswer, completed: true, nativeTitle: native)
+        guard let corrected else { return }
+        await renameSession(current, title: corrected, automatically: true)
     }
 
     func clearError() {
@@ -4352,6 +4662,10 @@ final class AppStore: ObservableObject {
 
         settings["speech"] = [
             "provider": speechProvider.rawValue,
+            "elevenLabsVoiceID": ElevenLabsVoiceClient.validVoiceID(elevenLabsVoiceID) ? elevenLabsVoiceID : "",
+            "elevenLabsSpeed": elevenLabsSpeed.isFinite ? min(1.2, max(0.7, elevenLabsSpeed)) : 1,
+            "azureSpeechVoiceIDs": azureSpeechVoiceIDs.filter { AzureSpeechVoiceClient.voiceID($0.value, matches: $0.key) },
+            "azureSpeechSpeed": azureSpeechSpeed.isFinite ? min(1.2, max(0.7, azureSpeechSpeed)) : 1,
             "speechmaticsLanguage": speechmaticsLanguage.rawValue,
             "speechmaticsModel": speechmaticsModel.rawValue,
             "speechmaticsRegion": speechmaticsRegion.rawValue,
@@ -4430,6 +4744,18 @@ final class AppStore: ObservableObject {
             if let value = speech["provider"] as? String,
                let provider = SpeechProvider(rawValue: value) {
                 speechProvider = provider
+            }
+            if let value = speech["elevenLabsVoiceID"] as? String, ElevenLabsVoiceClient.validVoiceID(value) {
+                elevenLabsVoiceID = value
+            }
+            if let value = speech["elevenLabsSpeed"] as? Double, value.isFinite {
+                elevenLabsSpeed = min(1.2, max(0.7, value))
+            }
+            if let value = speech["azureSpeechVoiceIDs"] as? [String: String] {
+                azureSpeechVoiceIDs = value.filter { AzureSpeechVoiceClient.voiceID($0.value, matches: $0.key) }
+            }
+            if let value = speech["azureSpeechSpeed"] as? Double, value.isFinite {
+                azureSpeechSpeed = min(1.2, max(0.7, value))
             }
 
             if let value = speech["speechmaticsLanguage"] as? String,

@@ -139,15 +139,22 @@ enum CLIHubCatalog {
     static func check(_ tool: CLIHubTool, engine: String) -> String {
         let deps = tool.dependencies.map(quote).joined(separator: " ")
         return shell("""
-        printf 'OPENED_CLI_OS=%s\\n' "$(uname -s 2>/dev/null || echo unknown)"
-        printf 'OPENED_CLI_ARCH=%s\\n' "$(uname -m 2>/dev/null || echo unknown)"
-        printf 'OPENED_CLI_CORES=%s\\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo unknown)"
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        for field in os arch cores distro version package_manager; do
+          value=$(/usr/bin/python3 -I "$profile" field "$field") || value=unknown
+          printf 'OPENED_CLI_%s=%s\\n' "$(printf '%s' "$field" | tr a-z A-Z)" "$value"
+        done
         if [ -r /proc/meminfo ]; then awk '$1=="MemTotal:" {printf "OPENED_CLI_RAM=%s\\n",$2}' /proc/meminfo; fi
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
-          if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import sys, venv, ensurepip; assert sys.version_info >= (3,11)' >/dev/null 2>&1; then echo OPENED_CLI_PYTHON=1; fi
-          if command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>20||(a===20&&b>=19)?0:1)' >/dev/null 2>&1; then echo OPENED_CLI_RAE_NODE=1; else echo OPENED_CLI_RAE_NODE=0; fi
-        elif command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then echo OPENED_CLI_PYTHON=1; fi
+          kind=reverse
+          if /usr/bin/python3 -I "$profile" node reverse \(engine) >/dev/null; then echo OPENED_CLI_RAE_NODE=1; else echo OPENED_CLI_RAE_NODE=0; fi
+        else
+          kind=cli-hub
+        fi
+        if /usr/bin/python3 -I "$profile" python "$kind" >/dev/null; then echo OPENED_CLI_PYTHON=1; fi
         if command -v git >/dev/null 2>&1; then echo OPENED_CLI_GIT=1; fi
+        hint=$(/usr/bin/python3 -I "$profile" hint python3 python3-venv git) || hint=""
+        printf 'OPENED_CLI_NATIVE_HINT=%s\\n' "$hint"
         for dep in \(deps.isEmpty ? "''" : deps); do
           [ -z "$dep" ] || command -v "$dep" >/dev/null 2>&1 || printf 'OPENED_CLI_MISSING=%s\\n' "$dep"
         done
@@ -158,7 +165,7 @@ enum CLIHubCatalog {
           done
           printf 'OPENED_CLI_BROWSER=%s\\n' "$browser"
         fi
-        if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null && { [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && sudo -n true >/dev/null 2>&1; }; }; then echo OPENED_CLI_APT=1; fi
+        if [ "$(/usr/bin/python3 -I "$profile" field apt_supported || true)" = 1 ] && [ -x /usr/bin/apt-get ] && { [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && sudo -n true >/dev/null 2>&1; }; }; then echo OPENED_CLI_APT=1; fi
         if [ \(quote(tool.canInstall ? "yes" : "no")) = yes ]; then
         state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) \(quote("cli-hub:" + tool.id))) || exit 1
         printf '%s\\n' "$state"
@@ -183,8 +190,11 @@ enum CLIHubCatalog {
         let args = packages.map(quote).joined(separator: " ")
         return shell("""
         set -eu
+        unset APT_CONFIG
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        [ "$(/usr/bin/python3 -I "$profile" field apt_supported)" = 1 ] || exit 1
         export LC_ALL=C
-        plan=$(apt-get -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
+        plan=$(/usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
         changes=$(printf '%s\\n' "$plan" | awk '/^Inst / || /^Remv / {print}')
         if printf '%s\\n' "$changes" | awk '$1=="Remv" || ($1=="Inst" && substr($3,1,1)=="[") {bad=1} END{exit !bad}'; then
           echo 'APT would upgrade or remove existing packages; manual setup required.'; exit 1
@@ -193,7 +203,7 @@ enum CLIHubCatalog {
         printf '%s\\n' "$changes" | awk '/^Inst / {n++} END {printf "OPENED_CLI_APT_COUNT=%d\\n",n}'
         fingerprint=$(printf '%s\\n' "$changes" | sha256sum | cut -d ' ' -f 1)
         printf 'OPENED_CLI_APT_HASH=%s\\n' "$fingerprint"
-        if uris=$(apt-get --print-uris --yes --download-only -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args)); then
+        if uris=$(/usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false --print-uris --yes --download-only -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args)); then
           printf '%s\\n' "$uris" | awk 'substr($1,1,1)==sprintf("%c",39) && $3 ~ /^[0-9]+$/ {sum+=$3} END {printf "OPENED_CLI_APT_BYTES=%.0f\\n",sum}'
         fi
         echo OPENED_CLI_PLAN_OK
@@ -209,30 +219,33 @@ enum CLIHubCatalog {
         let source = tool.pypiWheel ?? ("git+https://github.com/HKUDS/CLI-Anything.git@" + revision + "#subdirectory=" + tool.sourcePath)
         let args = packages.map(quote).joined(separator: " ")
         let prepare = packages.isEmpty ? "" : """
+        unset APT_CONFIG
+        [ "$(/usr/bin/python3 -I "$profile" verified-field apt_supported)" = 1 ] || exit 1
         export LC_ALL=C
-        plan=$(apt-get -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
+        plan=$(/usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -s -o Debug::NoLocking=1 --no-remove --no-upgrade --no-install-recommends install -- \(args))
         changes=$(printf '%s\\n' "$plan" | awk '/^Inst / || /^Remv / {print}')
         if printf '%s\\n' "$changes" | awk '$1=="Remv" || ($1=="Inst" && substr($3,1,1)=="[") {bad=1} END{exit !bad}'; then
           echo 'APT would upgrade or remove existing packages; manual setup required.'; exit 1
         fi
         hash=$(printf '%s\\n' "$changes" | sha256sum | cut -d ' ' -f 1)
         [ "$hash" = \(quote(approvedPlanHash ?? "")) ] || { echo 'The planned packages changed; reopen installation and confirm again.'; exit 1; }
-        if [ "$(id -u)" = 0 ]; then apt-get install -y --no-remove --no-upgrade --no-install-recommends -- \(args)
-        else sudo -n apt-get install -y --no-remove --no-upgrade --no-install-recommends -- \(args); fi
+        if [ "$(id -u)" = 0 ]; then /usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false install -y --no-remove --no-upgrade --no-install-recommends -- \(args)
+        else sudo -n /usr/bin/apt-get -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false install -y --no-remove --no-upgrade --no-install-recommends -- \(args); fi
         """
         return shell("""
         set -eu
-        [ "$(uname -s)" = Linux ] || { echo 'Linux setup only'; exit 1; }
+        profile="$HOME/.local/share/openedchat/host-profile.py"
+        /usr/bin/python3 -I "$profile" verify >/dev/null
         manager="$HOME/.local/share/openedchat/integration-isolator.py"
         /usr/bin/python3 -I "$manager" status \(engine) \(quote("cli-hub:" + tool.id)) >/dev/null
         \(prepare)
-        command -v python3 >/dev/null
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
-          python3 -I -c 'import sys, venv, ensurepip; assert sys.version_info >= (3,11)' || { echo 'Python 3.11+ with venv is required; install separately.'; exit 1; }
+          kind=reverse
         else
+          kind=cli-hub
           command -v git >/dev/null
-          python3 -c 'import venv, ensurepip'
         fi
+        python=$(/usr/bin/python3 -I "$profile" python "$kind" --verify)
         umask 077
         base="$HOME/.local/share/openedchat/cli-hub"
         mkdir -p -- "$base"
@@ -255,12 +268,12 @@ enum CLIHubCatalog {
           rm -f -- "$target/.opened-ready"
           # Rebuild only this explicitly confirmed, app-managed environment. Never
           # reuse arbitrary installed Python packages or project-local imports.
-          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- /usr/bin/python3 -I -m venv --clear "$target" || { printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"; exit 1; }
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$python" -I -m venv --clear "$target" || { printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"; exit 1; }
           printf '%s\\n' reverse-api-engineer-0.20.0 > "$target/.opened-managed"
         else
           mkdir -p -- "$target"
           rm -f -- "$target/.opened-ready"
-          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- /usr/bin/python3 -I -m venv "$target"
+          /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$python" -I -m venv "$target"
         fi
         if [ \(quote(tool.id)) = reverse-api-engineer ]; then
           /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/python" -I -m pip --isolated --disable-pip-version-check --no-input install --index-url https://pypi.org/simple --only-binary=:all: \(quote(source))
@@ -270,6 +283,15 @@ enum CLIHubCatalog {
           /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/python" -I -m pip --isolated --disable-pip-version-check install \(quote(source))
           test -x "$target/bin/\(tool.executable)"
           /usr/bin/python3 -I "$manager" stage \(engine) \(quote("cli-hub:" + tool.id)) --stage "$target" -- "$target/bin/\(tool.executable)" --help >/dev/null
+        fi
+        if [ \(quote(tool.id)) = reverse-api-engineer ]; then
+          if pair=$(/usr/bin/python3 -I "$profile" node reverse \(engine) --verify 2>/dev/null); then
+            tmpnode=$(mktemp "$target/.node-path.XXXXXXXX")
+            printf '%s\\n' "$pair" | sed -n '1p' > "$tmpnode"
+            mv -Tf -- "$tmpnode" "$target/.opened-node-path"
+          else
+            rm -f -- "$target/.opened-node-path"
+          fi
         fi
         printf '%s\\n' \(quote(revision)) > "$target/.opened-ready"
         du -sk "$target" 2>/dev/null | awk '{print "OPENED_CLI_INSTALLED_KIB=" $1}' || true

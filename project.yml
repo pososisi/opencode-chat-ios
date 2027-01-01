@@ -6,11 +6,18 @@ options:
   createIntermediateGroups: true
   developmentLanguage: ru
 
+packages:
+  TinyASRSwift:
+    url: https://github.com/cayde-6/TinyASRSwift.git
+    revision: 706a0c8591e524e80a542babc6b07658ccfcd8cb
+  Supertonic:
+    path: ThirdParty/SupertonicPackage
+
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.79"
-    CURRENT_PROJECT_VERSION: "90"
+    MARKETING_VERSION: "0.9.80"
+    CURRENT_PROJECT_VERSION: "91"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -46,9 +53,21 @@ targets:
         buildPhase: resources
       - path: Gateway/integration-isolator.py
         buildPhase: resources
+      - path: Gateway/host-profile.py
+        buildPhase: resources
       - path: Gateway/opencode-install.sh
         buildPhase: resources
       - path: Resources
+        buildPhase: resources
+      - path: ThirdParty/SupertonicNotices
+        type: folder
+        buildPhase: resources
+      - path: ThirdParty/TinyASRNotices
+        type: folder
+        buildPhase: resources
+      - path: ThirdParty/TinyASRModels
+        type: folder
+        optional: true
         buildPhase: resources
     settings:
       base:
@@ -58,6 +77,10 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconInk AppIconGraphite AppIconPearl AppIconOcean AppIconSky AppIconMint AppIconLime AppIconCoral AppIconSunset AppIconMidnight AppIconGold"
     dependencies:
+      - package: TinyASRSwift
+        product: TinyASR
+      - package: Supertonic
+        product: Supertonic
       - target: OpenedChatLiveWork
         embed: true
     entitlements:
@@ -95,7 +118,7 @@ targets:
         NSPhotoLibraryUsageDescription: "Доступ нужен для галереи из трёх колонок. В чат добавляются только выбранные фото и видео."
         NSCameraUsageDescription: "Снимок с камеры прикрепляется к сообщению в чате."
         NSSpeechRecognitionUsageDescription: "Диктовка преобразует речь в текст запроса Codex на устройстве."
-        NSMicrophoneUsageDescription: "Микрофон нужен для голосового диалога с агентом."
+        NSMicrophoneUsageDescription: "Микрофон нужен для записи голосовых сообщений и локального распознавания речи."
         NSMotionUsageDescription: "Движение iPhone используется только для анимации иконки на странице о приложении."
 
   OpenedChatLiveWork:

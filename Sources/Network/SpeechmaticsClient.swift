@@ -32,7 +32,7 @@ enum SpeechmaticsError: LocalizedError {
 struct SpeechmaticsClient {
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = VoiceProviderHTTPS.session) {
         self.session = session
     }
 
@@ -118,28 +118,25 @@ struct SpeechmaticsClient {
         let (data, response) = try await send(request)
         try validate(response: response, data: data)
 
-        let job = try? JSONDecoder().decode(JobResponse.self, from: data)
-        if let text = job?.txt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty {
-            if let jobID = job?.id {
-                await deleteJob(jobID: jobID, key: key, region: region)
-            }
-            return text
-        }
-        if job?.status == "rejected" {
-            throw SpeechmaticsError.rejected(Self.errorMessage(from: data))
-        }
-        guard let jobID = job?.id, !jobID.isEmpty else {
+        guard let job = try? JSONDecoder().decode(JobResponse.self, from: data),
+              Self.validJobID(job.id) else {
             throw SpeechmaticsError.decoding
         }
-
-        let transcript = try await fetchTranscript(
-            jobID: jobID,
-            key: key,
-            region: region
-        )
-        await deleteJob(jobID: jobID, key: key, region: region)
-        return transcript
+        let jobID = job.id
+        // Delete only this newly submitted transcript, including on a failed
+        // or cancelled poll. Cleanup is best effort; the provider's retention
+        // policy applies when the cleanup request cannot complete.
+        defer {
+            Task.detached(priority: .utility) {
+                await self.deleteJob(jobID: jobID, key: key, region: region)
+            }
+        }
+        try Task.checkCancellation()
+        if job.status == "rejected" { throw SpeechmaticsError.rejected(nil) }
+        if let text = job.txt?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            return text
+        }
+        return try await fetchTranscript(jobID: jobID, key: key, region: region)
     }
 
     func speech(key: String, voice: SpeechmaticsVoice, text: String) async throws -> Data {
@@ -166,7 +163,14 @@ struct SpeechmaticsClient {
         return data
     }
 
+    private static func validJobID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
     private func deleteJob(jobID: String, key: String, region: SpeechmaticsRegion) async {
+        guard Self.validJobID(jobID) else { return }
         var request = URLRequest(
             url: region.baseURL
                 .appendingPathComponent("jobs")
@@ -175,7 +179,7 @@ struct SpeechmaticsClient {
         request.httpMethod = "DELETE"
         request.timeoutInterval = 15
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        _ = try? await session.data(for: request)
+        _ = try? await send(request)
     }
 
     private func fetchTranscript(
@@ -183,6 +187,7 @@ struct SpeechmaticsClient {
         key: String,
         region: SpeechmaticsRegion
     ) async throws -> String {
+        guard Self.validJobID(jobID) else { throw SpeechmaticsError.decoding }
         let deadline = Date().addingTimeInterval(75)
 
         while Date() < deadline {
@@ -209,11 +214,11 @@ struct SpeechmaticsClient {
             let (data, response) = try await send(request)
             if let http = response as? HTTPURLResponse {
                 if http.statusCode == 404 {
-                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    try await Task.sleep(nanoseconds: 700_000_000)
                     continue
                 }
                 if http.statusCode == 410 {
-                    throw SpeechmaticsError.rejected(Self.errorMessage(from: data))
+                    throw SpeechmaticsError.rejected(nil)
                 }
             }
 
@@ -224,7 +229,7 @@ struct SpeechmaticsClient {
             if let text, !text.isEmpty {
                 return text
             }
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try await Task.sleep(nanoseconds: 700_000_000)
         }
 
         throw SpeechmaticsError.server(
@@ -234,7 +239,12 @@ struct SpeechmaticsClient {
 
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
-            return try await session.data(for: request)
+            return try await VoiceProviderHTTPS.data(for: request,
+                allowedHosts: ["eu1.asr.api.speechmatics.com", "us1.asr.api.speechmatics.com",
+                               "au1.asr.api.speechmatics.com", "preview.tts.speechmatics.com"],
+                session: session)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
@@ -243,7 +253,7 @@ struct SpeechmaticsClient {
     }
 
     private func validate(response: URLResponse, data: Data) throws {
-        guard let http = response as? HTTPURLResponse else { return }
+        guard let http = response as? HTTPURLResponse else { throw SpeechmaticsError.decoding }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
                 throw SpeechmaticsError.invalidKey
@@ -253,34 +263,8 @@ struct SpeechmaticsClient {
                     "Слишком много запросов к Speechmatics. Подождите немного."
                 )
             }
-            throw SpeechmaticsError.server(
-                Self.errorMessage(from: data)
-                    ?? "Speechmatics вернул ошибку \(http.statusCode)."
-            )
+            throw SpeechmaticsError.server("Speechmatics вернул ошибку HTTP \(http.statusCode).")
         }
-    }
-
-    private static func errorMessage(from data: Data) -> String? {
-        struct Envelope: Decodable {
-            let detail: String?
-            let message: String?
-            let error: String?
-        }
-
-        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
-            for value in [decoded.detail, decoded.message, decoded.error] {
-                if let value, !value.isEmpty {
-                    return value
-                }
-            }
-        }
-
-        let raw = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let raw, !raw.isEmpty, raw.count < 300 {
-            return raw
-        }
-        return nil
     }
 
     private struct JobResponse: Decodable {

@@ -16,8 +16,16 @@ assert 'if !locked && !accessLocked && reviewerScope == scope { readOnly = true 
 assert 'if !locked && !accessLocked && reviewerScope == scope { readOnly = false }' in menu
 assert 'mode == .plan && !api.supportsAdvisoryPlan' in menu
 assert 'nativeMode != .blocked' in desk
-for method in ['openVoiceConversation()', 'submitVoiceTranscript(_ text:', 'send(confirmedNative:']:
-    assert 'guard nativeLaunchAllowed' in desk.split('func '+method,1)[1].split('\n    }',1)[0]
+# The recorder can only appear when launch is permitted. Both recording
+# choices still use the normal send() validation and explicit native consent.
+voice = desk.split('private var voiceShortcut:', 1)[1].split('private var prepared:', 1)[0]
+assert 'nativeLaunchAllowed' in voice and 'active.isEmpty' in voice
+voice_send = desk.split('private var voiceSendAllowed:', 1)[1].split('private func sendVoiceText(', 1)[0]
+assert 'nativeLaunchAllowed' in voice_send and 'showingThread' in voice_send and '!confirmNativeTurn' in voice_send and 'active.isEmpty' in voice_send
+for method in ['sendVoiceText(', 'sendVoiceAudio(']:
+    callback = desk.split('func '+method,1)[1].split('\n    }',1)[0]
+    assert 'guard voiceSendAllowed' in callback and 'if canSend { send() }' in callback
+assert 'guard nativeLaunchAllowed' in desk.split('func send(confirmedNative:',1)[1].split('\n    }',1)[0]
 assert 'guard confirmedNative || !needsNativeLaunchConfirmation else' in desk
 assert 'api.nativeAccessRequired && !["hermes", "ensemble"].contains(api.engineID)' in desk
 assert 'if ["hermes", "ensemble"].contains(api.engineID) && mode == .confirm' in menu
@@ -35,6 +43,7 @@ assert 'hermesProviderSection' not in menu
 assert 'setHermesProviderVisible(groupID, !provider.active)' in menu
 assert 'deletingID = info["id"] as? String ?? provider.id' in menu
 assert 'hermesProviderIdentity(item)' in gateway and 'if hermesProvidersSupported { try await loadHermesProviders() }' in gateway
-assert 'if needsNativeLaunchConfirmation { voiceNeedsNativeConfirmation = true; return true }' in desk
+assert 'isPresented: $confirmNativeTurn' in desk and 'send(confirmedNative: true)' in desk
+assert 'voiceNeedsNativeConfirmation' not in desk
 assert 'Plan для новых чатов' in read('Sources/Views/ChatView.swift')
-print('All chat access menus: native modes, advisory limits, launch block, voice and launch confirmations')
+print('All chat access menus: native modes, advisory limits, launch block, inline recording uses ordinary launch confirmations')

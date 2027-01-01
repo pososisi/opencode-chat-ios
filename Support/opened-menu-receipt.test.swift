@@ -15,16 +15,31 @@ import Foundation
         let rae = CLIHubCatalog.tool("reverse-api-engineer")!
         precondition(rae.canInstall && rae.isReverseAPIEngineer && rae.version == "0.20.0" && rae.sourcePath.isEmpty)
         precondition(CLIHubCatalog.plan(rae, packages: ["git"]) == nil)
-        precondition(CLIHubCatalog.install(rae, packages: ["python3"]) == nil)
-        precondition(CLIHubCatalog.install(rae)?.contains("reverse_api_engineer-0.20.0-py3-none-any.whl#sha256=") == true)
+        for engine in TelegramAccount.engines {
+            precondition(CLIHubCatalog.install(rae, engine: engine, packages: ["python3"]) == nil)
+            let install = CLIHubCatalog.install(rae, engine: engine)
+            precondition(install?.contains("reverse_api_engineer-0.20.0-py3-none-any.whl#sha256=") == true)
+            precondition(install?.contains("status " + engine + " ") == true)
+            precondition(install?.contains("stage " + engine + " ") == true)
+            precondition(install?.contains("cli-hub:reverse-api-engineer") == true)
+        }
         precondition(!OpenedMenuReceipt(service: "cli-hub", state: .installed, plugin: "unlisted").valid)
         for tool in BrowserDevelopmentCLI.allCases {
             precondition(OpenedMenuReceipt(service: tool.rawValue, state: .installed).valid)
-            precondition(tool.installScript.contains("--ignore-scripts"))
-            precondition(tool.installScript.contains(tool.integrity))
-            precondition(tool.installScript.contains(tool.tarball))
-            precondition(!tool.installScript.contains("playwright install"))
-            precondition(tool.executablePath.contains("/node_modules/.bin/"))
+            // Callers now launch through the mandatory isolator, never directly
+            // from node_modules/.bin. Installation still verifies that link.
+            precondition(tool.executablePath.hasSuffix("/openedchat/integration-isolator.py"))
+            for engine in TelegramAccount.engines {
+                let install = tool.installScript(engine: engine)
+                precondition(install.contains("--ignore-scripts"))
+                precondition(install.contains(tool.integrity))
+                precondition(install.contains(tool.tarball))
+                precondition(!install.contains("playwright install"))
+                precondition(install.contains("status " + engine + " " + tool.rawValue))
+                precondition(install.contains("stage " + engine + " " + tool.rawValue))
+                precondition(install.contains("node_modules") && install.contains(".bin") && install.contains("realpathSync(link)!==target"))
+                precondition(tool.probeScript(engine: engine).contains("status " + engine + " " + tool.rawValue))
+            }
         }
         precondition(OpenedMenuReceipt(service: "context7", state: .configured).valid)
         precondition(OpenedMenuReceipt(service: "egm-review", state: .unverified).valid)

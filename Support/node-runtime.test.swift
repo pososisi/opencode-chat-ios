@@ -17,6 +17,24 @@ import Foundation
         precondition(IntegrationNodeRuntime.parseInstalled("OPENED_NODE:/usr/bin/node\nOPENED_NODE_VERSION:invalid") == nil)
         precondition(!IntegrationNodeRuntime.checkCommand().contains("split('.')"))
         precondition(!IntegrationNodeRuntime.checkCommand(contextMode: true).contains("split('.')"))
-        print("Node runtime version parsing passed")
+
+        // All engines must resolve a scoped verified Node pair.
+        for engine in ["opencode", "opencode-free", "codex", "claude", "hermes", "ensemble"] {
+            for (contextMode, kind) in [(false, "gateway"), (true, "context")] {
+                let expected = "host-profile.py\" node " + kind + " '" + engine + "'"
+                precondition(IntegrationNodeRuntime.checkCommand(contextMode: contextMode, engine: engine).contains(expected))
+                precondition(IntegrationNodeRuntime.ensureScript(contextMode: contextMode, engine: engine).contains(expected))
+            }
+        }
+        // Shell-significant characters remain a single literal token.
+        let engine = "test';$(echo BAD)"
+        let quotedEngine = #"'test'\'';$(echo BAD)'"#
+        precondition(IntegrationNodeRuntime.probe(engine: engine).contains("node gateway " + quotedEngine))
+        let ensure = IntegrationNodeRuntime.ensureScript(engine: "codex")
+        precondition(ensure.contains("host-profile.py"))
+        precondition(ensure.contains("$profile\" verify"))
+        precondition(ensure.contains("$profile\" gnu-node"))
+        precondition(ensure.contains("sha256sum -c -"))
+        print("Node runtime version parsing and scoped command checks passed")
     }
 }

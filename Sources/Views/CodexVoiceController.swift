@@ -48,7 +48,7 @@ final class CodexVoiceController: ObservableObject {
         if !enabled, phase == .idle {
             work?.cancel()
             work = nil
-            audio.stopAll()
+            audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         }
         if enabled, canListen, conversationActive, phase == .idle {
             problem = nil
@@ -92,7 +92,7 @@ final class CodexVoiceController: ObservableObject {
     }
 
     private func beginRecording(conversation: Bool) {
-        guard phase == .idle else { return }
+        guard phase == .idle, !VoiceMessageRecorder.microphoneInUse else { return }
         problem = nil
         phase = .preparing
         let token = UUID()
@@ -103,6 +103,7 @@ final class CodexVoiceController: ObservableObject {
                 return
             }
             guard !conversation || conversationActive else { return }
+            guard !VoiceMessageRecorder.microphoneInUse else { conversationFailed("Микрофон занят."); return }
             do {
                 audio.configureSession()
                 try audio.startRecording()
@@ -144,7 +145,7 @@ final class CodexVoiceController: ObservableObject {
 
     private func finishDictation(store: AppStore, onTranscript: @escaping (String) -> Void) {
         transcribe(store: store) { [weak self] text in
-            self?.audio.stopAll()
+            self?.audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
             self?.phase = .idle
             if !text.isEmpty { onTranscript(text) }
         }
@@ -157,7 +158,7 @@ final class CodexVoiceController: ObservableObject {
             if text.isEmpty {
                 self.phase = .idle
                 if self.autoLoop { self.beginRecording(conversation: true) }
-                else { self.audio.stopAll() }
+                else { self.audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse) }
                 return
             }
             self.phase = .waiting
@@ -196,7 +197,7 @@ final class CodexVoiceController: ObservableObject {
 
     /// Invoked only when the corresponding server turn is confirmed complete.
     func speak(_ text: String, store: AppStore) {
-        guard conversationActive, phase == .waiting else { return }
+        guard conversationActive, phase == .waiting, !VoiceMessageRecorder.microphoneInUse else { return }
         cancelAudio()
         problem = nil
         phase = .speaking
@@ -205,12 +206,17 @@ final class CodexVoiceController: ObservableObject {
         let spoken = AgentActionMarker.speakRequests(in: text).joined(separator: "\n\n")
         let clean = VoiceSpeechText.clean(spoken.isEmpty ? text : spoken)
         let chunks = VoiceSpeechText.chunks(clean)
-        let remote = store.voiceUsesRemoteTTS(for: clean)
-        work = Task { await playChunks(chunks, index: 0, remote: remote, store: store, token: token) }
+        let provider = store.speechProvider
+        let language = AgentSynthesisLanguage.detect(clean)
+        let providerTTS = store.voiceUsesProviderTTS(for: clean, language: language)
+        work = Task { await playChunks(chunks, index: 0, providerTTS: providerTTS,
+                                       provider: provider, language: language, store: store, token: token) }
     }
 
-    private func playChunks(_ chunks: [String], index: Int, remote: Bool, store: AppStore, token: UUID) async {
+    private func playChunks(_ chunks: [String], index: Int, providerTTS: Bool, provider: SpeechProvider,
+                            language: String, store: AppStore, token: UUID) async {
         guard !Task.isCancelled, ticket == token, phase == .speaking, conversationActive else { return }
+        guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse else { cancelAudio(); return }
         guard index < chunks.count else {
             pipeline.cancelAll()
             phase = .idle
@@ -220,31 +226,47 @@ final class CodexVoiceController: ObservableObject {
                     guard !Task.isCancelled, ticket == token, phase == .idle, conversationActive, autoLoop else { return }
                     beginRecording(conversation: true)
                 }
-            } else { audio.stopAll() }
+            } else { audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse) }
             return
         }
-        if remote {
+        let prefetch = providerTTS && provider != .supertonic && provider != .azureSpeech
+        if prefetch {
             for next in index...min(chunks.count - 1, index + 1) {
-                pipeline.schedule(next, text: chunks[next]) { try await store.voiceSpeech(text: $0) }
+                pipeline.schedule(next, text: chunks[next]) {
+                    guard store.speechProvider == provider else { throw CancellationError() }
+                    return try await store.voiceSpeech(text: $0, language: language)
+                }
             }
         }
         do {
             let data: Data
-            if remote {
-                data = try await pipeline.data(for: index, text: chunks[index]) { try await store.voiceSpeech(text: $0) }
+            if prefetch {
+                data = try await pipeline.data(for: index, text: chunks[index]) {
+                    guard store.speechProvider == provider else { throw CancellationError() }
+                    return try await store.voiceSpeech(text: $0, language: language)
+                }
+            } else if providerTTS {
+                data = try await store.voiceSpeech(text: chunks[index], language: language)
             } else { data = try await audio.synthesizeSystemSpeech(text: chunks[index]) }
             guard !Task.isCancelled, ticket == token, phase == .speaking else { return }
+            guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse else { cancelAudio(); return }
             try audio.play(data: data) { [weak self] in
                 Task { @MainActor in
                     guard let self, self.ticket == token, self.phase == .speaking else { return }
-                    self.work = Task { await self.playChunks(chunks, index: index + 1, remote: remote, store: store, token: token) }
+                    self.work = Task { await self.playChunks(chunks, index: index + 1, providerTTS: providerTTS,
+                                                               provider: provider, language: language, store: store, token: token) }
                 }
             }
         } catch {
             guard !Task.isCancelled, ticket == token, phase == .speaking else { return }
             pipeline.cancelAll()
-            if remote { await playChunks(chunks, index: index, remote: false, store: store, token: token) }
-            else { conversationFailed(error.localizedDescription) }
+            guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse else { cancelAudio(); return }
+            if providerTTS && provider != .supertonic {
+                problem = CatalogLanguage.text("Выбранный голос недоступен. Используется Apple.",
+                                               "Selected voice unavailable. Using Apple.", "Вибраний голос недоступний. Використовується Apple.")
+                await playChunks(chunks, index: index, providerTTS: false, provider: provider,
+                                 language: language, store: store, token: token)
+            } else { conversationFailed(error.localizedDescription) }
         }
     }
 
@@ -259,7 +281,7 @@ final class CodexVoiceController: ObservableObject {
         work?.cancel(); work = nil
         vad?.cancel(); vad = nil
         pipeline.cancelAll()
-        audio.stopAll()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         hasSpeech = false
         phase = .idle
     }

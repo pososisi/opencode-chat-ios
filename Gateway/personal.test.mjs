@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, unlinkSync, readdirSync, symlinkSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { request } from 'node:https'
 import { generateKeyPairSync, sign, X509Certificate, createHash } from 'node:crypto'
 import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
 
 test('personal installer, TLS, device binding, restart and signed calls', {timeout:35000}, async t => {
   const home = mkdtempSync(tmpdir() + '/opened-tls-')
@@ -51,15 +52,17 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
     console.log('Wrote to '+process.cwd()+'/Sample.ipa')
     setTimeout(()=>process.exit(process.argv.at(-1)==='debug'?1:0),250)
   `,{mode:0o700})
-  const script = readFileSync(new URL('install.sh',import.meta.url),'utf8')
-  const server = readFileSync(new URL('server.mjs',import.meta.url),'utf8')
-  const body = script.slice(0,script.indexOf('source_file='))+"cat > \"$dir/server.mjs\" <<'OPENED_JS'\n"+
-    server+'\nOPENED_JS\n'+'cat > "$dir/agent-instructions.mjs" <<\'OPENED_INSTRUCTIONS\'\n'+readFileSync(new URL('agent-instructions.mjs',import.meta.url),'utf8')+'\nOPENED_INSTRUCTIONS\n'+'cat > "$dir/agent-skills.mjs" <<\'OPENED_SKILLS\'\n'+readFileSync(new URL('agent-skills.mjs',import.meta.url),'utf8')+'\nOPENED_SKILLS\n'+'cat > "$dir/steel-browser.mjs" <<\'OPENED_STEEL\'\n'+readFileSync(new URL('steel-browser.mjs',import.meta.url),'utf8')+'\nOPENED_STEEL\n'+'cat > "$dir/agent-memory.mjs" <<\'OPENED_MEMORY\'\n'+readFileSync(new URL('agent-memory.mjs',import.meta.url),'utf8')+'\nOPENED_MEMORY\n'+'cat > "$dir/integration-isolator.py" <<\'OPENED_ISOLATOR\'\n'+readFileSync(new URL('integration-isolator.py',import.meta.url),'utf8')+'\nOPENED_ISOLATOR\n/usr/bin/python3 -I "$dir/integration-isolator.py" install "$engine" --workspace-root "$WORKSPACE"\n'+script.slice(script.indexOf('cd "$dir"'))
+  // Use the exact staged installer rather than reconstructing shell fragments.
+  // The fixture helper checks production hashes and stubs only host detection
+  // and native-package downloading inside a temporary installer copy.
+  const repo = fileURLToPath(new URL('..',import.meta.url))
+  const fixture = home+'/installer'
+  execFileSync('bash',['-c','source "$1/Gateway/installer-test-fixture.sh"; opened_installer_fixture "$1" "$2"','bash',repo,fixture],{stdio:'inherit'})
   let child
   t.after(()=>{child?.kill();rmSync(home,{recursive:true,force:true})})
   async function start() {
-    child = spawn('bash',[],{env:{OPENED_FOREGROUND:'1',OPENED_IOS:'0',PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
-    child.stdin.end("exec bash <<'OPENED_INSTALL'\n"+body+"\nOPENED_INSTALL\n")
+    child = spawn('bash',[fixture+'/Gateway/install.sh'],{env:{OPENED_FOREGROUND:'1',OPENED_IOS:'0',PATH:process.env.PATH,HOME:home,OPENED_HOST:'127.0.0.1',GATEWAY_PORT:'18789'},stdio:['pipe','pipe','inherit']})
+    child.stdin.end()
     for await (const line of createInterface({input:child.stdout})) {
       if (line.startsWith('https://')) return new URL(line)
     }
@@ -110,6 +113,13 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   const archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(350000,0xa7)])
   const target=home+'/Downloads/Xcode.xip'
   assert.equal((await call('xtool/importStart',{size:archive.length})).status,400)
+  assert.equal((await call('xtool/importStart',{confirmed:true,size:archive.length})).status,400)
+  const scriptPath = dir+'/setup-ios.sh'
+  const original = readFileSync(scriptPath,'utf8')
+  mkdirSync(dir+'/ios/bin',{recursive:true});writeFileSync(dir+'/ios/bin/opened-native-check','#!/bin/sh\nexit 0\n',{mode:0o700})
+  writeFileSync(scriptPath,'echo @toolsReady\necho @missing\n')
+  await call('xtool/setup',{phase:'tools'})
+  while ((await call('xtool/setupStatus',{})).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
   let upload=await call('xtool/importStart',{confirmed:true,size:archive.length})
   assert.equal(upload.chunkSize,4*1024*1024)
   assert.equal((await call('xtool/importStart',{confirmed:true,size:4})).status,400)
@@ -130,8 +140,6 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal((await call('xtool/importCancel',{id:upload.id})).canceled,true)
   assert.deepEqual(readdirSync(home+'/Downloads'),[])
   assert.equal((await call('xtool/importChunk',{id:upload.id,offset:0,dataBase64:archive.toString('base64')})).status,400)
-  const scriptPath = dir+'/setup-ios.sh'
-  const original = readFileSync(scriptPath,'utf8')
   writeFileSync(scriptPath,`echo @swiftDownload
 printf '### 42.7%%\\r' >&2
 sleep 0.65
@@ -139,7 +147,8 @@ echo @verify
 echo @missing
 `)
   const setup = () => call('xtool/setupStatus',{})
-  assert.equal((await call('xtool/enable',{})).state,'running')
+  assert.equal((await call('xtool/enable',{})).state,'missing')
+  assert.equal((await call('xtool/setup',{phase:'tools'})).state,'running')
   assert.equal((await call('xtool/enable',{})).enabled,true)
   await new Promise(resolve=>setTimeout(resolve,150))
   const progress = await setup()
@@ -147,15 +156,28 @@ echo @missing
   assert.equal(progress.percent,42)
   assert.equal((await call('xtool/setup',{})).percent,42)
   assert.equal((await call('xtool/start',{cwd:home+'/work',configuration:'release'})).status,400)
-  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
+  while (['running','checking'].includes((await setup()).state)) await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'missing')
   writeFileSync(scriptPath,'echo @import\nexit 1\n')
   writeFileSync(home+'/Xcode_27.1.xip','test fixture')
-  for (let n=0;n<48 && (await setup()).state!=='failed';n++)
-    await new Promise(resolve=>setTimeout(resolve,250))
+  // Adding Xcode never auto-unpacks. A separate explicit SDK action is required.
+  await new Promise(resolve=>setTimeout(resolve,5500))
+  assert.equal((await setup()).state,'missing')
+  await call('xtool/setup',{phase:'sdk'})
+  while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'failed')
   writeFileSync(scriptPath,original)
-  writeFileSync(dir+'/node_modules/.bin/swift','#!/bin/bash\necho "Swift version 6.4.4"\n',{mode:0o700})
+  writeFileSync(dir+'/node_modules/.bin/swift',`#!/bin/bash
+if [[ $1 == package ]]; then echo '{"name":"OpenedNativeSmoke"}'; else echo "Swift version 6.4.4"; fi
+`,{mode:0o700})
+  writeFileSync(dir+'/node_modules/.bin/swiftc',`#!/bin/bash
+if [[ $1 == --version ]]; then echo "Swift version 6.4.4"; exit 0; fi
+while (($#)); do
+  if [[ "$1" == -o ]]; then printf '#!/bin/sh\\necho 42\\n' > "$2"; chmod 700 "$2"; exit 0; fi
+  shift
+done
+exit 2
+`,{mode:0o700})
   await call('xtool/setup',{})
   while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'ready')

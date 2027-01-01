@@ -13,6 +13,11 @@ export PATH="$HOME/bin:$PATH"
 export fixture="$testdir" ios
 cat > "$HOME/bin/swift-fixture" <<'MOCK'
 #!/usr/bin/env bash
+if [[ ${1:-} == package ]]; then
+  [[ -x "${SWIFT_EXEC:-}" ]] || exit 2
+  echo '{"name":"OpenedNativeSmoke"}'
+  exit 0
+fi
 [[ ${1:-} == --version ]] || exit 2
 if [[ ${UNKNOWN_LIBRARY:-0} == 1 ]]; then
   echo "swift: error while loading shared libraries: libunrelated.so.6: cannot open shared object file" >&2
@@ -32,6 +37,18 @@ echo "Swift version 6.4.4"
 MOCK
 cp "$HOME/bin/swift-fixture" "$ios/swift/usr/bin/swift"
 chmod 700 "$ios/swift/usr/bin/swift"
+cat > "$HOME/bin/swiftc" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+if [[ ${1:-} == --version ]]; then echo "Swift version 6.4.4"; exit 0; fi
+while (($#)); do
+  if [[ "$1" == -o ]]; then
+    printf '#!/bin/sh\necho 42\n' > "$2"; chmod 700 "$2"; exit 0
+  fi
+  shift
+done
+exit 2
+MOCK
 cat > "$HOME/bin/xtool" <<'MOCK'
 #!/usr/bin/env bash
 case "$*" in
@@ -52,6 +69,10 @@ set -euo pipefail
 grep -Fq 'Acquire::AllowInsecureRepositories "false";' "$APT_CONFIG"
 grep -Fq 'APT::Get::AllowUnauthenticated "false";' "$APT_CONFIG"
 grep -Fq 'APT::Update::Error-Mode "any";' "$APT_CONFIG"
+grep -Fq "Dir::State::status \"$(dirname "$APT_CONFIG")/status\";" "$APT_CONFIG"
+grep -Fq "Dir::State::extended_states \"$(dirname "$APT_CONFIG")/extended_states\";" "$APT_CONFIG"
+[[ -f "$(dirname "$APT_CONFIG")/status" && ! -s "$(dirname "$APT_CONFIG")/status" ]]
+[[ -f "$(dirname "$APT_CONFIG")/extended_states" && ! -s "$(dirname "$APT_CONFIG")/extended_states" ]]
 grep -Fq 'signed-by=/usr/share/keyrings/' "$(dirname "$APT_CONFIG")/sources.list"
 ! grep -qi 'trusted=yes\|allow-insecure=yes' "$(dirname "$APT_CONFIG")/sources.list"
 case "$1" in

@@ -4,7 +4,7 @@ root = Path(__file__).resolve().parents[1]
 desk = (root / "Sources/Views/CodexDesk.swift").read_text()
 gateway = desk.split("private func send(confirmedNative:", 1)[1].split("private func read()", 1)[0]
 openchat = (root / "Sources/Views/ChatView.swift").read_text()
-send = openchat.split("private func send()", 1)[1].split("private func performSend", 1)[0]
+send = openchat.split("private func send(forcePrompt:", 1)[1].split("private func performSend", 1)[0]
 perform = openchat.split("private func performSend", 1)[1].split("private func retry", 1)[0]
 # Validation first; capture original, clear immediately, display optimistic bubble,
 # and start the async transport without introducing a debounce or artificial wait.

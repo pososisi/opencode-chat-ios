@@ -41,7 +41,7 @@ def render(template, overrides=None):
     for token, value in {**replacements, **(overrides or {})}.items():
         template = template.replace(token, value)
     assert r'\(' not in template
-    return template.replace(r'\\n', r'\n').replace('/usr/bin/python3','python3')
+    return template.replace(r'\\n', r'\n').replace('/usr/bin/python3','python3').replace('/usr/bin/apt-get','apt-get')
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
@@ -62,6 +62,18 @@ if [ "$1" = "-c" ]; then exit 0; fi
 if [ "$1" = "-I" ]; then
   shift
   if [ "$1" = "-c" ]; then [ "${FIXTURE_OLD_PYTHON:-0}" != 1 ]; exit; fi
+fi
+if [ "$(basename -- "$1")" = host-profile.py ]; then
+  shift
+  case "$1" in
+    verify) exit 0;;
+    python) [ "${FIXTURE_OLD_PYTHON:-0}" != 1 ] || { echo "Python 3.11+ required" >&2; exit 1; }; command -v python3;;
+    node) command -v node && command -v npm && command -v npx;;
+    hint) echo "native dependencies";;
+    field|verified-field) case "$2" in os) echo Linux;; arch) echo x86_64;; apt_supported) echo 1;; *) echo unknown;; esac;;
+    *) exit 2;;
+  esac
+  exit
 fi
 if [ "$(basename -- "$1")" = integration-isolator.py ]; then
   shift
@@ -130,7 +142,7 @@ chmod +x "$1/bin/python"
     rae_check = render(check, rae_args)
     subprocess.run(["sh", "-n", "-c", rae_install], check=True, env=env)
     old_python = subprocess.run(["sh", "-c", rae_install], env={**env,"FIXTURE_OLD_PYTHON":"1"}, text=True, capture_output=True)
-    assert old_python.returncode != 0 and 'Python 3.11+' in old_python.stdout
+    assert old_python.returncode != 0 and 'Python 3.11+' in old_python.stdout+old_python.stderr
     assert "OPENED_CLI_INSTALLED=1" not in subprocess.check_output(["sh","-c",rae_check], env=env, text=True)
     rae_target = tmp / ".local/share/openedchat/cli-hub/reverse-api-engineer"
     rae_target.mkdir()
@@ -176,7 +188,7 @@ esac
     assert 'OPENED_CLI_APT_PACKAGE=ffmpeg' in preview and 'OPENED_CLI_APT_PACKAGE=libfixture' in preview
     assert 'OPENED_CLI_APT_BYTES=3234' in preview, preview
     fingerprint = re.search(r'OPENED_CLI_APT_HASH=([a-f0-9]{64})', preview)[1]
-    protected = prepare.replace(r'\(args)', 'ffmpeg').replace(r'\(quote(approvedPlanHash ?? ""))', shlex.quote(fingerprint)).replace(r'\\n', r'\n')
+    protected = 'profile="$HOME/.local/share/openedchat/host-profile.py"\n'+prepare.replace(r'\(args)', 'ffmpeg').replace(r'\(quote(approvedPlanHash ?? ""))', shlex.quote(fingerprint)).replace(r'\\n', r'\n').replace('/usr/bin/python3','python3').replace('/usr/bin/apt-get','apt-get')
     (tmp / 'changed').touch()
     failure = subprocess.run(["sh","-c",protected], env=env, text=True, capture_output=True)
     assert failure.returncode != 0 and 'planned packages changed' in failure.stdout and 'UNEXPECTED INSTALL' not in failure.stdout

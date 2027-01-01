@@ -95,7 +95,7 @@ struct GroqSettingsView: View {
     @State private var showDeleteConfirm = false
 
     private var header: some View {
-        IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Быстрый текст и голосовой диалог с агентом", "Fast text and voice conversations", "Швидкі текстові та голосові діалоги"),
+        IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Текстовые модели, распознавание и озвучивание", "Text models, transcription and speech", "Текстові моделі, розпізнавання та озвучування"),
                                 symbol: "bolt.fill", metadata: .service("groq"), confirmation: store.groqKeyPresent ? confirmation : nil)
     }
 
@@ -164,27 +164,28 @@ struct GroqSettingsView: View {
         } header: {
             Text("Подключение")
         } footer: {
-            Text("Если в «Речь и голос» выбран Groq, агент в диалоге отвечает этой моделью. После выхода из диалога чат возвращается к прежней модели.")
+            Text(verbatim: CatalogLanguage.text("Groq предоставляет текстовые модели и синтез речи. Выбор сервиса озвучивания не меняет модель чата.", "Groq provides text models and speech synthesis. Choosing a speech service does not change the chat model.", "Groq надає текстові моделі й синтез мовлення. Вибір сервісу озвучування не змінює модель чату."))
         }
     }
 
     private var dialogSection: some View {
         Section {
-            if store.speechProvider == .groq {
-                Label("Используется в голосовом диалоге", systemImage: "checkmark.circle.fill")
+            ClientVoiceServiceChoice(provider: .groq)
+            if store.speechProvider == .groq && store.voiceTTSEnabled {
+                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
             } else {
                 Button {
-                    store.speechProvider = .groq
+                    store.selectAgentVoice(.groq)
                     AppHaptics.light()
                 } label: {
-                    Label("Использовать в диалоге", systemImage: "waveform")
+                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
                 }
             }
         } header: {
-            Text("Голосовой диалог")
+            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text("Groq расшифровывает речь в диалоге и отвечает выбранной ниже текстовой моделью. Speechmatics и Deepgram, если подключены, остаются готовыми к переключению.")
+            Text(verbatim: CatalogLanguage.text("Groq может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Groq can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Groq може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
         }
     }
 

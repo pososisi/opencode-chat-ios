@@ -98,13 +98,19 @@ test('every enabled or disabled integration is described before connection, with
 })
 
 test('all engines request a contextual title and retry a missing title marker', () => {
-  for (const engine of ['codex','claude','hermes','opencode']) {
+  for (const engine of ['codex','claude','hermes','ensemble','opencode','opencode-free']) {
     const instructions=buildAgentInstructions({engine})
     assert.match(instructions,/first successful final answer/)
     assert.match(instructions,/\[\[opened-title:/)
     assert.match(instructions,/do not copy or concatenate messages/i)
     assert.match(instructions,/failed or incomplete replies/)
     assert.match(instructions,/retry on the next successful final answer/)
+    assert.match(instructions,/language of the opening conversation/)
+    assert.match(instructions,/first meaningful user question/)
+    assert.match(instructions,/first meaningful assistant answer if unclear/)
+    assert.match(instructions,/not interface or instruction language/)
+    assert.match(instructions,/Ignore transport metadata/)
+    assert.doesNotMatch(instructions,/\[\[opened-title: (?:Short contextual title|Greetings?)\]\]/i)
   }
 })
 
@@ -470,4 +476,27 @@ test('Obsidian exposes only the three pinned format skills in Development, no no
   }
   assert.deepEqual(obsidianSkillsLookup().skills.map(s=>s.id),ids)
   assert.equal(agentSkillsLookup().skills.length,29)
+})
+
+test('phone speech catalog distinguishes local transcription, cloud final pass, and agent audio',()=>{
+  const ids = ['tinyasr','assemblyai','apple-voice','elevenlabs','supertonic','azure-speech']
+  for (const engine of ['codex','opencode','claude','hermes','ensemble']) {
+    const category=openedMenuCatalogScoped(engine,{category:'voice'},{tinyasr:true,elevenlabs:true})
+    for (const id of ids) {
+      const row=category.services.find(value=>value.id===id)
+      assert(row, id)
+      assert.equal(row.configured,null)
+      assert.equal(row.status,'unverified')
+      const detail=openedMenuCatalogScoped(engine,{service:id},{[id]:true})
+      assert.equal(detail.configured,null)
+      assert(detail.settings.includes(id))
+      if (id==='tinyasr'||id==='assemblyai') {
+        assert.doesNotMatch(detail.commands,/\[\[speak:/)
+        assert.match(detail.commands,/client-side voice transcription/)
+      } else {
+        assert.match(detail.commands,/\[\[speak:/)
+      }
+      assert.match(openedMenuReceiptContext([{service:id,state:'configured'}]),new RegExp(id))
+    }
+  }
 })

@@ -508,7 +508,7 @@ struct MessageFile: Decodable, Hashable {
     var inlineMediaURI: String? {
         for value in [uri, source?.uri].compactMap({ $0 }) {
             guard value.utf8.count <= 28 * 1024 * 1024,
-                  (value.hasPrefix("data:image/") || value.hasPrefix("data:video/")),
+                  (value.hasPrefix("data:image/") || value.hasPrefix("data:video/") || value.hasPrefix("data:audio/")),
                   let comma = value.firstIndex(of: ","),
                   value[..<comma].hasSuffix(";base64") else { continue }
             return value

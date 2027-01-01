@@ -35,7 +35,12 @@ access = view.split('access.submenu(CatalogLanguage.text("Доступ аген�
 assert "enabled: !isBusy && !isPreparingSession && !switchingAccess" in access
 assert "checked: currentSession.agent == mode.rawValue" in access and "selectOpenCodeAgent(mode)" in access
 assert "checked: value" in access and "planByDefault = !value" in access
-assert "agent: pending.agent.flatMap" in view and "agent: session.agent.flatMap" in view
+# Recordings remain local; only submission creates the session and
+# preserves the selected native Plan/Build agent on the server.
+assert "agent: session.agent.flatMap" in view
+assert "let pendingSession = currentSession" in view
+assert "agent: pending.agent.flatMap" not in view
+assert "send(forcePrompt: true)" in view
 assert "switchOpenCodeAgent(sessionID: expected, to: mode)" in view
 assert "&& !switchingAccess" in view
 print("OpenCode native agent mode: profile default, confirmed new and existing sessions, no permission-policy rewrites, idle-only switching")

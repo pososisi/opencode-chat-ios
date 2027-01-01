@@ -134,21 +134,22 @@ struct DeepgramSettingsView: View {
 
     private var dialogSection: some View {
         Section {
-            if store.speechProvider == .deepgram {
-                Label("Используется в голосовом диалоге", systemImage: "checkmark.circle.fill")
+            ClientVoiceServiceChoice(provider: .deepgram)
+            if store.speechProvider == .deepgram && store.voiceTTSEnabled {
+                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
             } else {
                 Button {
-                    store.speechProvider = .deepgram
+                    store.selectAgentVoice(.deepgram)
                     AppHaptics.light()
                 } label: {
-                    Label("Использовать в диалоге", systemImage: "waveform")
+                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
                 }
             }
         } header: {
-            Text("Голосовой диалог")
+            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text("Deepgram расшифровывает вашу речь и озвучивает ответы — в том числе по-русски. Текстовая модель текущего чата не меняется.")
+            Text(verbatim: CatalogLanguage.text("Deepgram может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Deepgram can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Deepgram може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
         }
     }
 

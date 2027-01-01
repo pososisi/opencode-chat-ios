@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 testdir=$(mktemp -d)
-manager="$(cd "$(dirname "$0")" && pwd)/opencode-install.sh"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+source "$repo/Gateway/installer-test-fixture.sh"
+opened_installer_fixture "$repo" "$testdir/installer"
+manager="$PWD/Gateway/opencode-install.sh"
 export HOME="$testdir/home"
 mkdir "$HOME"
 export OPENED_OPENCODE_STATE="$testdir/state" OPENED_PROJECTS_ROOT="$HOME/work"

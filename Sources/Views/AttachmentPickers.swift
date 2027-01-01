@@ -1013,10 +1013,15 @@ struct OpenCodeSentMediaTile: View {
     var body: some View {
         Group {
             if let media {
-                ComposerMediaTile(data: media.data, identity: media.id, mimeType: media.mimeType,
-                                  name: media.name, onRemove: {}, size: 112, showsRemove: false)
+                if media.mimeType.hasPrefix("audio/") {
+                    SentVoiceMessageTile(name: media.name, data: media.data)
+                } else {
+                    ComposerMediaTile(data: media.data, identity: media.id, mimeType: media.mimeType,
+                                      name: media.name, onRemove: {}, size: 112, showsRemove: false)
+                }
             } else {
-                Label(file.displayName, systemImage: file.mime?.hasPrefix("video/") == true ? "film" : "photo")
+                Label(file.displayName, systemImage: file.mime?.hasPrefix("audio/") == true ? "waveform" :
+                    file.mime?.hasPrefix("video/") == true ? "film" : "photo")
                     .font(.caption)
                     .lineLimit(1)
                     .frame(width: 112, height: 112)

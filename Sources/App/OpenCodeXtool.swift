@@ -4,7 +4,7 @@ import CryptoKit
 /// Uses the same bundled, checksum-verifying Linux installer as the Codex gateway.
 /// No unrestricted remote URL or OpenCode password is handed to Feather.
 enum OpenCodeXtool {
-    static let pathPrefix = #"export LD_LIBRARY_PATH="$HOME/.opened-chat/personal/ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; "#
+    static let pathPrefix = #"export LD_LIBRARY_PATH="$HOME/.opened-chat/personal/ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; export PATH="$HOME/.opened-chat/personal/ios/bin:$HOME/.opened-chat/personal/ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"; if [[ -x "$HOME/.opened-chat/personal/ios/bin/opened-native-swiftc" ]]; then export SWIFT_EXEC="$HOME/.opened-chat/personal/ios/bin/opened-native-swiftc"; fi; "#
     static let agentInstruction = """
     Opened Chat provides owner-confirmed xtool installation and iOS builds directly in this chat.
     Check the current live xtool catalog first. If disabled, do not propose setup or build, reinstall it, or bypass the disabled integration. Only the owner can re-enable it.
@@ -40,7 +40,7 @@ enum OpenCodeXtool {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 
-    static func setupCommand() throws -> String {
+    static func setupCommand(sdkOnly: Bool = false) throws -> String {
         guard let url = Bundle.main.url(forResource: "install", withExtension: "sh"),
               let source = try? String(contentsOf: url, encoding: .utf8),
               let start = source.range(of: "<<'OPENED_IOS_SCRIPT'\n"),
@@ -56,17 +56,34 @@ enum OpenCodeXtool {
           *) echo @failed; exit "$result" ;;
         esac
         """
-        return "bash -lc " + quote(prepare + run + "install || exit $?; " + run + "check" + verify)
+        return "bash -lc " + quote(prepare + run + (sdkOnly ? "sdk" : "tools") + " || exit $?; " + run + "check" + verify)
     }
 
     /// An observation only: never invokes the installer or downloads dependencies.
     static func checkCommand() -> String {
         let command = pathPrefix + """
         if ! swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null ||
-           ! xtool --version >/dev/null 2>&1; then
+           ! xtool --version >/dev/null 2>&1 ||
+           ! "$HOME/.opened-chat/personal/ios/bin/opened-native-check" >/dev/null 2>&1; then
             echo @notReady
             exit 0
         fi
+        echo @toolsReady
+        shopt -s nullglob nocaseglob
+        if [[ -n "${OPENED_XCODE:-}" ]]; then
+            inputs=("$OPENED_XCODE")
+        else
+            inputs=("$HOME"/Xcode*.xip "$HOME"/Downloads/Xcode*.xip "$HOME"/Xcode*.app "$HOME"/Downloads/Xcode*.app "$HOME"/darwin.xtoolsdk "$HOME"/Downloads/darwin.xtoolsdk)
+        fi
+        for file in "${inputs[@]}"; do
+            case "$file" in
+                *.[xX][iI][pP]) [[ -f "$file" && "$(head -c 4 -- "$file")" == 'xar!' ]] || continue ;;
+                *.app) [[ -d "$file/Contents/Developer" && -s "$file/Contents/Info.plist" ]] || continue ;;
+                *.xtoolsdk) [[ -d "$file" && -s "$file/info.json" && -s "$file/toolset.json" ]] || continue ;;
+                *) continue ;;
+            esac
+            echo @archiveAvailable; break
+        done
         sdk=$(xtool sdk status 2>&1) || { printf '%s\\n' "$sdk"; echo @failed; exit 1; }
         printf '%s\\n' "$sdk"
         if [[ -z "$sdk" || "$sdk" == *"Not installed"* ]]; then echo @missing; else echo @ready; fi
@@ -81,7 +98,8 @@ enum OpenCodeXtool {
         if [ -e "$marker" ] || [ -L "$marker" ]; then echo @integrationDisabled; exit 4; fi
         """
         let command = guardCommand + "\n" + pathPrefix + """
-        if ! swift --version >/dev/null 2>&1 || ! xtool --version >/dev/null 2>&1; then
+        if ! swift --version >/dev/null 2>&1 || ! xtool --version >/dev/null 2>&1 ||
+           ! "$HOME/.opened-chat/personal/ios/bin/opened-native-check" >/dev/null 2>&1; then
             echo @needsSetup
             exit 2
         fi

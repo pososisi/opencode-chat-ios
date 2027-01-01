@@ -7,42 +7,20 @@ import os, pathlib, re, subprocess, tempfile, json, shutil
 root = pathlib.Path(__file__).resolve().parents[1]
 source = (root / "Sources/Network/IntegrationNodeRuntime.swift").read_text()
 probe_template = re.search(r'return """\n([\s\S]*?)\n        """', source)[1]
-expressions = re.search(r'let expression = contextMode\s*\? ("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")', source)
-assert expressions
-context_expression, normal_expression = map(json.loads, expressions.groups())
+normal_expression="gateway"; context_expression="context"
 def render_probe(expression):
-    return probe_template.replace(r'\(base)', '$HOME/.opened-chat/node-v24.24.0').replace(r'\(expression)', expression)
+    return probe_template.replace(r'\(kind)',expression).replace(r'\(CLIHubCatalog.quote(engine))',"opencode").replace(r'\\n',r'\n').replace('/usr/bin/python3','python3')
 probe = render_probe(normal_expression)
 real_node = shutil.which("node")
 assert real_node
-# Run the actual shell-quoted probe with a real Node process. This catches
-# quote corruption inside -e, which simplistic shell stubs did not catch.
-with tempfile.TemporaryDirectory() as isolated:
-    env = dict(os.environ, HOME=isolated)
-    for expression in (normal_expression, context_expression):
-        p = subprocess.run(["bash","-c",render_probe(expression)+"\nopened_node"],env=env,capture_output=True,text=True)
-        # Context Mode uses Node >=24.15; normal integrations require >=22.
-        just_js = subprocess.run([real_node,"-e",expression],capture_output=True)
-        assert p.returncode == just_js.returncode, p.stderr
-        if just_js.returncode == 0:
-            assert pathlib.Path(p.stdout.strip()).resolve() == pathlib.Path(real_node).resolve()
-
-# Exercise both version thresholds without loading alternate Node builds.
-for expression, version, expected in [
-    (normal_expression,"22.22.1",0), (normal_expression,"24.24.0",0),
-    (normal_expression,"20.19.0",1), (context_expression,"22.22.1",1),
-    (context_expression,"24.14.0",1), (context_expression,"24.24.0",0),
-]:
-    js = "require('node:vm').runInNewContext(process.argv[1], {process:{versions:{node:process.argv[2]},exit:code=>process.exit(code)}})"
-    checked = subprocess.run([real_node,"-e",js,expression,version],capture_output=True)
-    assert checked.returncode == expected and not checked.stderr, checked.stderr
-
-check_template = re.search(r'static func checkCommand[\s\S]*?probe\(contextMode: contextMode\) \+ #"""\n([\s\S]*?)\n        """#', source)[1]
+# The full trusted pair selection and native architecture checks are exercised
+# by host-profile.test.py. Here emulate the helper transport only.
+check_template = re.search(r'static func checkCommand[\s\S]*?probe\(contextMode: contextMode, engine: engine\) \+ #"""\n([\s\S]*?)\n        """#', source)[1]
 # Select installer by function name, not the first raw string in the file.
-installer = re.search(r'static func ensureScript[\s\S]*?probe\(contextMode: contextMode\) \+ #"""\n([\s\S]*?)\n        """#', source)[1]
+installer = re.search(r'static func ensureScript[\s\S]*?probe\(contextMode: contextMode, engine: engine\) \+ #"""\n([\s\S]*?)\n        """#', source)[1]
 check_script = probe + "\n" + check_template
 def render_installer(force=False, allow=True):
-    return installer.replace(r'\#(forceReinstall ? "true" : "false")', "true" if force else "false").replace(r'\#(allowInstall ? "true" : "false")', "true" if allow else "false")
+    return installer.replace("/usr/bin/python3","python3").replace(r'\#(forceReinstall ? "true" : "false")', "true" if force else "false").replace(r'\#(allowInstall ? "true" : "false")', "true" if allow else "false")
 script = probe + "\n" + render_installer()
 subprocess.run(["bash", "-n", "-c", script], check=True)
 
@@ -55,6 +33,22 @@ def run(failure="", existing="", context=False, force=False, allow=True):
         check_script = current_probe + "\n" + check_template
         script = current_probe + "\n" + render_installer(force, allow)
         stubs = {
+            "python3": """#!/bin/bash
+shift; shift
+case "$1" in
+ verify) exit 0;;
+ gnu-node) echo x64; exit 0;;
+ node)
+   marker="$HOME/.opened-chat/node-v24.24.0-preferred"
+   for node in "$HOME/.opened-chat/$(cat "$marker" 2>/dev/null || true)/bin/node" "$(command -v node)" "$HOME/.opened-chat/node-v24.24.0/bin/node"; do
+     [ -x "$node" ] || continue
+     v=$("$node" --version 2>/dev/null) || continue
+     case "$2:$v" in gateway:v22*|gateway:v24*|context:v24.24*) printf '%s\\n%s/npm\\n%s/npx\\n' "$node" "$(dirname "$node")" "$(dirname "$node")"; exit 0;; esac
+   done; exit 1;;
+esac
+exit 2
+""",
+
             "uname": """#!/bin/sh
 case "$1" in -s) echo Linux;; -m) echo x86_64;; *) exit 1;; esac
 """,
@@ -83,6 +77,7 @@ cat > "$dest/bin/node" <<'NODE'
 #!/bin/sh
 if [ "$TEST_FAIL" = loader ]; then echo 'simulated missing GLIBC' >&2; exit 127; fi
 if [ "$1" = "--version" ]; then echo v24.24.0; exit 0; fi
+if [ "$2" = "--version" ]; then echo 10.0.0; exit 0; fi
 if [ "$1" = "-e" ]; then
   "$REAL_NODE" -e 'require("node:vm").runInNewContext(process.argv[1], {process:{versions:{node:"24.24.0"},exit:code=>process.exit(code)}})' "$2"
   exit $?
@@ -160,37 +155,6 @@ run(existing="broken", context=True, allow=False)
 run(context=True, allow=False)
 
 
-# Independent Node wins when compatible; a lower system version must not
-# bypass Context Mode's stricter threshold. No installation may run here.
-with tempfile.TemporaryDirectory() as tmp:
-    home = pathlib.Path(tmp) / "home"
-    binpath = pathlib.Path(tmp) / "system-bin"
-    managed = home / ".opened-chat/node-v24.24.0/bin/node"
-    managed.parent.mkdir(parents=True)
-    binpath.mkdir()
-    def fake_node(path, version):
-        path.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = "--version" ]; then echo v' + version + '; exit 0; fi\n'
-            '"$REAL_NODE" -e \'require("node:vm").runInNewContext(process.argv[1], {process:{versions:{node:process.argv[2]},exit:code=>process.exit(code)}})\' "$2" "' + version + '"\n'
-        )
-        path.chmod(0o755)
-    fake_node(managed, "24.24.0")
-    independent = binpath / "node"
-    env = dict(os.environ, HOME=str(home), PATH=str(binpath)+":/usr/bin:/bin", REAL_NODE=real_node)
-    for version, expression, expected in [
-        ("22.22.1", normal_expression, independent),
-        ("22.22.1", context_expression, managed),
-        ("24.24.0", context_expression, independent),
-    ]:
-        fake_node(independent, version)
-        check = render_probe(expression) + "\n" + check_template
-        observed = subprocess.run(["bash", "-c", check], capture_output=True, text=True, env=env)
-        assert observed.returncode == 0 and observed.stdout.splitlines()[0] == "OPENED_NODE:" + str(expected), observed.stdout + observed.stderr
-        keep = render_probe(expression) + "\n" + render_installer(allow=False)
-        observed = subprocess.run(["bash", "-c", keep], capture_output=True, text=True, env=env)
-        assert observed.returncode == 0 and "OPENED_NODE:" + str(expected) in observed.stdout and "Downloading" not in observed.stdout, observed.stdout + observed.stderr
-
 client = (root / "Sources/Network/OpenCodeClient.swift").read_text()
 workspace = client.split("private func workspaceShell(",1)[1].split("func readFileData(",1)[0]
 assert workspace.index("status = try await shellStatus") < workspace.index("let page = try await shellOutput")
@@ -203,4 +167,4 @@ assert "gate.install(forceReinstall: true)" in gate
 assert "if !installed.isManaged" in gate and "finish()" in gate
 assert "systemNodeReady = true" in context and "keepExisting: systemNodeReady" in context
 assert "allowInstall: !keepExisting" in context
-print("Node runtime: real probes, keep/reinstall, preferred replacement, Context Mode nested quoting, recovery and failed downloads preserve old files; UI choices and output ordering passed")
+print("Node runtime: host helper transport, keep/reinstall, preferred replacement, Context Mode nested quoting, recovery and failed downloads preserve old files; UI choices and output ordering passed")

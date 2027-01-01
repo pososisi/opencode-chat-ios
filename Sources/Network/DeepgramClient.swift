@@ -32,7 +32,7 @@ enum DeepgramError: LocalizedError {
 struct DeepgramClient {
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = VoiceProviderHTTPS.session) {
         self.session = session
     }
 
@@ -116,7 +116,9 @@ struct DeepgramClient {
 
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
-            return try await session.data(for: request)
+            return try await VoiceProviderHTTPS.data(for: request, allowedHosts: ["api.deepgram.com"], session: session)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
@@ -125,7 +127,7 @@ struct DeepgramClient {
     }
 
     private func validate(response: URLResponse, data: Data) throws {
-        guard let http = response as? HTTPURLResponse else { return }
+        guard let http = response as? HTTPURLResponse else { throw DeepgramError.decoding }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 {
                 throw DeepgramError.invalidKey
@@ -135,22 +137,9 @@ struct DeepgramClient {
                     "Слишком много запросов к Deepgram. Подождите немного."
                 )
             }
-            throw DeepgramError.server(
-                Self.errorMessage(from: data)
-                    ?? "Deepgram вернул ошибку \(http.statusCode)."
-            )
+            // Never render the provider's body: it may echo input.
+            throw DeepgramError.server("Deepgram вернул ошибку HTTP \(http.statusCode).")
         }
-    }
-
-    private static func errorMessage(from data: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-              let root = object as? [String: Any] else { return nil }
-        for key in ["err_msg", "message", "error", "detail"] {
-            if let value = root[key] as? String, !value.isEmpty {
-                return value
-            }
-        }
-        return nil
     }
 
     private struct ListenResponse: Decodable {

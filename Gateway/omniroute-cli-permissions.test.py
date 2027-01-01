@@ -3,15 +3,12 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import tempfile
+from test_host_runtime import managed_fixture_node
 
 source = (Path(__file__).resolve().parents[1] / "Sources/Network/OpenCodeClient.swift").read_text()
 script = source.split("func installOmniRoutePackage()", 1)[1].split('let script = """', 1)[1].split('"""', 1)[0]
-node = shutil.which("node")
-assert node
-script = script.replace(r"\(workspaceQuote(node.path))", shlex.quote(node))
 assert "repair_cli()" in script
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -21,16 +18,9 @@ with tempfile.TemporaryDirectory() as tmp:
     pkg = prefix / "node_modules/omniroute"
     target = pkg / "bin/omniroute.mjs"
     cli = prefix / "node_modules/.bin/omniroute"
-    fakebin = home / "fakebin"
-    fakebin.mkdir()
-    # Using an existing healthy package must not reinstall npm dependencies.
-    # Node's directory may have npm, so use a dedicated copy/symlink location.
-    (fakebin / "node").symlink_to(node)
-    script = script.replace(shlex.quote(node), shlex.quote(str(fakebin / "node")), 1)
-    log = home / "npm-calls"
-    npm = fakebin / "npm"
-    npm.write_text('#!/bin/sh\necho install >> "$HOME/npm-calls"\nexit 88\n')
-    npm.chmod(0o700)
+    node=managed_fixture_node(home)
+    script=script.replace(r"\(workspaceQuote(node.path))",shlex.quote(str(node))).replace(r"\\n",r"\n")
+    log=home/"npm-calls"
     pkg.mkdir(parents=True)
     target.parent.mkdir()
     cli.parent.mkdir()

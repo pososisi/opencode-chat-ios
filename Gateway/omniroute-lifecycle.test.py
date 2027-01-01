@@ -1,11 +1,14 @@
 """No external providers or private keys. Exercise owned daemon start/stop."""
 import os, pathlib, signal, socket, subprocess, tempfile, time
+from test_host_runtime import managed_fixture_node
 SRC=pathlib.Path(__file__).resolve().parent/'omniroute-lifecycle.py'
 with tempfile.TemporaryDirectory() as temp:
     home=pathlib.Path(temp)
-    root=home/'.opened-chat';root.mkdir(mode=0o700)
+    node=managed_fixture_node(home)
+    root=home/'.opened-chat'
     state=root/'omniroute-data';state.mkdir(mode=0o700)
     prefix=root/'omniroute';prefix.mkdir(mode=0o700)
+    selection=prefix/'.opened-node-path';selection.write_text(str(node)+'\n');selection.chmod(0o600)
     package=prefix/'node_modules/omniroute';package.mkdir(parents=True)
     (package/'package.json').write_text('{"version":"3.8.56"}')
     bins=prefix/'node_modules/.bin';bins.mkdir()

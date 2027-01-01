@@ -10,6 +10,8 @@ enum OpenAIVoiceClient {
         guard let key = KeychainStore.read(keyName), !key.isEmpty else { throw VoiceAudioError.recordingFailed }
         do {
             return try await GroqClient(baseURL: endpoint).transcribe(key: key, model: "gpt-transcribe", fileURL: fileURL)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw GatewayError("OpenAI: не удалось распознать речь. Проверьте ключ и доступ к Audio API.")
         }

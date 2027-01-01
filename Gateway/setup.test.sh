@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export SRC="$PWD"
 export HOME=$(mktemp -d)
 trap 'OPENED_ACTION=stop bash Gateway/install.sh >/dev/null 2>&1 || true; rm -rf "$HOME"' EXIT
+source Gateway/installer-test-fixture.sh
+opened_installer_fixture "$PWD" "$HOME/installer"
 mkdir "$HOME/bin"
 export PATH="$HOME/bin:$PATH"
 cat > "$HOME/bin/curl" <<'MOCK'

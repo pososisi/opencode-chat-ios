@@ -24,5 +24,8 @@ assert "TerminalTabView(codex: api, projectDirectory: directory, embedsNavigatio
 assert 'scope == api.profileScope, directory == currentFolder' in gateway
 assert 'api.workspaceDirectory(path: path)' in tools and 'api.call("custom/list")' in tools
 assert 'AgentMemoryRequest.validID(name)' in tools and 'onPick(command.name)' in tools
-assert 'openVoiceConversation()' in gateway # separate waveform button remains
-print("Shared attachment popup: anchored vignette only, all three commands functional, native voice shortcut preserved")
+for screen in (open_code, gateway):
+    assert 'VoiceMessageComposer(recorder: voiceNotes' in screen
+    assert 'onSendText: sendVoiceText, onSendAudio: sendVoiceAudio' in screen
+    assert 'openVoiceConversation()' not in screen
+print("Shared attachment popup: anchored vignette only, all three commands functional; recorder remains a separate inline composer control")

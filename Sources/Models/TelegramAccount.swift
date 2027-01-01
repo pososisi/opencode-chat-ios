@@ -14,7 +14,12 @@ enum TelegramAccount {
     set -eu
     umask 077
     export LC_ALL=C
-    case "$(uname -s):$(uname -m)" in
+    profile="$HOME/.local/share/openedchat/host-profile.py"
+    field=field
+    if [ "${OPENED_TG_INSTALL:-0}" = 1 ]; then field=verified-field; fi
+    machine=$(/usr/bin/python3 -I "$profile" "$field" arch) || { echo OPENED_TG_UNVERIFIED; exit 0; }
+    platform=$(/usr/bin/python3 -I "$profile" field os) || { echo OPENED_TG_UNVERIFIED; exit 0; }
+    case "$platform:$machine" in
       Linux:x86_64) arch=amd64; archive_hash=3535613e95b86a8d004a5a09e31fa0f1f0e70f90fa55e088674e2d7cf104ad05; binary_hash=2896bb1146396e680c0268700dc122b1860316958a0bd64aaf8e100b36e379c9 ;;
       Linux:aarch64|Linux:arm64) arch=arm64; archive_hash=935891f2c318adb456f3a399627add9ce5ac2218265961509d466881a4ebd10b; binary_hash=84528147849cc03269608903fffd076d027035707f965f4bb54dcafedc67098c ;;
       *) echo OPENED_TG_UNSUPPORTED; exit 0 ;;
@@ -82,7 +87,7 @@ enum TelegramAccount {
 
     static func command(_ engine: String, install: Bool) -> String? {
         guard let base = base(engine) else { return nil }
-        return "bash -c " + quote("base=\"\(base)\"\nENGINE=" + engine + "\nmanager=\"$HOME/.local/share/openedchat/integration-isolator.py\"\n" + prelude + "\n" + (install ? installBody : checkBody))
+        return "bash -c " + quote("base=\"\(base)\"\nENGINE=" + engine + "\nmanager=\"$HOME/.local/share/openedchat/integration-isolator.py\"\n" + "OPENED_TG_INSTALL=" + (install ? "1" : "0") + "\n" + prelude + "\n" + (install ? installBody : checkBody))
     }
 
     /// Only for an interactive SSH/server console owned by the user. No secret,

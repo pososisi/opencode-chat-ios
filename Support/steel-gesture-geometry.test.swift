@@ -20,6 +20,32 @@ import Foundation
         precondition(SteelGestureGeometry.sameAspect(CGSize(width:450,height:800),viewport))
         precondition(!SteelGestureGeometry.sameAspect(CGSize(width:1600,height:900),viewport))
         precondition(!SteelGestureGeometry.sameAspect(.zero,viewport))
-        print("Steel owner gesture geometry passed")
+        precondition(!SteelGestureGeometry.validPoint(CGPoint(x: CGFloat.nan,y:1),viewport:viewport))
+        precondition(!SteelGestureGeometry.validPoint(CGPoint(x:900,y:20),viewport:viewport))
+        precondition(SteelGestureGeometry.clamp(CGPoint(x:-10,y:2000),viewport:viewport) == CGPoint(x:0,y:1599))
+        // Motion coalesces only within a gesture; down/up and other actions
+        // remain ordered barriers. Full queues never discard a drag release.
+        var queue = SteelInputBuffer()
+        precondition(queue.append(.dragBegin(CGPoint(x:1,y:1))))
+        for i in 0..<40 { precondition(queue.append(.dragMove(CGPoint(x:CGFloat(i),y:CGFloat(i))))) }
+        precondition(queue.events.count == 2)
+        precondition(queue.append(.dragEnd(CGPoint(x:39,y:39))))
+        for _ in 0..<40 {
+            precondition(queue.append(.wheel(point:CGPoint(x:1,y:1),delta:CGPoint(x:20,y:100))))
+        }
+        precondition(queue.events.count == 4)
+        if case .dragBegin(let down)? = queue.pop() { precondition(down == CGPoint(x:1,y:1)) }
+        else { preconditionFailure("missing drag down") }
+        if case .dragMove(let move)? = queue.pop() { precondition(move == CGPoint(x:39,y:39)) }
+        else { preconditionFailure("missing coalesced drag move") }
+        if case .dragEnd? = queue.pop() {} else { preconditionFailure("missing drag up") }
+        if case .wheel(_,let delta)? = queue.pop() { precondition(delta == CGPoint(x:800,y:4000)) }
+        else { preconditionFailure("missing coalesced wheel") }
+        for _ in 0..<SteelInputBuffer.capacity { precondition(queue.append(.action { _ in })) }
+        precondition(!queue.append(.dragBegin(.zero)))
+        precondition(queue.append(.dragEnd(.zero)))
+        precondition(queue.events.count == SteelInputBuffer.capacity + 1)
+        queue.removeAll(); precondition(queue.events.isEmpty)
+        print("Steel owner gesture geometry and bounded pointer sequence passed")
     }
 }

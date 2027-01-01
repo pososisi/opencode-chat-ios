@@ -142,7 +142,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         stopMetersIfIdle()
     }
 
-    func stopAll() {
+    func stopAll(releaseAudioSession: Bool = true) {
         stopPlayback()
         discardRecording()
         // The write callback need not deliver a terminal buffer when stopped.
@@ -154,10 +154,9 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         playbackCompletion = nil
         meterTimer?.invalidate()
         meterTimer = nil
-        try? AVAudioSession.sharedInstance().setActive(
-            false,
-            options: .notifyOthersOnDeactivation
-        )
+        if releaseAudioSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     @MainActor func synthesizeSystemSpeech(text: String) async throws -> Data {
@@ -168,8 +167,8 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         speechSynthesizer = synthesizer
 
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: speechLanguage(for: text))
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.voice = SystemVoicePreferences.voice(language: SystemVoicePreferences.language(for: text))
+        utterance.rate = SystemVoicePreferences.rate
         utterance.preUtteranceDelay = 0
         utterance.postUtteranceDelay = 0
 
@@ -183,12 +182,19 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: url)
         }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            guard renderer.begin(continuation) else { return }
-            synthesizer.write(utterance) { buffer in
-                renderer.consume(buffer)
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard renderer.begin(continuation) else { return }
+                synthesizer.write(utterance) { buffer in
+                    renderer.consume(buffer)
+                }
             }
-        }
+        }, onCancel: {
+            // The renderer lock releases the continuation exactly once even
+            // if the synth never emits a terminal buffer on cancellation.
+            renderer.cancel()
+            Task { @MainActor in synthesizer.stopSpeaking(at: .immediate) }
+        })
 
         try Task.checkCancellation()
         let data = try Data(contentsOf: url)
@@ -246,12 +252,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         return CGFloat(max(0, min(1, value)))
     }
 
-    private func speechLanguage(for text: String) -> String {
-        let hasCyrillic = text.unicodeScalars.contains { scalar in
-            (0x0400...0x04FF).contains(scalar.value)
-        }
-        return hasCyrillic ? "ru-RU" : "en-US"
-    }
+
 }
 
 extension VoiceAudioEngine: AVAudioPlayerDelegate {
@@ -274,7 +275,7 @@ extension VoiceAudioEngine: AVAudioPlayerDelegate {
     }
 }
 
-private final class SpeechRenderer {
+private final class SpeechRenderer: @unchecked Sendable {
     private let url: URL
     private var file: AVAudioFile?
     private var finished = false

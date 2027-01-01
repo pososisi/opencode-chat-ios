@@ -509,8 +509,11 @@ final class CodexGateway: ObservableObject {
     private(set) var supportsXtool = false
     private(set) var supportsToolSetup = false
     private(set) var supportsXtoolImport = false
+    private(set) var supportsXtoolPhasedSetup = false
     private(set) var supportsXtoolBackgroundImport = false
     var supportsSystemXtoolBackgroundImport: Bool { supportsXtoolBackgroundImport && certificatePin == nil && base?.scheme == "https" }
+    var supportsResumableXtoolImport: Bool { supportsXtoolBackgroundImport && base?.scheme == "https" }
+    var xtoolTransferCertificatePin: String? { certificatePin }
     private(set) var automaticXtool = false
     @Published var xtoolEnabled = false
     private(set) var integrationActivationSupported = false
@@ -650,7 +653,9 @@ final class CodexGateway: ObservableObject {
             _ = try? await call("xtool/importCancel", ["id": previous])
             try verifyConnection()
         }
-        let start = try await call("xtool/importStart", ["size": size, "confirmed": true])
+        var params: [String: Any] = ["size": size, "confirmed": true]
+        if supportsXtoolPhasedSetup { params["requireTools"] = true }
+        let start = try await call("xtool/importStart", params)
         guard let id = start["id"] as? String,
               let chunkSize = start["chunkSize"] as? Int, chunkSize >= 4096, chunkSize <= 4 * 1024 * 1024
         else { throw GatewayError("Could not initialize Xcode import.") }
@@ -815,8 +820,9 @@ final class CodexGateway: ObservableObject {
         }
         let context7Profile = profileScope
         let context7Scope = nativeAuthScope
+        let xtoolScope = method.hasPrefix("xtool/") ? nativeAuthScope : nil
         do {
-            let result = try await callOnce(method, params)
+            let result = try await callOnce(method, params, requiredScope: xtoolScope)
             if method == "custom/context7/save", params["confirmed"] as? Bool == true, let key = params["key"] as? String {
                 guard context7Scope == nativeAuthScope, context7Profile == profileScope, !Task.isCancelled,
                       !context7Profile.isEmpty,
@@ -858,13 +864,14 @@ final class CodexGateway: ObservableObject {
                 "xtool/status", "xtool/setupStatus", "xtool/pending"]
             // A lost response to a mutation is ambiguous. Do not submit it a second time.
             guard allowWakeRetry, retryable.contains(method) else { throw GatewayError(L10n.text("Связь прервалась. Проверьте результат операции перед повтором.")) }
+            if let xtoolScope, nativeAuthScope != xtoolScope { throw CancellationError() }
             try await wakeServer()
-            return try await callOnce(method, params)
+            return try await callOnce(method, params, requiredScope: xtoolScope)
         }
     }
 
-    private func callOnce(_ method: String, _ params: CodexJSON) async throws -> CodexJSON {
-        let importReceiptScope = (method.hasPrefix("workspace/import") || method == "workspace/obsidianVault") ? nativeAuthScope : nil
+    private func callOnce(_ method: String, _ params: CodexJSON, requiredScope: String? = nil) async throws -> CodexJSON {
+        let importReceiptScope = requiredScope ?? ((method.hasPrefix("workspace/import") || method == "workspace/obsidianVault") ? nativeAuthScope : nil)
         func verifyImportScope() throws {
             if let importReceiptScope {
                 try Task.checkCancellation()
@@ -910,6 +917,7 @@ final class CodexGateway: ObservableObject {
         let submittedConnection = connectionID
         let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history") || method.hasPrefix("workspace/import")
         let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: method == "egm/pluginInstall" ? 240 : (backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60)), diagnosticMethod: method)
+        try verifyImportScope()
         if submittedConnection == connectionID && ["egm/pluginInstall", "egm/pluginToggle"].contains(method) { egmPluginRevision += 1 }
         if submittedConnection == connectionID {
             observeLiveWork(method: method, parameters: params, result: result)
@@ -1080,6 +1088,14 @@ final class CodexGateway: ObservableObject {
             guard workspaceToolsSupported, workspaceMethodMissing(error) else { throw error }
             return try await call("workspace/read", params)
         }
+    }
+
+    /// Lazy voice-note playback uses the exact existing workspace read
+    /// endpoint. Never retry across a different server/profile while fetching
+    /// private audio, and verify the signed request at each suspension point.
+    func readVoiceAttachment(path: String, expectedScope: String) async throws -> CodexJSON {
+        guard isNetworkActive, !Task.isCancelled, nativeAuthScope == expectedScope else { throw CancellationError() }
+        return try await callOnce("workspace/read", ["path": path], requiredScope: expectedScope)
     }
 
     private func workspaceMethodMissing(_ error: Error) -> Bool {
@@ -1255,6 +1271,7 @@ final class CodexGateway: ObservableObject {
         xtoolEnabled = status["xtoolEnabled"] as? Bool == true
         supportsToolSetup = status["toolSetup"] as? Bool == true
         supportsXtoolImport = status["xtoolImport"] as? Bool == true
+        supportsXtoolPhasedSetup = status["xtoolPhasedSetup"] as? Bool == true
         supportsXtoolBackgroundImport = status["xtoolBackgroundImport"] as? Bool == true
         projectsEnabled = status["projects"] as? Bool == true
         projectLayoutVersion = status["projectLayout"] as? Int ?? 0

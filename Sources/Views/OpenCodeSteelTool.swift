@@ -22,17 +22,28 @@ enum OpenCodeSteelTool {
           try{writeFileSync(temp,JSON.stringify(state),{flag:'wx',mode:0o600});renameSync(temp,path)}
           finally{try{unlinkSync(temp)}catch{}}
         }
+        const cleanupTimers=new Map()
         const browser=new SteelBrowser({
           readControl:readOwner,writeControl:writeOwner,
           restore:id=>{try{return JSON.parse(readFileSync(recordPath(id),'utf8'))}catch{return null}},
           onRecord:(record,debugUrl,progress)=>{
-            const path=recordPath(record.sessionId)
-            if(record.status==='live'){
-              const temp=path+'.'+randomUUID()+'.tmp'
-              try{writeFileSync(temp,JSON.stringify({...record,debugUrl,...progress,controlProtocol:1}),{flag:'wx',mode:0o600});renameSync(temp,path)}
-              finally{try{unlinkSync(temp)}catch{}}
-              const timer=setTimeout(()=>{try{unlinkSync(path)}catch{};try{unlinkSync(controlPath(record.sessionId))}catch{}},Math.max(0,record.expiresAt-Date.now()+100));timer.unref?.()
-            }else {try{unlinkSync(path)}catch{};try{unlinkSync(controlPath(record.sessionId))}catch{}}
+            const id=record.sessionId,path=recordPath(id),temp=path+'.'+randomUUID()+'.tmp'
+            const previous=cleanupTimers.get(id)
+            if(previous)clearTimeout(previous)
+            // A short-lived terminal tombstone informs the existing iPhone
+            // card without keeping any viewer/owner capability or page data.
+            const saved=record.status==='live'
+              ? {...record,debugUrl,...progress,controlProtocol:1}
+              : {sessionId:id,status:record.status,expiresAt:record.expiresAt,createdAt:record.createdAt,controller:'agent',handoffReason:'',busy:false,controlProtocol:1}
+            try{writeFileSync(temp,JSON.stringify(saved),{flag:'wx',mode:0o600});renameSync(temp,path)}
+            finally{try{unlinkSync(temp)}catch{}}
+            if(record.status!=='live'){try{unlinkSync(controlPath(id))}catch{}}
+            const delay=record.status==='live'?Math.max(0,record.expiresAt-Date.now()+100):120000
+            const timer=setTimeout(()=>{
+              cleanupTimers.delete(id)
+              try{unlinkSync(path)}catch{}
+              try{unlinkSync(controlPath(id))}catch{}
+            },delay);timer.unref?.();cleanupTimers.set(id,timer)
           }
         })
         const key=process.env.OPENED_SEARCH_KEY

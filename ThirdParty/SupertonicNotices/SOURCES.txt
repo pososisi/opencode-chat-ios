@@ -1,0 +1,34 @@
+Supertonic 3 is an optional local neural text-to-speech model for Opened Chat.
+No model files ship with the app. The exact model revision is downloaded only
+at the user's explicit request, verified against per-file SHA-256 hashes and
+run locally. Synthesis never sends the text to a remote service.
+
+Swift wrapper: supertonic.swift 0.6.1 (e26051d312031b0c1238f6114ab4ce899c31a148)
+https://github.com/onethreeeseven/supertonic.swift/tree/e26051d312031b0c1238f6114ab4ce899c31a148
+MIT license; Swift-wrapper-LICENSE.
+
+Supertonic 3 model revision aafc6e32416a594460b32413efc49d7fe4ce6d46
+https://huggingface.co/supertone-oss-archive/supertonic-3/tree/aafc6e32416a594460b32413efc49d7fe4ce6d46
+OpenRAIL-M; Model-OpenRAIL-M-LICENSE. All use restrictions in that license apply.
+The model license is not MIT.
+
+The Swift package declares the official ONNX Runtime C 1.24.2 artifact
+https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip
+SHA-256 f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54
+MIT license; ONNX-LICENSE and ONNX-ThirdPartyNotices.txt.
+
+No affiliation or endorsement by Supertone or Microsoft is implied.
+
+Build-time native runtime source (same 1.24.2 version from Microsoft):
+https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.24.2/microsoft.ml.onnxruntime.1.24.2.nupkg
+Package SHA256: 782564d3d68e87269ea1812cc94710ad06fe014faf093f01a6f89d0bd58719d3
+Official NuGet registration/catalog published package SHA512:
+drZ8ja/CPE8grQljcFfCAh9KhzcBgmzsnidKBKIBetEUM4eSdaCR+aHVmXqa6n+7dYm0nQNgKLGTthaPmdn0YA==
+https://api.nuget.org/v3/catalog0/data/2026.02.19.17.22.21/microsoft.ml.onnxruntime.1.24.2.json
+Inner iOS XCFramework archive SHA256: a161fe8628ed3bf8d97915bd34063fe115f58a1b9b0f4f0baec78c62487ac3ee
+NuGet's iOS C and EP headers match the Swift wrapper's copies byte-for-byte.
+The official archive contains static iOS arm64 and iOS simulator arm64/x86_64
+binaries. The generated local package replaces the unavailable historical pod
+URL, adds a Clang module map if absent, and does not change the native binaries.
+See NuGet-ONNX-LICENSE and NuGet-ONNX-ThirdPartyNotices.txt for the exact
+notices from this distribution.

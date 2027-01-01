@@ -11,7 +11,24 @@ unset OPENED_XCODE
 mkdir -p "$HOME/bin" "$HOME/Downloads"
 cat > "$HOME/bin/swift" <<'SH'
 #!/usr/bin/env bash
-echo 'Swift version 6.4.4'
+if [[ ${1:-} == package ]]; then
+  [[ -x "${SWIFT_EXEC:-}" ]] || exit 2
+  echo '{"name":"OpenedNativeSmoke"}'
+else
+  echo 'Swift version 6.4.4'
+fi
+SH
+cat > "$HOME/bin/swiftc" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ ${1:-} == --version ]]; then echo "Swift version 6.4.4"; exit 0; fi
+while (($#)); do
+  if [[ "$1" == -o ]]; then
+    printf '#!/bin/sh\necho 42\n' > "$2"; chmod 700 "$2"; exit 0
+  fi
+  shift
+done
+exit 2
 SH
 cat > "$HOME/bin/xtool" <<'SH'
 #!/usr/bin/env bash
@@ -66,7 +83,27 @@ run
 grep -q @missing "$testdir/out"
 [[ ! -e "$HOME/import" ]]
 printf 'xar!fixture' > "$HOME/Downloads/Xcode_27.3 2.XIP"
-run
+# First installation must not consume or unpack an already present XIP.
+bash "$testdir/setup-ios.sh" tools > "$testdir/out"
+grep -Fxq @toolsReady "$testdir/out"
+grep -Fxq @missing "$testdir/out"
+[[ ! -e "$HOME/import" ]]
+# SDK-only never downloads Swift (fixture curl always fails).
+bash "$testdir/setup-ios.sh" sdk > "$testdir/out"
+grep -Fxq @toolsReady "$testdir/out"
 grep -Fxq "$HOME/Downloads/Xcode_27.3 2.XIP" "$HOME/import"
 grep -Fxq -- --slim "$HOME/import"
+rm "$HOME/import"
+touch "$HOME/bin/swiftc"
+# Change size as well (a same-second touch need not alter stat seconds).
+printf '\n# changed compiler\n' >> "$HOME/bin/swiftc"
+if bash "$testdir/setup-ios.sh" check >/dev/null 2>&1; then exit 1; fi
+if bash "$testdir/setup-ios.sh" sdk > "$testdir/out" 2>&1; then exit 1; fi
+grep -Fq 'Install and verify Swift native compilation first' "$testdir/out"
+[[ ! -e "$HOME/import" ]]
+bash "$testdir/setup-ios.sh" tools >/dev/null
+printf '#!/bin/bash\nexit 1\n' > "$HOME/bin/swift"
+if bash "$testdir/setup-ios.sh" sdk > "$testdir/out" 2>&1; then exit 1; fi
+grep -Fq 'Install Swift and xtool first' "$testdir/out"
+[[ ! -e "$HOME/import" ]]
 echo "xtool SDK input tests passed: missing, invalid archive, versioned XIP and approved app/bundle paths"

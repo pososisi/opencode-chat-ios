@@ -3,10 +3,10 @@ set -euo pipefail
 umask 077
 die() { echo "$*" >&2; exit 1; }
 [[ $(id -u) != 0 ]] || die "Запустите от отдельного пользователя без прав root."
-[[ $(uname -s) == Linux ]] || die "Нужен Linux."
-for cmd in openssl flock python3; do
+for cmd in openssl flock; do
   command -v "$cmd" >/dev/null || die "Установите openssl и util-linux."
 done
+[[ -x /usr/bin/python3 ]] || die "Install distro Python 3 (/usr/bin/python3)."
 engine="${OPENED_ENGINE:-codex}"
 case "$engine" in
   codex) dir="$HOME/.opened-chat/personal"; default_port=8787 ;;
@@ -58,16 +58,34 @@ if ! flock -n 9; then
 else
   case "$action" in stop|status) echo "Сервер $engine остановлен."; exit 0 ;; esac
 fi
+# Profile is refreshed only when an engine actually starts/updates; status
+# and an already-running start returned above without probing architecture.
+profile_source="$(dirname "$0")/host-profile.py"
+[[ -f "$profile_source" && ! -L "$profile_source" ]] || die "Missing verified host profile helper."
+/usr/bin/python3 -I "$profile_source" refresh >/dev/null
+profile="$HOME/.local/share/openedchat/host-profile.py"
+# The native engine may use an owner-installed Node runtime that already
+# works (including nvm). Never pick npm from a different Node prefix.
+# Optional integration runtimes use the stricter broker-owned pair probe.
 export PATH="$dir/runtime/bin:$PATH"
-if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node.split(".")[0]<22 ? 1 : 0)' 2>/dev/null; then
+native_node_ready() {
+  local node_path npm_path npx_path version reported host_arch
+  node_path=$(command -v node) && npm_path=$(command -v npm) && npx_path=$(command -v npx) || return 1
+  [[ "$node_path" = /* && "$npm_path" = /* && "$npx_path" = /* ]] || return 1
+  [[ "$(dirname "$node_path")" = "$(dirname "$npm_path")" && "$(dirname "$node_path")" = "$(dirname "$npx_path")" ]] || return 1
+  reported=$(env -u NODE_OPTIONS -u NODE_PATH "$node_path" -e 'if(process.platform!=="linux"||+process.versions.node.split(".")[0]<22)process.exit(1);console.log(process.arch)' 2>/dev/null) || return 1
+  host_arch=$(/usr/bin/python3 -I "$profile" field arch) || return 1
+  case "$host_arch:$reported" in x86_64:x64|aarch64:arm64) ;; *) return 1;; esac
+  version=$(env -u NODE_OPTIONS -u NODE_PATH "$node_path" "$npm_path" --version 2>/dev/null) || return 1
+  [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || return 1
+  version=$(env -u NODE_OPTIONS -u NODE_PATH "$node_path" "$npx_path" --version 2>/dev/null) || return 1
+  [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+([+-][A-Za-z0-9.-]+)?$ ]] || return 1
+}
+if ! native_node_ready; then
   for cmd in curl tar gzip sha256sum; do
     command -v "$cmd" >/dev/null || die "Для установки Node.js нужен $cmd"
   done
-  case "$(uname -m)" in
-    x86_64) arch=x64 ;;
-    aarch64|arm64) arch=arm64 ;;
-    *) die "Установите Node.js 22+ и npm для своей архитектуры." ;;
-  esac
+  arch=$(/usr/bin/python3 -I "$profile" gnu-node) || die "Install compatible native Node.js 22+ and npm for this host."
   echo "Устанавливаю Node.js 22 в домашний каталог…"
   tmp=$(mktemp -d "$dir/node.XXXXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
@@ -84,7 +102,9 @@ if ! command -v npm >/dev/null || ! node -e 'process.exit(+process.versions.node
     tar -xzf "$file" -C runtime --strip-components=1
     runtime/bin/node --version
   )
+  [[ ! -e "$dir/runtime" && ! -L "$dir/runtime" ]] || die "Existing managed Node runtime is invalid; inspect it manually."
   mv -T "$tmp/runtime" "$dir/runtime"
+  native_node_ready || die "Downloaded Node/npm/npx pair could not be verified."
   rm -rf -- "$tmp"
   trap - EXIT
 fi
@@ -145,7 +165,7 @@ for module in claude-engine.mjs hermes-engine.mjs ensemble-engine.mjs ensemble-r
 done
 isolator_source="$(dirname "$0")/integration-isolator.py"
 [[ -f "$isolator_source" && ! -L "$isolator_source" ]] || die "Missing mandatory integration manager. Use the current verified installer."
-bash "$(dirname "$0")/integration-isolator-bootstrap.sh" "$engine" "$WORKSPACE" || die "Integration manager installation failed."
+bash "$(dirname "$0")/integration-isolator-bootstrap.sh" "$engine" "$WORKSPACE" --profile-ready || die "Integration manager installation failed."
 cd "$dir"
 if [[ "$engine" == codex ]]; then
   case "${OPENED_CODEX_UPDATE:-0}" in
@@ -330,16 +350,57 @@ for cmd in flock; do command -v "$cmd" >/dev/null || die "Missing command: $cmd.
 mkdir -p "$HOME/.opened-chat/personal"
 exec 8>"$HOME/.opened-chat/personal/ios.lock"
 flock -n 8 || die "Установка уже выполняется."
+# The owner supplies a legitimately acquired Apple toolchain. xtool 1.26.0
+# accepts the original XIP, an extracted Xcode.app, or a self-built SDK bundle.
+# Do not fetch SDKs from third parties or allow a model to choose a path.
+sdk_input_valid() {
+  case "$1" in
+    *.[xX][iI][pP]) [[ -f "$1" && "$(head -c 4 -- "$1")" == 'xar!' ]] ;;
+    *.app) [[ -d "$1/Contents/Developer" && -s "$1/Contents/Info.plist" ]] ;;
+    *.xtoolsdk) [[ -d "$1" && -s "$1/info.json" && -s "$1/toolset.json" ]] ;;
+    *) return 1 ;;
+  esac
+}
+find_sdk_input() {
+  archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
+  if [[ -z ${OPENED_XCODE:-} ]]; then
+    shopt -s nullglob nocaseglob
+    for file in "$HOME"/{,Downloads/}Xcode.xip "$HOME"/{,Downloads/}Xcode*.xip "$HOME"/{,Downloads/}Xcode*.app "$HOME"/{,Downloads/}darwin.xtoolsdk; do
+      if sdk_input_valid "$file"; then archive="$file"; break; fi
+    done
+  fi
+}
 echo @check
-if [[ ${1:-} == check ]]; then
+phase=${1:-install}
+case "$phase" in check|install|tools|sdk) ;; *) die "Invalid xtool setup phase." ;; esac
+if [[ "$phase" == check ]]; then
   swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null || exit 2
   xtool --version >/dev/null 2>&1 || exit 2
+  "$ios/bin/opened-native-check" >/dev/null 2>&1 || exit 2
+  echo @toolsReady
+  find_sdk_input
+  if sdk_input_valid "$archive"; then echo @archiveAvailable; fi
   status=$(xtool sdk status)
   [[ -n "$status" && "$status" != *"Not installed"* ]] || exit 3
   exit 0
 fi
+# Existing installations store a verified machine identity. OpenCode can
+# also run the bundled installer on a legacy shell: the fixed distro/CPU
+# checks below remain mandatory before any download in that case.
+profile="$HOME/.local/share/openedchat/host-profile.py"
+if [[ -e "$profile" || -L "$profile" ]]; then
+  [[ -f "$profile" && ! -L "$profile" ]] || die "Invalid host profile helper."
+  /usr/bin/python3 -I "$profile" verify >/dev/null || { rm -f -- "$ios/native-ready"; die "Host profile changed. Update the engine before installing xtool."; }
+fi
+if [[ "$phase" == sdk ]]; then
+  swift --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null || die "Install Swift and xtool first."
+  xtool --version >/dev/null 2>&1 || die "Install Swift and xtool first."
+  "$ios/bin/opened-native-check" >/dev/null 2>&1 || die "Install and verify Swift native compilation first."
+else
 for cmd in curl tar gzip sha256sum; do command -v "$cmd" >/dev/null || die "Missing command: $cmd. Install the required packages on the server."; done
 mkdir -p "$ios/bin"
+# A new tool installation must not leave an earlier readiness receipt visible.
+rm -f -- "$ios/native-ready"
 tmp=$(mktemp -d "$ios/setup.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -361,15 +422,8 @@ platform_for_host() {
 }
 swift_ready() { "$1" --version 2>/dev/null | grep -E '^Swift version (6[.]([4-9]|[1-9][0-9]+)|[7-9][.])' >/dev/null; }
 
-# A missing shared library is not a failed signature/download. Repair only
-# allowlisted Swift runtime SONAMEs from signed distro packages into this
-# user's private directory. Never install/upgrade system packages, copy an
-# arbitrary library, or substitute a different ABI.
-install_swift_runtime() (
-  set -euo pipefail
-  echo @dependencies
-  local missing="$1"
-  echo "Swift: missing $missing; downloading signed distribution packages (no root)."
+# Fixed signed repositories; isolated APT state (no system package actions).
+prepare_private_apt() {
   for cmd in apt-get dpkg dpkg-deb; do command -v "$cmd" >/dev/null || exit 1; done
   platform_for_host
   arch=$(dpkg --print-architecture) || exit 1
@@ -382,6 +436,71 @@ install_swift_runtime() (
     debian-13) suite=trixie ;;
     *) exit 1 ;;
   esac
+  apt="$tmp/dependency-apt"
+  # A fresh extraction for each requested SONAME. Reuse the signed index
+  # within this setup attempt, but discard extracted payloads between repairs.
+  mkdir -p "$apt"/{parts,sourceparts,lists/partial,cache/archives/partial} || exit 1
+  case "$ID" in
+    ubuntu)
+      keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+      if [[ "$arch" == amd64 ]]; then
+        mirror=https://archive.ubuntu.com/ubuntu; security=https://security.ubuntu.com/ubuntu
+      else
+        mirror=https://ports.ubuntu.com/ubuntu-ports; security="$mirror"
+      fi ;;
+    debian)
+      keyring=/usr/share/keyrings/debian-archive-keyring.gpg
+      mirror=https://deb.debian.org/debian; security=https://deb.debian.org/debian-security ;;
+  esac
+  [[ -s "$keyring" ]] || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s main\n' "$arch" "$keyring" "$mirror" "$suite" > "$apt/sources.list" || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s-updates main\n' "$arch" "$keyring" "$mirror" "$suite" >> "$apt/sources.list" || exit 1
+  printf 'deb [arch=%s signed-by=%s] %s %s-security main\n' "$arch" "$keyring" "$security" "$suite" >> "$apt/sources.list" || exit 1
+  # A private list/cache and config avoid system APT hooks, modifications and
+  # user-selected third-party repositories. Signature/hash checks remain on.
+  cat > "$apt/config" <<APT_CONFIG || exit 1
+Dir::Etc::Parts "$apt/parts";
+Dir::Etc::Main "/dev/null";
+Dir::Etc::SourceList "$apt/sources.list";
+Dir::Etc::SourceParts "$apt/sourceparts";
+Dir::Etc::Preferences "/dev/null";
+Dir::Etc::PreferencesParts "$apt/parts";
+Dir::State::Lists "$apt/lists";
+Dir::State::status "$apt/status";
+Dir::State::extended_states "$apt/extended_states";
+Dir::Cache "$apt/cache";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
+APT::Get::AllowUnauthenticated "false";
+APT::Update::Error-Mode "any";
+Acquire::Languages "none";
+Acquire::https::Timeout "30";
+Acquire::Retries "1";
+APT_CONFIG
+  # Never let a vendor-patched system package version win over a signed
+  # repository candidate (e.g. DHI Debian ncurses).
+  : > "$apt/status"
+  : > "$apt/extended_states"
+  export APT_CONFIG="$apt/config"
+  # Bound both operations; blocked repositories should produce a clear next
+  # step, not leave the owner waiting forever or disable repository security.
+  command -v timeout >/dev/null || exit 1
+  if [[ ! -e "$apt/index-ready" ]]; then
+    timeout 180 apt-get update || exit 1
+    touch "$apt/index-ready"
+  fi
+}
+
+# A missing shared library is not a failed signature/download. Repair only
+# allowlisted Swift runtime SONAMEs from signed distro packages into this
+# user's private directory. Never install/upgrade system packages, copy an
+# arbitrary library, or substitute a different ABI.
+install_swift_runtime() (
+  set -euo pipefail
+  echo @dependencies
+  local missing="$1"
+  echo "Swift: missing $missing; downloading signed distribution packages (no root)."
+  platform_for_host
   local -a packages libraries
   case "$missing" in
     libncurses.so.6|libncursesw.so.6|libtinfo.so.6)
@@ -406,52 +525,10 @@ install_swift_runtime() (
       libraries=("libicuuc.so.$abi" "libicui18n.so.$abi" "libicudata.so.$abi") ;;
     *) exit 1 ;;
   esac
-  apt="$tmp/dependency-apt"
-  # A fresh extraction for each requested SONAME. Reuse the signed index
-  # within this setup attempt, but discard extracted payloads between repairs.
-  mkdir -p "$apt"/{parts,sourceparts,lists/partial,cache/archives/partial} || exit 1
+  prepare_private_apt
+  # A fresh extraction for each requested SONAME; index reuse is safe.
   rm -rf -- "$apt/packages" "$apt/extract" "$apt/libs"
   mkdir -p "$apt"/{packages,extract,libs} || exit 1
-  case "$ID" in
-    ubuntu)
-      keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
-      if [[ "$arch" == amd64 ]]; then
-        mirror=https://archive.ubuntu.com/ubuntu; security=https://security.ubuntu.com/ubuntu
-      else
-        mirror=https://ports.ubuntu.com/ubuntu-ports; security="$mirror"
-      fi ;;
-    debian)
-      keyring=/usr/share/keyrings/debian-archive-keyring.gpg
-      mirror=https://deb.debian.org/debian; security=https://deb.debian.org/debian-security ;;
-  esac
-  [[ -s "$keyring" ]] || exit 1
-  printf 'deb [arch=%s signed-by=%s] %s %s main\n' "$arch" "$keyring" "$mirror" "$suite" > "$apt/sources.list" || exit 1
-  printf 'deb [arch=%s signed-by=%s] %s %s-updates main\n' "$arch" "$keyring" "$mirror" "$suite" >> "$apt/sources.list" || exit 1
-  printf 'deb [arch=%s signed-by=%s] %s %s-security main\n' "$arch" "$keyring" "$security" "$suite" >> "$apt/sources.list" || exit 1
-  # A private list/cache and config avoid system APT hooks, modifications and
-  # user-selected third-party repositories. Signature/hash checks remain on.
-  cat > "$apt/config" <<APT_CONFIG || exit 1
-Dir::Etc::Parts "$apt/parts";
-Dir::Etc::Main "/dev/null";
-Dir::Etc::SourceList "$apt/sources.list";
-Dir::Etc::SourceParts "$apt/sourceparts";
-Dir::State::Lists "$apt/lists";
-Dir::Cache "$apt/cache";
-Acquire::AllowInsecureRepositories "false";
-Acquire::AllowDowngradeToInsecureRepositories "false";
-APT::Get::AllowUnauthenticated "false";
-APT::Update::Error-Mode "any";
-Acquire::https::Timeout "30";
-Acquire::Retries "1";
-APT_CONFIG
-  export APT_CONFIG="$apt/config"
-  # Bound both operations; blocked repositories should produce a clear next
-  # step, not leave the owner waiting forever or disable repository security.
-  command -v timeout >/dev/null || exit 1
-  if [[ ! -e "$apt/index-ready" ]]; then
-    timeout 180 apt-get update || exit 1
-    touch "$apt/index-ready"
-  fi
   cd "$apt/packages" || exit 1
   local -a requested=()
   local package_name
@@ -509,12 +586,245 @@ repair_swift() {
   printf '%s\n' "$output" >&2
   die "Swift runtime unavailable: $(printf '%s\n' "$output" | head -n1 | cut -c1-220). Install matching distribution dependencies or Swift 6.4+ for this OS/CPU, then retry. https://www.swift.org/install/linux/"
 }
+# The Swift loader can be healthy even when native compilation or SwiftPM
+# manifest linking fails on minimal Linux servers. A private signed sysroot
+# contains the distribution headers, startup objects and GCC support libs.
+# Do not set Linux sysroot/flags globally: Swift also compiles iOS targets.
+make_native_wrapper() {
+  local destination="$1" compiler="$2" sysroot="$3" cache="$4" native_target="$5"
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\ncompiler=%q\nsysroot=%q\ncache=%q\nnative_target=%q\n' "$compiler" "$sysroot" "$cache" "$native_target"
+    cat <<'OPENED_NATIVE_WRAPPER'
+# Unknown/explicit SDKs, targets, response files and Darwin parameters are
+# passed through unchanged. A native Package.swift has no explicit SDK.
+target=""
+expect_target=false
+compile=false
+cache_set=false
+for arg in "$@"; do
+  if [[ "$expect_target" == true ]]; then target="$arg"; expect_target=false; continue; fi
+  case "$arg" in
+    -target|--target) expect_target=true ;;
+    -target=*|--target=*) target="${arg#*=}" ;;
+    -sdk|-sdk=*|--sysroot*|-isysroot*|-target-variant*|-darwin-target-variant*|-resource-dir*|@*) exec "$compiler" "$@" ;;
+    -module-cache-path|-module-cache-path=*) cache_set=true ;;
+    *.swift|*.o) compile=true ;;
+  esac
+done
+if [[ "$expect_target" == true || ( -n "$target" && "$target" != "$native_target" ) || "$compile" != true ]]; then
+  exec "$compiler" "$@"
+fi
+flags=()
+if [[ "$cache_set" != true ]]; then flags+=(-module-cache-path "$cache"); fi
+if [[ -n "$sysroot" ]]; then flags+=(-sdk "$sysroot" -use-ld=lld); fi
+exec "$compiler" "${flags[@]}" "$@"
+OPENED_NATIVE_WRAPPER
+  } > "$destination" || return 1
+  chmod 700 "$destination"
+}
+native_smoke() {
+  local sysroot="$1" smoke="$tmp/native-smoke" compiler swift_exe target
+  compiler=$(command -v swiftc) || return 1
+  swift_exe=$(command -v swift) || return 1
+  target="$cpu-unknown-linux-gnu"
+  rm -rf -- "$smoke"
+  mkdir -p "$smoke"/{modules,project,cache,config,security,scratch}
+  make_native_wrapper "$smoke/swiftc" "$compiler" "$sysroot" "$smoke/modules" "$target" || return 1
+  printf 'print(42)\n' > "$smoke/smoke.swift"
+  printf '%s\n' '// swift-tools-version: 6.0' 'import PackageDescription' 'let package = Package(name: "OpenedNativeSmoke")' > "$smoke/project/Package.swift"
+  timeout 90 "$smoke/swiftc" "$smoke/smoke.swift" -o "$smoke/smoke" >"$smoke/compile.log" 2>&1 || { tail -n 20 "$smoke/compile.log" >&2; return 1; }
+  [[ "$(timeout 20 "$smoke/smoke")" == 42 ]] || return 1
+  (
+    cd "$smoke/project" || exit 1
+    SWIFT_EXEC="$smoke/swiftc" timeout 90 "$swift_exe" package --cache-path "$smoke/cache" --config-path "$smoke/config" --security-path "$smoke/security" --scratch-path "$smoke/scratch" --manifest-cache none dump-package
+  ) >"$smoke/package.json" 2>"$smoke/package.log" || { tail -n 20 "$smoke/package.log" >&2; return 1; }
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"OpenedNativeSmoke"' "$smoke/package.json" || return 1
+  echo "Native Swift compiler and SwiftPM manifest verified."
+}
+install_native_sysroot() (
+  set -euo pipefail
+  echo @nativeDependencies
+  prepare_private_apt
+  case "$ID-$VERSION_ID" in
+    debian-12) gcc=12 ;;
+    debian-13) gcc=14 ;;
+    ubuntu-22.04) gcc=11 ;;
+    ubuntu-24.04) gcc=13 ;;
+    ubuntu-26.04) gcc=15 ;;
+    *) exit 1 ;;
+  esac
+  local compiler resource package name package_arch expected
+  compiler=$(command -v swiftc) || exit 1
+  # Use only the selected Swift driver's reported resource path. It supplies
+  # swiftrt.o; the signed packages supply the distribution startup files.
+  resource=$("$compiler" -print-target-info | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["paths"]["runtimeResourcePath"])') || exit 1
+  [[ "$resource" == /* && -f "$resource/linux/$cpu/swiftrt.o" ]] || exit 1
+  local root="$tmp/native-sysroot" downloads="$tmp/native-packages"
+  mkdir -p "$root" "$downloads"
+  local -a packages=(libc6 libc6-dev linux-libc-dev "libgcc-$gcc-dev" libgcc-s1 "libstdc++-$gcc-dev" libstdc++6 libatomic1 libcrypt-dev libcrypt1)
+  local -a requested=()
+  for name in "${packages[@]}"; do requested+=("$name:$arch"); done
+  cd "$downloads" || exit 1
+  timeout 180 apt-get download "${requested[@]}" || exit 1
+  shopt -s nullglob
+  local -a debs=(*.deb)
+  [[ "${#debs[@]}" == "${#packages[@]}" ]] || exit 1
+  local -A seen=()
+  : > "$root/.opened-packages"
+  for package in "${debs[@]}"; do
+    name=$(dpkg-deb -f "$package" Package) || exit 1
+    package_arch=$(dpkg-deb -f "$package" Architecture) || exit 1
+    [[ "$package_arch" == "$arch" || ( "$name" == linux-libc-dev && "$package_arch" == all ) ]] || exit 1
+    local allowed=false
+    for expected in "${packages[@]}"; do [[ "$name" == "$expected" ]] && allowed=true; done
+    [[ "$allowed" == true && -z "${seen[$name]:-}" ]] || exit 1
+    seen[$name]=1
+    printf '%s %s %s %s\n' "$name" "$(dpkg-deb -f "$package" Version)" "$package_arch" "$(sha256sum "$package" | cut -d' ' -f1)" >> "$root/.opened-packages"
+    dpkg-deb -x "$package" "$root" || exit 1
+  done
+  # Newer merged-/usr packages omit these root aliases. Older releases may
+  # already provide real directories. Never replace an existing directory.
+  for alias in lib lib64; do
+    if [[ ! -e "$root/$alias" && ! -L "$root/$alias" && -d "$root/usr/$alias" ]]; then ln -s "usr/$alias" "$root/$alias"; fi
+  done
+  # Signed package symlinks using absolute Linux paths must resolve inside
+  # the sysroot, not silently fall back to the operating system's libraries.
+  local link dest relative resolved
+  while IFS= read -r -d '' link; do
+    dest=$(readlink "$link") || exit 1
+    if [[ "$dest" == /* ]]; then
+      resolved=$(realpath -ms -- "$root$dest") || exit 1
+      [[ "$resolved" == "$root/"* ]] || exit 1
+      relative=$(realpath -ms --relative-to="$(dirname "$link")" -- "$resolved") || exit 1
+      ln -sfn -- "$relative" "$link"
+    fi
+    resolved=$(realpath -m -- "$link") || exit 1
+    [[ "$resolved" == "$root/"* ]] || exit 1
+  done < <(find "$root" -type l -print0)
+  mkdir -p "$root/usr/lib"
+  [[ ! -e "$root/usr/lib/swift" && ! -L "$root/usr/lib/swift" ]] || exit 1
+  ln -s "$resource" "$root/usr/lib/swift"
+  # Test the actual candidate before publishing it or its native compiler wrapper.
+  native_smoke "$root" || exit 1
+)
+write_native_receipt() {
+  local checker="$ios/bin/opened-native-check" next="$tmp/native-check"
+  cat > "$next" <<'OPENED_NATIVE_CHECK' || return 1
+#!/usr/bin/env bash
+set -euo pipefail
+ios="$HOME/.opened-chat/personal/ios"
+export PATH="$ios/bin:$ios/swift/usr/bin:$HOME/.local/share/swiftly/bin:$HOME/.swiftly/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+export LD_LIBRARY_PATH="$ios/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fingerprint() {
+  local tool path file
+  for tool in swift swiftc xtool; do
+    path=$(command -v "$tool") || return 1
+    [[ -x "$path" ]] || return 1
+    printf '%s\n' "$path"
+    stat -Lc '%d:%i:%s:%Y:%Z' -- "$path" || return 1
+  done
+  if [[ -e "$ios/bin/opened-native-swiftc" || -L "$ios/bin/opened-native-swiftc" ]]; then
+    [[ -x "$ios/bin/opened-native-swiftc" && -s "$ios/native-sysroot/.opened-packages" ]] || return 1
+    stat -Lc '%d:%i:%s:%Y:%Z' -- "$ios/bin/opened-native-swiftc" "$ios/native-sysroot/.opened-packages" || return 1
+    readlink "$ios/native-sysroot/usr/lib/swift" || return 1
+    cat "$ios/native-sysroot/.opened-packages" || return 1
+    # Critical signed compiler inputs: disappearance or replacement invalidates readiness.
+    for file in "$ios/native-sysroot"/usr/lib/*-linux-gnu/{Scrt1.o,libc.so} "$ios/native-sysroot"/usr/lib/gcc/*/*/crtbeginS.o; do
+      [[ -f "$file" ]] || return 1
+      stat -Lc '%d:%i:%s:%Y:%Z' -- "$file" || return 1
+    done
+  fi
+  shopt -s nullglob
+  for file in "$ios/runtime-libs"/*; do
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    stat -Lc '%d:%i:%s:%Y:%Z' -- "$file" || return 1
+  done
+}
+value=$(fingerprint | sha256sum) || exit 1
+value="${value%% *}"
+if [[ ${1:-} == publish ]]; then
+  umask 077
+  file=$(mktemp "$ios/.native-ready.XXXXXXXX")
+  printf '%s\n' "$value" > "$file"
+  mv -fT "$file" "$ios/native-ready"
+else
+  [[ -f "$ios/native-ready" && ! -L "$ios/native-ready" && "$(cat "$ios/native-ready")" == "$value" ]]
+fi
+OPENED_NATIVE_CHECK
+  chmod 700 "$next" || return 1
+  mv -fT "$next" "$checker" || return 1
+  "$checker" publish || return 1
+}
+publish_private_sysroot() (
+  # Preserve an old working sysroot until the final-location smoke and durable
+  # receipt both succeed. A backup lives outside $tmp so even failed rollback
+  # cannot be silently deleted by the outer installer cleanup trap.
+  local compiler="$1" target="$2" backup="" moved=false
+  local wrapper="$ios/bin/opened-native-swiftc" checker="$ios/bin/opened-native-check"
+  local saved_wrapper=false saved_checker=false
+  rollback_native() {
+    local rc=$?
+    if [[ "$rc" != 0 ]]; then
+      rm -f -- "$ios/native-ready"
+      if [[ "$moved" == true ]]; then mv "$ios/native-sysroot" "$tmp/failed-native-sysroot" || true; fi
+      if [[ -n "$backup" && ( -e "$backup" || -L "$backup" ) ]]; then
+        if ! mv -T "$backup" "$ios/native-sysroot"; then printf 'Previous native sysroot preserved at %s\n' "$backup" >&2; fi
+      fi
+      if [[ "$saved_wrapper" == true ]]; then mv -fT "$tmp/previous-native-wrapper" "$wrapper" || true; else rm -f -- "$wrapper"; fi
+      if [[ "$saved_checker" == true ]]; then mv -fT "$tmp/previous-native-checker" "$checker" || true; else rm -f -- "$checker"; fi
+    elif [[ -n "$backup" ]]; then
+      rm -rf -- "$backup"
+    fi
+  }
+  # Back up wrappers first; until this finishes, no existing files are changed.
+  if [[ -e "$wrapper" || -L "$wrapper" ]]; then cp -a -- "$wrapper" "$tmp/previous-native-wrapper" || exit 1; saved_wrapper=true; fi
+  if [[ -e "$checker" || -L "$checker" ]]; then cp -a -- "$checker" "$tmp/previous-native-checker" || exit 1; saved_checker=true; fi
+  trap rollback_native EXIT
+  if [[ -e "$ios/native-sysroot" || -L "$ios/native-sysroot" ]]; then
+    backup=$(mktemp -d "$ios/.native-sysroot-previous.XXXXXXXX") || exit 1
+    rmdir "$backup" || exit 1
+    mv -T "$ios/native-sysroot" "$backup" || exit 1
+  fi
+  mv -T "$tmp/native-sysroot" "$ios/native-sysroot" || exit 1
+  moved=true
+  native_smoke "$ios/native-sysroot" || exit 1
+  mkdir -p "$ios/native-module-cache" || exit 1
+  make_native_wrapper "$tmp/native-wrapper" "$compiler" "$ios/native-sysroot" "$ios/native-module-cache" "$target" || exit 1
+  mv -fT "$tmp/native-wrapper" "$wrapper" || exit 1
+  write_native_receipt || exit 1
+)
+verify_native_tools() {
+  echo @nativeCheck
+  local compiler target
+  compiler=$(command -v swiftc) || die "Swift compiler unavailable: swiftc is missing."
+  swift_ready "$compiler" || die "Swift native compiler requires Swift 6.4 or later."
+  [[ "$(swift --version | sed -n '1p')" == "$("$compiler" --version | sed -n '1p')" ]] || die "Swift native compiler and driver versions do not match."
+  target="$cpu-unknown-linux-gnu"
+  # Never advertise an earlier smoke result during a new verification.
+  rm -f -- "$ios/native-ready"
+  if native_smoke ""; then
+    # A healthy system compiler needs no private Linux flags.
+    rm -f -- "$ios/bin/opened-native-swiftc"
+  elif [[ -d "$ios/native-sysroot" ]] && native_smoke "$ios/native-sysroot"; then
+    echo "Reusing verified private native Swift sysroot."
+    mkdir -p "$ios/native-module-cache"
+    make_native_wrapper "$tmp/native-wrapper" "$compiler" "$ios/native-sysroot" "$ios/native-module-cache" "$target"
+    mv -fT "$tmp/native-wrapper" "$ios/bin/opened-native-swiftc"
+  else
+    if ! install_native_sysroot || ! publish_private_sysroot "$compiler" "$target"; then
+      die "Swift native compilation or SwiftPM manifest linking failed. No compatible signed native sysroot was installed; install distribution C development dependencies and retry."
+    fi
+    return 0
+  fi
+  write_native_receipt || die "Could not record verified native Swift tools."
+}
+
 # A prior verified installation may need ncurses without any new Swift download.
 if [[ -x "$ios/swift/usr/bin/swift" ]] && ! swift_ready "$ios/swift/usr/bin/swift"; then
   current=$(LC_ALL=C "$ios/swift/usr/bin/swift" --version 2>&1) || true
   if grep -q 'error while loading shared libraries:' <<< "$current"; then repair_swift "$ios/swift/usr/bin/swift"; fi
 fi
-if ! swift_ready swift; then
+if ! swift_ready swift || ! swift_ready swiftc; then
   platform_for_host
   # Keep the verified toolchain on a failed library check so retry doesn't
   # download multiple gigabytes again. Never publish it to PATH before ready.
@@ -562,24 +872,17 @@ fi
 hash -r
 swift --version
 xtool --version
-# The owner supplies a legitimately acquired Apple toolchain. xtool 1.26.0
-# accepts the original XIP, an extracted Xcode.app, or a self-built SDK bundle.
-# Do not fetch SDKs from third parties or allow a model to choose a path.
-sdk_input_valid() {
-  case "$1" in
-    *.[xX][iI][pP]) [[ -f "$1" && "$(head -c 4 -- "$1")" == 'xar!' ]] ;;
-    *.app) [[ -d "$1/Contents/Developer" && -s "$1/Contents/Info.plist" ]] ;;
-    *.xtoolsdk) [[ -d "$1" && -s "$1/info.json" && -s "$1/toolset.json" ]] ;;
-    *) return 1 ;;
-  esac
-}
-archive="${OPENED_XCODE:-$HOME/Xcode.xip}"
-if [[ -z ${OPENED_XCODE:-} ]]; then
-  shopt -s nullglob nocaseglob
-  for file in "$HOME"/{,Downloads/}Xcode.xip "$HOME"/{,Downloads/}Xcode*.xip "$HOME"/{,Downloads/}Xcode*.app "$HOME"/{,Downloads/}darwin.xtoolsdk; do
-    if sdk_input_valid "$file"; then archive="$file"; break; fi
-  done
+verify_native_tools
 fi
+echo @toolsReady
+if [[ "$phase" == tools ]]; then
+  find_sdk_input
+  if sdk_input_valid "$archive"; then echo @archiveAvailable; fi
+  status=$(xtool sdk status)
+  if [[ -z "$status" || "$status" == *"Not installed"* ]]; then echo @missing; fi
+  exit 0
+fi
+find_sdk_input
 echo @sdk
 status=$(xtool sdk status)
 echo "iOS SDK: $status"

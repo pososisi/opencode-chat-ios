@@ -11,16 +11,16 @@ assert 'if active != nextActive { active = nextActive }' in read
 assert '@State private var readInternals = DeskReadInternals()' in s
 assert 'nonmutating set { readInternals.receipt = newValue }' in s
 assert '@State private var readReceipt = UUID()' not in s
-assert 'finalResponseMissing' in read and 'if success && !answer.isEmpty' in read
+assert 'let missing = success && answer.isEmpty' in read and 'if finalResponseMissing != missing { finalResponseMissing = missing }' in read
 assert 'awaitingFinalResponse' in s and 'Receiving response…' in s
-assert 'canInterrupt: !active.isEmpty && !api.busy && !awaitingFinalResponse' in s
+assert 'if !active.isEmpty && !awaitingFinalResponse {' in s and '.disabled(awaitingFinalResponse || !canSend)' in s
 assert 'readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false' in s
 assert 'await reload(quiet: true)' in s and 'if failures < 6 { continue }' in s
-assert 'Response text has not arrived yet. Check the chat.' in read
+assert 'if finalResponseMissing && active.isEmpty && !retry {' in s and 'Button("Загрузить ещё раз")' in s
 assert 'The turn completed, but the response text has not arrived yet.' in s
 assert 'finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns), scope: cacheScope)' in read and 'finalReplyCache.remember(turns, scope: cacheScope)' in read
 assert 'finalReplyCache = DeskFinalReplyCache()' in s
 assert 'priorText.hasPrefix(incomingText)' in s
 assert 'openedFinalPending' in read
 assert 'let answer = rawTerminal ? confirmedAnswer :' in read and 'settlingAnswerSignature == signature' in read
-print('Gateway final response: scoped read receipts, bounded terminal settle, stable visible replies, manual recovery and voice only after actual reply')
+print('Gateway final response: scoped read receipts, bounded terminal settle, stable visible replies, manual recovery; no separate voice-dialogue latch')

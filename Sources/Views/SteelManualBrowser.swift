@@ -51,17 +51,28 @@ final class SteelManualBrowser: ObservableObject {
     @Published private(set) var dialog: String?
     private var lastMouse: CGPoint?
     private var mouseHeld = false
+    private var heldButton = "left"
+    private var heldTarget: String?
     private var transport: URLSession?
     private var socket: URLSessionWebSocketTask?
     private var receiver: Task<Void, Never>?
     private var sequence = 0
     private var pending: [Int: CheckedContinuation<CodexJSON, Error>] = [:]
+    private var pendingTargets: [Int: String] = [:]
+    private var timeouts: [Int: Task<Void, Never>] = [:]
     private var pageSession: String?
     private var generation = UUID()
-    private var inputTail: Task<Void, Never>?
+    private var inputBuffer = SteelInputBuffer()
+    private var inputWorker: Task<Void, Never>?
+    private var dragQueued = false
+    private var viewportTask: Task<Void, Never>?
+    private var viewportRefreshID = UUID()
+    private var lastViewportCheck: TimeInterval = 0
+    private var lastMetaViewport: CGSize?
     private var dialogTask: Task<Void, Never>?
     @Published private(set) var changingTab = false
     private var finishing = false
+    private var finishTask: Task<Bool, Never>?
 
     nonisolated static func controlURL(_ value: String, sessionID: String) -> URL? {
         guard UUID(uuidString: sessionID) != nil,
@@ -74,8 +85,13 @@ final class SteelManualBrowser: ObservableObject {
     }
 
     var activeURL: String { tabs.first { $0.id == activeTab }?.url ?? "" }
+    var inputReady: Bool {
+        connected && !failed && (image.map { SteelGestureGeometry.sameAspect(viewport,$0.size) } ?? false)
+    }
 
     func connect(to url: URL, preferredURL: String) async {
+        if let finishTask { _ = await finishTask.value }
+        else if socket != nil { _ = await finish() }
         disconnect()
         failed = false
         let stamp = generation
@@ -107,7 +123,12 @@ final class SteelManualBrowser: ObservableObject {
             let result = try await request("Target.getTargets")
             guard generation == stamp else { return }
             tabs = (result["targetInfos"] as? [CodexJSON] ?? []).compactMap(Self.tab)
-            guard let target = tabs.first(where: { !$0.url.isEmpty && $0.url == preferredURL }) ?? tabs.last else {
+            let held = mouseHeld ? tabs.first(where: { $0.id == heldTarget }) : nil
+            if mouseHeld && held == nil {
+                // The actual target was closed, so its held pointer no longer exists.
+                clearHeldMouse()
+            }
+            guard let target = held ?? tabs.first(where: { !$0.url.isEmpty && $0.url == preferredURL }) ?? tabs.last else {
                 throw GatewayError("Browser has no page")
             }
             try await attach(target.id, activate: false)
@@ -121,11 +142,15 @@ final class SteelManualBrowser: ObservableObject {
     func disconnect() {
         generation = UUID()
         receiver?.cancel(); receiver = nil
-        inputTail?.cancel(); inputTail = nil
+        inputWorker?.cancel(); inputWorker = nil; inputBuffer.removeAll(); dragQueued = false
+        viewportRefreshID = UUID(); viewportTask?.cancel(); viewportTask = nil
+        lastViewportCheck = 0; lastMetaViewport = nil
         dialogTask?.cancel(); dialogTask = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
         transport?.invalidateAndCancel(); transport = nil
-        let old = pending; pending.removeAll()
+        let old = pending; pending.removeAll(); pendingTargets.removeAll()
+        for timer in timeouts.values { timer.cancel() }
+        timeouts.removeAll()
         for waiter in old.values { waiter.resume(throwing: CancellationError()) }
         pageSession = nil
         connected = false
@@ -134,23 +159,37 @@ final class SteelManualBrowser: ObservableObject {
         viewport = .zero
         tabs = []
         activeTab = nil
-        dialog = nil; lastMouse = nil; mouseHeld = false
+        dialog = nil
+        // Keep a possibly held remote pointer until an acknowledged release
+        // on the same target, or proof that target no longer exists.
     }
 
-    // Drain already-sent owner actions before handing back to the agent.
-    func finish() async {
+    // Drop unsent motion, wait for the one in-flight action, then release
+    // any held remote button before detaching and returning control.
+    @discardableResult
+    func finish() async -> Bool {
+        if let finishTask { return await finishTask.value }
+        let task = Task { await performFinish() }
+        finishTask = task
+        let released = await task.value
+        finishTask = nil
+        return released
+    }
+
+    private func performFinish() async -> Bool {
         finishing = true
+        inputBuffer.removeAll(); dragQueued = false
         if let dialogTask { await dialogTask.value }
-        if let inputTail { await inputTail.value }
+        if let inputWorker { await inputWorker.value }
         connected = false
+        var released = !mouseHeld
         if let pageSession {
-            if mouseHeld, let p = lastMouse {
-                _ = try? await request("Input.dispatchMouseEvent", ["type":"mouseReleased","x":p.x,"y":p.y,"button":"left","buttons":0,"clickCount":1], session:pageSession)
-            }
+            released = await releaseHeldMouse(page: pageSession)
             _ = try? await request("Page.stopScreencast", session: pageSession)
             _ = try? await request("Target.detachFromTarget", ["sessionId": pageSession])
         }
         disconnect()
+        return released
     }
 
     private func failConnection() {
@@ -173,6 +212,8 @@ final class SteelManualBrowser: ObservableObject {
         guard bytes.count <= 8 * 1024 * 1024,
               let message = try? JSONSerialization.jsonObject(with: bytes) as? CodexJSON else { return }
         if let id = message["id"] as? Int, let waiter = pending.removeValue(forKey: id) {
+            pendingTargets.removeValue(forKey:id)
+            timeouts.removeValue(forKey:id)?.cancel()
             if message["error"] != nil { waiter.resume(throwing: GatewayError("Browser command failed")) }
             else { waiter.resume(returning: message["result"] as? CodexJSON ?? [:]) }
             return
@@ -186,10 +227,29 @@ final class SteelManualBrowser: ObservableObject {
             }
         } else if method == "Target.targetDestroyed", let id = params["targetId"] as? String {
             tabs.removeAll { $0.id == id }
+            if heldTarget == id { clearHeldMouse() }
             if activeTab == id {
+                if let old = pageSession {
+                    pageSession = nil
+                    cancelPending(target:old)
+                }
+                inputBuffer.removeAll(); dragQueued = false
                 image = nil; viewport = .zero; connected = false
-                if let next = tabs.last { Task { await self.switchTab(next.id) } }
+                if !changingTab && !finishing {
+                    if let next = tabs.last { Task { await self.switchTab(next.id) } }
+                    else {
+                        // A website can close the final page. No fake blank
+                        // tab: show retry/return control instead of spinning.
+                        failConnection()
+                    }
+                }
             }
+        } else if method == "Target.detachedFromTarget",
+                  let target = params["sessionId"] as? String, target == pageSession,
+                  !changingTab, !finishing {
+            // An unexpected CDP detach invalidates the manual connection,
+            // not the server's explicit owner lease.
+            failConnection()
         } else if method == "Page.screencastFrame", let cast = params["sessionId"] as? Int,
                   let target = message["sessionId"] as? String {
             // Chromium uses an integer frame sessionId, not the CDP target ID.
@@ -197,18 +257,32 @@ final class SteelManualBrowser: ObservableObject {
             guard target == pageSession,
                   let data = params["data"] as? String, let jpeg = Data(base64Encoded: data),
                   let frame = UIImage(data: jpeg) else { return }
-            if let meta = params["metadata"] as? CodexJSON,
-               let w = meta["deviceWidth"] as? Double, let h = meta["deviceHeight"] as? Double,
-               w > 0, h > 0 {
-                let scale = max(0.1, meta["pageScaleFactor"] as? Double ?? 1)
-                let candidate = CGSize(width:w / scale,height:h / scale)
-                // The physical monitor size can differ from the emulated
-                // page viewport. Only update from screencast metadata whose
-                // aspect agrees with the actual remote frame.
-                if SteelGestureGeometry.sameAspect(candidate,frame.size) { viewport = candidate }
-            }
-            if viewport.width <= 0 || viewport.height <= 0 { viewport = frame.size }
             image = frame
+            // Frame dimensions are encoded pixels, not guaranteed CSS
+            // coordinates. Only confirmed Page.getLayoutMetrics may update
+            // the pointer mapping; a changed aspect disables input until
+            // fresh matching metrics arrive.
+            if !SteelGestureGeometry.sameAspect(viewport, frame.size) {
+                viewport = .zero
+                refreshViewport(session: target)
+            } else if let meta = params["metadata"] as? CodexJSON,
+                      let w = meta["deviceWidth"] as? Double, let h = meta["deviceHeight"] as? Double,
+                      let scale = meta["pageScaleFactor"] as? Double, scale.isFinite, scale > 0 {
+                let candidate = CGSize(width: w / scale, height: h / scale)
+                if SteelGestureGeometry.sameAspect(candidate, frame.size) {
+                    // Physical monitor metadata can differ consistently
+                    // from the CSS viewport. Recheck on a change in metadata,
+                    // not repeatedly on a stable device-to-CSS scale.
+                    let changed = lastMetaViewport.map { abs(candidate.width / $0.width - 1) > 0.03
+                        || abs(candidate.height / $0.height - 1) > 0.03 } ?? true
+                    lastMetaViewport = candidate
+                    if changed && (abs(candidate.width / viewport.width - 1) > 0.08
+                        || abs(candidate.height / viewport.height - 1) > 0.08) {
+                        viewport = .zero
+                        refreshViewport(session: target)
+                    }
+                }
+            }
         } else if method == "Page.javascriptDialogOpening", message["sessionId"] as? String == pageSession {
             dialog = (params["message"] as? String ?? "Browser dialog")
         } else if method == "Page.javascriptDialogClosed", message["sessionId"] as? String == pageSession {
@@ -216,8 +290,20 @@ final class SteelManualBrowser: ObservableObject {
         }
     }
 
+    private func cancelPending(target: String) {
+        let ids = pendingTargets.compactMap { $0.value == target ? $0.key : nil }
+        for id in ids {
+            pendingTargets.removeValue(forKey:id)
+            timeouts.removeValue(forKey:id)?.cancel()
+            pending.removeValue(forKey:id)?.resume(throwing:CancellationError())
+        }
+    }
+
     private func request(_ method: String, _ params: CodexJSON = [:], session: String? = nil) async throws -> CodexJSON {
         guard let socket else { throw CancellationError() }
+        if method.hasPrefix("Input.") || method == "Runtime.evaluate" {
+            guard session != nil, session == pageSession else { throw CancellationError() }
+        }
         sequence += 1
         let id = sequence, stamp = generation
         var value: CodexJSON = ["id":id, "method":method, "params":params]
@@ -226,15 +312,24 @@ final class SteelManualBrowser: ObservableObject {
         let message = URLSessionWebSocketTask.Message.string(String(decoding: data, as: UTF8.self))
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
+            if let session { pendingTargets[id] = session }
             Task {
                 do { try await socket.send(message) }
                 catch {
-                    if generation == stamp, let waiter = pending.removeValue(forKey: id) { waiter.resume(throwing: error) }
+                    if generation == stamp, let waiter = pending.removeValue(forKey: id) {
+                        pendingTargets.removeValue(forKey:id)
+                        timeouts.removeValue(forKey:id)?.cancel()
+                        waiter.resume(throwing: error)
+                    }
                 }
             }
-            Task {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                if generation == stamp, let waiter = pending.removeValue(forKey: id) { waiter.resume(throwing: GatewayError("Browser command timed out")) }
+            timeouts[id] = Task {
+                do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+                if generation == stamp, let waiter = pending.removeValue(forKey: id) {
+                    pendingTargets.removeValue(forKey:id)
+                    timeouts.removeValue(forKey:id)
+                    waiter.resume(throwing: GatewayError("Browser command timed out"))
+                }
             }
         }
     }
@@ -254,8 +349,31 @@ final class SteelManualBrowser: ObservableObject {
     private static func cssViewport(_ metrics: CodexJSON) -> CGSize? {
         guard let visual = metrics["cssVisualViewport"] as? CodexJSON,
               let width = visual["clientWidth"] as? Double, let height = visual["clientHeight"] as? Double,
-              width.isFinite, height.isFinite, width >= 1, height >= 1 else { return nil }
+              SteelGestureGeometry.validSize(CGSize(width:width,height:height)) else { return nil }
         return CGSize(width:width,height:height)
+    }
+
+    private func refreshViewport(session target: String) {
+        guard viewportTask == nil else { return }
+        let stamp = generation, refresh = UUID()
+        viewportRefreshID = refresh
+        viewportTask = Task {
+            defer { if viewportRefreshID == refresh { viewportTask = nil } }
+            // Schedule, rather than discard, a throttled refresh if the
+            // final repaint arrives just after another resize.
+            let delay = max(0, 0.7 - (CACurrentMediaTime() - lastViewportCheck))
+            if delay > 0 {
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                catch { return }
+            }
+            guard generation == stamp, viewportRefreshID == refresh, !Task.isCancelled, pageSession == target else { return }
+            lastViewportCheck = CACurrentMediaTime()
+            guard let metrics = try? await request("Page.getLayoutMetrics", session: target),
+                  generation == stamp, viewportRefreshID == refresh, !Task.isCancelled, pageSession == target,
+                  let size = Self.cssViewport(metrics), let frame = image?.size,
+                  SteelGestureGeometry.sameAspect(size, frame) else { return }
+            viewport = size
+        }
     }
 
     private func attach(_ id: String, activate: Bool) async throws {
@@ -264,7 +382,10 @@ final class SteelManualBrowser: ObservableObject {
             guard generation == stamp, socket != nil, !finishing else { throw CancellationError() }
         }
         try checkAttachment()
+        viewportRefreshID = UUID(); viewportTask?.cancel(); viewportTask = nil
+        lastViewportCheck = 0; lastMetaViewport = nil
         if let old = pageSession {
+            guard await releaseHeldMouse(page:old) else { throw GatewayError("Browser button release not confirmed") }
             _ = try? await request("Page.stopScreencast", session: old)
             try checkAttachment()
             _ = try? await request("Target.detachFromTarget", ["sessionId":old])
@@ -315,6 +436,10 @@ final class SteelManualBrowser: ObservableObject {
             }
         }
         if let size = Self.cssViewport(metrics) { viewport = size }
+        if mouseHeld && heldTarget == id {
+            guard await releaseHeldMouse(page:target) else { throw GatewayError("Browser button release not confirmed") }
+            try checkAttachment()
+        }
         _ = try await request("Page.startScreencast", ["format":"jpeg", "quality":80, "maxWidth":1440, "maxHeight":1800, "everyNthFrame":1], session: target)
         try checkAttachment()
         // A static document may produce no further screencast repaint. Seed
@@ -325,16 +450,20 @@ final class SteelManualBrowser: ObservableObject {
            let encoded = result["data"] as? String, encoded.utf8.count <= 8 * 1024 * 1024,
            let bytes = Data(base64Encoded:encoded), let screenshot = UIImage(data:bytes) {
             try checkAttachment()
-            if image == nil {
-                if viewport.width <= 0 || viewport.height <= 0 { viewport = screenshot.size }
-                image = screenshot
-            }
+            if image == nil { image = screenshot }
         }
         try checkAttachment()
         if image == nil {
             try await Task.sleep(nanoseconds:1_500_000_000)
             try checkAttachment()
             guard image != nil else { throw GatewayError("Browser frame unavailable") }
+        }
+        if let frame = image?.size, !SteelGestureGeometry.sameAspect(viewport, frame) {
+            let updated = try await request("Page.getLayoutMetrics", session: target)
+            try checkAttachment()
+            guard let size = Self.cssViewport(updated), SteelGestureGeometry.sameAspect(size, frame)
+                else { throw GatewayError("Browser viewport unavailable") }
+            viewport = size
         }
     }
 
@@ -343,11 +472,12 @@ final class SteelManualBrowser: ObservableObject {
         changingTab = true
         let stamp = generation
         defer { if generation == stamp { changingTab = false } }
-        if let inputTail { await inputTail.value }
+        inputBuffer.removeAll(); dragQueued = false
+        if let inputWorker { await inputWorker.value }
         guard !finishing, generation == stamp, socket != nil, dialog == nil else { return }
         do {
             try await attach(id, activate: true)
-            if generation == stamp && !finishing { connected = true }
+            if generation == stamp && !finishing { connected = true; failed = false }
         } catch { if generation == stamp && !finishing { failConnection() } }
     }
 
@@ -356,7 +486,8 @@ final class SteelManualBrowser: ObservableObject {
         changingTab = true
         let stamp = generation
         defer { if generation == stamp { changingTab = false } }
-        if let inputTail { await inputTail.value }
+        inputBuffer.removeAll(); dragQueued = false
+        if let inputWorker { await inputWorker.value }
         guard !finishing, generation == stamp, socket != nil, dialog == nil else { return }
         do {
             let result = try await request("Target.createTarget", ["url":"about:blank"])
@@ -364,44 +495,130 @@ final class SteelManualBrowser: ObservableObject {
             if let id = result["targetId"] as? String {
                 if !tabs.contains(where: { $0.id == id }) { tabs.append(Tab(id: id, title: "", url: "about:blank")) }
                 try await attach(id, activate: true)
-                if generation == stamp && !finishing { connected = true }
+                if generation == stamp && !finishing { connected = true; failed = false }
             }
-        } catch { if generation == stamp && !finishing { failed = true } }
+        } catch { if generation == stamp && !finishing { failConnection() } }
+    }
+
+    @discardableResult
+    private func enqueue(_ event: SteelQueuedInput) -> Bool {
+        guard connected, !changingTab, !finishing, !failed, dialog == nil, let pageSession,
+              inputBuffer.append(event) else { return false }
+        if inputWorker == nil {
+            let stamp = generation
+            inputWorker = Task {
+                defer { if generation == stamp { inputWorker = nil } }
+                while !Task.isCancelled, !finishing, !changingTab,
+                      generation == stamp, self.pageSession == pageSession,
+                      let event = inputBuffer.pop() {
+                    do { try await executeInput(event, page: pageSession) }
+                    catch {
+                        if generation == stamp, self.pageSession == pageSession {
+                            _ = await releaseHeldMouse(page: pageSession)
+                            inputBuffer.removeAll(); dragQueued = false; failed = true
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private func enqueue(_ operation: @escaping @MainActor (String) async throws -> Void) {
-        guard connected, !changingTab, !finishing, let pageSession else { return }
-        let prior = inputTail, stamp = generation
-        inputTail = Task {
-            if let prior { await prior.value }
-            guard !Task.isCancelled, !finishing, generation == stamp, self.pageSession == pageSession else { return }
-            do { try await operation(pageSession) }
-            catch { if generation == stamp { failed = true } }
+        _ = enqueue(.action(operation))
+    }
+
+    private func clearHeldMouse() {
+        mouseHeld = false; lastMouse = nil; heldTarget = nil; heldButton = "left"
+    }
+
+    private func mouseDown(_ point: CGPoint, button: String, page: String) async throws {
+        guard pageSession == page, SteelGestureGeometry.validPoint(point, viewport:viewport),
+              let activeTab else { throw GatewayError("Browser viewport unavailable") }
+        if mouseHeld, !(await releaseHeldMouse(page:page)) { throw GatewayError("Browser button release not confirmed") }
+        // Mark before transmission. A lost acknowledgement may still mean
+        // Chromium received the press, so release even on timeout.
+        lastMouse = point; mouseHeld = true; heldButton = button; heldTarget = activeTab
+        _ = try await request("Input.dispatchMouseEvent", ["type":"mousePressed","x":point.x,"y":point.y,
+            "button":button,"buttons":button == "right" ? 2 : 1,"clickCount":1], session:page)
+    }
+
+    private func mouseUp(_ point: CGPoint, page: String) async throws {
+        guard mouseHeld else { return }
+        guard pageSession == page, heldTarget == activeTab else { throw CancellationError() }
+        let stamp = generation
+        // Use last confirmed point if viewport metadata is being refreshed.
+        guard let release = SteelGestureGeometry.clamp(point, viewport:viewport) ?? lastMouse else {
+            throw GatewayError("Browser button release unavailable")
+        }
+        _ = try await request("Input.dispatchMouseEvent", ["type":"mouseReleased","x":release.x,"y":release.y,
+            "button":heldButton,"buttons":0,"clickCount":1], session:page)
+        guard generation == stamp, pageSession == page else { throw CancellationError() }
+        clearHeldMouse()
+    }
+
+    private func releaseHeldMouse(page: String) async -> Bool {
+        guard mouseHeld else { return true }
+        guard heldTarget == activeTab, let point = lastMouse else { return false }
+        do { try await mouseUp(point, page:page); return !mouseHeld }
+        catch { return false }
+    }
+
+    private func executeInput(_ event: SteelQueuedInput, page: String) async throws {
+        switch event {
+        case .action(let action):
+            if mouseHeld, !(await releaseHeldMouse(page:page)) { throw GatewayError("Browser button release not confirmed") }
+            try await action(page)
+        case .dragBegin(let point):
+            try await mouseDown(point, button:"left", page:page)
+        case .dragMove(let point):
+            guard mouseHeld, heldButton == "left", heldTarget == activeTab,
+                  SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
+            lastMouse = point
+            _ = try await request("Input.dispatchMouseEvent", ["type":"mouseMoved","x":point.x,"y":point.y,
+                "button":"left","buttons":1,"clickCount":1], session:page)
+        case .dragEnd(let point):
+            try await mouseUp(point, page:page)
+        case .wheel(let point, let delta):
+            guard SteelGestureGeometry.validPoint(point, viewport:viewport),
+                  delta.x.isFinite, delta.y.isFinite else { return }
+            if mouseHeld, !(await releaseHeldMouse(page:page)) { throw GatewayError("Browser button release not confirmed") }
+            var x = max(-4500,min(4500,delta.x)), y = max(-4500,min(4500,delta.y))
+            for _ in 0..<3 where abs(x) + abs(y) > 0.01 {
+                let dx = max(-1500,min(1500,x)), dy = max(-1500,min(1500,y))
+                _ = try await request("Input.dispatchMouseEvent", ["type":"mouseWheel","x":point.x,"y":point.y,
+                    "deltaX":dx,"deltaY":dy], session:page)
+                x -= dx; y -= dy
+                if finishing || changingTab { break }
+            }
         }
     }
 
     func click(_ point: CGPoint, right: Bool = false) {
+        guard SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
         enqueue { page in
-            let button = right ? "right" : "left", buttons = right ? 2 : 1
-            let position: CodexJSON = ["x":point.x, "y":point.y, "button":button, "clickCount":1]
-            var down = position; down["type"] = "mousePressed"; down["buttons"] = buttons
-            _ = try await self.request("Input.dispatchMouseEvent", down, session: page)
-            var up = position; up["type"] = "mouseReleased"; up["buttons"] = 0
-            _ = try await self.request("Input.dispatchMouseEvent", up, session: page)
+            try await self.mouseDown(point, button:right ? "right" : "left", page:page)
+            try await self.mouseUp(point, page:page)
         }
     }
     func wheel(at point: CGPoint, dx: CGFloat, dy: CGFloat) {
-        enqueue { page in
-            _ = try await self.request("Input.dispatchMouseEvent", ["type":"mouseWheel","x":point.x,"y":point.y,
-                "deltaX":max(-1500,min(1500,dx)), "deltaY":max(-1500,min(1500,dy))], session: page)
-        }
+        guard SteelGestureGeometry.validPoint(point, viewport:viewport), dx.isFinite, dy.isFinite else { return }
+        _ = enqueue(.wheel(point:point, delta:CGPoint(x:dx,y:dy)))
     }
     func drag(_ point: CGPoint, phase: String) {
-        enqueue { page in
-            let type = phase == "begin" ? "mousePressed" : (phase == "end" ? "mouseReleased" : "mouseMoved")
-            self.lastMouse = point; self.mouseHeld = phase != "end"
-            _ = try await self.request("Input.dispatchMouseEvent", ["type":type,"x":point.x,"y":point.y,"button":"left",
-                "buttons":phase == "end" ? 0 : 1,"clickCount":1], session: page)
+        switch phase {
+        case "begin":
+            guard !dragQueued, SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
+            dragQueued = enqueue(.dragBegin(point))
+        case "move":
+            guard dragQueued, SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
+            _ = enqueue(.dragMove(point))
+        case "end":
+            guard dragQueued else { return }
+            dragQueued = false
+            _ = enqueue(.dragEnd(point))
+        default: break
         }
     }
     func text(_ text: String) {
@@ -486,6 +703,7 @@ struct SteelManualSurface: UIViewRepresentable {
         view.onDrag = { browser.drag($0, phase: $1) }
         view.updateImage(image)
     }
+    static func dismantleUIView(_ uiView: SteelTouchSurface, coordinator: ()) { uiView.cancelInput() }
 }
 
 // Native gestures are defined on the image itself. Coordinates are transformed
@@ -496,11 +714,18 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
     private var offset = CGPoint.zero
     private var pinchStart: CGFloat = 1
     private var pinchOffset = CGPoint.zero
+    private var pinchCenterStart = CGPoint.zero
+    private enum TwoFingerMode: Equatable { case undecided, scroll, pinch }
+    private var twoFingerMode: TwoFingerMode = .undecided
     private var lastScroll = CGPoint.zero
     private var lastScrollTime: TimeInterval = 0
     private var lastDragTime: TimeInterval = 0
     private var lastDrag: CGPoint?
-    var viewport = CGSize.zero
+    var viewport = CGSize.zero {
+        didSet {
+            if viewport != oldValue { cancelInput() }
+        }
+    }
     var onClick: ((CGPoint, Bool) -> Void)?
     var onWheel: ((CGPoint, CGFloat, CGFloat) -> Void)?
     var onDrag: ((CGPoint, String) -> Void)?
@@ -513,6 +738,7 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
         pixels.contentMode = .scaleToFill
         addSubview(pixels)
         let tap = UITapGestureRecognizer(target:self,action:#selector(left(_:)))
+        tap.numberOfTouchesRequired = 1
         let right = UITapGestureRecognizer(target:self,action:#selector(self.right(_:)))
         right.numberOfTouchesRequired = 2; tap.require(toFail:right)
         wheel.minimumNumberOfTouches = 2; wheel.maximumNumberOfTouches = 2
@@ -522,8 +748,20 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { return nil }
 
     func updateImage(_ image: UIImage) {
+        if let old = pixels.image?.size, !SteelGestureGeometry.sameAspect(old,image.size) {
+            cancelInput(); zoom = 1; offset = .zero
+        }
         if pixels.image?.size != image.size { pixels.image = image; setNeedsLayout() }
         else { pixels.image = image }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { cancelInput() }
+    }
+    func cancelInput() {
+        if let point = lastDrag { onDrag?(point,"end"); lastDrag = nil }
+        lastScroll = .zero
+        twoFingerMode = .undecided
     }
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -536,48 +774,80 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
         return SteelGestureGeometry.point(p, imageRect:pixels.frame, viewport:viewport, clamp:clamp)
     }
     @objc private func left(_ gesture: UITapGestureRecognizer) {
-        let p = gesture.location(in:self); if let remote = remote(p) { feedback(at:p); onClick?(remote,false) }
+        let p = gesture.location(in:self); if let remote = remote(p) { UIImpactFeedbackGenerator(style:.light).impactOccurred(); onClick?(remote,false) }
     }
     @objc private func right(_ gesture: UITapGestureRecognizer) {
-        let p = gesture.location(in:self); if let remote = remote(p) { feedback(at:p); onClick?(remote,true) }
+        let p = gesture.location(in:self); if let remote = remote(p) { UIImpactFeedbackGenerator(style:.light).impactOccurred(); onClick?(remote,true) }
     }
     @objc private func magnify(_ gesture: UIPinchGestureRecognizer) {
-        if gesture.state == .began { pinchStart = zoom; pinchOffset = offset }
+        if gesture.state == .began {
+            if wheel.state != .began && wheel.state != .changed { twoFingerMode = .undecided }
+            pinchStart = zoom; pinchOffset = offset; pinchCenterStart = gesture.location(in:self)
+        }
         if gesture.state == .changed {
+            // Once classified, the two-finger interaction cannot change from
+            // scroll to pinch (or vice versa) halfway through.
+            if twoFingerMode == .undecided && abs(gesture.scale - 1) >= 0.045 { twoFingerMode = .pinch }
+            guard twoFingerMode == .pinch else { return }
             let center = gesture.location(in:self)
             let next = min(5,max(1,pinchStart*gesture.scale)), ratio = next/pinchStart
-            offset = CGPoint(x:(pinchOffset.x+bounds.midX-center.x)*ratio+center.x-bounds.midX,
-                             y:(pinchOffset.y+bounds.midY-center.y)*ratio+center.y-bounds.midY)
+            offset = CGPoint(x:(pinchOffset.x+bounds.midX-pinchCenterStart.x)*ratio+center.x-bounds.midX,
+                             y:(pinchOffset.y+bounds.midY-pinchCenterStart.y)*ratio+center.y-bounds.midY)
             zoom = next; setNeedsLayout(); layoutIfNeeded()
+        }
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            if wheel.state != .began && wheel.state != .changed { twoFingerMode = .undecided }
         }
     }
     @objc private func scrollRemote(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in:self)
-        if gesture.state == .began { lastScroll = translation; lastScrollTime = CACurrentMediaTime(); return }
-        if pinch.state == .began || pinch.state == .changed { lastScroll = translation; return }
-        guard gesture.state == .changed || gesture.state == .ended,
-              let point = remote(gesture.location(in:self)),pixels.frame.width>0,pixels.frame.height>0 else { return }
-        let delta = SteelGestureGeometry.wheel(from:lastScroll, to:translation, imageRect:pixels.frame, viewport:viewport)
-        let dx = delta.x, dy = delta.y
-        if (abs(dx)+abs(dy) > 12 && CACurrentMediaTime()-lastScrollTime >= 0.1) || gesture.state == .ended {
-            lastScroll = translation; lastScrollTime = CACurrentMediaTime()
-            onWheel?(point,dx,dy)
+        if gesture.state == .began {
+            if pinch.state != .began && pinch.state != .changed { twoFingerMode = .undecided }
+            lastScroll = .zero; lastScrollTime = CACurrentMediaTime()
+        }
+        if gesture.state == .changed || gesture.state == .ended {
+            if twoFingerMode == .undecided {
+                if (pinch.state == .began || pinch.state == .changed) && abs(pinch.scale - 1) >= 0.045 {
+                    twoFingerMode = .pinch
+                } else if hypot(translation.x, translation.y) >= 12 &&
+                            (CACurrentMediaTime()-lastScrollTime >= 0.06 || gesture.state == .ended) {
+                    twoFingerMode = .scroll
+                }
+            }
+            if twoFingerMode == .scroll,
+               let point = remote(gesture.location(in:self),clamp:true) {
+                let delta = SteelGestureGeometry.wheel(from:lastScroll,to:translation,imageRect:pixels.frame,viewport:viewport)
+                if (abs(delta.x)+abs(delta.y) > 8 && CACurrentMediaTime()-lastScrollTime >= 0.05) || gesture.state == .ended {
+                    lastScroll = translation; lastScrollTime = CACurrentMediaTime()
+                    if abs(delta.x)+abs(delta.y) > 0.01 { onWheel?(point,delta.x,delta.y) }
+                }
+            }
+        }
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            if pinch.state != .began && pinch.state != .changed { twoFingerMode = .undecided }
+            lastScroll = .zero
         }
     }
     @objc private func dragRemote(_ gesture: UIPanGestureRecognizer) {
         let p = gesture.location(in:self)
         switch gesture.state {
-        case .began: if let point = remote(p) { lastDrag = point; lastDragTime = CACurrentMediaTime(); onDrag?(point,"begin") }
-        case .changed: if lastDrag != nil, CACurrentMediaTime()-lastDragTime >= 0.07, let point = remote(p,clamp:true) { lastDrag = point; lastDragTime = CACurrentMediaTime(); onDrag?(point,"move") }
-        case .ended,.cancelled,.failed: if let point = lastDrag { onDrag?(remote(p,clamp:true) ?? point,"end"); lastDrag = nil }
+        case .began:
+            let displacement = gesture.translation(in:self)
+            let origin = CGPoint(x:p.x-displacement.x,y:p.y-displacement.y)
+            if let point = remote(origin) {
+                lastDrag = point; lastDragTime = CACurrentMediaTime(); onDrag?(point,"begin")
+                if let moved = remote(p,clamp:true), moved != point { lastDrag = moved; onDrag?(moved,"move") }
+            }
+        case .changed:
+            if lastDrag != nil, CACurrentMediaTime()-lastDragTime >= 0.05, let point = remote(p,clamp:true) {
+                lastDrag = point; lastDragTime = CACurrentMediaTime(); onDrag?(point,"move")
+            }
+        case .ended:
+            if let point = lastDrag { onDrag?(remote(p,clamp:true) ?? point,"end"); lastDrag = nil }
+        case .cancelled,.failed:
+            if let point = lastDrag { onDrag?(point,"end"); lastDrag = nil }
         default: break
         }
-    }
-    private func feedback(at point: CGPoint) {
-        let dot = UIView(frame:CGRect(x:point.x-6,y:point.y-6,width:12,height:12))
-        dot.backgroundColor = UIColor.white.withAlphaComponent(0.65); dot.layer.cornerRadius = 6
-        dot.isUserInteractionEnabled = false; addSubview(dot)
-        UIView.animate(withDuration:0.23,animations:{ dot.alpha = 0 },completion:{ _ in dot.removeFromSuperview() })
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         (gestureRecognizer === pinch && otherGestureRecognizer === wheel) || (gestureRecognizer === wheel && otherGestureRecognizer === pinch)

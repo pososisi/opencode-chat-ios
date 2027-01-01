@@ -98,6 +98,26 @@ private final class XtoolBackgroundDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
+/// Pinned/self-signed gateways cannot use iOS's system background transfer.
+/// The same scoped ticket/offset protocol runs in a foreground URLSession.
+private final class XtoolForegroundDelegate: NSObject, URLSessionTaskDelegate {
+    private let policy: NoRedirect
+    private let progress: @MainActor (Int64) -> Void
+    init(pin: String?, progress: @escaping @MainActor (Int64) -> Void) {
+        self.policy = NoRedirect(pin: pin); self.progress = progress; super.init()
+    }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        policy.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        Task { @MainActor in self.progress(totalBytesSent) }
+    }
+}
+
 @MainActor
 final class XtoolAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
@@ -121,9 +141,13 @@ final class XtoolImportCoordinator: ObservableObject {
         var name: String
         var canResume: Bool
         var revision: UUID
+        var restartsFromZero: Bool? = nil
         var isBusy: Bool { phase == .preparing || phase == .uploading || (phase == .paused && canResume) || (phase == .failed && canResume) }
     }
-    private enum Mode: String, Codable { case openCode, gateway, legacy }
+    private enum Mode: String, Codable {
+        case openCode, gateway, gatewayForeground, legacy
+        var usesTicket: Bool { self == .gateway || self == .gatewayForeground }
+    }
     private struct Record: Codable {
         let id: UUID
         let scope: String
@@ -139,13 +163,15 @@ final class XtoolImportCoordinator: ObservableObject {
         var uploadOffset: Int64
         var phase: Phase
         var cancelRequested: Bool
+        var backgroundAttempt: UUID? = nil
+        var certificatePin: String? = nil
     }
     @Published private var snapshots: [String: Snapshot] = [:]
     private var record: Record?
+    private var parked: [String: Record] = [:]
     private var operation: Task<Void, Never>?
     private var backgroundRestored = false
     private var activeTaskIdentifier: Int?
-    private var pendingReconnect = false
     private var backgroundGrace: UIBackgroundTaskIdentifier = .invalid
     private let worker = XtoolStaging()
     private let delegate = XtoolBackgroundDelegate()
@@ -169,9 +195,16 @@ final class XtoolImportCoordinator: ObservableObject {
            let saved = try? JSONDecoder().decode([String: Snapshot].self, from: bytes) {
             snapshots = saved
         }
+        if let url = try? parkedURL(), let bytes = try? Data(contentsOf: url),
+           let saved = try? JSONDecoder().decode([String: Record].self, from: bytes) {
+            parked = saved.filter { $0.key == $0.value.scope && $0.value.size > 0 && !$0.value.sha256.isEmpty }
+            for value in parked.values { publish(value, phase: .paused, detail: pauseDetail(value), canResume: true) }
+        }
         if let file = try? journalURL(), let data = try? Data(contentsOf: file),
            let value = try? JSONDecoder().decode(Record.self, from: data) {
             record = value
+            // Recover an interrupted atomic park/activation without duplicate ownership.
+            parked.removeValue(forKey: value.scope); try? saveParked()
             if value.size > 0 && !value.sha256.isEmpty {
                 publish(value, phase: .paused, detail: pauseDetail(value), canResume: true)
             } else {
@@ -192,7 +225,42 @@ final class XtoolImportCoordinator: ObservableObject {
         }
     }
     func snapshot(for scope: String) -> Snapshot? { snapshots[scope] }
-    func hasOtherTransfer(scope: String) -> Bool { record.map { $0.scope != scope } ?? false }
+    func hasOtherTransfer(scope: String) -> Bool {
+        // A parked upload never disables the picker on another server.
+        record.map { $0.scope != scope && operation != nil } ?? false
+    }
+    private func parkedURL() throws -> URL { try folder().appendingPathComponent("parked.json") }
+    private func saveParked() throws {
+        try JSONEncoder().encode(parked).write(to: parkedURL(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    private func parkActive() -> Bool {
+        guard var value = record else { return true }
+        guard operation == nil, value.size > 0, !value.sha256.isEmpty, !value.cancelRequested else { return false }
+        let oldAttempt = value.backgroundAttempt?.uuidString ?? value.id.uuidString
+        value.backgroundAttempt = nil; value.phase = .paused
+        parked[value.scope] = value
+        do {
+            try saveParked()
+            if let url = try? journalURL(), FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch { parked.removeValue(forKey: value.scope); try? saveParked(); return false }
+        record = nil; activeTaskIdentifier = nil
+        endGrace()
+        publish(value, phase: .paused, detail: pauseDetail(value), canResume: true)
+        Task {
+            let tasks = await background.allTasks
+            tasks.filter { $0.taskDescription == oldAttempt }.forEach { $0.cancel() }
+        }
+        return true
+    }
+    private func activateParked(scope: String) -> Bool {
+        if record?.scope == scope { return true }
+        guard operation == nil, parkActive(), let value = parked[scope] else { return false }
+        do { try save(value) } catch { return false }
+        parked.removeValue(forKey: scope); try? saveParked()
+        return true
+    }
 
     private func folder() throws -> URL {
         var url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -241,7 +309,7 @@ final class XtoolImportCoordinator: ObservableObject {
     }
     private func publish(_ value: Record, phase: Phase, completed: Int64? = nil, error: String? = nil, detail: String? = nil, canResume: Bool = false) {
         let next = Snapshot(phase: phase, completedBytes: completed ?? value.offset, totalBytes: value.size,
-                            error: error, detail: detail, name: value.name, canResume: canResume, revision: value.id)
+                            error: error, detail: detail, name: value.name, canResume: canResume, revision: value.id, restartsFromZero: value.mode == .legacy)
         if snapshots[value.scope] != next {
             snapshots[value.scope] = next
             if [.finished, .failed, .cancelled].contains(phase) && !canResume { saveOutcomes() }
@@ -250,16 +318,17 @@ final class XtoolImportCoordinator: ObservableObject {
     }
     private func pauseDetail(_ value: Record) -> String {
         switch value.mode {
-        case .openCode: return CatalogLanguage.text("OpenCode продолжит с подтверждённого байта при возвращении в приложение.", "OpenCode resumes from the confirmed byte when you return to the app.", "OpenCode продовжить із підтвердженого байта після повернення до застосунку.")
-        case .gateway: return CatalogLanguage.text("Передача сохранена. При необходимости продолжите с подтверждённого байта.", "The transfer is saved. Resume from the confirmed byte if needed.", "Передачу збережено. За потреби продовжіть із підтвердженого байта.")
+        case .openCode: return CatalogLanguage.text("Продолжите с подтверждённого байта.", "Resume from the confirmed byte.", "Продовжте з підтвердженого байта.")
+        case .gateway, .gatewayForeground: return CatalogLanguage.text("Передача сохранена. При необходимости продолжите с подтверждённого байта.", "The transfer is saved. Resume from the confirmed byte if needed.", "Передачу збережено. За потреби продовжіть із підтвердженого байта.")
         case .legacy: return CatalogLanguage.text("Обновите сервер для системной фоновой передачи. Старый сервер может начать заново.", "Update the server for system background transfer. The old server may restart the upload.", "Оновіть сервер для системної фонової передачі. Старий сервер може почати заново.")
         }
     }
 
     @discardableResult
     func start(host: BuildHost, store: AppStore, url: URL, alreadyAccessing: Bool) -> Bool {
-        guard backgroundRestored, record == nil, operation == nil else { return false }
         let target = scope(host: host, store: store)
+        guard backgroundRestored, operation == nil, record?.scope != target, parked[target] == nil,
+              parkActive() else { return false }
         let mode: Mode
         let endpoint: String
         switch host {
@@ -268,11 +337,12 @@ final class XtoolImportCoordinator: ObservableObject {
             mode = .openCode; endpoint = connection.baseURL
         case .codex(let api):
             guard api.isNetworkActive, api.ready, api.supportsXtoolImport else { return false }
-            mode = api.supportsSystemXtoolBackgroundImport ? .gateway : .legacy
+            mode = api.supportsSystemXtoolBackgroundImport ? .gateway : (api.supportsResumableXtoolImport ? .gatewayForeground : .legacy)
             endpoint = api.serverAddress
         }
-        let job = Record(id: UUID(), scope: target, name: url.lastPathComponent, mode: mode, endpoint: endpoint, profileID: store.diagnosticsProfileID,
+        var job = Record(id: UUID(), scope: target, name: url.lastPathComponent, mode: mode, endpoint: endpoint, profileID: store.diagnosticsProfileID,
                          size: 0, sha256: "", remoteStage: nil, jobID: nil, offset: 0, uploadOffset: 0, phase: .preparing, cancelRequested: false)
+        if case .codex(let api) = host { job.certificatePin = api.xtoolTransferCertificatePin }
         do { try save(job) } catch { return false }
         currentHost = host; currentStore = store
         publish(job, phase: .preparing)
@@ -289,6 +359,7 @@ final class XtoolImportCoordinator: ObservableObject {
                 guard var next = record, next.id == job.id, !next.cancelRequested, !Task.isCancelled else { throw CancellationError() }
                 next.size = result.0; next.sha256 = result.1; next.phase = .paused
                 try save(next)
+                publish(next, phase: .paused, detail: pauseDetail(next), canResume: true)
                 operation = nil; endGrace()
                 resume(scope: target, host: currentHost ?? host, store: currentStore ?? store)
             } catch {
@@ -302,20 +373,24 @@ final class XtoolImportCoordinator: ObservableObject {
     }
 
     func reconnect(host: BuildHost, store: AppStore) {
-        guard let value = record, value.scope == scope(host: host, store: store) else { return }
+        let target = scope(host: host, store: store)
+        if let value = record, value.scope != target {
+            if operation == nil { _ = parkActive() }
+            else if value.phase != .preparing { operation?.cancel() }
+            return
+        }
+        guard let value = record, value.scope == target else { return }
         currentHost = host; currentStore = store
-        if value.cancelRequested { cancel(scope: value.scope); return }
-        if operation != nil { pendingReconnect = true; return }
-        guard backgroundRestored, operation == nil, snapshots[value.scope]?.phase != .uploading else { return }
-        resume(scope: value.scope, host: host, store: store)
+        if value.cancelRequested { cancel(scope: value.scope) }
+        // Paused records only resume on explicit user action. iOS background
+        // tasks already running are restored separately by exact attempt ID.
     }
 
     func resume(scope: String, host: BuildHost, store: AppStore) {
-        guard backgroundRestored, operation == nil, let value = record, value.scope == scope,
+        guard backgroundRestored, operation == nil, self.scope(host: host, store: store) == scope, activateParked(scope: scope), let value = record, value.scope == scope,
               self.scope(host: host, store: store) == scope, value.size > 0, !value.sha256.isEmpty,
               !value.cancelRequested, snapshots[scope]?.phase != .uploading else { return }
         currentHost = host; currentStore = store
-        pendingReconnect = false
         beginGrace()
         operation = Task { @MainActor in
             do {
@@ -327,7 +402,7 @@ final class XtoolImportCoordinator: ObservableObject {
                 }
                 switch next.mode {
                 case .openCode:
-                    guard store.isNetworkActive else { throw CancellationError() }
+                    guard store.isNetworkActive, store.connection?.baseURL == next.endpoint, self.scope(host: host, store: store) == next.scope else { throw CancellationError() }
                     if next.remoteStage == nil {
                         next.remoteStage = try await store.beginXcodeArchive(size: next.size)
                         guard let latest = record, latest.id == next.id else { throw CancellationError() }
@@ -336,20 +411,25 @@ final class XtoolImportCoordinator: ObservableObject {
                         if next.cancelRequested { throw CancellationError() }
                     }
                     guard let stage = next.remoteStage else { throw GatewayError("Import expired or unavailable") }
+                    guard store.connection?.baseURL == next.endpoint, self.scope(host: host, store: store) == next.scope else { throw CancellationError() }
                     publish(next, phase: .uploading, detail: pauseDetail(next), canResume: true)
                     try await store.resumeXcodeArchive(stage: stage, source: local, size: next.size, sha256: next.sha256) { offset, total in
                         guard var current = self.record, current.id == value.id, !current.cancelRequested else { return }
                         current.offset = offset
-                        self.record = current
+                        try? self.save(current)
                         self.publish(current, phase: .uploading, detail: self.pauseDetail(current), canResume: true)
                     }
                     guard record?.id == next.id, record?.cancelRequested == false else { throw CancellationError() }
                     finish(next, phase: .finished)
-                case .gateway:
-                    guard case .codex(let api) = host, api.supportsSystemXtoolBackgroundImport else { throw GatewayError("Update the server to import Xcode in the background.") }
+                case .gateway, .gatewayForeground:
+                    guard case .codex(let api) = host, api.supportsResumableXtoolImport,
+                          api.serverAddress == next.endpoint, self.scope(host: host, store: store) == next.scope,
+                          api.xtoolTransferCertificatePin == next.certificatePin else { throw GatewayError("The server or certificate changed. Reconnect the original server.") }
                     if next.jobID == nil || KeychainStore.read(ticketKey(next)) == nil {
                         guard api.isNetworkActive, api.ready else { throw CancellationError() }
-                        let response = try await api.call("xtool/importBackgroundStart", ["size": next.size, "sha256": next.sha256, "confirmed": true, "requestId": next.id.uuidString])
+                        var params: [String: Any] = ["size": next.size, "sha256": next.sha256, "confirmed": true, "requestId": next.id.uuidString]
+                        if api.supportsXtoolPhasedSetup { params["requireTools"] = true }
+                        let response = try await api.call("xtool/importBackgroundStart", params)
                         guard let id = response["id"] as? String, validHex(id, count: 48),
                               let token = response["token"] as? String, validHex(token, count: 64),
                               response["path"] as? String == "/xtool/importBackground/" + id,
@@ -386,22 +466,51 @@ final class XtoolImportCoordinator: ObservableObject {
                     request.setValue(String(next.size - next.offset), forHTTPHeaderField: "Content-Length")
                     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                     next.phase = .uploading
+                    let attempt = UUID()
+                    next.backgroundAttempt = attempt
                     try save(next)
-                    let upload = background.uploadTask(with: request, fromFile: uploadFile)
-                    upload.taskDescription = next.id.uuidString
-                    activeTaskIdentifier = upload.taskIdentifier
-                    publish(next, phase: .uploading, detail: CatalogLanguage.text("Системная фоновая передача iOS.", "iOS system background transfer.", "Системна фонова передача iOS."), canResume: true)
-                    operation = nil; endGrace()
-                    upload.resume()
+                    if next.mode == .gatewayForeground {
+                        let uploadBase = next.offset, total = next.size, recordID = next.id
+                        let delegate = XtoolForegroundDelegate(pin: next.certificatePin) { sent in
+                            guard let value = self.record, value.id == recordID,
+                                  value.backgroundAttempt == attempt, !value.cancelRequested else { return }
+                            self.publish(value, phase: .uploading, completed: min(total, uploadBase + max(0, sent)), detail: self.pauseDetail(value), canResume: true)
+                        }
+                        let config = URLSessionConfiguration.ephemeral
+                        config.timeoutIntervalForResource = 48 * 3600
+                        config.httpShouldSetCookies = false; config.urlCache = nil
+                        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                        defer { session.finishTasksAndInvalidate() }
+                        publish(next, phase: .uploading, detail: pauseDetail(next), canResume: true)
+                        let (body, response) = try await session.upload(for: request, fromFile: uploadFile)
+                        try Task.checkCancellation()
+                        guard let current = record, current.id == next.id,
+                              current.backgroundAttempt == attempt, !current.cancelRequested else { throw CancellationError() }
+                        guard let http = response as? HTTPURLResponse, http.url == request.url, (200..<300).contains(http.statusCode),
+                              body.count <= 65536,
+                              let info = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                              info["id"] as? String == next.jobID, info["imported"] as? Bool == true,
+                              (info["offset"] as? NSNumber)?.int64Value == next.size else {
+                            throw GatewayError("Server did not confirm the XIP import. Resume to check its offset.")
+                        }
+                        finish(next, phase: .finished)
+                    } else {
+                        let upload = background.uploadTask(with: request, fromFile: uploadFile)
+                        upload.taskDescription = attempt.uuidString
+                        activeTaskIdentifier = upload.taskIdentifier
+                        publish(next, phase: .uploading, detail: CatalogLanguage.text("Системная фоновая передача iOS.", "iOS system background transfer.", "Системна фонова передача iOS."), canResume: true)
+                        operation = nil; endGrace()
+                        upload.resume()
+                    }
                 case .legacy:
-                    guard case .codex(let api) = host, api.isNetworkActive, api.ready else { throw CancellationError() }
+                    guard case .codex(let api) = host, api.isNetworkActive, api.ready, api.serverAddress == next.endpoint, self.scope(host: host, store: store) == next.scope else { throw CancellationError() }
                     let reader = XtoolArchiveReader(url: local)
                     do {
                         _ = try await reader.prepare()
                         publish(next, phase: .uploading, detail: pauseDetail(next), canResume: true)
                         try await api.importXcodeArchive(reader: reader, size: next.size) { offset, total in
                             guard var current = self.record, current.id == value.id, !current.cancelRequested else { return }
-                            current.offset = offset; self.record = current
+                            current.offset = offset; try? self.save(current)
                             self.publish(current, phase: .uploading, detail: self.pauseDetail(current), canResume: true)
                         }
                         await reader.close()
@@ -413,12 +522,12 @@ final class XtoolImportCoordinator: ObservableObject {
                 guard var current = record, current.id == value.id else { return }
                 operation = nil; endGrace()
                 if current.cancelRequested { cancel(scope: current.scope); return }
-                current.phase = .paused; try? save(current)
-                publish(current, phase: .paused, error: error is CancellationError ? nil : L10n.error(error), detail: pauseDetail(current), canResume: true)
-                if pendingReconnect, let host = currentHost, let store = currentStore, UIApplication.shared.applicationState == .active {
-                    pendingReconnect = false
-                    resume(scope: current.scope, host: host, store: store)
+                if (error as? GatewayHTTPError)?.status == 410 || error.localizedDescription == "Import expired or unavailable" {
+                    finish(current, phase: .failed, error: "Server import expired. Choose the archive again."); return
                 }
+                current.phase = .paused; current.backgroundAttempt = nil; try? save(current)
+                publish(current, phase: .paused, error: error is CancellationError ? nil : L10n.error(error), detail: pauseDetail(current), canResume: true)
+
             }
         }
     }
@@ -444,9 +553,12 @@ final class XtoolImportCoordinator: ObservableObject {
     private struct RemoteStatus { let state: String; let offset: Int64; let imported: Bool }
     private func status(_ value: Record, method: String = "GET") async throws -> RemoteStatus {
         let request = try authorizedRequest(value, method: method)
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: nil), delegateQueue: nil)
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: value.certificatePin), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.url == request.url, http.statusCode == 410 {
+            throw GatewayHTTPError(status: 410, message: "Server import expired. Choose the archive again.")
+        }
         guard let http = response as? HTTPURLResponse, http.url == request.url, data.count <= 65536,
               (200..<300).contains(http.statusCode),
               let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -458,21 +570,39 @@ final class XtoolImportCoordinator: ObservableObject {
         return RemoteStatus(state: state, offset: offset, imported: parsed["imported"] as? Bool == true && offset == value.size)
     }
     func profileRemoved(_ profileID: UUID) {
-        guard let value = record, value.profileID == profileID else { return }
-        cancel(scope: value.scope)
+        for value in Array(parked.values) where value.profileID == profileID { cancel(scope: value.scope) }
+        if let value = record, value.profileID == profileID { cancel(scope: value.scope) }
     }
 
     func cancel(scope: String) {
+        if record?.scope != scope, let value = parked[scope] {
+            parked.removeValue(forKey: scope); try? saveParked()
+            publish(value, phase: .cancelled)
+            // Scoped ticket is safe for remote cleanup regardless of active server.
+            if value.mode.usesTicket, value.jobID != nil {
+                Task { @MainActor in
+                    let remote = try? await status(value, method: "DELETE")
+                    removeFiles(value)
+                    guard snapshots[value.scope]?.revision == value.id else { return }
+                    publish(value, phase: remote?.imported == true ? .finished : .cancelled,
+                            error: remote == nil ? "Transfer cancelled locally. Remote stage expires after retention." : nil)
+                }
+            } else {
+                removeFiles(value)
+                publish(value, phase: .cancelled, error: "Transfer cancelled locally. Remote stage expires after retention.")
+            }
+            return
+        }
         guard var value = record, value.scope == scope else { return }
         if value.cancelRequested && operation != nil { return }
         value.cancelRequested = true; record = value; try? save(value)
         if operation != nil { operation?.cancel(); return }
         operation = Task { @MainActor in
             let tasks = await background.allTasks
-            tasks.filter { $0.taskDescription == value.id.uuidString }.forEach { $0.cancel() }
+            tasks.filter { $0.taskDescription == (value.backgroundAttempt?.uuidString ?? value.id.uuidString) }.forEach { $0.cancel() }
             var cleanupConfirmed = true
-            if value.mode == .gateway, value.jobID == nil, value.size > 0 { cleanupConfirmed = false }
-            if value.mode == .gateway, value.jobID == nil, let host = currentHost, let store = currentStore,
+            if value.mode.usesTicket, value.jobID == nil, value.size > 0 { cleanupConfirmed = false }
+            if value.mode.usesTicket, value.jobID == nil, let host = currentHost, let store = currentStore,
                self.scope(host: host, store: store) == value.scope, case .codex(let api) = host, api.isNetworkActive, api.ready,
                value.size > 0, !value.sha256.isEmpty {
                 if let response = try? await api.call("xtool/importBackgroundCancel", ["requestId": value.id.uuidString, "confirmed": true]) {
@@ -480,7 +610,7 @@ final class XtoolImportCoordinator: ObservableObject {
                     cleanupConfirmed = response["canceled"] as? Bool == true
                 } else { cleanupConfirmed = false }
             }
-            if value.mode == .gateway, value.jobID != nil {
+            if value.mode.usesTicket, value.jobID != nil {
                 if let remote = try? await status(value, method: "DELETE") {
                     if remote.imported { finish(value, phase: .finished); return }
                     cleanupConfirmed = ["canceled", "expired"].contains(remote.state)
@@ -498,7 +628,6 @@ final class XtoolImportCoordinator: ObservableObject {
     private func finish(_ value: Record, phase: Phase, error: String? = nil) {
         guard record?.id == value.id else { return }
         operation = nil; endGrace()
-        pendingReconnect = false
         activeTaskIdentifier = nil
         let completed = phase == .finished ? value.size : record?.offset ?? value.offset
         record = nil
@@ -509,11 +638,12 @@ final class XtoolImportCoordinator: ObservableObject {
     private func restoreTasks(_ tasks: [URLSessionTask]) {
         backgroundRestored = true
         guard let value = record else { tasks.forEach { $0.cancel() }; return }
-        let matching = tasks.filter { $0.taskDescription == value.id.uuidString && ($0.state == .running || $0.state == .suspended) }
-        for task in tasks where task.taskDescription != value.id.uuidString { task.cancel() }
+        let attempt = value.backgroundAttempt?.uuidString ?? value.id.uuidString
+        let matching = tasks.filter { $0.taskDescription == attempt && ($0.state == .running || $0.state == .suspended) }
+        for task in tasks where task.taskDescription != attempt { task.cancel() }
         if value.cancelRequested {
             matching.forEach { $0.cancel() }
-            if value.mode == .gateway && value.jobID != nil { cancel(scope: value.scope) }
+            if value.mode.usesTicket && value.jobID != nil { cancel(scope: value.scope) }
             else if let host = currentHost, let store = currentStore { reconnect(host: host, store: store) }
             else { publish(value, phase: .paused, detail: CatalogLanguage.text("Ожидаем подключения для завершения отмены.", "Waiting for connection to finish cancellation.", "Очікуємо підключення для завершення скасування."), canResume: false) }
             return
@@ -529,13 +659,13 @@ final class XtoolImportCoordinator: ObservableObject {
         }
     }
     func didSend(description: String?, identifier: Int, total: Int64) {
-        guard let value = record, value.mode == .gateway, description == value.id.uuidString, !value.cancelRequested,
-              activeTaskIdentifier == nil || activeTaskIdentifier == identifier else { return }
+        guard let value = record, value.mode == .gateway, description == (value.backgroundAttempt?.uuidString ?? value.id.uuidString), !value.cancelRequested,
+              activeTaskIdentifier == identifier else { return }
         publish(value, phase: .uploading, completed: min(value.size, value.uploadOffset + max(0, total)), detail: CatalogLanguage.text("Отправлено устройством; сервер проверит архив.", "Sent by the device; the server will verify the archive.", "Надіслано пристроєм; сервер перевірить архів."), canResume: true)
     }
     func didComplete(description: String?, identifier: Int, status: Int?, finalURL: URL?, data: Data, error: Error?) {
-        guard var value = record, value.mode == .gateway, description == value.id.uuidString, !value.cancelRequested,
-              activeTaskIdentifier == nil || activeTaskIdentifier == identifier else { return }
+        guard var value = record, value.mode == .gateway, description == (value.backgroundAttempt?.uuidString ?? value.id.uuidString), !value.cancelRequested,
+              activeTaskIdentifier == identifier else { return }
         activeTaskIdentifier = nil
         let expectedURL = (try? authorizedRequest(value, method: "GET"))?.url
         if error == nil, finalURL != nil, finalURL == expectedURL, let status, (200..<300).contains(status),
@@ -544,12 +674,13 @@ final class XtoolImportCoordinator: ObservableObject {
            (info["offset"] as? NSNumber)?.int64Value == value.size {
             finish(value, phase: .finished)
         } else {
-            if let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            if finalURL == expectedURL, let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                info["id"] as? String == value.jobID,
                let offset = (info["offset"] as? NSNumber)?.int64Value, offset >= 0, offset <= value.size {
                 value.offset = offset
             }
             value.phase = .paused
+            value.backgroundAttempt = nil
             try? save(value)
             publish(value, phase: .paused, detail: pauseDetail(value), canResume: true)
         }

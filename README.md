@@ -26,7 +26,7 @@ A native SwiftUI client for AI agents on your own server: chats, projects, files
 
 ## What is inside
 
-- **Chats** · Models and API providers (including custom endpoints where supported), reasoning depth where supported, chat history, attachments, process summaries and voice conversations.
+- **Chats** · Models and API providers (including custom endpoints where supported), reasoning depth where supported, chat history, attachments, process summaries, and voice messages with on-device TinyASR transcription (English, Russian and Ukrainian); send the audio recording or its text.
 - **Workspace** · Remote projects under a dedicated work directory, file browser and editor, downloads, terminal and command history.
 - **Web and design** · Steel live in-app viewer (one card per session), Exa, Brave, Tavily, Perplexity, Firecrawl, Open UI references and image generation.
 - **Tools** · MCP, supported Codex plugins, reusable agent commands, integration requests and owner confirmations.
@@ -58,6 +58,8 @@ The Ensemble installer provisions and supervises its pinned upstream service; in
 ## Build the client
 
 iOS deployment target: 16.0 · SwiftUI · XcodeGen · Codemagic. The CI workflow produces an unsigned IPA; signing is separate.
+
+Voice models: run `bash Support/fetch-tinyasr-models.sh` and `bash Support/prepare-supertonic-package.sh` before generating the Xcode project. TinyASR is bundled; the optional Supertonic 3 voice model (~401 MB) is downloaded only from its integration settings. Apple voices need no API key. Azure Speech F0 has a limited free quota; cloud provider use may incur charges.
 
 [Server setup, TLS and troubleshooting](Gateway/README.md) · [CI workflow](codemagic.yaml) · [Xcode project spec](project.yml)
 
