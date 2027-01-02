@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// The transcript owns this reference in @State without observing its
+/// publications. Only the small overlay observes it; the actual source
+/// button remains a stable view. A tap need not invalidate streaming history.
+final class ComposerAttachmentPresentation: ObservableObject {
+    @Published private(set) var presented = false
+    @Published var commandsExpanded = false
+
+    func toggle() {
+        if !presented && commandsExpanded { commandsExpanded = false }
+        presented.toggle()
+    }
+    func close() { if presented { presented = false } }
+}
+
 /// A local, anchored menu: no full-screen material or dimming layer.
 private struct ComposerAttachmentAnchorValue {
     let bounds: Anchor<CGRect>
@@ -10,19 +24,6 @@ private struct ComposerAttachmentAnchor: PreferenceKey {
     static var defaultValue: ComposerAttachmentAnchorValue? { nil }
     static func reduce(value: inout ComposerAttachmentAnchorValue?, nextValue: () -> ComposerAttachmentAnchorValue?) {
         value = nextValue() ?? value
-    }
-}
-
-/// Only the owning popup replaces the original button with its glass source.
-/// Leave standalone attachment buttons and accessibility fallbacks intact.
-private struct ComposerAttachmentGlassAnchorKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-private extension EnvironmentValues {
-    var composerAttachmentGlassAnchor: Bool {
-        get { self[ComposerAttachmentGlassAnchorKey.self] }
-        set { self[ComposerAttachmentGlassAnchorKey.self] = newValue }
     }
 }
 
@@ -43,32 +44,50 @@ struct ComposerAttachmentAction: Identifiable {
 }
 
 struct ComposerAttachmentButton: View {
-    @Binding var presented: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.composerAttachmentGlassAnchor) private var glassAnchor
+    let presentation: ComposerAttachmentPresentation
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        Group {
-            if glassAnchor {
-                // Reserve the original 40pt button geometry. The real,
-                // accessible button is in the same GlassEffectContainer as
-                // the popup, not nested inside the composer's own glass pill.
-                Color.clear.frame(width: 40, height: 40)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            } else {
-                Button {
-                    withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented.toggle() }
-                } label: {
-                    ChatComposerGlyph(symbol: "plus")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))
-            }
+        Button {
+            withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presentation.toggle() }
+        } label: {
+            source
         }
+        .buttonStyle(.plain)
+        // Reserve and measure the actual button, never the available width
+        // of the HStack or a transplanted overlay label.
+        .frame(width: ComposerAttachmentGeometry.buttonDiameter, height: ComposerAttachmentGeometry.buttonDiameter)
+        .fixedSize()
+        .accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))
         .anchorPreference(key: ComposerAttachmentAnchor.self, value: .bounds) {
             ComposerAttachmentAnchorValue(bounds: $0, enabled: enabled)
+        }
+    }
+
+    private var glyph: some View {
+        Image(systemName: "paperclip")
+            .font(.system(size: 18, weight: .semibold))
+            .accentActionForeground()
+            .frame(width: ComposerAttachmentGeometry.buttonDiameter, height: ComposerAttachmentGeometry.buttonDiameter)
+            .contentShape(Circle())
+    }
+
+    @ViewBuilder
+    private var source: some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            if reduceMotion { glyph.glassEffect(.regular, in: Circle()) }
+            else { glyph.glassEffect(.regular.interactive(), in: Circle()) }
+        } else {
+            glyph.background {
+                if reduceTransparency {
+                    Circle().fill(Color(uiColor: .secondarySystemBackground))
+                } else {
+                    Circle().fill(.regularMaterial)
+                        .overlay { Circle().strokeBorder(AppTheme.glassStroke, lineWidth: 0.8) }
+                }
+            }
         }
     }
 }
@@ -120,26 +139,21 @@ private struct ComposerAttachmentCard: View {
 }
 
 extension View {
-    func composerAttachmentPopup(presented: Binding<Bool>,
-                                 attachments: [ComposerAttachmentAction],
-                                 commands: [ComposerAttachmentAction]) -> some View {
-        modifier(ComposerAttachmentPopupModifier(presented: presented, attachments: attachments, commands: commands))
+    func composerAttachmentPopup(presentation: ComposerAttachmentPresentation,
+                                 attachments: @autoclosure @escaping () -> [ComposerAttachmentAction],
+                                 commands: @autoclosure @escaping () -> [ComposerAttachmentAction]) -> some View {
+        modifier(ComposerAttachmentPopupModifier(presentation: presentation, attachments: attachments, commands: commands))
     }
 }
 
 private struct ComposerAttachmentPopupModifier: ViewModifier {
-    @Binding var presented: Bool
-    let attachments: [ComposerAttachmentAction]
-    let commands: [ComposerAttachmentAction]
+    @ObservedObject var presentation: ComposerAttachmentPresentation
+    // Lazy factories: camera checks, model/slot capabilities and localized
+    // action closures are not evaluated on every closed-menu redraw.
+    let attachments: () -> [ComposerAttachmentAction]
+    let commands: () -> [ComposerAttachmentAction]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Namespace private var glassNamespace
-    @State private var commandsExpanded = false
-
-    private var usesGlassAnchor: Bool {
-        if #available(iOS 26.0, *) { return !reduceTransparency }
-        return false
-    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -147,73 +161,46 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.composerAttachmentGlassAnchor, usesGlassAnchor)
             .overlayPreferenceValue(ComposerAttachmentAnchor.self) { anchor in
                 GeometryReader { geometry in
-                    if let anchor {
+                    if let anchor, anchor.enabled {
                         let bounds = geometry[anchor.bounds]
-                        let width = min(268, max(1, geometry.size.width - 24))
-                        let x = max(12, min(bounds.minX, geometry.size.width - width - 12))
-                        let height = max(1, bounds.minY - 8)
-                        if #available(iOS 26.0, *), usesGlassAnchor {
-                            nativeOverlay(bounds: bounds, enabled: anchor.enabled,
-                                          width: width, x: x, height: height)
-                        } else {
-                            ZStack(alignment: .topLeading) {
-                                if presented {
-                                    dismissSurface
-                                    popupPlacement(width: width, x: x, height: height) {
-                                        legacyMenu
-                                    }
-                                    .transition(reduceMotion ? .identity :
-                                        .scale(scale: 0.08, anchor: .bottomLeading).combined(with: .opacity))
+                        let layout = ComposerAttachmentGeometry(viewport: geometry.size, source: bounds)
+                        // The entire overlay scales around the real source
+                        // center, not a corner of a potentially clamped menu.
+                        let pivot = UnitPoint(x: layout.pivot.x, y: layout.pivot.y)
+                        ZStack(alignment: .topLeading) {
+                            if presentation.presented {
+                                dismissSurface.transition(.identity)
+                            }
+                            if presentation.presented {
+                                popupPlacement(width: layout.menuWidth, x: layout.menuX, height: layout.menuHeight) {
+                                    menu
                                 }
+                                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                                .transition(reduceMotion ? .identity :
+                                    .scale(scale: 0.04, anchor: pivot).combined(with: .opacity))
                             }
                         }
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     }
                 }
-                // A closed native overlay has only the actual attachment
-                // button as a hit target. No invisible screen-wide overlay.
-                .allowsHitTesting(anchor != nil && (usesGlassAnchor || presented))
-                .animation(attachmentMenuAnimation(reduceMotion: reduceMotion), value: presented)
+                // No transplanted button or invisible hit target when closed.
+                .allowsHitTesting(anchor?.enabled == true && presentation.presented)
+                .onChange(of: anchor?.enabled == true) { available in
+                    if !available { presentation.close() }
+                }
+                .animation(attachmentMenuAnimation(reduceMotion: reduceMotion), value: presentation.presented)
             }
-            .onChange(of: presented) { value in if value { commandsExpanded = false } }
-            .onDisappear { presented = false; commandsExpanded = false }
+            .onDisappear { presentation.close() }
     }
 
-    @available(iOS 26.0, *)
-    private func nativeOverlay(bounds: CGRect, enabled: Bool,
-                               width: CGFloat, x: CGFloat, height: CGFloat) -> some View {
-        // The two nearby shapes live in their own container; other glass
-        // controls and the composer's pill stay outside it. The 8pt gap is
-        // below the container's spacing, so the new shape grows from the
-        // actual attachment button and returns to it when dismissed.
-        GlassEffectContainer(spacing: 12) {
-            ZStack(alignment: .topLeading) {
-                if presented {
-                    dismissSurface
-                    popupPlacement(width: width, x: x, height: height) {
-                        nativeMenu
-                    }
-                }
-                Button {
-                    if !presented { commandsExpanded = false }
-                    withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented.toggle() }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .accentActionForeground()
-                        .frame(width: bounds.width, height: bounds.height)
-                        .contentShape(Circle())
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .glassEffectID("attachment-button", in: glassNamespace)
-                        .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
-                }
-                .buttonStyle(.plain)
-                .disabled(!enabled && !presented)
-                .accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))
-                .position(x: bounds.midX, y: bounds.midY)
-            }
+    @ViewBuilder
+    private var menu: some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            nativeMenu
+        } else {
+            legacyMenu
         }
     }
 
@@ -235,9 +222,11 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
     // The glass wraps the visible, bounded scroll viewport rather than the
     // whole list, keeping the material and its corners stationary on scroll.
     private var menuContent: some View {
-        ViewThatFits(in: .vertical) {
-            card.fixedSize(horizontal: false, vertical: true)
-            ScrollView { card }.scrollIndicators(.hidden)
+        // Construct the action snapshot only once for both sizing choices.
+        let rows = card
+        return ViewThatFits(in: .vertical) {
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView { rows }.scrollIndicators(.hidden)
         }
         .clipShape(shape)
     }
@@ -246,8 +235,6 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
     private var nativeMenu: some View {
         menuContent
             .glassEffect(.regular, in: shape)
-            .glassEffectID("attachment-menu", in: glassNamespace)
-            .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
             // The vignette follows the actual bounds, not the chat screen.
             .shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 5)
             .shadow(color: .black.opacity(0.16), radius: 32, x: 0, y: 0)
@@ -269,14 +256,33 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
     }
 
     private var card: some View {
-        ComposerAttachmentCard(attachments: attachments, commands: commands, choose: { action in
-            guard action.enabled else { return }
-            dismiss()
-            action.perform()
-        }, commandsExpanded: $commandsExpanded)
+        ComposerAttachmentCard(attachments: attachments(), commands: presentation.commandsExpanded ? commands() : [],
+                               choose: chooseCurrent, commandsExpanded: $presentation.commandsExpanded)
+    }
+
+    private func chooseCurrent(_ action: ComposerAttachmentAction) {
+        guard presentation.presented, action.enabled else { return }
+        // An upload, pending voice note or model change can happen while
+        // the menu is open. Validate the actual current action factories
+        // on tap; never execute the stale row closure after capability loss.
+        let current = attachments().first { $0.id == action.id }
+            ?? (presentation.commandsExpanded ? commands().first { $0.id == action.id } : nil)
+        guard let current, current.enabled else { dismiss(); return }
+        dismiss()
+        current.perform()
     }
 
     private func dismiss() {
-        withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented = false }
+        withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presentation.close() }
     }
+}
+
+/// Scope animation to the composer panel and attachment IDs. Updating the
+/// agent transcript or upload progress no longer animates the whole chat.
+func composerAttachmentsAnimation(reduceMotion: Bool) -> Animation? {
+    reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88)
+}
+
+func composerAttachmentTransition(reduceMotion: Bool) -> AnyTransition {
+    reduceMotion ? .identity : .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity)
 }

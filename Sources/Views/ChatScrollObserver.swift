@@ -180,7 +180,7 @@ final class ChatScrollState: ObservableObject {
             cancelPendingBottom()
             panOffset = scrollView.contentOffset.y
             returningToBottom = false
-            isInteracting = true
+            if !isInteracting { isInteracting = true }
         case .changed:
             let offset = scrollView.contentOffset.y
             let delta = offset - (panOffset ?? offset)
@@ -193,14 +193,14 @@ final class ChatScrollState: ObservableObject {
             if overflowing && delta < -1 {
                 manuallyPaused = true
                 returningToBottom = false
-                isFollowingBottom = false
+                if isFollowingBottom { isFollowingBottom = false }
                 needsFollowJump = false
-                cancelPendingBottom()
+                if pendingBottom != nil { cancelPendingBottom() }
             } else if delta > 0.5 {
                 returningToBottom = true
                 if distanceToBottom <= 12 {
                     manuallyPaused = false
-                    isFollowingBottom = true
+                    if !isFollowingBottom { isFollowingBottom = true }
                 }
             }
         case .ended, .cancelled, .failed:
@@ -216,7 +216,7 @@ final class ChatScrollState: ObservableObject {
         if manuallyPaused && returningToBottom && distanceToBottom <= 12 {
             manuallyPaused = false
             returningToBottom = false
-            isFollowingBottom = true
+            if !isFollowingBottom { isFollowingBottom = true }
         }
         guard interacting else {
             // A layout change may have occurred during the drag. Resume only
@@ -261,9 +261,14 @@ struct ChatScrollObserver: UIViewRepresentable {
         context.coordinator.attach(to: uiView, attempt: 0)
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
     final class Coordinator: NSObject {
         private let state: ChatScrollState
         private var retryScheduled = false
+        private var detached = false
         private var observations: [NSKeyValueObservation] = []
         private weak var attachedScrollView: UIScrollView?
         private var settling = false
@@ -272,7 +277,16 @@ struct ChatScrollObserver: UIViewRepresentable {
             self.state = state
         }
 
+        func detach() {
+            detached = true
+            observations.forEach { $0.invalidate() }
+            observations.removeAll()
+            attachedScrollView?.panGestureRecognizer.removeTarget(self, action: #selector(panChanged))
+            attachedScrollView = nil
+        }
+
         func attach(to view: UIView, attempt: Int) {
+            guard !detached else { return }
             guard let scrollView = enclosingScrollView(of: view) else {
                 guard attempt < 20, !retryScheduled else { return }
                 retryScheduled = true
@@ -298,7 +312,8 @@ struct ChatScrollObserver: UIViewRepresentable {
                 }
             ]
             observations.append(contentsOf: [
-                scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                scrollView.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
+                    guard change.oldValue != change.newValue else { return }
                     self?.state.layoutChanged()
                 },
                 scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
@@ -326,10 +341,10 @@ struct ChatScrollObserver: UIViewRepresentable {
         }
 
         private func checkSettled() {
-            guard !settling else { return }
+            guard !detached, !settling else { return }
             settling = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.detached else { return }
                 self.settling = false
                 self.state.scheduleUpdate()
                 if self.state.isUserInteracting { self.checkSettled() }

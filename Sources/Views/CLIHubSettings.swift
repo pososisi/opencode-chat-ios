@@ -64,6 +64,9 @@ struct CLIHubSettings: View {
     @State private var inventoryChecked = false
     @State private var checkingInventory = false
     @State private var inventoryError = ""
+    @State private var inventoryScope = ""
+    @State private var selectedTool: CLIHubTool?
+    @State private var toolPresented = false
     private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var connected: Bool {
@@ -72,10 +75,18 @@ struct CLIHubSettings: View {
         return api.map { $0.ready && $0.isNetworkActive && $0.terminalToolsSupported } ?? (store.isNetworkActive && store.connection != nil)
     }
 
+    private var scopedInventory: [String: ManagedCLIHubInventory.State] {
+        inventoryScope == scope && connected ? inventory : [:]
+    }
+    private var inventoryVerified: Bool {
+        inventoryScope == scope && connected && inventoryChecked
+    }
     private var visible: [CLIHubTool] {
         let search = CatalogQuery(query)
+        let inventory = scopedInventory
+        let filterInstalled = installedOnly && inventoryVerified
         return CLIHubCatalog.tools.filter {
-            (!readyOnly || $0.canInstall) && (!installedOnly || inventory[$0.id]?.verifiedInstalled == true) &&
+            (!readyOnly || $0.canInstall) && (!filterInstalled || inventory[$0.id]?.verifiedInstalled == true) &&
                 search.matches([$0.id, $0.name, $0.detail, $0.requirements, $0.localizedDetail, $0.localizedRequirements, $0.category, $0.badge])
         }.sorted { a, b in
             if a.canInstall != b.canInstall { return a.canInstall }
@@ -93,6 +104,8 @@ struct CLIHubSettings: View {
                     .navigationTitle("CLI")
             }
         } else {
+            let visible = self.visible
+            let inventory = scopedInventory
             List {
                 Section {
                     IntegrationDetailHeader(title: "CLI", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]), embeddedInSection: true)
@@ -103,35 +116,27 @@ struct CLIHubSettings: View {
                     Toggle(cliText("Доступна установка в приложении", "Installable in the app", "Доступне встановлення в застосунку"), isOn: $readyOnly)
                         .tint(AppTheme.accent)
                     Toggle(cliText("Только установленные", "Installed only", "Лише встановлені"), isOn: $installedOnly)
-                        .tint(AppTheme.accent).disabled(!inventoryChecked)
+                        .tint(AppTheme.accent).disabled(!inventoryVerified)
                 }
                 Section {
-                    Button {
-                        Task { await refreshInventory() }
-                    } label: {
-                        HStack {
-                            if checkingInventory { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "arrow.clockwise") }
-                            Text(cliText("Проверить установленные на сервере", "Check installed on server", "Перевірити встановлені на сервері"))
-                        }
-                    }.disabled(!connected || checkingInventory)
-                    if inventoryChecked && !inventory.values.contains(where: \.verifiedInstalled) {
+                    if checkingInventory { ProgressView().controlSize(.small) }
+                    if inventoryVerified && !inventory.values.contains(where: \.verifiedInstalled) {
                         Text(cliText("Установленных CLI не обнаружено.", "No managed CLIs found.", "Встановлених CLI не виявлено."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if !inventoryError.isEmpty { Text(verbatim: inventoryError).font(.footnote).foregroundStyle(.secondary) }
-                    ForEach(visible.filter { inventory[$0.id]?.verifiedInstalled == true }) { tool in row(tool) }
+                    ForEach(visible.filter { inventory[$0.id]?.verifiedInstalled == true }) { tool in row(tool, state: inventory[tool.id]) }
                 } header: {
                     Text(cliText("Установленные", "Installed", "Встановлені"))
                 }
                 Section {
-                    ForEach(visible.filter { $0.canInstall && inventory[$0.id]?.verifiedInstalled != true }) { tool in row(tool) }
+                    ForEach(visible.filter { $0.canInstall && inventory[$0.id]?.verifiedInstalled != true }) { tool in row(tool, state: inventory[tool.id]) }
                     if visible.isEmpty {
                         Text(cliText("Ничего не найдено", "No results", "Нічого не знайдено"))
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text(inventoryChecked
+                    Text(inventoryVerified
                         ? cliText("Доступные для установки", "Available to install", "Доступні для встановлення")
                         : cliText("Каталог CLI", "CLI catalog", "Каталог CLI"))
                 } footer: {
@@ -142,47 +147,67 @@ struct CLIHubSettings: View {
                 }
                 if visible.contains(where: { !$0.canInstall }) {
                     Section {
-                        ForEach(visible.filter { !$0.canInstall }) { tool in row(tool) }
+                        ForEach(visible.filter { !$0.canInstall }) { tool in row(tool, state: inventory[tool.id]) }
                     } header: {
                         Text(cliText("Ручная настройка / не поддерживается", "Manual setup / unsupported", "Ручне налаштування / не підтримується"))
                     }
                 }
             }
             .settingsSurface()
+            .refreshable { if connected && !checkingInventory && !toolPresented { await refreshInventory() } }
             .tint(AppTheme.accent)
             .navigationTitle("CLI")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .navigationDestination(for: CLIHubTool.self) { tool in
-                CLIHubDetail(tool: tool, api: api, directory: directory)
+            .navigationDestination(isPresented: $toolPresented) {
+                if let selectedTool {
+                    CLIHubDetail(tool: selectedTool, api: api, directory: directory)
+                        .id(selectedTool.id)
+                }
             }
-            .task(id: scope + "|" + String(connected)) {
-                inventory = [:]; inventoryChecked = false; installedOnly = false; inventoryError = ""
+            .task(id: scope + "|" + String(connected) + "|" + String(toolPresented)) {
+                guard !toolPresented else { return }
+                if inventoryScope != scope {
+                    inventoryScope = scope
+                    inventory = [:]; inventoryChecked = false; installedOnly = false; inventoryError = ""
+                }
                 // Check real status on entry/return, never rely on a prior local
                 // account's installation flag and never wake an inactive server.
                 while checkingInventory && !Task.isCancelled {
                     do { try await Task.sleep(nanoseconds: 200_000_000) }
                     catch { return }
                 }
-                if connected && !Task.isCancelled { await refreshInventory() }
+                if connected && !toolPresented && !Task.isCancelled { await refreshInventory() }
+                else if !connected { installedOnly = false }
             }
         }
     }
 
-    private func row(_ tool: CLIHubTool) -> some View {
-        NavigationLink(value: tool) {
-            IntegrationCatalogRow(title: tool.name, detail: inventoryLabel(tool) + " · " + tool.badge + " · " + tool.localizedDetail,
-                symbol: tool.symbol, metadata: .init(hashtags: ["#" + tool.category, tool.canInstall ? "#cli" : "#manual"]))
+    private func row(_ tool: CLIHubTool, state: ManagedCLIHubInventory.State?) -> some View {
+        Button {
+            guard !toolPresented else { return }
+            selectedTool = tool
+            toolPresented = true
+        } label: {
+            HStack(spacing: 8) {
+                IntegrationCatalogRow(title: tool.name, detail: inventoryLabel(tool, state: state) + " · " + tool.badge + " · " + tool.localizedDetail,
+                    symbol: tool.symbol, metadata: .init(hashtags: ["#" + tool.category, tool.canInstall ? "#cli" : "#manual"]))
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
     }
 
-    private func inventoryLabel(_ tool: CLIHubTool) -> String {
+    private func inventoryLabel(_ tool: CLIHubTool, state: ManagedCLIHubInventory.State?) -> String {
         guard tool.canInstall else {
             return tool.compatibility == .platform
                 ? cliText("Не поддерживается здесь", "Unsupported here", "Не підтримується тут")
                 : cliText("Только ручная настройка", "Manual setup only", "Лише ручне налаштування")
         }
-        switch inventory[tool.id] {
+        switch state {
         case .installed: return cliText("Установлен · запуск доступен", "Installed · launcher available", "Встановлено · запуск доступний")
         case .networkShared: return cliText("Установлен · общая сеть", "Installed · shared network", "Встановлено · спільна мережа")
         case .disabled: return cliText("Установлен · выключен", "Installed · disabled", "Встановлено · вимкнено")
@@ -193,10 +218,14 @@ struct CLIHubSettings: View {
     }
 
     @MainActor private func refreshInventory() async {
-        guard connected && !checkingInventory else { return }
+        guard connected && !toolPresented && !checkingInventory else { return }
         let original = scope
         let deadline = Date().addingTimeInterval(60)
-        checkingInventory = true; inventoryError = ""; inventory = [:]; inventoryChecked = false; installedOnly = false
+        checkingInventory = true; inventoryError = ""
+        if inventoryScope != original {
+            inventoryScope = original
+            inventory = [:]; inventoryChecked = false; installedOnly = false
+        }
         defer { checkingInventory = false }
         var pending: (id: String, path: String)?
         do {
@@ -246,7 +275,10 @@ struct CLIHubSettings: View {
                 if let api { _ = try? await api.call("terminal/stop", ["id": job.id], allowWakeRetry: false) }
                 else { try? await store.stopShell(id: job.id, directory: job.path) }
             }
-            if scope == original && !Task.isCancelled { inventoryError = error.localizedDescription }
+            if scope == original && !Task.isCancelled {
+                inventoryError = error.localizedDescription
+                inventory = [:]; inventoryChecked = false; installedOnly = false
+            }
         }
     }
 
@@ -271,6 +303,7 @@ private struct CLIHubDetail: View {
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
+    @State private var credentialRefreshRevision: UUID?
     @State private var probe: CLIHubProbe?
     @State private var busy = false
     @State private var installPreview: CLIHubInstallPreview?
@@ -342,17 +375,7 @@ private struct CLIHubDetail: View {
                     Text(cliText("Автоматическая установка этого инструмента пока недоступна. Требования указаны выше.", "Automatic installation is not available for this entry. See the requirements above.", "Автоматичне встановлення цього інструмента поки недоступне. Вимоги наведено вище."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if jobID == nil && !busy {
-                    Button { Task { await check() } } label: {
-                        Label(cliText("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
-                    }.disabled(!connected)
-                }
                 if jobID != nil {
-                    if !busy {
-                        Button(cliText("Проверить установку", "Check installation", "Перевірити встановлення")) {
-                            Task { await resume() }
-                        }.disabled(!connected)
-                    }
                     Button(role: .destructive) { Task { await stop() } } label: {
                         Label(cliText("Остановить установку", "Stop installation", "Зупинити встановлення"), systemImage: "stop.circle")
                     }.disabled(!connected)
@@ -385,6 +408,12 @@ private struct CLIHubDetail: View {
             }
         }
         .integrationSurface()
+        .environment(\.openedPullRefreshRevision, credentialRefreshRevision)
+        .refreshable {
+            guard connected, !busy else { return }
+            credentialRefreshRevision = UUID()
+            if jobID != nil { await resume() } else { await check() }
+        }
         .navigationTitle(tool.name).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $installPreview) { preview in
             confirmationCard(preview)

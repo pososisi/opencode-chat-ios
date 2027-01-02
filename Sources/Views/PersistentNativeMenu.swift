@@ -1,23 +1,25 @@
 import SwiftUI
 import UIKit
 
-/// Existing SwiftUI label (Liquid Glass glyph/card/etc.) retains its styling.
-/// Transparent UIButton is the actual accessible menu control, anchored in
-/// precisely the label frame. The menu is UIKit UIMenu, not a custom popup.
+/// A native UIMenu backed by one persistent UIButton. Ordinary callers keep
+/// their existing SwiftUI label. Chat header callers opt into a visible,
+/// native glass button so UIKit can morph the actual source into its menu.
 struct PersistentNativeMenu<Label: View>: View {
     let scope: String
     let tree: NativeMenuTree
     let accessibilityTitle: String
     var selectedAccessibilityValue: String? = nil
     var enabled = true
+    var glassSymbol: String? = nil
     var onOpen: (() -> Void)? = nil
     @ViewBuilder let label: () -> Label
     @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var ancestorEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    var body: some View {
+    @ViewBuilder var body: some View {
         // UIKit menus do not inherit SwiftUI's explicit SwiftUI glyph tint.
         // Observe the existing palette and resolve the same contrast-aware
         // action colour as the chat ellipsis itself, not a hard-coded green.
@@ -28,13 +30,24 @@ struct PersistentNativeMenu<Label: View>: View {
         let accent = UIColor(AccentActionForeground.color(
             darkSurface: colorScheme == .dark,
             minimumContrast: contrast == .increased ? 4.5 : 3))
-        label()
-            .accessibilityHidden(true)
-            .overlay {
-                NativeButton(scope: scope, tree: tree, accessibilityTitle: accessibilityTitle,
-                             selectedAccessibilityValue: selectedAccessibilityValue, enabled: effectiveEnabled, onOpen: onOpen, accent: accent)
-            }
-            .opacity(effectiveEnabled ? 1 : 0.5)
+        if #available(iOS 26.0, *), let glassSymbol, !reduceTransparency {
+            // Not an invisible overlay: the button owns both the glass and
+            // UIMenu. Native iOS 26 presentation animates that very surface
+            // and observes the system Reduce Motion preference automatically.
+            NativeButton(scope: scope, tree: tree, accessibilityTitle: accessibilityTitle,
+                         selectedAccessibilityValue: selectedAccessibilityValue, enabled: effectiveEnabled, onOpen: onOpen, accent: accent,
+                         glassSymbol: glassSymbol)
+                .frame(width: 44, height: 44)
+        } else {
+            label()
+                .accessibilityHidden(true)
+                .overlay {
+                    NativeButton(scope: scope, tree: tree, accessibilityTitle: accessibilityTitle,
+                                 selectedAccessibilityValue: selectedAccessibilityValue, enabled: effectiveEnabled, onOpen: onOpen, accent: accent,
+                                 glassSymbol: nil)
+                }
+                .opacity(effectiveEnabled ? 1 : 0.5)
+        }
     }
 
     private struct NativeButton: UIViewRepresentable {
@@ -45,6 +58,7 @@ struct PersistentNativeMenu<Label: View>: View {
         let enabled: Bool
         let onOpen: (() -> Void)?
         let accent: UIColor
+        let glassSymbol: String?
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -55,6 +69,17 @@ struct PersistentNativeMenu<Label: View>: View {
                 coordinator?.onOpen?()
             }, for: .menuActionTriggered)
             button.backgroundColor = .clear
+            if #available(iOS 26.0, *), let glassSymbol {
+                // Regular (frosted) glass, rather than prominent/tinted or
+                // clear glass. Zero insets + fixed square keeps a true circle.
+                var configuration = UIButton.Configuration.glass()
+                configuration.cornerStyle = .capsule
+                configuration.contentInsets = .zero
+                configuration.image = UIImage(systemName: glassSymbol,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+                configuration.baseForegroundColor = accent
+                button.configuration = configuration
+            }
             button.isAccessibilityElement = true
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             button.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -64,7 +89,8 @@ struct PersistentNativeMenu<Label: View>: View {
         /// UIButton has no visible title/image of its own, so do not let its
         /// intrinsic zero-width content shrink the transparent touch target.
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
-            CGSize(width: proposal.width ?? 44, height: proposal.height ?? 44)
+            if glassSymbol != nil { return CGSize(width: 44, height: 44) }
+            return CGSize(width: proposal.width ?? 44, height: proposal.height ?? 44)
         }
 
         func updateUIView(_ button: UIButton, context: Context) {
@@ -75,7 +101,17 @@ struct PersistentNativeMenu<Label: View>: View {
             // Only a genuine palette/appearance change updates menu images.
             // Repeated view updates keep the same UIMenu object and selection.
             let accentChanged = context.coordinator.updateAccent(accent)
-            if accentChanged { button.tintColor = accent }
+            if accentChanged {
+                if #available(iOS 26.0, *), glassSymbol != nil,
+                   var configuration = button.configuration {
+                    // Preserve neutral glass; only the glyph receives the
+                    // palette. UIAction images carry their own accent below.
+                    configuration.baseForegroundColor = accent
+                    button.configuration = configuration
+                } else {
+                    button.tintColor = accent
+                }
+            }
             let changed = driver.update(scope: scope, tree: tree, enabled: enabled) || accentChanged
             if changed {
                 let generation = driver.generation

@@ -158,7 +158,10 @@ struct ConnectionPulse: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let quality: ConnectionQuality
     var latency: Int?
+    var history: [Int] = []
+    var checkedAt: Date?
     var compact = false
+    @State private var pulseExpansion = 1.0
 
     private var color: Color {
         switch quality {
@@ -177,126 +180,87 @@ struct ConnectionPulse: View {
         }
     }
 
-    private var amplitude: CGFloat {
-        switch quality {
-        case .excellent:
-            return 1
-        case .good:
-            return 0.78
-        case .fair:
-            return 0.52
-        case .poor:
-            return 0.3
-        case .offline:
-            return 0.05
-        case .unknown:
-            return 0.12
-        }
+    private var points: [ConnectionTrace.Point] {
+        ConnectionTrace.points(history: history, latest: latency,
+                               reachable: quality != .offline && quality != .unknown)
     }
 
-    private var speed: Double {
-        switch quality {
-        case .excellent, .good:
-            return 3.2
-        case .fair:
-            return 2.4
-        case .poor:
-            return 1.6
-        case .offline:
-            return 0.35
-        case .unknown:
-            return 1.2
-        }
+    private func position(_ point: ConnectionTrace.Point, size: CGSize) -> CGPoint {
+        let inset: CGFloat = compact ? 4 : 5
+        return CGPoint(x: inset + CGFloat(point.x) * max(0, size.width - 2 * inset),
+                       y: inset + CGFloat(point.y) * max(0, size.height - 2 * inset))
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || quality == .offline || quality == .unknown)) { context in
-            let phase = context.date.timeIntervalSinceReferenceDate
-
-            Canvas { canvas, size in
-                let mid = Double(size.height) / 2
-                let maxAmplitude = Double(size.height) * 0.34 * Double(amplitude)
-                let isFlat = quality == .offline || quality == .unknown
-                let width = Double(size.width)
-
-                let background = Path(
-                    roundedRect: CGRect(origin: .zero, size: size),
-                    cornerRadius: size.height / 2
-                )
-                canvas.fill(background, with: .color(color.opacity(0.10)))
-
-                var path = Path()
-                var lastPoint = CGPoint(x: 0, y: CGFloat(mid))
-                var position: Double = 0
-
-                while position <= width {
-                    let progress = position / max(1, width)
-                    let envelope = sin(progress * .pi)
-                    let y: Double
-
-                    if isFlat {
-                        let wobble = sin(progress * .pi * 6 + phase * 2.2) * 0.5
-                        y = mid + wobble * (quality == .unknown ? 1.6 : 0.7)
-                    } else {
-                        let primary = sin(progress * .pi * 5 - phase * speed)
-                        let secondary = sin(progress * .pi * 11 + phase * speed * 0.55) * 0.32
-                        let noise = sin(progress * .pi * 23 - phase * speed * 1.4) * 0.08
-                        let value = primary + secondary + noise
-                        y = mid + value * maxAmplitude * envelope
+        let trace = points
+        Canvas { canvas, size in
+            let background = Path(roundedRect: CGRect(origin: .zero, size: size),
+                                  cornerRadius: size.height / 2)
+            canvas.fill(background, with: .color(color.opacity(0.10)))
+            if let last = trace.last {
+                if trace.count > 1 {
+                    var line = Path()
+                    for (index, point) in trace.enumerated() {
+                        let p = position(point, size: size)
+                        if index == 0 { line.move(to: p) }
+                        else { line.addLine(to: p) }
                     }
-
-                    let point = CGPoint(x: CGFloat(position), y: CGFloat(y))
-                    if position == 0 {
-                        path.move(to: point)
-                    } else {
-                        path.addLine(to: point)
+                    let lineWidth: CGFloat = compact ? 1.6 : 2
+                    // The old glow and capsule silhouette remain, but every
+                    // vertex now corresponds to an actual round-trip reading.
+                    canvas.drawLayer { layer in
+                        layer.addFilter(.blur(radius: compact ? 2.4 : 3.4))
+                        layer.stroke(line, with: .color(color.opacity(0.65)),
+                                     style: StrokeStyle(lineWidth: lineWidth * 2.2, lineCap: .round, lineJoin: .round))
                     }
-                    lastPoint = point
-                    position += compact ? 1 : 1.2
+                    canvas.stroke(line, with: .color(color),
+                                  style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
                 }
-
-                let lineWidth: CGFloat = compact ? 1.6 : 2
-
-                canvas.drawLayer { layer in
-                    layer.addFilter(.blur(radius: compact ? 2.4 : 3.4))
-                    layer.stroke(
-                        path,
-                        with: .color(color.opacity(isFlat ? 0.45 : 0.8)),
-                        style: StrokeStyle(lineWidth: lineWidth * 2.2, lineCap: .round, lineJoin: .round)
-                    )
-                }
-
-                canvas.stroke(
-                    path,
-                    with: .linearGradient(
-                        Gradient(colors: [color.opacity(0.25), color, color.opacity(0.35)]),
-                        startPoint: CGPoint(x: 0, y: CGFloat(mid)),
-                        endPoint: CGPoint(x: size.width, y: CGFloat(mid))
-                    ),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-                )
-
-                let pulse = 0.5 + 0.5 * sin(phase * 2.4)
-                let dotRadius: CGFloat = (compact ? 2.2 : 2.8) + CGFloat(pulse) * (compact ? 0.6 : 0.9)
-                let dot = Path(
-                    ellipseIn: CGRect(
-                        x: lastPoint.x - dotRadius,
-                        y: lastPoint.y - dotRadius,
-                        width: dotRadius * 2,
-                        height: dotRadius * 2
-                    )
-                )
-                canvas.drawLayer { layer in
-                    layer.addFilter(.blur(radius: 3))
-                    layer.fill(dot, with: .color(color.opacity(0.9)))
-                }
+                let dotRadius: CGFloat = compact ? 2.2 : 2.8
+                let p = position(last, size: size)
+                let dot = Path(ellipseIn: CGRect(x: p.x - dotRadius, y: p.y - dotRadius,
+                                               width: dotRadius * 2, height: dotRadius * 2))
                 canvas.fill(dot, with: .color(color))
+            } else {
+                // No measured signal: show an unmistakably inactive dash,
+                // never a moving dot, wobble or generated waveform.
+                var empty = Path()
+                empty.move(to: CGPoint(x: 5, y: size.height / 2))
+                empty.addLine(to: CGPoint(x: max(5, size.width - 5), y: size.height / 2))
+                canvas.stroke(empty, with: .color(color.opacity(0.45)),
+                              style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [2, 3]))
             }
         }
-        .frame(
-            width: compact ? 38 : 56,
-            height: compact ? 24 : 32
-        )
+        .overlay {
+            // A single brief ring confirms that a real fresh sample arrived,
+            // including equal RTTs. No perpetual display-link/TimelineView.
+            if !reduceMotion, let last = trace.last {
+                GeometryReader { geometry in
+                    Circle().stroke(color, lineWidth: 1)
+                        .frame(width: compact ? 6 : 8, height: compact ? 6 : 8)
+                        .scaleEffect(1 + CGFloat(pulseExpansion) * 1.5)
+                        .opacity(0.75 * (1 - pulseExpansion))
+                        .position(position(last, size: geometry.size))
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: compact ? 38 : 56, height: compact ? 24 : 32)
+        .task(id: checkedAt) {
+            // Don't replay the pulse when reopening settings with old data.
+            var reset = Transaction(animation: nil)
+            reset.disablesAnimations = true
+            guard !reduceMotion, !trace.isEmpty, let checkedAt,
+                  abs(Date().timeIntervalSince(checkedAt)) < 1 else {
+                withTransaction(reset) { pulseExpansion = 1 }
+                return
+            }
+            withTransaction(reset) { pulseExpansion = 0 }
+            do { try await Task.sleep(nanoseconds: 20_000_000) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.45)) { pulseExpansion = 1 }
+        }
         .accessibilityHidden(true)
     }
 }

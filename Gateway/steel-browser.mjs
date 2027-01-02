@@ -175,26 +175,35 @@ export class SteelBrowser {
     s.viewerRefreshing=pending
     try{await pending}finally{if(s.viewerRefreshing===pending)s.viewerRefreshing=null}
   }
-  async view(scope,id,key){
-    const s=this.get(scope,id)
-    if(s.status==='live'){
+  // Coalesce the remote status check for overlapping read-only viewer
+  // requests (e.g. card preview and full-screen expansion). No time-based
+  // cache: the next independent request still sees revocation immediately.
+  async refreshViewStatus(s,key){
+    if(s.viewPending?.key===key)return s.viewPending.promise
+    const flight={key,promise:null}
+    flight.promise=(async()=>{
       try {
         const current=await request(key,'/sessions/'+s.id,undefined,this.fetcher)
         if(current.id!==s.id)throw Error('Unexpected browser session')
-        if(s.status!=='live'||Date.now()>=s.expiresAt){this.prune();return {...this.record(s),debugUrl:'',canControl:false}}
-        if(current.status!=='live'){this.end(s)}
-        else {
-          const fresh=steelViewerURL(current.debugUrl,s.id)
-          const endpoint=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
-          const changed=!!endpoint&&endpoint!==s.controlURL
-          if(endpoint)s.controlURL=endpoint
-          if(fresh && fresh!==s.debugUrl){s.debugUrl=fresh;this.publish(s)}else if(changed)this.publish(s)
-        }
+        this.prune()
+        if(s.status!=='live')return
+        if(current.status!=='live'){this.end(s);return}
+        const fresh=steelViewerURL(current.debugUrl,s.id)
+        const endpoint=steelControlURL(current.websocketUrl,s.id)||steelControlURL(current.wsUrl,s.id)
+        const changed=!!endpoint&&endpoint!==s.controlURL
+        if(endpoint)s.controlURL=endpoint
+        if(fresh && fresh!==s.debugUrl){s.debugUrl=fresh;this.publish(s)}else if(changed)this.publish(s)
       } catch(e) {
         if(!/Steel HTTP (404|410)$/.test(String(e.message)))throw e
         this.end(s)
       }
-    }
+    })()
+    s.viewPending=flight
+    try{return await flight.promise}finally{if(s.viewPending===flight)s.viewPending=null}
+  }
+  async view(scope,id,key){
+    const s=this.get(scope,id)
+    if(s.status==='live')await this.refreshViewStatus(s,key)
     if(s.status==='live'&&(!s.debugUrl||!s.controlURL))await this.refreshMissingViewer(s,key)
     this.prune()
     return {...this.record(s),debugUrl:s.status==='live'?s.debugUrl:'',canControl:s.status==='live'&&!!s.controlURL}
@@ -357,7 +366,10 @@ export class SteelBrowser {
       const ok=data.state==='completed'&&Array.isArray(data.results)&&data.results.every(r=>r.ok===true)
       if(ok&&args.action==='snapshot')s.needsSnapshot=false
       this.updatePageHint(s,data.page)
-      if(!s.debugUrl)await this.refreshMissingViewer(s,key)
+      // A slow viewer provisioning request is independent of the command
+      // result; publish into the existing card when ready, never hold the
+      // agent's snapshot or the owner-command fence open solely for it.
+      if(!s.debugUrl)void this.refreshMissingViewer(s,key).catch(()=>{})
       this.prune()
       if(s.status!=='live')return {...this.record(s),ok:false,error:'Browser session ended'}
       const snapshot=String(data.observe?.snapshot??data.results?.find(r=>typeof r.snapshot==='string')?.snapshot??'').slice(0,10000)

@@ -16,7 +16,14 @@ for token in ('AppTheme.accent', 'AppTheme.accentBright', 'UIColor(AppTheme.chat
 assert 'ThemeStore.shared.' not in helper and 'UserDefaults' not in helper
 chat = read('Sources/Views/ChatView.swift')
 header = chat.split('struct ChatHeaderButtonGlyph:', 1)[1].split('struct ChatHeaderChrome', 1)[0]
-assert '.accentActionForeground()' in header and 'ChromeCircleBackground(diameter: 44, floatsOverContent: true)' in header
+assert '.accentActionForeground()' in header and '.frame(width: 44, height: 44)' in header
+assert '.glassEffect(reduceMotion ? .regular : .regular.interactive(), in: Circle())' in header
+assert 'AppTheme.controlFill' not in header
+native = read('Sources/Views/PersistentNativeMenu.swift')
+assert 'UIButton.Configuration.glass()' in native and 'configuration.baseForegroundColor = accent' in native
+assert 'glassSymbol: "ellipsis"' in chat and 'glassSymbol: "ellipsis"' in read('Sources/Views/CodexModelsView.swift')
+attachment = read('Sources/Views/ComposerAttachmentMenu.swift')
+assert 'Image(systemName: "paperclip")' in attachment and '.accentActionForeground()' in attachment
 composer = chat.split('struct ChatComposerGlyph:', 1)[1]
 assert 'var tint: Color? = nil' in composer and '.accentActionForeground(semanticTint: tint)' in composer
 voice = read('Sources/Views/VoiceMessageComposer.swift')
@@ -33,11 +40,11 @@ for filename, action in [
     ('ReasoningSlider', 'private func stepButton'),
     ('SteelBrowserCard', 'private func circleButton'),
     ('ProjectVideoCard', 'Image(systemName: "xmark.circle.fill")'),
-    ('CodexLimits', 'Image(systemName: "gauge")'),
-    ('ExaSettingsView', 'Image(systemName: "arrow.clockwise")')
+    ('CodexLimits', 'Image(systemName: "gauge")')
 ]:
     code = read('Sources/Views/' + filename + '.swift')
     assert action in code and '.accentActionForeground(' in code.split(action, 1)[1][:700], filename
+assert '.refreshable { if isConnected && !isRefreshingTools { await refreshTools() } }' in read('Sources/Views/ExaSettingsView.swift')
 # The provider picker now uses the shared search field; its clear action is
 # covered by the CatalogSearch assertion above.
 assert 'CatalogSearchField(text: $search' in read('Sources/Views/AddProviderView.swift')

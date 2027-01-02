@@ -46,7 +46,7 @@ struct ObsidianSettings: View {
         }
         switch status {
         case .ready: return tr("Книга проекта готова", "Project book ready", "Книга проєкту готова")
-        case .absent: return tr("Книга не создана. Нажмите «Подключить книгу» в меню «…» чата проекта.", "Book not created. Tap “Connect book” in the project's chat menu.", "Книгу не створено. Натисніть «Підключити книгу» в меню «…» чату проєкту.")
+        case .absent: return tr("Книга не создана. Нажмите «Подключить книгу» в главном меню «…» списка чатов выбранного проекта.", "Book not created. Tap “Connect book” in the main ellipsis menu on the selected project’s chat list.", "Книгу не створено. Натисніть «Підключити книгу» в головному меню «…» списку чатів вибраного проєкту.")
         case .conflict: return tr("Индекс занят другим файлом или ссылкой. Ничего не изменено.", "The index is occupied by another file or link. Nothing changed.", "Індекс зайнятий іншим файлом або посиланням. Нічого не змінено.")
         default: return tr("Не проверено", "Not verified", "Не перевірено")
         }
@@ -75,9 +75,6 @@ struct ObsidianSettings: View {
                 Label(stateLabel, systemImage: status == .ready && !failed ? "checkmark.circle.fill" : "info.circle")
                     .font(.subheadline)
                     .foregroundStyle(status == .ready && !failed ? AppTheme.mint : Color.secondary)
-                Button { Task { await check() } } label: {
-                    Label(tr("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
-                }.disabled(!connected || busy)
             }
             Section(tr("Навыки", "Skills", "Навички")) {
                 Text("obsidian-markdown").font(.subheadline.monospaced())
@@ -85,12 +82,13 @@ struct ObsidianSettings: View {
                 Text("json-canvas").font(.subheadline.monospaced())
             }
             Section {
-                Text(tr("В новых проектах книга создаётся автоматически. В существующем проекте подключите Obsidian из меню «…» чата. Агент открывает только нужные главы и файлы. Существующие заметки в obsidian-vault остаются на месте. Новые заметки создаются по просьбе владельца; другие проекты и серверы имеют отдельные хранилища. Обычные настройки резервного копирования (MEGA) действуют и на эти файлы. Не храните секреты в заметках.", "New projects receive a book automatically. For an existing project, connect Obsidian in the chat menu. Agents open only relevant chapters and files. Existing obsidian-vault notes stay where they are. New notes are created on the owner's request; other projects and servers have separate vaults. Existing project backup settings (MEGA) still apply. Do not store secrets in notes.", "У нових проєктах книга створюється автоматично. У наявному проєкті підключіть Obsidian з меню «…» чату. Агент відкриває лише потрібні розділи й файли. Наявні нотатки в obsidian-vault залишаються на місці. Нові нотатки створюються на прохання власника; інші проєкти й сервери мають окремі сховища. Звичайні налаштування резервного копіювання (MEGA) діють і для цих файлів. Не зберігайте секрети в нотатках."))
+                Text(tr("В новых проектах книга создаётся автоматически. Для существующего проекта нажмите «Подключить книгу» в главном меню «…» списка чатов выбранного проекта. Агент открывает только нужные главы и файлы. Существующие заметки в obsidian-vault остаются на месте. Новые заметки создаются по просьбе владельца; другие проекты и серверы имеют отдельные хранилища. Обычные настройки резервного копирования (MEGA) действуют и на эти файлы. Не храните секреты в заметках.", "New projects receive a book automatically. For an existing project, choose “Connect book” from the main ellipsis menu on its chat list. Agents open only relevant chapters and files. Existing obsidian-vault notes stay where they are. New notes are created on the owner's request; other projects and servers have separate vaults. Existing project backup settings (MEGA) still apply. Do not store secrets in notes.", "У нових проєктах книга створюється автоматично. Для наявного проєкту натисніть «Підключити книгу» в головному меню «…» списку чатів вибраного проєкту. Агент відкриває лише потрібні розділи й файли. Наявні нотатки в obsidian-vault залишаються на місці. Нові нотатки створюються на прохання власника; інші проєкти й сервери мають окремі сховища. Звичайні налаштування резервного копіювання (MEGA) діють і для цих файлів. Не зберігайте секрети в нотатках."))
                     .font(.footnote).foregroundStyle(.secondary)
                 IntegrationDocumentationLink(title: "Obsidian Skills · MIT", destination: URL(string: "https://github.com/obsidianmd/obsidian-skills/tree/43d0e1faa2c671b07264cfd5e2406d6f5745eba5")!)
             }
         }
-        .integrationSurface().navigationTitle("Obsidian").navigationBarTitleDisplayMode(.inline)
+        .integrationSurface()
+        .refreshable { if connected && !busy { await check() } }.navigationTitle("Obsidian").navigationBarTitleDisplayMode(.inline)
         .task(id: scope) {
             receipt = UUID(); busy = false; failed = false; observation = nil
             await check()

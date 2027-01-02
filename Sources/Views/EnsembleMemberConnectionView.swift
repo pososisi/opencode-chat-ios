@@ -171,13 +171,18 @@ struct EnsembleMemberConnectionView: View {
                         Text(verbatim: t("Закрыть без подтверждения отмены", "Close without confirming cancellation", "Закрити без підтвердження скасування"))
                     }.disabled(busy)
                 }
-                if attempt == nil && ((errorText != nil && !providerSaved) || (capabilityChecked && !capabilityAvailable) || (!savingForm && mode == .manage)) {
-                    Button { startAction { try await refresh() } } label: {
-                        Label(t("Обновить состояние", "Refresh status", "Оновити стан"), systemImage: "arrow.clockwise")
-                    }.disabled(busy || !current).listRowBackground(AppTheme.cardBackground)
-                }
             }
             .settingsSurface()
+            .refreshable {
+                guard current, !busy, !savingForm else { return }
+                if let id = attempt?.id {
+                    startAction {
+                        let result = try await scopedCall("ensemble/codex/loginStatus", ["loginId": id])
+                        try applyLoginResult(result, existingID: id)
+                    }
+                } else { startAction { try await refresh() } }
+                await actionTask?.value
+            }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(Text(verbatim: pageTitle)).navigationBarTitleDisplayMode(.inline)
@@ -328,13 +333,6 @@ struct EnsembleMemberConnectionView: View {
                     UIPasteboard.general.string = attempt.code
                     if let url = URL(string: "https://auth.openai.com/codex/device") { openURL(url) }
                 }.listRowSeparator(.hidden)
-                Button(t("Проверить вход", "Check sign-in", "Перевірити вхід")) {
-                    let id = attempt.id
-                    startAction {
-                        let result = try await scopedCall("ensemble/codex/loginStatus", ["loginId": id])
-                        try applyLoginResult(result, existingID: id)
-                    }
-                }.disabled(busy || !current)
                 Button(t("Отменить вход", "Cancel sign-in", "Скасувати вхід"), role: .destructive) {
                     startAction { try await cancelLogin() }
                 }.disabled(busy || !current)

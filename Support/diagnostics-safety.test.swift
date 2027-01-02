@@ -80,6 +80,44 @@ import Foundation
         precondition(store.entries.count == 126 && store.entries.filter { $0.profileID == nil }.count == 1)
         store.clear(nil)
         precondition(store.entries.isEmpty)
-        print("Diagnostics privacy, per-profile ring, legacy entries and selective clear checks passed.")
+        // HTTP requests may finish out of order. Incremental insertion must
+        // retain the newest 125 of each profile, regardless of arrival order.
+        let reference = Date().addingTimeInterval(2)
+        let shuffled = (0..<300).map { ($0 * 71) % 300 }
+        for offset in shuffled {
+            store.append(DiagnosticsEntry(timestamp: reference.addingTimeInterval(Double(offset)),
+                engine: .opencode, operation: "GET /api/info", outcome: .success, httpStatus: 200,
+                durationMs: offset, profileID: first))
+        }
+        precondition(store.entries.map(\.durationMs) == Array((175..<300).reversed()))
+        store.clear(nil)
+        for offset in 0..<130 {
+            store.append(DiagnosticsEntry(timestamp: reference, engine: .codex,
+                operation: "status", outcome: .success, httpStatus: 200, durationMs: offset))
+        }
+        precondition(store.entries.map(\.durationMs) == Array(0..<125), "Equal timestamps retain oldest insertion order")
+        store.clear(nil)
+        let persisted = UserDefaults.standard.data(forKey: "opened.diagnostics.sanitized.v1")!
+        precondition(try! JSONDecoder().decode([DiagnosticsEntry].self, from: persisted).isEmpty)
+
+        // Flood the coalescing writer with newer snapshots, then clear. An
+        // earlier save cannot race and restore erased records after a flush.
+        let testKey = "opened.diagnostics.test." + UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: testKey) }
+        let writer = DiagnosticsPersistence(storageKey: testKey)
+        for offset in 0..<1000 {
+            writer.enqueue([DiagnosticsEntry(timestamp: Date(), engine: .codex,
+                operation: "status", outcome: .success, httpStatus: 200, durationMs: offset)])
+        }
+        writer.flush()
+        let latest = try! JSONDecoder().decode([DiagnosticsEntry].self,
+            from: UserDefaults.standard.data(forKey: testKey)!)
+        precondition(latest.count == 1 && latest[0].durationMs == 999)
+        writer.enqueue([])
+        writer.flush()
+        let erased = try! JSONDecoder().decode([DiagnosticsEntry].self,
+            from: UserDefaults.standard.data(forKey: testKey)!)
+        precondition(erased.isEmpty)
+        print("Diagnostics privacy, per-profile ring, legacy entries, out-of-order requests, coalesced persistence and selective clear checks passed.")
     }
 }

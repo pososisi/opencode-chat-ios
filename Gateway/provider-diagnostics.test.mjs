@@ -129,7 +129,7 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
       if(method==='model/list')return reply(id,{data:[{model:'gpt-fixture'}]})
       if(method==='thread/start'){
         if(params.openedProvider!==undefined)process.exit(18)
-        const thread={id:crypto.randomUUID(),name: custom?'custom':'subscribed',cwd:params.cwd,turns:[{id:'old-turn',status:'completed'}]}
+        const thread={id:crypto.randomUUID(),name: custom?'custom':'subscribed',cwd:params.cwd,turns:[{id:'old-turn',status:'completed',items:[{type:'agentMessage',text:'safe words test_first_key and test_second_key',diagnostic:{test_first_key:'prefix test_second_key suffix',safe:'untouched'}}]}]}
         threads.push(thread);fs.writeFileSync(file,JSON.stringify(threads))
         return reply(id,{thread})
       }
@@ -182,6 +182,9 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
   // A second provider with identical URL/model still has an independent home.
   const list=await json('thread/list',{openedProvider:'all',limit:100})
   assert.equal(list.data.length,3)
+  // Every route, including the subscribed account, must scrub both profile
+  // credentials even if a downstream result unexpectedly echoes one in a key.
+  assert.doesNotMatch(JSON.stringify(list),/test_first_key|test_second_key/)
   for(const {provider,id} of entries){
     assert.equal(list.data.find(x=>x.id===id).openedProvider,provider)
     assert.equal((await json('thread/read',{openedProvider:provider,threadId:id})).thread.id,id)
@@ -191,6 +194,8 @@ test('multiple routed providers preserve separate Codex homes and never reroute 
     assert.equal(reply.turn.openedRequestedModel,provider==='chatgpt'?'bogus-model':'same-model')
     const history=(await json('thread/read',{openedProvider:provider,threadId:id,includeTurns:true})).thread.turns
     assert.equal(history[0].openedRequestedModel,undefined)
+    assert.equal(history[0].items[0].text,'safe words [REDACTED] and [REDACTED]')
+    assert.deepEqual(history[0].items[0].diagnostic,{'[REDACTED]':'prefix [REDACTED] suffix',safe:'untouched'})
     assert.equal(history[1].openedRequestedModel,reply.turn.openedRequestedModel)
     assert.equal(history[1].openedActualModel,provider==='chatgpt'?'gpt-served':undefined)
   }

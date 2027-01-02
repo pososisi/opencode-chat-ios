@@ -6,11 +6,11 @@ struct CLICredentialRequestCard: View {
     let tool: CLIHubTool
     let api: CodexGateway?
     let isCurrentScope: () -> Bool
-    let onConfigured: () -> Void
+    let onConfigured: (Bool) -> Void
     @EnvironmentObject private var store: AppStore
     @State private var showing = false
     @State private var configured = false
-    @State private var statusSent = false
+    @State private var changed: Bool?
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String {
         CatalogLanguage.text(ru, en, uk)
@@ -25,12 +25,12 @@ struct CLICredentialRequestCard: View {
             Text(verbatim: tool.name).font(.headline)
             Text(verbatim: configured
                  ? t("Ключ был настроен при последней проверке. Доступ к API не проверялся.", "Key configured at last check. API access has not been tested.", "Ключ було налаштовано під час останньої перевірки. Доступ до API не перевірявся.")
-                 : t("Введи ключ в защищённой форме. В чат попадёт только статус настройки.", "Enter your key in the secure form. Only configuration status reaches the chat.", "Введи ключ у захищеній формі. У чат потрапить лише стан налаштування."))
+                 : t("Введи ключ в защищённой форме. Агент получит только статус настройки.", "Enter your key in the secure form. Only configuration status reaches the agent.", "Введи ключ у захищеній формі. Агент отримає лише стан налаштування."))
                 .font(.caption).foregroundStyle(.secondary)
             Button {
                 guard isCurrentScope() else { return }
                 configured = false
-                statusSent = false
+                changed = nil
                 showing = true
             } label: {
                 Label(t("Настроить ключ", "Configure key", "Налаштувати ключ"), systemImage: "key")
@@ -40,28 +40,19 @@ struct CLICredentialRequestCard: View {
             .nativeStretchActionButton()
             .tint(AppTheme.accent)
             .disabled(!isCurrentScope())
-            if configured && !statusSent {
-                Button {
-                    guard isCurrentScope() else { return }
-                    statusSent = true
-                    onConfigured()
-                } label: {
-                    Label(t("Передать статус агенту", "Send status to agent", "Передати стан агенту"), systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(!isCurrentScope())
-            }
+
         }
         .padding(14)
         .chatIntegrationSurface()
-        .sheet(isPresented: $showing) {
+        .sheet(isPresented: $showing, onDismiss: {
+            if let changed, isCurrentScope() { onConfigured(changed) }
+            changed = nil
+        }) {
             CLICredentialsSheet(tool: tool, api: api, isCurrentScope: isCurrentScope, onStatus: { state in
                 guard isCurrentScope() else { configured = false; return }
                 configured = (state == true)
-                if state != true { statusSent = false }
+            }, onMutation: { state in
+                if isCurrentScope() { changed = state }
             })
             .environmentObject(store)
         }

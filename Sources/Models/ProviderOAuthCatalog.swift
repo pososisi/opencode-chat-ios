@@ -1,5 +1,26 @@
 import Foundation
 
+struct OAuthCatalogPresentation: Identifiable, Equatable {
+    let id = UUID()
+    let scope: String
+
+    init?(scope: String) {
+        guard !scope.isEmpty else { return nil }
+        self.scope = scope
+    }
+}
+
+enum OAuthCatalogAccess: Equatable {
+    case ready, scopeChanged, offline, inactive
+
+    static func resolve(expectedScope: String, activeScope: String, online: Bool, foreground: Bool) -> Self {
+        guard !expectedScope.isEmpty, expectedScope == activeScope else { return .scopeChanged }
+        guard online else { return .offline }
+        guard foreground else { return .inactive }
+        return .ready
+    }
+}
+
 struct OAuthProviderPrompt: Equatable, Identifiable {
     let id: String
     let label: String

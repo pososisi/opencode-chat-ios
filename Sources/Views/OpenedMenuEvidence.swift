@@ -15,7 +15,7 @@ enum OpenedMenuEvidence {
 
     static func localSnapshot(service: String, project: Project?, api: CodexGateway?, store: AppStore) -> Result? {
         func voice(_ configured: Bool, _ agent: SpeechProvider?, _ client: ClientVoiceProvider?) -> Result {
-            let agentSelected = agent.map { store.effectiveAgentVoiceProvider == $0 } ?? false
+            let agentSelected = agent.map { store.rankedAgentVoiceProviders.contains($0) } ?? false
             let clientSelected = client.map { ClientVoiceProvider.current == $0 } ?? false
             return Result(state: !configured ? .notConfigured : (agentSelected || clientSelected) ? .enabled : .configured)
         }
@@ -43,7 +43,7 @@ enum OpenedMenuEvidence {
         case "assemblyai": return Result(state: .unsupported)
         case "voicestudio":
             guard let snapshot = VoiceStudioPreferences.snapshot else { return Result(state: .notConfigured) }
-            let enabled = snapshot.ttsReady && snapshot.ttsAuthorized && store.effectiveAgentVoiceProvider == .voiceStudio
+            let enabled = store.agentVoiceReady(.voiceStudio)
             return Result(state: enabled ? .enabled : snapshot.ttsReady ? .configured : .unverified)
         case "cloudflare" where api == nil:
             return local(store.cloudflareConnected, store.cloudflareIntegrationEnabled)

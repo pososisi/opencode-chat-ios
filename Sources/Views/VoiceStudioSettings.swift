@@ -37,7 +37,6 @@ struct VoiceStudioSettings: View {
         normalizedEndpoint != nil && !busy && (useNoKey || !draftKey.isEmpty || sameEndpoint)
             && (draftKey.isEmpty || VoiceStudioPreferences.validKey(draftKey.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
-    private var agentSelected: Bool { store.speechProvider == .voiceStudio && saved?.ttsAuthorized == true }
 
     var body: some View {
         List {
@@ -193,15 +192,10 @@ struct VoiceStudioSettings: View {
                     systemImage: value.ttsReady ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(value.ttsReady ? AppTheme.success : Color.secondary)
             }
-            Button {
-                confirmation = .agent(value)
-            } label: {
-                Label(t("Использовать для голосовых агента", "Use for agent voice messages", "Використовувати для голосових агента"),
-                    systemImage: agentSelected && value.ttsReady ? "checkmark.circle.fill" : "speaker.wave.2")
-            }.disabled(busy || !value.ttsReady || agentSelected)
-            if agentSelected {
-                Button(t("Вернуться к голосу iPhone", "Use iPhone voice instead", "Повернутися до голосу iPhone")) {
-                    store.selectAgentVoice(.system)
+            // Authorize disclosure to this server, not a default provider switch.
+            if value.ttsReady && !value.ttsAuthorized {
+                Button { confirmation = .agent(value) } label: {
+                    Label(t("Разрешить передачу текста серверу", "Allow text sent to server", "Дозволити передавання тексту серверу"), systemImage: "checkmark.shield")
                 }.disabled(busy)
             }
         } header: {
@@ -221,7 +215,7 @@ struct VoiceStudioSettings: View {
     }
 
     private func resetSelections() {
-        if store.speechProvider == .voiceStudio { store.selectAgentVoice(.system) }
+        store.objectWillChange.send()
     }
 
     private func verify(_ intent: VerifyIntent) {
@@ -261,6 +255,7 @@ struct VoiceStudioSettings: View {
         guard !busy else { return }
         do {
             saved = try VoiceStudioPreferences.select(ttsModel: tts, voiceID: voice, sttModel: stt, expected: value)
+            if let selected = saved, selected.ttsReady && !selected.ttsAuthorized { confirmation = .agent(selected) }
             problem = nil
         } catch {
             problem = t("Не удалось сохранить выбор. Обновите подключение.", "Could not save the selection. Refresh the connection.", "Не вдалося зберегти вибір. Оновіть підключення.")
@@ -271,7 +266,7 @@ struct VoiceStudioSettings: View {
     private func authorize(_ target: VoiceStudioPreferences.Snapshot) {
         do {
             saved = try VoiceStudioPreferences.authorize(tts: true, expected: target)
-            store.selectAgentVoice(.voiceStudio)
+            store.objectWillChange.send()
             problem = nil
         } catch {
             saved = VoiceStudioPreferences.snapshot

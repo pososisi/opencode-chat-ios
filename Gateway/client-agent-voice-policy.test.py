@@ -14,8 +14,11 @@ assert '.pickerStyle(.segmented)' not in settings and 'tinyASRSection' in settin
 assert 'clientRow(' not in settings and 'TinyASRVoiceSettings()' in settings
 for provider in ("system", "elevenLabs", "openAI", "groq", "speechmatics", "deepgram", "supertonic", "azureSpeech", "voiceStudio"):
     assert f"agentRow(.{provider}," in settings
-assert "AssemblyAI" not in settings and "store.selectAgentVoice(provider)" in settings
-assert 'VoiceStudioPreferences.authorize(tts: true' in settings and 'VoiceStudioPreferences.authorize(tts: false' not in settings
+assert "AssemblyAI" not in settings and "store.selectAgentVoice(provider)" not in settings
+assert "store.agentVoiceReady(provider)" in settings and "store.setAgentVoiceEnabled(provider, enabled: enabled)" in settings
+studio = source('Sources/Views/VoiceStudioSettings.swift')
+assert 'VoiceStudioPreferences.authorize(tts: true' in studio and 'VoiceStudioPreferences.authorize(tts: false' not in studio
+assert 'store.selectAgentVoice(.voiceStudio)' not in studio
 for key, required, forbidden in [
     ("tinyasr", ["stt", "clientVoice", "#local", "#english", "#Russia", "#Ukraine"], ["tts", "agentVoice"]),
     ("apple-voice", ["#local", "tts", "agentVoice"], ["clientVoice", "stt"]),
@@ -31,7 +34,7 @@ for key in ("openai-voice", "groq", "speechmatics", "deepgram", "voicestudio"):
     assert all(x in row for x in ("agentVoice", "tts")) and all(x not in row for x in ("clientVoice", "stt"))
 assert "SystemVoicePreferences.voice(language:" in engine and "SystemVoicePreferences.rate" in engine
 assert "case .elevenLabs: return try await elevenLabsSpeech" in store
-assert "effectiveAgentVoiceProvider" in store
+assert "effectiveAgentVoiceProvider" in store and "rankedAgentVoiceProviders" in store and "agentVoiceProvider(for text:" in store
 assert "opened.voice.elevenlabs.api.key" in tts and "KeychainStore.read(keyName)" in tts
 assert 'https://api.elevenlabs.io' in tts and 'eleven_flash_v2_5' in tts
 assert 'request.httpMethod = "GET"' in tts.split("static func speak(")[0]

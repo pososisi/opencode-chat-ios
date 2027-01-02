@@ -8,6 +8,7 @@ struct ManagedIntegrationToggle: View {
     var parentBusy = false
 
     @EnvironmentObject private var store: AppStore
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @State private var enabled: Bool?
     @State private var operation: UUID?
     @State private var issue = ""
@@ -41,8 +42,6 @@ struct ManagedIntegrationToggle: View {
             }
             if !issue.isEmpty {
                 Text(verbatim: issue).font(.caption).foregroundStyle(.secondary)
-                Button(tr("Проверить состояние", "Check status", "Перевірити стан")) { Task { await update(nil) } }
-                    .disabled(!connected || parentBusy || operation != nil)
             } else if enabled == false {
                 Text(verbatim: activation.identity.hasSuffix("/xtool")
                     ? tr("Сборки из приложения отключены.", "App-managed builds disabled.", "Збірки із застосунку вимкнено.")
@@ -53,6 +52,9 @@ struct ManagedIntegrationToggle: View {
         .task(id: scope + "|" + activation.identity + "|" + String(connected)) {
             enabled = nil; issue = ""; operation = nil; isolation = ""
             if connected { await update(nil) }
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil && connected && !parentBusy && operation == nil { Task { await update(nil) } }
         }
     }
 

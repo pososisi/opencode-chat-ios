@@ -155,6 +155,7 @@ private struct DeskMessage: Identifiable, Equatable {
     var voiceTranscript: String? = nil
     var voiceReceiptTurnID: String? = nil
     var pluginAttachment: NativePluginAttachment? = nil
+    var voiceCommandTurnID: String? = nil
 }
 private final class DeskFinalReplyCache {
     private var outputs: [String: [CodexJSON]] = [:]
@@ -235,6 +236,7 @@ struct CodexDesk: View {
     @State private var voiceNoteRevision = 0
     @ObservedObject private var agentVoiceReplies = AgentVoiceReplies.shared
     @State private var agentVoiceObservedScope = ""
+    @State private var pullRefreshRevision: UUID?
     @State private var agentVoiceObservedConversation = ""
     @State private var agentVoiceFinalMessageIDs: Set<String> = []
     @EnvironmentObject private var store: AppStore
@@ -245,6 +247,7 @@ struct CodexDesk: View {
     @Binding var folder: String
     @State private var showingThread = false
     @State private var returnRefreshTask: Task<Void, Never>?
+    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
     @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
     @State private var projectsExpanded = false
@@ -254,6 +257,7 @@ struct CodexDesk: View {
     @State private var chatPrint = WorkspaceChatPrintState()
     @State private var listRefreshID = UUID()
     @State private var pinnedOnly = false
+    @State private var listOrder = WorkspaceChatListOrderCache<DeskEntry>()
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.sort") ?? "openedchat.chat.sort") private var chatSort: WorkspaceChatSort = .activity
     @State private var creating = false
     @State private var choosePhoto = false
@@ -263,7 +267,7 @@ struct CodexDesk: View {
     @State private var unsent: [String:String] = [:]
     @Environment(\.scenePhase) private var phase
     @State private var showFile = false
-    @State private var showAttachmentPopup = false
+    @State private var attachmentPopup = ComposerAttachmentPresentation()
     @State private var isDropTargeted = false
     @State private var isTranscriptDropTargeted = false
     private var dropHighlighted: Bool { (isDropTargeted || isTranscriptDropTargeted) && !loadingPhotoAttachment }
@@ -288,6 +292,12 @@ struct CodexDesk: View {
         !api.nativeAccessRequired || (nativeMode != .blocked && (nativeMode != .plan || api.supportsAdvisoryPlan))
     }
     private var needsNativeLaunchConfirmation: Bool { api.nativeAccessRequired && !["hermes", "ensemble"].contains(api.engineID) }
+    private var receiptBlockersCleared: Bool {
+        showingThread && nativeLaunchAllowed && !needsNativeLaunchConfirmation &&
+            (!api.nativeAccessRequired || api.nativeToolsAvailable) && api.ready &&
+            projects.contains(currentFolder) && ProjectLayout.isDirectChild(currentFolder, root: home) &&
+            !api.model.isEmpty && api.visibleIDs.contains(api.model)
+    }
     private var nativeConfirmationMessage: String {
         let warning = api.engineID == "ensemble"
             ? CatalogLanguage.text("Ensemble запустит несколько агентов с правами сервера. Каждый использует свой тариф.", "Ensemble launches several agents with server permissions. Each uses its own plan.", "Ensemble запустить кілька агентів із правами сервера. Кожен використовує свій тариф.")
@@ -312,6 +322,7 @@ struct CodexDesk: View {
     @State private var showListRemoval = false
 
     @State private var draft = ""
+    @State private var automaticReceipts: [OpenedPendingReceipt] = []
     @State private var active = ""
     @State private var resumed = false
     @State private var messages: [DeskMessage] = []
@@ -323,6 +334,7 @@ struct CodexDesk: View {
     @State private var selectedProcessID: String?
     @State private var chatScroll = ChatScrollState()
     @State private var wordLedger = ChatWordLedger()
+    @State private var chatMarkupCache = ChatAssistantMarkupCache()
     @State private var wordBaseline: Set<String>?
     @State private var loading = false
     @State private var selection = UUID()
@@ -371,15 +383,19 @@ struct CodexDesk: View {
     }
     private var folderTitle: String { projectName(currentFolder) }
     private var filtered: [DeskEntry] {
-        chatSort.ordered(entries.filter { $0.folder == currentFolder }, id: { $0.id }, title: { $0.title },
-                         created: { $0.created }, updated: { $0.updated }, pinned: Set(library.pins), pinnedOnly: pinnedOnly)
+        let target = currentFolder
+        return listOrder.ordered(entries, scope: api.nativeAuthScope + "|" + target,
+                                 language: AppLanguage.current.code, sort: chatSort, pinned: Set(library.pins), pinnedOnly: pinnedOnly,
+                                 include: { $0.folder == target }, id: { $0.id }, title: { $0.title },
+                                 created: { $0.created }, updated: { $0.updated })
     }
     private var canRevealChats: Bool { engines.wakeStatus == .idle && !filtered.isEmpty }
     private var printRows: [WorkspaceChatPrintItem] {
-        filtered.prefix(12).map { entry in
+        let pins = Set(library.pins)
+        return filtered.prefix(12).map { entry in
             WorkspaceChatPrintItem(id: entry.id, title: entry.title,
                                    reference: "cod_" + String(entry.id.suffix(4)),
-                                   updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+                                   updated: entry.created ?? entry.updated, pinned: pins.contains(entry.id))
         }
     }
     private var storage: URL {
@@ -396,9 +412,10 @@ struct CodexDesk: View {
     var body: some View {
         NavigationStack {
             chatsList
+            .modifier(projectBookControls)
             .scrollDisabled(canRevealChats && !chatPrint.displaysRows(reduceMotion: reduceMotion))
             .modifier(WorkspaceChatPrintOverlay(state: $chatPrint))
-            .onChange(of: printRows.map(\.id)) { _ in
+            .onChange(of: filtered.prefix(12).map(\.id)) { _ in
                 // A changed project/order should never send a stale snapshot
                 // flying into the new list.
                 guard chatPrint.printing else { return }
@@ -440,7 +457,8 @@ struct CodexDesk: View {
                     } footer: {
                         composer
                     }
-                .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
+                .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+                .composerAttachmentPopup(presentation: attachmentPopup, attachments: self.attachmentMenuActions, commands: self.attachmentCommandActions)
                 .modifier(ComposerPhotoPickerModifier(isPresented: $choosePhoto, maxSelectionCount: max(1, gallerySlots),
                                                        allowsVideos: galleryVideos, allowsImages: galleryImages) { items in
                     importMedia(items)
@@ -498,7 +516,7 @@ struct CodexDesk: View {
                     folder = created.path
                     creating = false
                     if created.book == .legacyServer {
-                        api.error = CatalogLanguage.text("Проект создан, но старый сервер не подтвердил создание книги. Обновите сервер и при необходимости подключите Obsidian из меню чата.", "Project created, but the older server did not confirm its book. Update the server and, if needed, connect Obsidian from the chat menu.", "Проєкт створено, але старий сервер не підтвердив створення книги. Оновіть сервер і за потреби підключіть Obsidian з меню чату.")
+                        api.error = CatalogLanguage.text("Проект создан, но старый сервер не подтвердил создание книги. Обновите сервер и при необходимости нажмите «Подключить книгу» в главном меню «…» списка чатов выбранного проекта.", "Project created, but the older server did not confirm its book. Update the server and, if needed, choose “Connect book” from the main ellipsis menu on the selected project’s chat list.", "Проєкт створено, але старий сервер не підтвердив створення книги. Оновіть сервер і за потреби натисніть «Підключити книгу» в головному меню «…» списку чатів вибраного проєкту.")
                     }
                     Task { if api.nativeAuthScope == scope { await refresh() } }
                 })
@@ -521,11 +539,19 @@ struct CodexDesk: View {
             }
         }
         .onChange(of: api.nativeAuthScope) { _ in
+            chatMarkupCache = ChatAssistantMarkupCache()
             if showingThread && !api.busy { restorePendingVoice() } else { pendingVoice = nil; pendingVoiceScope = "" }
             observeAgentVoiceReplies()
         }
         .onChange(of: agentVoiceReplies.revision) { _ in observeAgentVoiceReplies() }
-        .onChange(of: api.busy) { busy in if !busy { observeAgentVoiceReplies() } }
+        .onChange(of: api.busy) { busy in if !busy { observeAgentVoiceReplies(); drainAutomaticReceipts() } }
+        .onChange(of: api.menuReceiptScope) { _ in drainAutomaticReceipts() }
+        .onChange(of: voiceScope) { _ in drainAutomaticReceipts() }
+        .onChange(of: api.isNetworkActive) { ready in if ready { drainAutomaticReceipts() } }
+        .onChange(of: api.supportsAutomaticMenuReceipts) { ready in if ready { drainAutomaticReceipts() } }
+        .onChange(of: loading) { busy in if !busy { drainAutomaticReceipts() } }
+        .onChange(of: awaitingFinalResponse) { waiting in if !waiting { drainAutomaticReceipts() } }
+        .onChange(of: receiptBlockersCleared) { ready in if ready { drainAutomaticReceipts() } }
         .onChange(of: api.providerID) { _ in
             guard !api.multiProviderSupported else { return }
             listRefreshID = UUID()
@@ -565,7 +591,7 @@ struct CodexDesk: View {
             }
             if next != .active { cancelAgentVoiceReplies() }
             if next == .background { voiceNotes.cancel() }
-            if next == .active { observeAgentVoiceReplies() }
+            if next == .active { observeAgentVoiceReplies(); drainAutomaticReceipts() }
         }
         .sheet(isPresented: $showFile) {
             DocumentPicker { urls in
@@ -579,14 +605,15 @@ struct CodexDesk: View {
             if recording {
                 cancelAgentVoiceReplies()
                 NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
-                focus = false; showAttachmentPopup = false
-            } else { observeAgentVoiceReplies() }
+                focus = false; attachmentPopup.close()
+            } else { observeAgentVoiceReplies(); drainAutomaticReceipts() }
         }
         .onChange(of: active) { turn in
             if !turn.isEmpty { voiceNotes.cancel() }
             else { observeAgentVoiceReplies() }
         }
         .onDisappear {
+            automaticReceipts.removeAll()
             cancelAgentVoiceReplies()
             ensembleTraceWorker.reset()
             returnRefreshTask?.cancel()
@@ -628,7 +655,7 @@ struct CodexDesk: View {
                 await reload()
             }
         }
-        .onChange(of: active) { _ in poll = UUID() }
+        .onChange(of: active) { _ in poll = UUID(); drainAutomaticReceipts() }
         .task(id: poll) {
             guard !active.isEmpty else { return }
             var failures = 0
@@ -654,6 +681,39 @@ struct CodexDesk: View {
         }
     }
 
+    private var projectBookScope: ChatProjectBookScope? {
+        guard !showingThread, engines.wakeStatus == .idle,
+              let profile = engines.activeProfile, !profile.kind.usesOpenCode,
+              profile.id == api.diagnosticsProfileID,
+              api.ready, api.isNetworkActive, api.workspaceToolsSupported, !api.nativeAuthScope.isEmpty,
+              projects.contains(currentFolder), ProjectLayout.path(currentFolder) == currentFolder,
+              ProjectLayout.isDirectChild(currentFolder, root: home) else { return nil }
+        return .init(auth: api.nativeAuthScope, project: currentFolder,
+                     chat: "project-list|" + profile.id.uuidString)
+    }
+
+    private var canConnectProjectBook: Bool { !api.busy && active.isEmpty && !loading && !retry }
+    private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected }
+    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
+        guard currentProjectBook(expected), !Task.isCancelled, !enable || canConnectProjectBook else { throw CancellationError() }
+        var params: CodexJSON = ["project": expected.project, "action": enable ? "enable" : "status"]
+        if enable { params["confirmed"] = true }
+        let result = try await api.call("workspace/obsidianVault", params, allowWakeRetry: false)
+        guard currentProjectBook(expected), !Task.isCancelled,
+              let receipt = ProjectBookReceipt.parse(project: expected.project, response: result) else { throw WorkspaceError.unavailable }
+        return receipt
+    }
+
+    private func refreshProjectBookForMenu() {
+        let scope = projectBookScope
+        Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
+    }
+
+    private var projectBookControls: ChatProjectBookMenuControls {
+        .init(state: projectBookMenu, scope: projectBookScope,
+              current: currentProjectBook, request: requestProjectBook)
+    }
+
     private var mainMenu: some View {
         let server = api.nativeAuthScope
         let projectID = selectedIntegrationProject?.scopedID
@@ -667,10 +727,13 @@ struct CodexDesk: View {
                 GitHubStore.shared.bind(project: project, repo: repo)
             }, present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot).append(to: &section)
         }
+        tree.section { section in
+            projectBookMenu.append(to: &section, scope: projectBookScope, enabled: canConnectProjectBook, current: currentProjectBook)
+        }
         let guarded = tree.guarding {
             EngineRegistry.shared.activeProfile?.id == profile && api.nativeAuthScope == server && selectedIntegrationProject?.scopedID == projectID && selectedIntegrationProject?.scopedCanonical == projectPath
         }
-        return PersistentNativeMenu(scope: server + "|chat-list|" + (projectID ?? "") + "|" + (projectPath ?? ""), tree: guarded, accessibilityTitle: L10n.text("Ещё")) {
+        return PersistentNativeMenu(scope: server + "|chat-list|" + (projectID ?? "") + "|" + (projectPath ?? ""), tree: guarded, accessibilityTitle: L10n.text("Ещё"), onOpen: refreshProjectBookForMenu) {
             Image(systemName: "ellipsis").accentActionForeground().font(.system(size: 18, weight: .semibold))
                 .frame(minWidth: 32, minHeight: 32)
         }
@@ -728,7 +791,7 @@ struct CodexDesk: View {
         ProjectLayout.title(path)
     }
 
-    private func chatContextRow(_ entry: DeskEntry) -> some View {
+    private func chatContextRow(_ entry: DeskEntry, pinned: Bool) -> some View {
         let server = api.nativeAuthScope
         let profile = EngineRegistry.shared.activeProfile?.id
         let project = currentFolder
@@ -737,12 +800,12 @@ struct CodexDesk: View {
             return entries.first { $0.id == entry.id && $0.folder == entry.folder }
         }
         return StableMenuContent(snapshot: MenuContentSnapshot(server, profile, project, entry.id, entry.title,
-            entry.created ?? entry.updated, library.pins.contains(entry.id), removeChatTitle, AppLanguage.current.code, paletteRevision)) {
+            entry.created ?? entry.updated, pinned, removeChatTitle, AppLanguage.current.code, paletteRevision)) {
             Button {
                 if let fresh = current() { open(fresh, at: fresh.folder) }
             } label: {
                 WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
-                                 updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+                                 updated: entry.created ?? entry.updated, pinned: pinned)
             }.buttonStyle(.plain)
             .contextMenu {
                 Button {
@@ -751,8 +814,8 @@ struct CodexDesk: View {
                     else { library.pins.append(entry.id) }
                     persist()
                 } label: {
-                    Label(library.pins.contains(entry.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
-                          systemImage: library.pins.contains(entry.id) ? "pin.slash" : "pin")
+                    Label(pinned ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                          systemImage: pinned ? "pin.slash" : "pin")
                 }
                 Button("Скопировать название") { if let fresh = current() { UIPasteboard.general.string = fresh.title } }
                 Button(role: .destructive) { if let fresh = current() { requestListRemoval(fresh) } } label: {
@@ -763,7 +826,9 @@ struct CodexDesk: View {
     }
 
     private var chatsList: some View {
-        List {
+        let visible = filtered
+        let pins = Set(library.pins)
+        return List {
             Section {
                 VStack(spacing: 6) {
                     if engines.wakeStatus != .idle { EngineWakeBanner() }
@@ -777,11 +842,11 @@ struct CodexDesk: View {
             Section {
                 if engines.wakeStatus != .idle {
                     EmptyView()
-                } else if listLoading && filtered.isEmpty {
+                } else if listLoading && visible.isEmpty {
                     HStack { ProgressView(); Text("Загружаем чаты…").foregroundStyle(.secondary) }
-                } else if pinnedOnly && filtered.isEmpty {
+                } else if pinnedOnly && visible.isEmpty {
                     WorkspaceNoPinnedChats { pinnedOnly = false }
-                } else if filtered.isEmpty {
+                } else if visible.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "bubble.left.and.bubble.right").font(.largeTitle).foregroundStyle(.secondary)
                         Text("В этом проекте пока нет чатов").font(.headline)
@@ -792,18 +857,18 @@ struct CodexDesk: View {
                         }.buttonStyle(.bordered).buttonBorderShape(.capsule).tint(AppTheme.accent)
                     }.frame(maxWidth: .infinity).padding(.vertical, 32).listRowBackground(Color.clear)
                 } else if !chatPrint.displaysRows(reduceMotion: reduceMotion) {
-                    ForEach(filtered) { entry in
+                    ForEach(visible) { entry in
                         WorkspaceChatPrintPlaceholder(state: $chatPrint, id: entry.id) {
                             WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
-                                             updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+                                             updated: entry.created ?? entry.updated, pinned: pins.contains(entry.id))
                         }
                         .listRowInsets(WorkspaceChatPrintLayout.insets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                     }
                 } else {
-                    ForEach(filtered) { entry in
-                        chatContextRow(entry)
+                    ForEach(visible) { entry in
+                        chatContextRow(entry, pinned: pins.contains(entry.id))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) { requestListRemoval(entry) } label: {
                                 Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
@@ -822,7 +887,10 @@ struct CodexDesk: View {
         }.listStyle(.insetGrouped).scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .listRowSeparatorTint(AppTheme.glassStroke)
-            .refreshable { await refresh() }
+            .refreshable {
+                await refresh()
+                if GitHubStore.shared.isConfigured && !GitHubStore.shared.isBusy { await GitHubStore.shared.refreshRepos() }
+            }
             .confirmationDialog(removeChatTitle, isPresented: $showListRemoval, titleVisibility: .visible, presenting: pendingListRemoval) { entry in
                 Button(removeChatTitle, role: .destructive) { removeListedChat(entry) }
                 Button("Отмена", role: .cancel) { pendingListRemoval = nil }
@@ -933,7 +1001,6 @@ struct CodexDesk: View {
                            readOnly: $readOnly, nativeMode: nativeModeBinding,
                            accessLocked: loading || retry || confirmNativeTurn || voiceNotes.busy,
                            chatScope: id + "|" + currentFolder,
-                           bookProject: projects.contains(currentFolder) && ProjectLayout.isDirectChild(currentFolder, root: home) ? currentFolder : nil,
                            actionScopeIsCurrent: {
                                id == menuChat && selection == menuOpening && currentFolder == menuFolder && api.nativeAuthScope == menuServer
                            },
@@ -1012,7 +1079,7 @@ struct CodexDesk: View {
                                 ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
                             }
                         } else if retry {
-                            Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }.disabled(api.busy)
+                            Text(CatalogLanguage.text("Потяните чат вниз, чтобы повторить загрузку.", "Pull down to reload the chat.", "Потягніть чат вниз, щоб повторити завантаження.")).font(.footnote).foregroundStyle(.secondary)
                         } else if messages.isEmpty && pendingVoice == nil && active.isEmpty && !finalResponseMissing {
                             ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.modelTitle(api.model),
                                            provider: api.providerName)
@@ -1026,7 +1093,7 @@ struct CodexDesk: View {
                         if finalResponseMissing && active.isEmpty && !retry {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(verbatim: CatalogLanguage.text("Ответ завершён, но текст от сервера пока не получен.", "The turn completed, but the response text has not arrived yet.", "Відповідь завершено, але текст із сервера ще не отримано.")).font(.footnote).foregroundStyle(.secondary)
-                                Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }.disabled(api.busy)
+                                Text(CatalogLanguage.text("Потяните чат вниз, чтобы проверить ответ.", "Pull down to check for the answer.", "Потягніть чат вниз, щоб перевірити відповідь.")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         if let approval = pendingHermesApproval {
@@ -1095,6 +1162,16 @@ struct CodexDesk: View {
                 }
             }
             .chatBottomAnchoring(chatScroll)
+            .scrollBounceBehavior(.always)
+            .refreshable {
+                guard api.isNetworkActive, !api.busy, active.isEmpty, !loading, !voiceNotes.busy else { return }
+                let scope = api.nativeAuthScope, opening = selection
+                if !id.isEmpty { await reload(); poll = UUID() }
+                guard !Task.isCancelled, scope == api.nativeAuthScope, opening == selection else { return }
+                do { try await api.loadModels(); if api.hermesProvidersSupported { try await api.loadHermesProviders() } }
+                catch { if !Task.isCancelled, scope == api.nativeAuthScope { api.error = error.localizedDescription } }
+                if !Task.isCancelled, scope == api.nativeAuthScope, opening == selection { pullRefreshRevision = UUID() }
+            }
             .scrollDismissesKeyboard(.interactively)
             .chatTranscriptEdges()
             .environment(\.selectionStateAction) { selected in
@@ -1147,22 +1224,23 @@ struct CodexDesk: View {
         }
         return ForEach(requests, id: \.self) { request in
             if let tool = CLIHubCatalog.tool(request.toolID) {
-                CLICredentialRequestCard(tool: tool, api: api, isCurrentScope: current, onConfigured: {
+                CLICredentialRequestCard(tool: tool, api: api, isCurrentScope: current, onConfigured: { [scope = api.menuReceiptScope] configured in
                     guard current() else { return }
-                    let receipt = "CLI credential configured: " + tool.id + ". Saved by owner; API access has not been tested."
-                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        draft = receipt
-                        send()
-                    } else {
-                        draft += "\n\n" + receipt
-                        focus = true
-                    }
+                    _ = queueAutomaticReceipt(.init(service: "cli-hub", state: configured ? .configured : .notConfigured, plugin: tool.id),
+                        scope: scope, session: capturedConversation, viewScope: capturedScope, profile: capturedProfile)
                 })
                 .id(capturedScope + ":" + item.id + ":" + request.toolID)
                 .environmentObject(store)
                 .frame(maxWidth: 320, alignment: .leading)
             }
         }
+    }
+
+    private func assistantMarkup(for item: DeskMessage, visibleText: String) -> ChatAssistantMarkup {
+        let authoritative = ChatAssistantMarkup.requiresFinalValidation(visibleText)
+            && isFinalVoiceReferenceRow(item)
+        return chatMarkupCache.markup(visibleText, authoritative: authoritative,
+                                      complete: item.complete, attachmentsAllowed: item.allowsProjectAttachment)
     }
 
     @ViewBuilder
@@ -1186,19 +1264,21 @@ struct CodexDesk: View {
         case .assistant:
             let voice = agentVoiceReplies.record(scope: api.nativeAuthScope, conversationID: id, messageID: item.id)
             let rawVisible = ChatContextTitle.stripping(from: item.text)
-            let voiceReference = isFinalVoiceReferenceRow(item) ? VoiceStudioReferenceRequest.extract(rawVisible) : (text: rawVisible, request: nil as VoiceStudioReferenceRequest?)
-            let credentials = isFinalVoiceReferenceRow(item) ? CLICredentialRequest.extract(voiceReference.text)
-                : (text: voiceReference.text, requests: [])
+            let markup = assistantMarkup(for: item, visibleText: rawVisible)
+            let voiceReference = markup.reference
+            let credentials = markup.credentials
             let visibleText = credentials.text
-            let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
-            let memory = item.complete ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
-            let videos = item.complete ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
-            let attachments = item.allowsProjectAttachment ? ProjectAttachmentRequest.extract(videos.text) : (text: videos.text, requests: [])
+            let menu = markup.menu
+            let memory = markup.memory
+            let videos = markup.videos
+            let attachments = markup.attachments
             let attachmentScope = voiceScope
             let attachmentProject = currentFolder
             let attachmentProfile = EngineRegistry.shared.activeProfile?.id
             let rawText = XtoolChatRequest.stripping(from: attachments.text)
-            let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
+            let processedContent = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
+            let candidateContent = AgentVoiceReplyPolicy.candidateText(raw: rawVisible, processed: processedContent)
+            let content = AgentVoiceReplyPolicy.displayText(candidateContent, isFinal: item.complete, fallback: processedContent)
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
                     ProcessPill(progress: summary) {
@@ -1249,8 +1329,9 @@ struct CodexDesk: View {
                     let viewScope = voiceScope
                     AgentVoiceRetryCard {
                         agentVoiceReplies.retry(scope: scope, conversationID: conversation,
-                            candidate: AgentVoiceReplyCandidate(messageID: item.id, text: content, isFinal: true),
-                            store: store, isCurrent: { voiceScope == viewScope })
+                            candidate: AgentVoiceReplyCandidate(messageID: item.id, text: candidateContent, isFinal: true),
+                            store: store, isCurrent: { voiceScope == viewScope && agentVoiceIsCurrent(scope: scope, conversationID: conversation)
+                                && isFinalVoiceReferenceRow(item) })
                     }
                     .frame(maxWidth: 320, alignment: .leading)
                 }
@@ -1282,7 +1363,10 @@ struct CodexDesk: View {
                 ForEach(menu.requests, id: \.self) { request in
                     OpenedMenuCard(request: request,
                                    project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil, storageScope: api.profileScope),
-                                   api: api, directory: currentFolder, sessionID: id) { catalog in
+                                   api: api, directory: currentFolder, sessionID: id, sourceID: item.id,
+                                   onReceipt: { [session = id, viewScope = voiceScope, profile = EngineRegistry.shared.activeProfile?.id] receipt, scope in
+                        queueAutomaticReceipt(receipt, scope: scope, session: session, viewScope: viewScope, profile: profile, sourceID: item.id)
+                    }) { catalog in
                         draft += (draft.isEmpty ? "" : "\n\n") + catalog
                         focus = true
                     }
@@ -1420,20 +1504,22 @@ struct CodexDesk: View {
             agentVoiceObservedConversation = conversation
         }
         guard agentVoiceIsCurrent(scope: scope, conversationID: conversation),
-              agentVoiceReplies.enabled(scope: scope, conversationID: conversation) else { return }
+              agentVoiceReplies.hasMode(scope: scope, conversationID: conversation) else { return }
         let candidates = messages.compactMap { item -> AgentVoiceReplyCandidate? in
             guard item.kind == .assistant, item.complete, agentVoiceFinalMessageIDs.contains(item.id) else { return nil }
             let reference = VoiceStudioReferenceRequest.extract(ChatContextTitle.stripping(from: item.text))
-            guard reference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(reference.text) else { return nil }
             let visible = reference.text
-            if !AgentActionMarker.speakRequests(in: visible).isEmpty { return nil }
+            if reference.request != nil || CLICredentialRequest.suppressAutomaticSpeech(visible) ||
+                !AgentActionMarker.speakRequests(in: visible).isEmpty {
+                return AgentVoiceReplyCandidate(messageID: item.id, text: "", isFinal: true, turnID: item.voiceCommandTurnID)
+            }
             let menu = OpenedMenuRequest.extract(visible)
             let memory = AgentMemoryRequest.extract(menu.text)
             let videos = ProjectVideoRequest.extract(memory.text)
             let attachments = ProjectAttachmentRequest.extract(videos.text)
             let raw = XtoolChatRequest.stripping(from: attachments.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(raw) : raw
-            return AgentVoiceReplyCandidate(messageID: item.id, text: content, isFinal: true)
+            return AgentVoiceReplyCandidate(messageID: item.id, text: AgentVoiceReplyPolicy.candidateText(raw: ChatContextTitle.stripping(from: item.text), processed: content), isFinal: true, turnID: item.voiceCommandTurnID)
         }
         agentVoiceReplies.observe(scope: scope, conversationID: conversation, candidates: candidates, store: store,
             isCurrent: { agentVoiceIsCurrent(scope: scope, conversationID: conversation) })
@@ -1536,40 +1622,19 @@ struct CodexDesk: View {
                                     documentAttachments.removeAll { $0.id == attachment.id }
                                     documentReceipts.removeValue(forKey: attachment.id)
                                 }).disabled(api.busy || loadingPhotoAttachment)
+                                    .transition(composerAttachmentTransition(reduceMotion: reduceMotion))
                             }
                         }.padding(.horizontal, 4).padding(.top, 6)
                     }
+                    .transition(composerAttachmentTransition(reduceMotion: reduceMotion))
                 }
                 if !filename.isEmpty {
-                    if let movie {
-                        ComposerMediaTile(data: movie.data, identity: attachmentImportToken,
-                                          mimeType: movie.mimeType, name: filename,
-                                          onRemove: clearAttachment)
-                            .disabled(api.busy || loadingPhotoAttachment)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 4)
-                            .padding(.top, 6)
-                    } else if let image {
-                        ComposerMediaTile(data: image, identity: attachmentImportToken,
-                                          mimeType: "image/jpeg", name: filename,
-                                          onRemove: clearAttachment)
-                            .disabled(api.busy || loadingPhotoAttachment)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 4)
-                            .padding(.top, 6)
-                    } else {
-                        ComposerMediaTile(data: Data(), identity: attachmentImportToken,
-                            mimeType: UTType(filenameExtension: URL(fileURLWithPath: filename).pathExtension)?.preferredMIMEType ?? "application/octet-stream",
-                            name: filename, onRemove: clearAttachment)
-                            .disabled(api.busy || loadingPhotoAttachment)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 4)
-                            .padding(.top, 6)
-                    }
+                    composerNativeAttachment
+                        .transition(composerAttachmentTransition(reduceMotion: reduceMotion))
                 }
 
                 HStack(alignment: .bottom, spacing: 9) {
-                    ComposerAttachmentButton(presented: $showAttachmentPopup)
+                    ComposerAttachmentButton(presentation: attachmentPopup)
                         .disabled(api.busy || loadingPhotoAttachment || pendingVoice != nil)
 
                     TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
@@ -1613,8 +1678,39 @@ struct CodexDesk: View {
             .onDrop(of: ComposerDropReader.types, isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers)
             }
+            .animation(composerAttachmentsAnimation(reduceMotion: reduceMotion), value: documentAttachments.map(\.id))
+            .animation(composerAttachmentsAnimation(reduceMotion: reduceMotion), value: !filename.isEmpty)
         }
         .padding(.horizontal, 12).padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private var composerNativeAttachment: some View {
+        if let movie {
+            ComposerMediaTile(data: movie.data, identity: attachmentImportToken,
+                              mimeType: movie.mimeType, name: filename,
+                              onRemove: clearAttachment)
+                .disabled(api.busy || loadingPhotoAttachment)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+                .padding(.top, 6)
+        } else if let image {
+            ComposerMediaTile(data: image, identity: attachmentImportToken,
+                              mimeType: "image/jpeg", name: filename,
+                              onRemove: clearAttachment)
+                .disabled(api.busy || loadingPhotoAttachment)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+                .padding(.top, 6)
+        } else {
+            ComposerMediaTile(data: Data(), identity: attachmentImportToken,
+                mimeType: UTType(filenameExtension: URL(fileURLWithPath: filename).pathExtension)?.preferredMIMEType ?? "application/octet-stream",
+                name: filename, onRemove: clearAttachment)
+                .disabled(api.busy || loadingPhotoAttachment)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+                .padding(.top, 6)
+        }
     }
 
     // Gallery availability describes transport, not native vision capability.
@@ -1633,8 +1729,9 @@ struct CodexDesk: View {
     private var attachmentBytes: Int { documentAttachments.reduce(0) { $0 + $1.byteCount } + (image?.count ?? 0) + (movie?.data.count ?? 0) }
 
     private var attachmentMenuActions: [ComposerAttachmentAction] {
+        let available = !api.busy && !loadingPhotoAttachment && pendingVoice == nil
         var actions = [
-            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder", enabled: remainingAttachmentSlots > 0 && !loadingPhotoAttachment) {
+            ComposerAttachmentAction(id: "files", title: L10n.text("Файлы"), symbol: "folder", enabled: remainingAttachmentSlots > 0 && available) {
                 focus = false; showFile = true
             }
         ]
@@ -1642,12 +1739,12 @@ struct CodexDesk: View {
             let title = galleryVideos && galleryImages
                 ? CatalogLanguage.text("Медиа", "Media", "Медіа")
                 : galleryVideos ? CatalogLanguage.text("Видео", "Videos", "Відео") : CatalogLanguage.text("Фотографии", "Photos", "Фотографії")
-            actions.append(ComposerAttachmentAction(id: "photos", title: title, symbol: "photo.on.rectangle", enabled: gallerySlots > 0 && !loadingPhotoAttachment) {
+            actions.append(ComposerAttachmentAction(id: "photos", title: title, symbol: "photo.on.rectangle", enabled: gallerySlots > 0 && available) {
                 focus = false; choosePhoto = true
             })
         }
         if galleryImages && UIImagePickerController.isSourceTypeAvailable(.camera) {
-            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera", enabled: gallerySlots > 0 && !loadingPhotoAttachment) {
+            actions.append(ComposerAttachmentAction(id: "camera", title: L10n.text("Камера"), symbol: "camera", enabled: gallerySlots > 0 && available) {
                 focus = false; chooseCamera = true
             })
         }
@@ -1655,7 +1752,7 @@ struct CodexDesk: View {
     }
 
     private var attachmentCommandActions: [ComposerAttachmentAction] {
-        let ready = !api.busy && active.isEmpty && projects.contains(currentFolder)
+        let ready = !api.busy && !loadingPhotoAttachment && pendingVoice == nil && active.isEmpty && projects.contains(currentFolder)
         return [
             ComposerAttachmentAction(id: "mention", title: L10n.text("@ — файл проекта"), symbol: "at", enabled: ready) { focus = false; composerTool = .file },
             ComposerAttachmentAction(id: "commands", title: L10n.text("/ — команды"), symbol: "terminal", enabled: ready) { focus = false; composerTool = .commands },
@@ -1947,7 +2044,7 @@ struct CodexDesk: View {
         ensembleStage = .submitting
         agentVoiceFinalMessageIDs = []
         voiceNotes.cancel()
-        showAttachmentPopup = false
+        attachmentPopup.close()
         isDropTargeted = false; isTranscriptDropTargeted = false
         composerTool = nil
         confirmNativeTurn = false
@@ -2120,6 +2217,106 @@ struct CodexDesk: View {
             }
         }
         if current(), loading { loading = false }
+    }
+
+    @discardableResult
+    private func queueAutomaticReceipt(_ receipt: OpenedMenuReceipt, scope: String, session: String,
+                                       viewScope: String, profile: UUID?, sourceID: String? = nil) -> Bool {
+        guard receipt.canNotifyAutomatically, let profile, !scope.isEmpty, !session.isEmpty,
+              profile == EngineRegistry.shared.activeProfile?.id, scope == api.menuReceiptScope,
+              session == id, viewScope == voiceScope, showingThread else { return false }
+        OpenedMenuReceiptStore.record(receipt, scope: scope, session: session)
+        // Never send an ordinary visible prompt to an old server. The
+        // historical receipt still accompanies the next explicitly sent turn.
+        guard api.supportsAutomaticMenuReceipts, nativeLaunchAllowed, !needsNativeLaunchConfirmation else { return false }
+        let pending = OpenedPendingReceipt(receipt: receipt, scope: scope, session: session, viewScope: viewScope, profile: profile, sourceID: sourceID)
+        guard !pending.alreadyAttempted else { return false }
+        if !automaticReceipts.contains(pending) {
+            automaticReceipts.removeAll { $0.receipt.service == receipt.service && $0.receipt.plugin == receipt.plugin }
+            automaticReceipts.append(pending)
+        }
+        drainAutomaticReceipts()
+        return true
+    }
+
+    private func drainAutomaticReceipts() {
+        automaticReceipts.removeAll { $0.scope != api.menuReceiptScope || $0.session != id
+            || $0.viewScope != voiceScope || $0.profile != EngineRegistry.shared.activeProfile?.id || $0.alreadyAttempted }
+        guard let pending = automaticReceipts.first, showingThread, phase == .active,
+              api.supportsAutomaticMenuReceipts, api.isNetworkActive, !api.busy, active.isEmpty, !loading,
+              !voiceNotes.busy, nativeLaunchAllowed, !needsNativeLaunchConfirmation, !awaitingFinalResponse,
+              (!api.nativeAccessRequired || api.nativeToolsAvailable),
+              api.ready, projects.contains(currentFolder), ProjectLayout.isDirectChild(currentFolder, root: home),
+              !api.model.isEmpty, api.visibleIDs.contains(api.model) else { return }
+        let opening = selection
+        let directory = currentFolder
+        let auth = api.nativeAuthScope
+        let voiceBaseline = Set(messages.filter { $0.kind == .assistant }.map(\.id))
+        let policy = api.nativeAccessRequired ? nativeMode.policy : (readOnly ? "readOnly" : "workspaceWrite")
+        let model = api.model
+        let roles = api.engineID == "ensemble" ? api.ensembleRoleSelections(chat: id, team: model) : [:]
+        let effort = api.effort
+        let fast = api.supportsFast ? (api.fast ? "fast" : "default") : nil
+        let current = {
+            pending.scope == api.menuReceiptScope && pending.session == id && pending.viewScope == voiceScope
+                && pending.profile == EngineRegistry.shared.activeProfile?.id && opening == selection
+                && auth == api.nativeAuthScope && currentFolder == directory && api.isNetworkActive
+                && nativeLaunchAllowed && !needsNativeLaunchConfirmation
+                && policy == (api.nativeAccessRequired ? nativeMode.policy : (readOnly ? "readOnly" : "workspaceWrite"))
+        }
+        automaticReceipts.removeFirst()
+        // A signed, structured receipt is a separate turn; no composer echo,
+        // draft consumption, attachment uploads or native permission escalation.
+        api.run {
+            guard current() else { return }
+            if !resumed {
+                let restored = try await api.call("thread/resume", ["threadId":pending.session, "cwd":directory, "model":model])
+                guard current(), let thread = restored["thread"] as? CodexJSON, thread["id"] as? String == pending.session else { return }
+                resumed = true
+                api.bindThread(pending.session)
+            }
+            if !roles.isEmpty {
+                try await api.confirmEnsembleRoleLaunch(team: model, selections: roles, expectedScope: auth)
+                guard current() else { return }
+            }
+            var params: CodexJSON = ["threadId":pending.session, "cwd":directory, "model":model,
+                "input":[["type":"text","text":pending.receipt.notificationText,"text_elements":[String]()]],
+                "sandboxPolicy":["type":policy], "openedAutomaticMenuReceipt":pending.receipt.payload]
+            if !roles.isEmpty { params["openedRoleModels"] = roles }
+            if !effort.isEmpty { params["effort"] = effort }
+            if let fast { params["serviceTierForTurn"] = fast }
+            if api.supportsAgentVoiceCapabilities {
+                params["openedAgentVoiceCapabilities"] = store.agentVoiceCapabilities(
+                    prefersVoice: AgentVoiceReplies.shared.enabled(scope: auth, conversationID: pending.session)).payload
+            }
+            guard current() else { return }
+            readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil
+            settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false
+            wordLedger = ChatWordLedger()
+            wordBaseline = Set(messages.map(\.id))
+            if api.engineID == "ensemble" { ensemblePrimary = false; ensembleStage = .submitting }
+            // No retry after an ambiguous response. Gateway attaches the exact
+            // durable hidden-turn identity before returning the HTTP receipt.
+            guard current(), pending.beginSubmission() else { return }
+            let result = try await api.call("turn/start", params, allowWakeRetry: false)
+            guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String, !key.isEmpty else {
+                throw GatewayError("No integration status turn receipt")
+            }
+            OpenedHiddenReceiptTurns.record(key, scope: pending.scope, session: pending.session)
+            guard current() else { return }
+            if confirmedVoiceHistory {
+                AgentVoiceReplies.shared.prepareCommands(scope: auth, conversationID: pending.session,
+                    baselineAssistantIDs: voiceBaseline, turnID: key)
+            }
+            if api.engineID == "ensemble" {
+                ensemblePrimary = EnsembleClientObservation.primaryMember(turn) != nil
+                ensembleStage = turn["openedFormationPending"] as? Bool == true ? .forming : .waitingForReply
+            }
+            active = key
+            submittedModelSnapshots[id + ":" + key] = model
+            processHistory = ProcessHistory.merge(old: processHistory,
+                fresh: ProcessHistory.codex(sessionID: id, turns: [["id":key,"status":"inProgress"]]))
+        }
     }
 
     private func send(confirmedNative: Bool = false) {
@@ -2341,6 +2538,12 @@ struct CodexDesk: View {
                     guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
                     params["openedRoleModels"] = selectedEnsembleRoles
                 }
+                // Signed capability observation for this exact authorized turn.
+                // Older gateways do not recognize the optional RPC field.
+                if api.supportsAgentVoiceCapabilities {
+                    let prefersVoice = voiceFirst || AgentVoiceReplies.shared.enabled(scope: roleAuthScope, conversationID: id)
+                    params["openedAgentVoiceCapabilities"] = store.agentVoiceCapabilities(prefersVoice: prefersVoice).payload
+                }
                 if !effort.isEmpty { params["effort"] = effort }
                 if let fast { params["serviceTierForTurn"] = fast }
                 guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
@@ -2373,6 +2576,10 @@ struct CodexDesk: View {
                         pendingVoiceScope = roleAuthScope
                     }
                     throw GatewayError("Нет идентификатора ответа")
+                }
+                if opening == selection, api.nativeAuthScope == roleAuthScope, wasNew || confirmedVoiceHistory {
+                    AgentVoiceReplies.shared.prepareCommands(scope: roleAuthScope, conversationID: confirmedThread,
+                        baselineAssistantIDs: voiceBaseline, turnID: key)
                 }
                 var committedVoice: VoiceNoteRecord?
                 if let note = localNote {
@@ -2481,18 +2688,11 @@ struct CodexDesk: View {
                   turn["openedFinalPending"] as? Bool != true, turn["error"] == nil || turn["error"] is NSNull,
                   let turnKey = turn["id"] as? String,
                   let items = turn["items"] as? [CodexJSON] else { continue }
-            let eligible = items.filter { item in
-                guard item["type"] as? String == "agentMessage", let messageID = item["id"] as? String,
-                      (item["phase"] == nil || item["phase"] is NSNull || ["final_answer", "final", "answer"].contains(item["phase"] as? String ?? "")),
-                      let text = item["text"] as? String, !ChatContextTitle.stripping(from: text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-                if api.engineID != "ensemble" { return true }
-                if messageID == turnKey + "-summary" { return true }
-                return items.contains { event in
-                    event["id"] as? String == messageID + "-event" &&
-                    event["type"] as? String == "ensembleAgentEvent" && event["openedPhase"] as? String == "reply"
-                }
+            if let messageID = AgentVoiceReplyPolicy.finalManagedAssistantID(items: items, turnID: turnKey, ensemble: api.engineID == "ensemble"),
+               let row = items.first(where: { $0["id"] as? String == messageID }),
+               !ChatContextTitle.stripping(from: row["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                confirmedVoiceIDs.insert(messageID)
             }
-            if let messageID = eligible.last?["id"] as? String { confirmedVoiceIDs.insert(messageID) }
         }
         if agentVoiceFinalMessageIDs != confirmedVoiceIDs { agentVoiceFinalMessageIDs = confirmedVoiceIDs }
         let cacheScope = scope + "|" + expected
@@ -2605,6 +2805,8 @@ struct CodexDesk: View {
         }
         for (turnIndex, turn) in turns.enumerated() {
             let turnKey = turn["id"] as? String ?? String(turnIndex)
+            let hiddenReceiptTurn = turn["openedAutomaticMenuReceipt"] as? Bool == true ||
+                (turn["id"] as? String).map { OpenedHiddenReceiptTurns.ids(scope: api.menuReceiptScope, session: expected).contains($0) } == true
             let items = turn["items"] as? [CodexJSON] ?? []
             let browserItems = items.filter(isBrowserItem)
             let records = (recordsByTurn[turnIndex] ?? []).sorted {
@@ -2671,7 +2873,7 @@ struct CodexDesk: View {
                 }
                 switch item["type"] as? String {
                 case "userMessage":
-                    guard !voicePlan.duplicateIndices.contains(itemIndex),
+                    guard !hiddenReceiptTurn, !voicePlan.duplicateIndices.contains(itemIndex),
                           shownUserIDs.insert(turnKey + "|" + messageKey).inserted else { continue }
                     let raw = rawUserText(item)
                     if let note = localVoice, voicePlan.voiceIndex == itemIndex {
@@ -2700,7 +2902,8 @@ struct CodexDesk: View {
                         complete: ["completed", "finished", "success"].contains(turn["status"] as? String ?? ""),
                         allowsProjectAttachment: ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")
                             && (turn["error"] == nil || turn["error"] is NSNull)
-                            && (item["phase"] == nil || item["phase"] is NSNull || ["final_answer", "final", "answer"].contains(item["phase"] as? String ?? ""))))
+                            && (item["phase"] == nil || item["phase"] is NSNull || ["final_answer", "final", "answer"].contains(item["phase"] as? String ?? "")),
+                        voiceCommandTurnID: turnKey))
                 case "mcpToolCall":
                     // Actual binary content from a completed native MCP call.
                     // Native resource links retain only verified thread/turn/item/index identity.

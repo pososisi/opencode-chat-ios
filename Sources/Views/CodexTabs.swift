@@ -40,9 +40,8 @@ struct CodexSettings: View {
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
     @State private var showClaudeAPIForm = false
-    @State private var showOAuthProvider = false
-    @State private var oauthPresentationScope = ""
-    @State private var pendingOAuthAccount = false
+    @State private var oauthPresentation: OAuthCatalogPresentation?
+    @State private var pendingOAuthAccountScope: String?
     private var oauthScope: String {
         guard let profile = engines.activeProfile, profile.storageScope == api.profileScope,
               !api.nativeAuthScope.isEmpty else { return "" }
@@ -107,15 +106,21 @@ struct CodexSettings: View {
         let profileID: UUID? = selected.id
         defer { checking = false }
         do {
-            let measured = try await api.measureLatency()
-            guard !Task.isCancelled else { return }
+            let measured = try await api.probeLatency()
+            guard !Task.isCancelled, api.isNetworkActive else { return }
             if let id = profileID, id == engines.activeProfile?.id {
-                let quality: ConnectionQuality = measured < 300 ? .excellent : measured < 700 ? .good : measured < 1400 ? .fair : .poor
-                engines.measure(quality, latency: measured, for: id)
-                engines.report(.idle, for: id)
+                if let measured {
+                    let quality: ConnectionQuality = measured < 300 ? .excellent : measured < 700 ? .good : measured < 1400 ? .fair : .poor
+                    engines.measure(quality, latency: measured, for: id)
+                    engines.report(.idle, for: id)
+                } else if api.presenceUnavailable {
+                    engines.measure(.unknown, latency: nil, for: id)
+                }
             }
+        } catch is CancellationError {
+            return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, api.isNetworkActive else { return }
             if let id = profileID, id == engines.activeProfile?.id {
                 engines.measure(.offline, latency: nil, for: id)
                 engines.report(.offline, for: id)
@@ -147,7 +152,7 @@ struct CodexSettings: View {
                     }.disabled(api.busy)
                     Button {
                         guard !oauthScope.isEmpty else { return }
-                        oauthPresentationScope = oauthScope; pendingOAuthAccount = false; showOAuthProvider = true
+                        pendingOAuthAccountScope = nil; oauthPresentation = OAuthCatalogPresentation(scope: oauthScope)
                     } label: { Text(verbatim: "OAuth") }.disabled(api.busy || !api.isNetworkActive)
                     if api.claudeAPIKeyConfigured {
                         Button(CatalogLanguage.text("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { confirmClaudeKeyRemoval = true }
@@ -186,14 +191,14 @@ struct CodexSettings: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showOAuthProvider, onDismiss: {
-            let login = pendingOAuthAccount
-            pendingOAuthAccount = false
-            if login, oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
-        }) {
-            ProviderOAuthCatalogView(api: api, scope: oauthPresentationScope, currentScope: { oauthScope }, onAccount: {
-                guard oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
-                pendingOAuthAccount = true; showOAuthProvider = false
+        .sheet(item: $oauthPresentation, onDismiss: {
+            let scope = pendingOAuthAccountScope
+            pendingOAuthAccountScope = nil
+            if let scope, oauthScope == scope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
+        }) { presentation in
+            ProviderOAuthCatalogView(api: api, scope: presentation.scope, currentScope: { oauthScope }, onAccount: {
+                guard oauthScope == presentation.scope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
+                pendingOAuthAccountScope = presentation.scope; oauthPresentation = nil
             })
         }
         .sheet(isPresented: $showClaudeAPIForm) { ClaudeCustomKeyView(api: api) }

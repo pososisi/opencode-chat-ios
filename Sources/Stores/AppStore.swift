@@ -17,7 +17,7 @@ enum ProjectAdminError: LocalizedError {
         case .directoryMissing(let path):
             return "Папка \(path) не найдена на сервере. Создайте её заново или выберите существующую."
         case .projectBookCreationFailed:
-            return CatalogLanguage.text("Папка проекта создана, но оглавление не удалось создать. Откройте существующий проект и подключите Obsidian из меню чата.", "The project folder was created, but the project book could not be enabled. Open the existing project and connect Obsidian from the chat menu.", "Теку проєкту створено, але зміст не вдалося створити. Відкрийте наявний проєкт і підключіть Obsidian з меню чату.")
+            return CatalogLanguage.text("Папка проекта создана, но оглавление не удалось создать. Выберите существующий проект и нажмите «Подключить книгу» в главном меню «…» списка чатов.", "The project folder was created, but the project book could not be enabled. Select the existing project and choose “Connect book” from the main ellipsis menu on its chat list.", "Теку проєкту створено, але зміст не вдалося створити. Виберіть наявний проєкт і натисніть «Підключити книгу» в головному меню «…» списку чатів.")
         }
     }
 }
@@ -40,6 +40,7 @@ private enum OpenCodeReplyObservationError: Error { case transcriptUnavailable }
 struct VoiceStudioSpeechSelection: Equatable {
     let snapshot: VoiceStudioPreferences.Snapshot
     let scope: String
+    let policyRevision: UUID
 }
 
 @MainActor
@@ -47,11 +48,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var connection: OpenCodeConnection? {
         didSet {
             if oldValue != connection {
-                steelVerifiedFolders.reset()
-                messageConnectionEpoch = UUID()
-                promptAttempts.removeAll()
-                busySessions.removeAll()
-                replyDeliveryNotices.removeAll()
+                resetConnectionReadCache()
             }
             persistConnection()
         }
@@ -70,6 +67,16 @@ final class AppStore: ObservableObject {
     private let steelVerifiedFolders = SteelVerifiedFolderLookup()
     private var messageFetchSerial: UInt64 = 0
     private var appliedMessageFetch: [String: UInt64] = [:]
+    // Revision changes only when a different transcript is actually published.
+    // Repeated polling of an unchanged conversation does not rebuild progress.
+    private var transcriptRevisions: [String: UInt64] = [:]
+    private var progressInputs: [String: ProgressInputs] = [:]
+    private struct ProgressInputs: Equatable {
+        let revision: UInt64
+        let start: Date
+        let waitingForPermission: Bool
+        let initialWaitElapsed: Bool
+    }
     private var promptAttempts: [String: UUID] = [:]
     @Published private(set) var replyDeliveryNotices: [String: OpenCodeReplyDeliveryNotice] = [:]
     @Published var pendingPermissions: [String: [PermissionRequest]] = [:]
@@ -136,6 +143,52 @@ final class AppStore: ObservableObject {
     }
     private var azureSpeechCredentialGeneration = UUID()
 
+
+    /// The previous global provider slot remains for legacy dialogue controls.
+    /// Agent replies now default to automatic selection; a manual selection
+    /// made in the existing Voice chat menu is an explicit persisted override.
+    private static func savedAgentVoicePreference() -> SpeechProvider? {
+        let defaults = UserDefaults.standard
+        return SpeechProvider.migratedAgentVoicePreference(
+            automatic: defaults.object(forKey: "opened.voice.agent.auto") as? Bool,
+            remembered: defaults.string(forKey: "opened.voice.agent.remembered"),
+            legacy: defaults.string(forKey: "speech.provider"))
+    }
+    @Published private(set) var automaticAgentVoice = AppStore.savedAgentVoicePreference() == nil {
+        didSet { UserDefaults.standard.set(automaticAgentVoice, forKey: "opened.voice.agent.auto") }
+    }
+    @Published private(set) var disabledAgentVoiceProviders: Set<SpeechProvider> = {
+        let defaults = UserDefaults.standard
+        return SpeechProvider.initialAgentVoiceDisabled(
+            saved: defaults.stringArray(forKey: "opened.voice.agent.disabled"), explicitlySelected: AppStore.savedAgentVoicePreference())
+    }() {
+        didSet {
+            UserDefaults.standard.set(disabledAgentVoiceProviders.map(\.rawValue).sorted(), forKey: "opened.voice.agent.disabled")
+        }
+    }
+    @Published private(set) var rememberedAgentVoiceProvider = AppStore.savedAgentVoicePreference() {
+        didSet {
+            UserDefaults.standard.set(rememberedAgentVoiceProvider?.rawValue, forKey: "opened.voice.agent.remembered")
+        }
+    }
+    private(set) var agentVoicePolicyRevision = UUID()
+    var manualAgentVoiceProvider: SpeechProvider? { automaticAgentVoice ? nil : rememberedAgentVoiceProvider }
+
+    func agentVoiceEnabled(_ provider: SpeechProvider) -> Bool {
+        !disabledAgentVoiceProviders.contains(provider)
+    }
+
+    /// Each preference is independent, preserving credentials and voice IDs.
+    /// Disable never disconnects an integration or turns off another provider.
+    func setAgentVoiceEnabled(_ provider: SpeechProvider, enabled: Bool) {
+        guard !enabled || agentVoiceConfigured(provider) else { return }
+        let updated = SpeechProvider.changingAgentVoiceDisabled(disabledAgentVoiceProviders, provider: provider, enabled: enabled)
+        guard updated != disabledAgentVoiceProviders else { return }
+        disabledAgentVoiceProviders = updated
+        // Temporarily unavailable or disabled voices remain remembered.
+        // Only an explicit new choice or Auto changes the preference.
+        agentVoicePolicyRevision = UUID()
+    }
 
     @Published var speechProvider: SpeechProvider = .system {
         didSet { UserDefaults.standard.set(speechProvider.rawValue, forKey: Self.speechProviderKey) }
@@ -297,6 +350,23 @@ final class AppStore: ObservableObject {
     private var catalogRefreshGeneration: UInt64 = 0
     @Published private(set) var isNetworkActive = true
     private var latencySamples: [Int] = []
+    private var probeFlight = ConnectionProbeFlight()
+    private var probeTransport = AppStore.makeProbeTransport()
+    private var lastObservationTick: UInt64 = 0
+
+    private static func makeProbeTransport() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 4
+        configuration.timeoutIntervalForResource = 6
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: ProjectVideoNoRedirect(), delegateQueue: nil)
+    }
+
+    private func resetProbeTransport() {
+        probeFlight.invalidate()
+        probeTransport.invalidateAndCancel()
+        probeTransport = Self.makeProbeTransport()
+    }
 
     init(initialConnection: OpenCodeConnection? = nil, persistLegacy: Bool = true, storageScope: String = "", diagnosticsProfileID: UUID? = nil, isOpenCodeFree: Bool = false) {
         self.isOpenCodeFree = isOpenCodeFree
@@ -345,6 +415,9 @@ final class AppStore: ObservableObject {
            let storedProvider = SpeechProvider(rawValue: rawProvider) {
             speechProvider = storedProvider
         }
+        UserDefaults.standard.set(automaticAgentVoice, forKey: "opened.voice.agent.auto")
+        UserDefaults.standard.set(rememberedAgentVoiceProvider?.rawValue, forKey: "opened.voice.agent.remembered")
+        UserDefaults.standard.set(disabledAgentVoiceProviders.map(\.rawValue).sorted(), forKey: "opened.voice.agent.disabled")
         speechmaticsKeyPresent = KeychainStore.read(speechmaticsKeyKey) != nil
         if let value = UserDefaults.standard.string(forKey: Self.speechmaticsLanguageKey),
            let storedLanguage = SpeechmaticsLanguage(rawValue: value) {
@@ -420,10 +493,14 @@ final class AppStore: ObservableObject {
         let currentLease = lease
         return OpenCodeClient(baseURL: url, password: connection.password, transport: transport, lease: currentLease,
                               reportTransport: { [weak self] reachable, _ in
+            let observedAt = ConnectionProbePolicy.tick()
             Task { @MainActor in
-                guard let self, self.isNetworkActive, self.lease === currentLease else { return }
-                if !reachable { self.applyConnection(quality: .offline, latency: nil) }
-                else if self.connectionQuality == .offline { self.applyConnection(quality: .unknown, latency: nil) }
+                guard let self, self.isNetworkActive, self.lease === currentLease,
+                      observedAt >= self.lastObservationTick else { return }
+                // Only a dedicated probe can publish a measured round trip.
+                if !reachable { self.applyConnection(quality: .offline, latency: nil, observedAt: observedAt) }
+                else if self.connectionQuality == .offline { self.applyConnection(quality: .unknown, latency: nil, observedAt: observedAt) }
+                else { self.lastObservationTick = observedAt }
             }
         }, diagnosticsProfileID: diagnosticsProfileID)
     }
@@ -653,7 +730,7 @@ final class AppStore: ObservableObject {
          "juice": juiceConnected && juiceIntegrationEnabled,
          "github": GitHubStore.shared.isConfigured,
          "codemagic": CodemagicStore.shared.isConnected,
-         "openai-voice": voiceProviderConfigured]
+         "openai-voice": agentVoiceReady(.openAI)]
     }
 
     private func openCodeMemoryConfig() async throws -> (String, CodexJSON, CodexJSON, CodexJSON, CodexJSON, [String: String], OpenCodeConfigSnapshot, String) {
@@ -714,7 +791,7 @@ final class AppStore: ObservableObject {
     func openCodeOpenUIEnabled() async throws -> Bool {
         let config = try await openCodeMemoryConfig()
         return catalogFlags(environment: config.5)["open-ui"] == true
-            && config.5["OPENED_CATALOG_REVISION"] == "19"
+            && config.5["OPENED_CATALOG_REVISION"] == "20"
     }
 
     func setOpenCodeOpenUIEnabled(_ enabled: Bool) async throws {
@@ -747,7 +824,7 @@ final class AppStore: ObservableObject {
             node = try await requireIntegrationNode(client)
         }
         let script = (path as NSString).deletingLastPathComponent + "/opened-agent-memory.mjs"
-        if install || originalEnvironment["OPENED_CATALOG_REVISION"] != "19" { try await client.writeTextFile(path: script, text: OpenCodeAgentMemoryTool.source()) }
+        if install || originalEnvironment["OPENED_CATALOG_REVISION"] != "20" { try await client.writeTextFile(path: script, text: OpenCodeAgentMemoryTool.source()) }
         func json(_ value: Any) throws -> String {
             let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
             guard let text = String(data: data, encoding: .utf8) else { throw OpenCodeError.decoding }
@@ -758,7 +835,7 @@ final class AppStore: ObservableObject {
         var flags = catalogFlags(environment: originalEnvironment)
         if let openUIEnabled { flags["open-ui"] = openUIEnabled }
         environment["OPENED_CATALOG_FLAGS"] = try json(flags)
-        environment["OPENED_CATALOG_REVISION"] = "19"
+        environment["OPENED_CATALOG_REVISION"] = "20"
         environment["OPENED_ACCOUNT_ENGINE"] = isOpenCodeFree ? "opencode-free" : "opencode"
         environment["OPENED_CATALOG_CONFIG"] = path
         var servers = originalServers
@@ -775,12 +852,12 @@ final class AppStore: ObservableObject {
 
     private var agentMemoryFlagsSignature = ""
     private func ensureAgentMemoryTool(_ connected: Bool) async throws {
-        let signature = "19|" + memoryFlags.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
+        let signature = "20|" + memoryFlags.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
         guard !connected || signature != agentMemoryFlagsSignature else { return }
         let config = try await openCodeMemoryConfig()
         let oldData = try JSONSerialization.data(withJSONObject: catalogFlags(environment: config.5), options: [.sortedKeys])
         let oldFlags = String(data: oldData, encoding: .utf8) ?? ""
-        if !connected || config.5["OPENED_CATALOG_FLAGS"] != oldFlags || config.5["OPENED_CATALOG_REVISION"] != "19" || config.5["OPENED_ACCOUNT_ENGINE"] != (isOpenCodeFree ? "opencode-free" : "opencode") {
+        if !connected || config.5["OPENED_CATALOG_FLAGS"] != oldFlags || config.5["OPENED_CATALOG_REVISION"] != "20" || config.5["OPENED_ACCOUNT_ENGINE"] != (isOpenCodeFree ? "opencode-free" : "opencode") {
             try await writeAgentMemory(config, state: config.4, install: !connected)
         }
         agentMemoryFlagsSignature = signature
@@ -1242,10 +1319,11 @@ final class AppStore: ObservableObject {
 
         isLoading = true
         defer { isLoading = false }
+        let expectedLease = lease
 
         do {
             let connection = try await OpenCodeClient.redeem(parsed, transport: transport, diagnosticsProfileID: diagnosticsProfileID)
-            guard isNetworkActive else { return false }
+            guard isNetworkActive, lease === expectedLease, !Task.isCancelled else { return false }
             self.connection = connection
             if loadWorkspace { await refreshAll() }
             return true
@@ -1274,11 +1352,12 @@ final class AppStore: ObservableObject {
 
         isLoading = true
         defer { isLoading = false }
+        let expectedLease = lease
 
         do {
-            let candidate = OpenCodeClient(baseURL: url, password: password, transport: transport, lease: lease, diagnosticsProfileID: diagnosticsProfileID)
+            let candidate = OpenCodeClient(baseURL: url, password: password, transport: transport, lease: expectedLease, diagnosticsProfileID: diagnosticsProfileID)
             let info = try await candidate.fetchInfo(timeout: 15)
-            guard isNetworkActive else { return false }
+            guard isNetworkActive, lease === expectedLease, !Task.isCancelled else { return false }
             connection = OpenCodeConnection(baseURL: url.absoluteString, password: password)
             serverInfo = info
             if loadWorkspace { await refreshAll() }
@@ -1289,9 +1368,26 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func disconnect() {
+    /// Only an actual connection identity change (endpoint OR password)
+    /// invalidates these in-memory observations. A foreground wake of the
+    /// same connection keeps its transcript. No project, archive, draft,
+    /// credential or server-side data is removed by this reset.
+    private func resetConnectionReadCache() {
         stopConnectionMonitor()
-        connection = nil
+        steelVerifiedFolders.reset()
+        messageConnectionEpoch = UUID()
+        // The lease identity also fences delayed reads after an A → B → A
+        // change; comparing endpoint and password alone is not sufficient.
+        lease.cancel()
+        if isNetworkActive { lease = OpenCodeNetworkLease() }
+        promptAttempts.removeAll()
+        transcriptRevisions.removeAll()
+        progressInputs.removeAll()
+        appliedMessageFetch.removeAll()
+        changingAgentSessions.removeAll()
+        syncedAgentInstructions.removeAll()
+        agentMemoryFlagsSignature = ""
+        didLoadInitialWorkspace = false
         serverInfo = nil
         projects = []
         models = []
@@ -1299,14 +1395,18 @@ final class AppStore: ObservableObject {
         defaultModel = nil
         sessionsByProject = [:]
         messagesBySession = [:]
-        appliedMessageFetch = [:]
-        promptAttempts = [:]
         replyDeliveryNotices = [:]
         pendingPermissions = [:]
         pendingQuestions = [:]
         pendingForms = [:]
         busySessions = []
         progressBySession = [:]
+    }
+
+    func disconnect() {
+        stopConnectionMonitor()
+        if connection == nil { resetConnectionReadCache() }
+        connection = nil
         credentials = []
         credentialsAvailable = false
         exaIntegration = nil
@@ -1339,7 +1439,6 @@ final class AppStore: ObservableObject {
         let refresh = allRefreshGeneration, catalogue = catalogRefreshGeneration
         if !isLoading { isLoading = true }
         if errorMessage != nil { errorMessage = nil }
-        let startedAt = Date()
         defer { if refresh == allRefreshGeneration, isLoading { isLoading = false } }
 
         async let infoTask = client.fetchInfo()
@@ -1360,12 +1459,10 @@ final class AppStore: ObservableObject {
             if catalogue == catalogRefreshGeneration {
                 publishCatalog(providers: loadedProviders, models: loadedModels, defaultValue: loadedDefault)
             }
-            recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
         } catch {
             guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration,
                   !Self.isCancellation(error) else { return }
             reportError(error)
-            applyConnection(quality: .offline, latency: nil)
         }
 
         guard currentMessageClient(client), !Task.isCancelled, refresh == allRefreshGeneration else { return }
@@ -1530,7 +1627,9 @@ final class AppStore: ObservableObject {
 
     func fetchProcessMessages(sessionID: String) async throws -> [OpenCodeMessage] {
         guard isNetworkActive, let client else { throw OpenCodeError.unreachable }
-        return try await client.fetchProcessMessages(sessionID: sessionID)
+        let messages = try await client.fetchProcessMessages(sessionID: sessionID)
+        guard currentMessageClient(client), !Task.isCancelled else { throw CancellationError() }
+        return messages
     }
 
     func loadMessages(sessionID: String) async {
@@ -1551,19 +1650,19 @@ final class AppStore: ObservableObject {
             reportError(error)
         }
 
-        await refreshPermissions(sessionID: sessionID)
-        await refreshQuestions(sessionID: sessionID)
+        await refreshInteractions(sessionID: sessionID, client: client)
     }
 
     func notifyAgent(_ text: String, sessionID: String) async {
-        guard let session = session(id: sessionID), !session.isDraft else { return }
+        guard let client, let session = session(id: sessionID), !session.isDraft else { return }
 
         var waited = 0
         while busySessions.contains(sessionID), waited < 30 {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             waited += 1
         }
-        guard !busySessions.contains(sessionID) else { return }
+        guard currentMessageClient(client), !Task.isCancelled, !busySessions.contains(sessionID) else { return }
 
         _ = await sendPrompt(text, in: session)
     }
@@ -1576,6 +1675,7 @@ final class AppStore: ObservableObject {
         voiceNote: VoiceNoteRecord? = nil,
         voiceScope: String? = nil,
         activateVoiceReplies: Bool = false,
+        automaticReceipt: OpenedPendingReceipt? = nil,
         in session: SessionInfo
     ) async -> SendOutcome {        let sessionID = session.id
 
@@ -1588,6 +1688,15 @@ final class AppStore: ObservableObject {
         }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        func receiptIsCurrent() -> Bool {
+            guard let automaticReceipt else { return true }
+            return automaticReceipt.receipt.canNotifyAutomatically && automaticReceipt.scope == menuReceiptScope
+                && automaticReceipt.session == sessionID && automaticReceipt.profile == EngineRegistry.shared.activeProfile?.id
+                && automaticReceipt.receipt.notificationText == trimmed && attachments.isEmpty && fileReferences.isEmpty
+                && command == nil && voiceNote == nil
+        }
+        guard receiptIsCurrent(), automaticReceipt?.alreadyAttempted != true else { return .failed("Integration status delivery scope changed.") }
+        let hiddenID = automaticReceipt == nil ? nil : OpenedHiddenReceiptTurns.openCodeID()
         if let voiceNote {
             guard voiceScope == menuReceiptScope, !menuReceiptScope.isEmpty, voiceNote.isPending,
                   voiceNote.transcript == trimmed, attachments.isEmpty, fileReferences.isEmpty, command == nil else {
@@ -1617,7 +1726,7 @@ final class AppStore: ObservableObject {
         let providerID = actualModel?.providerID
         let integrationID = integrationID(forProviderID: providerID)
 
-        guard currentMessageClient(client), !Task.isCancelled else { return .failed("Подключение изменилось. Повторите отправку.") }
+        guard currentMessageClient(client), receiptIsCurrent(), !Task.isCancelled else { return .failed("Подключение изменилось. Повторите отправку.") }
         let attempt = UUID()
         promptAttempts[sessionID] = attempt
         replyDeliveryNotices.removeValue(forKey: sessionID)
@@ -1631,7 +1740,21 @@ final class AppStore: ObservableObject {
         // Existing and resumed sessions may predate integration setup. Refresh the
         // actual session entries immediately before submitting each request.
         await syncProjectInstructions(sessionID: sessionID, session: session)
-        guard isCurrentPrompt(sessionID, attempt: attempt), currentMessageClient(client), !Task.isCancelled else {
+        guard isCurrentPrompt(sessionID, attempt: attempt), currentMessageClient(client), receiptIsCurrent(), !Task.isCancelled else {
+            if promptAttempts[sessionID] == attempt {
+                promptAttempts.removeValue(forKey: sessionID)
+                busySessions.remove(sessionID)
+                progressBySession.removeValue(forKey: sessionID)
+            }
+            return .failed("Отправка отменена или подключение изменилось.")
+        }
+        // Refresh phone-only voice capability metadata immediately before the
+        // user turn, not while opening a project or fetching its history.
+        let voiceConversation = AgentVoiceReplies.shared.enabled(scope: menuReceiptScope, conversationID: sessionID)
+            || (voiceNote != nil && activateVoiceReplies && baselineMessages.isEmpty && appliedMessageFetch[sessionID] != nil)
+        await syncInstruction(client: client, sessionID: sessionID, key: "opened-agent-voice",
+            value: agentVoiceCapabilities(prefersVoice: voiceConversation).instruction)
+        guard isCurrentPrompt(sessionID, attempt: attempt), currentMessageClient(client), receiptIsCurrent(), !Task.isCancelled else {
             if promptAttempts[sessionID] == attempt {
                 promptAttempts.removeValue(forKey: sessionID)
                 busySessions.remove(sessionID)
@@ -1657,12 +1780,16 @@ final class AppStore: ObservableObject {
                     _ = try VoiceNoteStore.markOpenCodeSubmitting(voiceNote, scope: voiceScope,
                                                                   conversationID: sessionID, transcript: outgoing)
                 }
+                if let automaticReceipt, let hiddenID {
+                    guard receiptIsCurrent(), currentMessageClient(client), automaticReceipt.beginSubmission() else { throw CancellationError() }
+                    OpenedHiddenReceiptTurns.record(hiddenID, scope: automaticReceipt.scope, session: sessionID)
+                }
                 receipt = try await client.sendPrompt(
                     sessionID: sessionID,
                     text: outgoing,
                     attachments: attachments,
                     fileReferences: fileReferences,
-                    clientMessageID: voiceNote?.openCodeMessageID
+                    clientMessageID: voiceNote?.openCodeMessageID ?? hiddenID
                 )
             }
         } catch {
@@ -1692,6 +1819,9 @@ final class AppStore: ObservableObject {
         // A receipt contains the server's actual user ID. Store audio locally
         // at that exact identity before refreshing messages; the agent receives
         // only the plain transcript. Never store raw audio in the model request.
+        if let automaticReceipt, receipt.authoritative {
+            OpenedHiddenReceiptTurns.record(receipt.id, scope: automaticReceipt.scope, session: sessionID)
+        }
         if let voiceNote { VoiceNoteStore.markAccepted(voiceNote, messageID: receipt.authoritative ? receipt.id : nil) }
         // A queued user item may not be visible in the transcript yet. Keep
         // its audio in pending storage until an exact user row is observed.
@@ -1702,6 +1832,11 @@ final class AppStore: ObservableObject {
                 && voiceNote.matchesTranscript($0.rawDisplayText) }) {
             VoiceNoteStore.reconcileOpenCodeUser(scope: voiceScope, conversationID: sessionID,
                                                  messageID: observed.id, text: observed.rawDisplayText)
+        }
+        if command == nil, receipt.authoritative, appliedMessageFetch[sessionID] != nil,
+           currentMessageClient(client), isCurrentPrompt(sessionID, attempt: attempt), !Task.isCancelled {
+            AgentVoiceReplies.shared.prepareCommands(scope: menuReceiptScope, conversationID: sessionID,
+                baselineAssistantIDs: Set(baselineMessages.filter(\.isAssistant).map(\.id)), turnID: receipt.id)
         }
         if voiceNote != nil, activateVoiceReplies, let voiceScope,
            voiceScope == menuReceiptScope, baselineMessages.isEmpty, appliedMessageFetch[sessionID] != nil {
@@ -1736,7 +1871,7 @@ final class AppStore: ObservableObject {
         do {
             _ = try? await fetchAndPublishMessages(sessionID: sessionID, client: client, attempt: attempt)
 
-            await refreshPermissions(sessionID: sessionID)
+            await refreshPermissions(sessionID: sessionID, client: client)
 
             let hadError = try await waitForReply(
                 sessionID: sessionID,
@@ -1943,31 +2078,43 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.replyPermission(sessionID: sessionID, requestID: requestID, decision: decision)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             pendingPermissions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             reportError(error)
         }
     }
 
-    func refreshPermissions(sessionID: String) async {
-        guard let client else { return }
+    private func refreshInteractions(sessionID: String, client: OpenCodeClient) async {
+        guard currentMessageClient(client), !Task.isCancelled else { return }
+        async let permissions: Void = refreshPermissions(sessionID: sessionID, client: client)
+        async let questions: Void = refreshQuestions(sessionID: sessionID, client: client)
+        _ = await (permissions, questions)
+    }
+
+    private func refreshPermissions(sessionID: String, client: OpenCodeClient) async {
+        guard currentMessageClient(client), !Task.isCancelled else { return }
         do {
             let requests = try await client.fetchPermissions(sessionID: sessionID)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             if pendingPermissions[sessionID] != requests {
                 pendingPermissions[sessionID] = requests
             }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             if pendingPermissions[sessionID] == nil {
                 pendingPermissions[sessionID] = []
             }
         }
     }
 
-    func refreshQuestions(sessionID: String) async {
-        guard let client else { return }
+    private func refreshQuestions(sessionID: String, client: OpenCodeClient) async {
+        guard currentMessageClient(client), !Task.isCancelled else { return }
 
         do {
             let forms = try await client.fetchForms(sessionID: sessionID)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             if pendingForms[sessionID] != forms {
                 pendingForms[sessionID] = forms
             }
@@ -1976,6 +2123,7 @@ final class AppStore: ObservableObject {
             }
             return
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             if pendingForms[sessionID] == nil {
                 pendingForms[sessionID] = []
             }
@@ -1983,10 +2131,12 @@ final class AppStore: ObservableObject {
 
         do {
             let requests = try await client.fetchQuestions(sessionID: sessionID)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             if pendingQuestions[sessionID] != requests {
                 pendingQuestions[sessionID] = requests
             }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             if pendingQuestions[sessionID] == nil {
                 pendingQuestions[sessionID] = []
             }
@@ -1998,8 +2148,10 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.replyForm(sessionID: sessionID, formID: formID, answer: answer)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             pendingForms[sessionID]?.removeAll { $0.id == formID }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             reportError(error)
         }
     }
@@ -2009,8 +2161,10 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.cancelForm(sessionID: sessionID, formID: formID)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             pendingForms[sessionID]?.removeAll { $0.id == formID }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             reportError(error)
         }
     }
@@ -2020,8 +2174,10 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.replyQuestion(sessionID: sessionID, requestID: requestID, answers: answers)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             reportError(error)
         }
     }
@@ -2031,8 +2187,10 @@ final class AppStore: ObservableObject {
 
         do {
             try await client.rejectQuestion(sessionID: sessionID, requestID: requestID)
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             pendingQuestions[sessionID]?.removeAll { $0.id == requestID }
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return }
             reportError(error)
         }
     }
@@ -2054,10 +2212,12 @@ final class AppStore: ObservableObject {
     func switchOpenCodeAgent(sessionID: String, to agent: OpenCodeAgentMode) async -> SessionInfo? {
         guard let client, !busySessions.contains(sessionID), !changingAgentSessions.contains(sessionID) else { return nil }
         changingAgentSessions.insert(sessionID)
-        defer { changingAgentSessions.remove(sessionID) }
+        let epoch = messageConnectionEpoch
+        defer { if messageConnectionEpoch == epoch { changingAgentSessions.remove(sessionID) } }
         errorMessage = nil
         do {
             let confirmed = try await client.switchAgent(sessionID: sessionID, agent: agent)
+            guard currentMessageClient(client), !Task.isCancelled else { return nil }
             if let projectID = projectID(containing: sessionID),
                var sessions = sessionsByProject[projectID],
                let index = sessions.firstIndex(where: { $0.id == sessionID }) {
@@ -2066,6 +2226,7 @@ final class AppStore: ObservableObject {
             }
             return confirmed
         } catch {
+            guard currentMessageClient(client), !Task.isCancelled, !Self.isCancellation(error) else { return nil }
             reportError(error)
             return nil
         }
@@ -2088,6 +2249,7 @@ final class AppStore: ObservableObject {
                 _ = try await verifiedOmniRouteRef(omniRouteMode(ref), client: client, directory: session(id: sessionID)?.location?.directory)
             }
             try await client.switchModel(sessionID: sessionID, model: ref)
+            guard currentMessageClient(client), !Task.isCancelled else { return false }
             rememberModel(ref)
             if let projectID = projectID(containing: sessionID) {
                 await loadSessions(projectID: projectID)
@@ -2362,6 +2524,7 @@ final class AppStore: ObservableObject {
     private var syncedAgentInstructions: [String: String] = [:]
 
     private func syncInstruction(client: OpenCodeClient, sessionID: String, key: String, value: String?) async {
+        guard currentMessageClient(client), !Task.isCancelled else { return }
         let identity = "\(client.baseURL.absoluteString)|\(sessionID)|\(key)"
         let target = value ?? ""
         if syncedAgentInstructions[identity] == target { return }
@@ -2371,12 +2534,13 @@ final class AppStore: ObservableObject {
             } else {
                 try await client.deleteInstruction(sessionID: sessionID, key: key)
             }
+            guard currentMessageClient(client), !Task.isCancelled else { return }
             if syncedAgentInstructions.count >= 4096 { syncedAgentInstructions.removeAll(keepingCapacity: true) }
             syncedAgentInstructions[identity] = target
         } catch {
             // Instruction API can be unavailable on older servers. Keep chat usable and
             // retry the change on the next interaction rather than assuming success.
-            syncedAgentInstructions.removeValue(forKey: identity)
+            if currentMessageClient(client), !Task.isCancelled { syncedAgentInstructions.removeValue(forKey: identity) }
         }
     }
 
@@ -2458,7 +2622,7 @@ final class AppStore: ObservableObject {
             - Do not restate the question, do not pad, do not offer long plans. Answer \
             directly and stop.
             - If a longer explanation is needed, say briefly that the details are in the chat.
-            - Never add [[speak: ...]] markers unless the user explicitly asks for a voice message.
+            - Use the current device voice capabilities and standalone speech command only when appropriate; never use legacy speech markers.
             """
             try? await client.putInstruction(sessionID: sessionID, key: key, value: text)
         } else {
@@ -3139,17 +3303,17 @@ final class AppStore: ObservableObject {
         return SHA256.hash(data: Data(joined.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func voiceStudioSpeechSelection() -> VoiceStudioSpeechSelection? {
-        guard speechProvider == .voiceStudio,
+    func voiceStudioSpeechSelection(provider: SpeechProvider? = nil) -> VoiceStudioSpeechSelection? {
+        guard (provider ?? speechProvider) == .voiceStudio, agentVoiceEnabled(.voiceStudio),
               let snapshot = VoiceStudioPreferences.snapshot, snapshot.ttsReady, snapshot.ttsAuthorized else { return nil }
-        return VoiceStudioSpeechSelection(snapshot: snapshot, scope: voiceStudioRuntimeScope)
+        return VoiceStudioSpeechSelection(snapshot: snapshot, scope: voiceStudioRuntimeScope, policyRevision: agentVoicePolicyRevision)
     }
 
     func voiceStudioSpeech(text: String, selection: VoiceStudioSpeechSelection) async throws -> Data {
         func check() throws {
             try Task.checkCancellation()
-            guard speechProvider == .voiceStudio, selection.scope == voiceStudioRuntimeScope,
-                  selection.snapshot.ttsAuthorized, VoiceStudioPreferences.isCurrent(selection.snapshot) else { throw CancellationError() }
+            guard selection.scope == voiceStudioRuntimeScope, selection.policyRevision == agentVoicePolicyRevision,
+                  agentVoiceEnabled(.voiceStudio), selection.snapshot.ttsAuthorized, VoiceStudioPreferences.isCurrent(selection.snapshot) else { throw CancellationError() }
         }
         try check()
         let configuration = selection.snapshot.configuration
@@ -3162,14 +3326,18 @@ final class AppStore: ObservableObject {
         return data
     }
 
-    func voiceSpeech(text: String, language: String? = nil) async throws -> Data {
-        switch speechProvider {
+    func voiceSpeech(text: String, language: String? = nil, provider: SpeechProvider? = nil) async throws -> Data {
+        let selected = provider ?? speechProvider
+        if !agentVoiceEnabled(selected) || (provider != nil && !agentVoiceSupports(selected, language: language ?? AgentSynthesisLanguage.detect(text), explicit: true)) {
+            throw VoiceAudioError.speechFailed
+        }
+        switch selected {
         case .system: return try await VoiceAudioEngine().synthesizeSystemSpeech(text: text)
         case .elevenLabs: return try await elevenLabsSpeech(text: text)
         case .azureSpeech: return try await azureSpeech(text: text, language: language)
         case .supertonic: return try await SupertonicVoiceClient.synthesize(text: text, language: language ?? AgentSynthesisLanguage.detect(text))
         case .voiceStudio:
-            guard let selection = voiceStudioSpeechSelection() else { throw VoiceAudioError.speechFailed }
+            guard let selection = voiceStudioSpeechSelection(provider: selected) else { throw VoiceAudioError.speechFailed }
             return try await voiceStudioSpeech(text: text, selection: selection)
         case .openAI: return try await OpenAIVoiceClient.speak(text: text, voice: openAIVoice)
         case .groq:
@@ -3184,6 +3352,7 @@ final class AppStore: ObservableObject {
     /// Call only for an explicit agent-voice selection. Saving an STT/TTS
     /// credential never changes either the active voice or its speech mode.
     func selectAgentVoice(_ provider: SpeechProvider) {
+        guard agentVoiceReady(provider) else { return }
         if provider == .voiceStudio {
             guard let snapshot = VoiceStudioPreferences.snapshot,
                   snapshot.ttsReady, snapshot.ttsAuthorized else { return }
@@ -3199,28 +3368,120 @@ final class AppStore: ObservableObject {
             deepgramTTSMode = .deepgram
         }
         speechProvider = provider
+        rememberedAgentVoiceProvider = provider
+        automaticAgentVoice = false
+        agentVoicePolicyRevision = UUID()
     }
 
-    /// The catalog shows the voice actually used for synthesis, not merely
-    /// the old provider preference when its TTS mode is local or unavailable.
-    var effectiveAgentVoiceProvider: SpeechProvider {
-        speechProvider == .voiceStudio ? .voiceStudio : (voiceTTSEnabled ? speechProvider : .system)
+    func selectAutomaticAgentVoice() {
+        guard !automaticAgentVoice else { return }
+        automaticAgentVoice = true
+        agentVoicePolicyRevision = UUID()
     }
 
-    var voiceTTSEnabled: Bool {
-        switch speechProvider {
-        case .system: return false
+    /// Only usable settings, not merely a stale provider flag, participate.
+    /// Credential validation remains on-device; neither keys nor hashes are
+    /// included in agent-visible metadata.
+    func agentVoiceReady(_ provider: SpeechProvider) -> Bool {
+        agentVoiceEnabled(provider) && agentVoiceConfigured(provider)
+    }
+
+    func agentVoiceConfigured(_ provider: SpeechProvider) -> Bool {
+        switch provider {
+        case .system: return true
         case .azureSpeech: return azureSpeechReady
         case .supertonic: return SupertonicVoiceClient.isInstalled
         case .voiceStudio: return VoiceStudioPreferences.snapshot.map { $0.ttsReady && $0.ttsAuthorized } == true
         case .elevenLabs: return elevenLabsKeyPresent && ElevenLabsVoiceClient.hasKey && ElevenLabsVoiceClient.validVoiceID(elevenLabsVoiceID)
-        case .openAI: return openAIVoiceKeyPresent
+        case .openAI: return openAIVoiceKeyPresent && OpenAIVoiceClient.hasKey && OpenAIVoiceClient.voices.contains(openAIVoice)
         case .groq:
-            return groqKeyPresent && groqTTSMode == .groq
-        case .speechmatics:
-            return speechmaticsKeyPresent && speechmaticsTTSMode == .speechmatics
-        case .deepgram:
-            return deepgramKeyPresent && deepgramTTSMode == .deepgram
+            return groqKeyPresent && agentVoiceCredentialFingerprint(for: provider) != nil &&
+                groqModels.first(where: { $0.id == groqTTSModel })?.active != false &&
+                GroqCatalog.voicesByModel[groqTTSModel]?.contains { $0.id == groqTTSVoice } == true
+        case .speechmatics: return speechmaticsKeyPresent && agentVoiceCredentialFingerprint(for: provider) != nil
+        case .deepgram: return deepgramKeyPresent && agentVoiceCredentialFingerprint(for: provider) != nil
+        }
+    }
+
+    var rankedAgentVoiceProviders: [SpeechProvider] {
+        SpeechProvider.agentVoicePriority.filter { agentVoiceReady($0) }
+    }
+
+    func agentVoiceProvider(for text: String, language: String? = nil, preferred: SpeechProvider? = nil,
+                            excluding: Set<SpeechProvider> = []) -> SpeechProvider? {
+        let actualLanguage = language ?? AgentSynthesisLanguage.detect(text)
+        return SpeechProvider.chooseAgentVoice(ready: rankedAgentVoiceProviders.filter { !excluding.contains($0) }, manual: manualAgentVoiceProvider,
+                                               preferred: preferred) { provider, explicit in
+            agentVoiceSupports(provider, language: actualLanguage, explicit: explicit)
+        }
+    }
+
+    func manualReadAloudProvider(for text: String) -> SpeechProvider? {
+        agentVoiceProvider(for: text)
+    }
+
+    /// A read-aloud job is pinned to original choice and voice parameters.
+    /// It must never send the next chunk under different credentials.
+    func agentVoicePlaybackFingerprint(for provider: SpeechProvider, language: String) -> [String]? {
+        guard let credential = agentVoiceCredentialFingerprint(for: provider) else { return nil }
+        let detail: [String]
+        switch provider {
+        case .system:
+            guard let voice = SystemVoicePreferences.voice(forLanguageCode: language) else { return nil }
+            detail = [String(SystemVoicePreferences.rate), voice.identifier]
+        case .voiceStudio:
+            guard let value = voiceStudioSpeechSelection(provider: provider) else { return nil }
+            detail = [value.snapshot.revision.uuidString]
+        case .supertonic: detail = [SupertonicVoiceClient.selectedVoice, String(UserDefaults.standard.double(forKey: SupertonicVoiceClient.speedStorageKey))]
+        case .elevenLabs: detail = [elevenLabsVoiceID, String(elevenLabsSpeed)]
+        case .openAI: detail = [openAIVoice]
+        case .azureSpeech: detail = [azureSpeechVoiceIDs[language] ?? "", String(azureSpeechSpeed)]
+        case .groq: detail = [groqTTSModel, groqTTSVoice]
+        case .speechmatics: detail = [speechmaticsVoice.rawValue, speechmaticsRegion.rawValue]
+        case .deepgram: detail = [(language == "ru" ? deepgramRussianVoice : deepgramEnglishVoice).rawValue]
+        }
+        return [credential, provider.rawValue, String(automaticAgentVoice), rememberedAgentVoiceProvider?.rawValue ?? "", voiceStudioRuntimeScope, agentVoicePolicyRevision.uuidString] + detail
+    }
+
+    func agentVoiceSupports(_ provider: SpeechProvider, language: String, explicit: Bool = false) -> Bool {
+        guard agentVoiceReady(provider) else { return false }
+        switch provider {
+        case .system:
+            return SystemVoicePreferences.voice(forLanguageCode: language) != nil
+        case .voiceStudio:
+            guard let snapshot = VoiceStudioPreferences.snapshot,
+                  let model = snapshot.ttsModels.first(where: { $0.id == snapshot.configuration.ttsModel }) else { return false }
+            guard let languages = model.languages, !languages.isEmpty else { return explicit }
+            return languages.contains { value in
+                value.lowercased() == "multi" || value.lowercased().split(separator: "-").first == Substring(language)
+            }
+        case .azureSpeech:
+            guard let voice = azureSpeechVoiceIDs[language] else { return false }
+            return AzureSpeechVoiceClient.voiceID(voice, matches: language)
+        case .supertonic: return SupertonicVoiceClient.supports(language: language)
+        case .groq:
+            return GroqCatalog.voicesByModel[groqTTSModel]?.contains { $0.id == groqTTSVoice } == true &&
+                ((groqTTSModel == "canopylabs/orpheus-v1-english" && language == "en") ||
+                 (groqTTSModel == "canopylabs/orpheus-arabic-saudi" && language == "ar"))
+        case .speechmatics: return language == "en"
+        case .deepgram: return ["ru", "en"].contains(language)
+        case .elevenLabs: return ["en", "ru", "uk", "ar"].contains(language)
+        case .openAI: return ["en", "ru", "uk", "ar"].contains(language)
+        }
+    }
+
+    var effectiveAgentVoiceProvider: SpeechProvider {
+        manualAgentVoiceProvider.flatMap { agentVoiceReady($0) ? $0 : nil } ?? rankedAgentVoiceProviders.first ?? .system
+    }
+
+    // Legacy dialogue paths retain their existing configured-provider behavior.
+    var voiceTTSEnabled: Bool {
+        switch speechProvider {
+        case .system: return false
+        case .groq: return agentVoiceReady(.groq) && groqTTSMode == .groq
+        case .speechmatics: return agentVoiceReady(.speechmatics) && speechmaticsTTSMode == .speechmatics
+        case .deepgram: return agentVoiceReady(.deepgram) && deepgramTTSMode == .deepgram
+        default: return agentVoiceReady(speechProvider)
         }
     }
 
@@ -3229,34 +3490,12 @@ final class AppStore: ObservableObject {
         (speechProvider == .groq && groqTTSModel == "canopylabs/orpheus-v1-english")
     }
 
-    /// A custom synthesis provider can be cloud-backed or fully local.
-    /// Supertonic never sends text off-device.
-    func voiceUsesProviderTTS(for text: String, language: String? = nil) -> Bool {
-        guard voiceTTSEnabled else { return false }
-        if speechProvider == .azureSpeech {
-            let language = language ?? AgentSynthesisLanguage.detect(text)
-            guard let voice = azureSpeechVoiceIDs[language] else { return false }
-            return AzureSpeechVoiceClient.voiceID(voice, matches: language)
-        }
-        if speechProvider == .supertonic {
-            return SupertonicVoiceClient.supports(language: language ?? AgentSynthesisLanguage.detect(text))
-        }
-        if speechProvider == .groq {
-            let actualLanguage = language ?? AgentSynthesisLanguage.detect(text)
-            let modelLanguage: String
-            switch groqTTSModel {
-            case "canopylabs/orpheus-v1-english": modelLanguage = "en"
-            case "canopylabs/orpheus-arabic-saudi": modelLanguage = "ar"
-            default: return false
-            }
-            return actualLanguage == modelLanguage &&
-                (GroqCatalog.voicesByModel[groqTTSModel]?.contains { $0.id == groqTTSVoice } == true)
-        }
-        if speechProvider == .speechmatics {
-            return (language ?? AgentSynthesisLanguage.detect(text)) == "en"
-        }
-        return true
+    func voiceUsesProviderTTS(for text: String, language: String? = nil, provider: SpeechProvider? = nil) -> Bool {
+        let selected = provider ?? speechProvider
+        guard selected != .system, provider != nil || voiceTTSEnabled else { return false }
+        return agentVoiceSupports(selected, language: language ?? AgentSynthesisLanguage.detect(text), explicit: true)
     }
+
     func voiceUsesRemoteTTS(for text: String) -> Bool {
         speechProvider != .supertonic && voiceUsesProviderTTS(for: text)
     }
@@ -5280,56 +5519,83 @@ final class AppStore: ObservableObject {
     }
 
     func stopConnectionMonitor() {
+        resetProbeTransport()
         latencySamples.removeAll()
         applyConnection(quality: .unknown, latency: nil)
     }
 
     @discardableResult
     func wakeForUse() async -> Bool {
-        guard let client else { return false }
-        let expectedTransport = transport
+        guard let client, !Task.isCancelled else { return false }
+        // Explicit startup/retry replaces a periodic request; a stale probe
+        // cannot overwrite this new connection observation.
+        resetProbeTransport()
+        guard let request = probeFlight.begin() else { return false }
+        defer { probeFlight.finish(request) }
+        var probe = client
+        probe.transport = probeTransport
+        probe.reportTransport = nil
+        func current() -> Bool {
+            !Task.isCancelled && currentMessageClient(client) && probeFlight.contains(request)
+        }
         for delay in [0, 1, 2, 3, 5] {
-            guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
+            guard current() else { return false }
             if delay > 0 {
                 do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) } catch { return false }
             }
-            let start = Date()
+            guard current() else { return false }
+            let start = ConnectionProbePolicy.tick()
             do {
-                let info = try await client.fetchInfo(timeout: 6)
-                guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
-                serverInfo = info
-                recordLatency(milliseconds: Int(Date().timeIntervalSince(start) * 1000))
+                let info = try await probe.fetchInfo(timeout: 4)
+                guard current() else { return false }
+                if serverInfo?.version != info.version || serverInfo?.urls != info.urls { serverInfo = info }
+                recordLatency(milliseconds: ConnectionProbePolicy.milliseconds(since: start))
                 return true
             } catch {
+                if Self.isCancellation(error) { return false }
                 if let codeError = error as? OpenCodeError, case .unauthorized = codeError { break }
             }
         }
-        guard !Task.isCancelled, isNetworkActive, expectedTransport === transport else { return false }
+        guard current() else { return false }
         applyConnection(quality: .offline, latency: nil)
         return false
     }
 
-    func ping() async {
-        guard isNetworkActive, !Task.isCancelled, let client else { return }
+    /// nil means skipped/cancelled, not failure. Both the foreground heartbeat
+    /// and a manual pull use this one single-flight probe, never startup retries.
+    @discardableResult
+    func ping() async -> Bool? {
+        guard isNetworkActive, !Task.isCancelled, let client,
+              let request = probeFlight.begin() else { return nil }
+        defer { probeFlight.finish(request) }
         let currentLease = lease
         let expectedTransport = transport
-        let startedAt = Date()
+        var probe = client
+        probe.transport = probeTransport
+        probe.reportTransport = nil
+        let startedAt = ConnectionProbePolicy.tick()
+        func current() -> Bool {
+            isNetworkActive && !Task.isCancelled && lease === currentLease && transport === expectedTransport
+                && currentMessageClient(client) && probeFlight.contains(request)
+        }
         do {
-            _ = try await client.fetchInfo(timeout: 6)
-            guard isNetworkActive, !Task.isCancelled, lease === currentLease, transport === expectedTransport else { return }
-            recordLatency(milliseconds: Int(Date().timeIntervalSince(startedAt) * 1000))
+            _ = try await probe.fetchInfo(timeout: 4)
+            guard current() else { return nil }
+            recordLatency(milliseconds: ConnectionProbePolicy.milliseconds(since: startedAt))
+            return true
         } catch {
-            guard isNetworkActive, !Task.isCancelled, lease === currentLease, transport === expectedTransport else { return }
-            latencySamples.removeAll()
+            guard current(), !Self.isCancellation(error) else { return nil }
             applyConnection(quality: .offline, latency: nil)
+            return false
         }
     }
 
-    /// Publishes only real changes. The monitor runs every few seconds, and
-    /// re-publishing identical values re-rendered the whole chat for nothing.
-    private func applyConnection(quality: ConnectionQuality, latency: Int?) {
-        if connectionQuality == quality, let latency, let current = latencyMilliseconds,
-           abs(current - latency) < 50 { return }
+    /// Only genuine dedicated round trips add a sample. No 50 ms deadband:
+    /// consecutive 12 ms and 13 ms measurements are distinct observations.
+    private func applyConnection(quality: ConnectionQuality, latency: Int?, observedAt: UInt64 = ConnectionProbePolicy.tick()) {
+        guard observedAt >= lastObservationTick else { return }
+        lastObservationTick = observedAt
+        if latency == nil { latencySamples.removeAll() }
         connectionTelemetry.update(quality: quality, latency: latency)
     }
 
@@ -5408,8 +5674,7 @@ final class AppStore: ObservableObject {
                 continue
             }
 
-            await refreshPermissions(sessionID: sessionID)
-            await refreshQuestions(sessionID: sessionID)
+            await refreshInteractions(sessionID: sessionID, client: client)
             guard isCurrentPrompt(sessionID, attempt: attempt), currentMessageClient(client), !Task.isCancelled else { return hadError }
             updateProgress(sessionID: sessionID, messages: messages)
 
@@ -5509,9 +5774,24 @@ final class AppStore: ObservableObject {
     }
 
     private func updateProgress(sessionID: String, messages: [OpenCodeMessage]) {
-        guard var progress = progressBySession[sessionID] else { return }
+        guard let previous = progressBySession[sessionID] else { return }
         let waiting = !(pendingPermissions[sessionID]?.isEmpty ?? true)
-        progress.update(messages: messages, waitingForPermission: waiting)
+        let now = Date()
+        let inputs = ProgressInputs(revision: transcriptRevisions[sessionID, default: 0],
+                                    start: previous.startedAt, waitingForPermission: waiting,
+                                    initialWaitElapsed: now.timeIntervalSince(previous.startedAt) > 4)
+        guard progressInputs[sessionID] != inputs else { return }
+        progressInputs[sessionID] = inputs
+        var progress = previous
+        // An interaction read can suspend after the transcript GET. Use the
+        // currently published snapshot matching the revision, rather than
+        // marking a newer revision as computed from an older GET result.
+        progress.update(messages: messagesBySession[sessionID] ?? messages, waitingForPermission: waiting, now: now)
+        // The clock's elapsed time is derived from startedAt, not updatedAt.
+        // A poll changing only its timestamp is not new visible information.
+        progress.updatedAt = previous.updatedAt
+        guard progress != previous else { return }
+        progress.updatedAt = now
         progressBySession[sessionID] = progress
     }
 
@@ -5617,6 +5897,7 @@ final class AppStore: ObservableObject {
             }
         }
         if messagesBySession[sessionID] != messages {
+            transcriptRevisions[sessionID, default: 0] &+= 1
             messagesBySession[sessionID] = messages
             archiveProcessHistory(sessionID: sessionID)
         }
@@ -5927,6 +6208,8 @@ final class AppStore: ObservableObject {
             sessions.filter { $0.id != sessionID }
         }
         messagesBySession.removeValue(forKey: sessionID)
+        transcriptRevisions.removeValue(forKey: sessionID)
+        progressInputs.removeValue(forKey: sessionID)
         messageFetchSerial &+= 1
         appliedMessageFetch[sessionID] = messageFetchSerial
         promptAttempts.removeValue(forKey: sessionID)

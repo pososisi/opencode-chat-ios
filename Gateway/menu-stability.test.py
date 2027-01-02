@@ -19,11 +19,22 @@ assert "UUID(" not in stable and "Date(" not in stable and "hashValue" not in st
 
 tree = source("Sources/Models/NativeMenuTree.swift")
 driver = tree.split("final class NativeMenuRevision",1)[1]
-assert "actions = enabled ? tree.actions : [:]" in driver
+assert "actions = enabled ? tree.actionHandlers : [:]" in driver
+assert "scopeGuard = enabled ? tree.scopeGuard : nil" in driver
 assert "nodes != tree.nodes" in driver and "self.scope != scope" in driver and "self.enabled != enabled" in driver
-assert "guard self.generation == generation else { return }" in driver
-assert "actions[id]?()" in driver and "actions.removeAll()" in driver
-assert "func guarding(" in tree and "if isCurrent() { action() }" in tree
+perform = driver.split("func perform(",1)[1]
+assert "guard self.generation == generation, let action = actions[id]," in perform
+assert "scopeGuard?() != false else { return }" in perform
+assert "action()" in perform
+invalidate = driver.split("func invalidate()",1)[1].split("func perform(",1)[0]
+assert "actions.removeAll()" in invalidate and "scopeGuard = nil" in invalidate
+assert "scope = nil" in invalidate and "generation &+= 1" in invalidate
+assert "func guarding(" in tree and "tree.scopeGuard = isCurrent" in tree
+assert "tree.scopeGuard = { isCurrent() && previous() }" in tree
+assert "if scopeGuard() { action() }" in tree and "materializeGuard()" in tree
+submenu = tree.split("mutating func submenu(",1)[1].split("mutating func section(",1)[0]
+assert submenu.index("guard enabled else {") < submenu.index("content(&child)")
+assert "enabled: false, children: []" in submenu
 bridge = view("PersistentNativeMenu.swift")
 assert "UIButton(type: .custom)" in bridge and "button.showsMenuAsPrimaryAction = true" in bridge
 assert "if changed {" in bridge and "button.menu = UIMenu(" in bridge

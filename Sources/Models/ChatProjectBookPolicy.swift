@@ -1,7 +1,7 @@
 import Foundation
 
 /// A receipt belongs to one explicitly selected project, authentication
-/// generation and chat view. It never transfers to a different menu.
+/// generation and menu context. It never transfers to a different menu.
 struct ChatProjectBookScope: Hashable {
     let auth: String
     let project: String

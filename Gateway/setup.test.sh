@@ -44,7 +44,46 @@ done
 echo 'Docker and standard proxy checks passed'
 
 export OPENED_IOS=1 OPENED_XCODE="$HOME/My Xcode.xip"
-printf '#!/bin/bash\necho "Swift version 6.4.4"\n' > "$HOME/bin/swift"
+# Simulate only the external toolchain processes. The installer still runs
+# its actual compile/execute + manifest smoke, creates its real fingerprint
+# checker, and verifies the owner-provided archive/status. A version-only
+# mock used to fail at native compiler verification before reaching the SDK.
+cat > "$HOME/bin/swift" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+if [[ "$*" == --version ]]; then echo 'Swift version 6.4.4'; exit 0; fi
+[[ "$#" == 12 && "$1" == package && "$2" == --cache-path && -d "$3" &&
+   "$4" == --config-path && -d "$5" && "$6" == --security-path && -d "$7" &&
+   "$8" == --scratch-path && -d "$9" && "${10}" == --manifest-cache &&
+   "${11}" == none && "${12}" == dump-package ]]
+[[ -x "$SWIFT_EXEC" && "$("$SWIFT_EXEC" --version)" == 'Swift version 6.4.4' ]]
+grep -Fxq 'let package = Package(name: "OpenedNativeSmoke")' Package.swift
+grep -Fxq 'import PackageDescription' Package.swift
+echo manifest >> "$HOME/native-smoke-events"
+printf '{"name":"OpenedNativeSmoke"}\n'
+MOCK
+cat > "$HOME/bin/swiftc" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+if [[ "$*" == --version ]]; then echo 'Swift version 6.4.4'; exit 0; fi
+[[ "$#" == 5 && "$1" == -module-cache-path && -d "$2" &&
+   "$3" == */native-smoke/smoke.swift && "$4" == -o && "$5" == "${3%.swift}" ]]
+grep -Fxq 'print(42)' "$3"
+# The lifecycle test fixture is not a real compiler; the opt-in
+# xtool-native-real test covers binary compilation/SwiftPM on real Swift.
+cat > "$5" <<'SMOKE'
+#!/bin/bash
+printf '42\n'
+SMOKE
+chmod 700 "$5"
+echo compile >> "$HOME/native-smoke-events"
+MOCK
+# Never leave a failing fixture able to contact a package repository.
+cat > "$HOME/bin/apt-get" <<'MOCK'
+#!/bin/bash
+echo 'Unexpected package access in installer lifecycle fixture' >&2
+exit 99
+MOCK
 cat > "$HOME/bin/xtool" <<'MOCK'
 #!/bin/bash
 set -eu
@@ -57,19 +96,40 @@ case "$*" in
   *) exit 1 ;;
 esac
 MOCK
-chmod +x "$HOME/bin/"{swift,xtool}
+chmod +x "$HOME/bin/"{swift,swiftc,xtool,apt-get}
 try_setup() {
   timeout 2 bash setup.sh > "$HOME/out" 2>&1 || [[ $? == 124 ]]
   grep -Fq "$OPENED_HOST#oc1.system." "$HOME/out"
 }
 try_setup
 grep -q 'Xcode.xip' "$HOME/out"
+grep -Fq 'Native Swift compiler and SwiftPM manifest verified.' "$HOME/out"
+ios="$dir/ios"
+[[ -s "$ios/native-ready" && -x "$ios/bin/opened-native-check" ]]
+"$ios/bin/opened-native-check"
+printf 'compile\nmanifest\n' > "$HOME/native-smoke-expected"
+cmp "$HOME/native-smoke-expected" "$HOME/native-smoke-events"
+check_status=0
+bash "$dir/setup-ios.sh" check > "$HOME/check" || check_status=$?
+[[ "$check_status" == 3 ]]
+grep -Fxq @toolsReady "$HOME/check"
 printf 'xar!fixture' > "$OPENED_XCODE"
 try_setup
 try_setup
 [[ $(wc -l < "$HOME/imports") == 1 ]]
+bash "$dir/setup-ios.sh" check > "$HOME/check"
+grep -Fxq @toolsReady "$HOME/check"
+grep -Fxq @archiveAvailable "$HOME/check"
+"$ios/bin/opened-native-check"
+[[ $(grep -c '^compile$' "$HOME/native-smoke-events") == 3 ]]
+[[ $(grep -c '^manifest$' "$HOME/native-smoke-events") == 3 ]]
 printf '#!/bin/bash\nexit 1\n' > "$HOME/bin/xtool"
+if "$ios/bin/opened-native-check"; then
+  echo 'Stale toolchain readiness unexpectedly accepted' >&2
+  exit 1
+fi
 try_setup
+[[ ! -e "$ios/native-ready" ]]
 grep -q 'Codex продолжит работу' "$HOME/out"
 echo 'Optional SDK, repeat setup and tool failure checks passed'
 

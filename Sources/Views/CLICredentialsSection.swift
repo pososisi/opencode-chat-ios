@@ -13,7 +13,9 @@ struct CLICredentialsSection: View {
     var isCurrentScope: () -> Bool = { true }
     var onConfigured: (() -> Void)? = nil
     var onStatus: ((Bool?) -> Void)? = nil
+    var onMutation: ((Bool) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @State private var configured: Bool?
     @State private var secret = ""
     @State private var busy = false
@@ -91,13 +93,6 @@ struct CLICredentialsSection: View {
                         }
                     }
                 }
-                Button {
-                    let original = scope
-                    Task { await perform(.status, expectedScope: original) }
-                } label: {
-                    Label(cliCredentialText("Проверить состояние ключа", "Check key status", "Перевірити стан ключа"), systemImage: "arrow.clockwise")
-                }
-                .disabled(!active || busy)
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }
         } header: {
@@ -115,6 +110,11 @@ struct CLICredentialsSection: View {
             // The button tasks can outlive this form's first view identity.
             // A later refresh must not reinterpret their responses for a new scope.
             if !busy && active { await perform(.status, expectedScope: scope) }
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            guard revision != nil, active, !busy else { return }
+            let original = scope
+            Task { await perform(.status, expectedScope: original) }
         }
         .onDisappear { secret = "" }
     }
@@ -149,6 +149,7 @@ struct CLICredentialsSection: View {
             savedLocally = KeychainStore.read(slot) != nil
             onStatus?(result)
             if result { onConfigured?() }
+            if operation.expectsConfigured != nil { onMutation?(result) }
         } catch {
             guard current() else { return }
             // Remote errors may contain unexpected text. Never render their
@@ -170,15 +171,19 @@ struct CLICredentialsSheet: View {
     let isCurrentScope: () -> Bool
     var onConfigured: (() -> Void)? = nil
     var onStatus: ((Bool?) -> Void)? = nil
+    var onMutation: ((Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var pullRefreshRevision: UUID?
     var body: some View {
         NavigationStack {
             List {
                 if tool.hasCredentialFields {
-                    CLICredentialsSection(tool: tool, api: api, isCurrentScope: isCurrentScope, onConfigured: onConfigured, onStatus: onStatus)
+                    CLICredentialsSection(tool: tool, api: api, isCurrentScope: isCurrentScope, onConfigured: onConfigured, onStatus: onStatus, onMutation: onMutation)
                 }
             }
             .settingsSurface()
+            .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+            .refreshable { if isCurrentScope() { pullRefreshRevision = UUID() } }
             .navigationTitle(tool.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

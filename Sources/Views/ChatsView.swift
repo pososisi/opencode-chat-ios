@@ -8,10 +8,7 @@ enum ProjectRoute: Hashable {
 }
 
 // One native sort submenu shared by all engines. Filtering is independent of ordering.
-enum WorkspaceChatSort: String, CaseIterable, Identifiable {
-    case activity, newest, oldest, alphabetical
-    var id: String { rawValue }
-
+extension WorkspaceChatSort {
     var title: String {
         switch self {
         case .activity: return CatalogLanguage.text("По последней активности", "Last activity", "За останньою активністю")
@@ -26,25 +23,6 @@ enum WorkspaceChatSort: String, CaseIterable, Identifiable {
         case .newest: return "calendar.badge.plus"
         case .oldest: return "calendar"
         case .alphabetical: return "textformat.abc"
-        }
-    }
-
-    func ordered<T>(_ entries: [T], id: (T) -> String, title: (T) -> String,
-                    created: (T) -> Date?, updated: (T) -> Date?, pinned: Set<String>, pinnedOnly: Bool) -> [T] {
-        entries.filter { !pinnedOnly || pinned.contains(id($0)) }.sorted { lhs, rhs in
-            let leftPin = pinned.contains(id(lhs)), rightPin = pinned.contains(id(rhs))
-            if leftPin != rightPin { return leftPin }
-            if self == .alphabetical {
-                let result = title(lhs).localizedStandardCompare(title(rhs))
-                if result != .orderedSame { return result == .orderedAscending }
-            } else {
-                let left = self == .activity ? updated(lhs) ?? created(lhs) : created(lhs) ?? updated(lhs)
-                let right = self == .activity ? updated(rhs) ?? created(rhs) : created(rhs) ?? updated(rhs)
-                if let left, let right, left != right { return self == .oldest ? left < right : left > right }
-                // Unknown dates stay at the end, even for oldest-first sorting.
-                if (left == nil) != (right == nil) { return left != nil }
-            }
-            return id(lhs) < id(rhs)
         }
     }
 }
@@ -95,6 +73,7 @@ struct ChatsView: View {
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var engines = EngineRegistry.shared
 
+    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
     @State private var projectIntegration: ProjectIntegrationDestination?
     @State private var showModels = false
     @State private var projectsExpanded = false
@@ -106,10 +85,11 @@ struct ChatsView: View {
     @State private var confirmChatDeletion = false
     @State private var deleteSummary: String?
     @State private var pinnedOnly = false
+    @State private var listOrder = WorkspaceChatListOrderCache<SessionInfo>()
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.sort") ?? "openedchat.chat.sort") private var chatSort: WorkspaceChatSort = .activity
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey("openedchat.chat.pins") ?? "openedchat.chat.pins") private var pinnedSessionData = Data()
 
-    private var pinnedIDs: Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: pinnedSessionData)) ?? [] }
+    private var pinnedIDs: Set<String> { listOrder.pins(from: pinnedSessionData) }
     private func togglePin(_ id: String) {
         var pins = pinnedIDs
         if pins.contains(id) { pins.remove(id) } else { pins.insert(id) }
@@ -135,16 +115,19 @@ struct ChatsView: View {
     }
 
     private var visibleSessions: [SessionInfo] {
-        chatSort.ordered(sessions, id: { $0.id }, title: { $0.displayTitle },
-                         created: { $0.createdAt }, updated: { $0.updatedAt }, pinned: pinnedIDs, pinnedOnly: pinnedOnly)
+        listOrder.ordered(sessions, scope: store.menuReceiptScope + "|" + (selectedProject?.scopedID ?? ""),
+                          language: AppLanguage.current.code, sort: chatSort, pinned: pinnedIDs, pinnedOnly: pinnedOnly,
+                          id: { $0.id }, title: { $0.displayTitle }, created: { $0.createdAt }, updated: { $0.updatedAt })
     }
     private var canRevealChats: Bool { engines.wakeStatus == .idle && !visibleSessions.isEmpty }
 
     private var printRows: [WorkspaceChatPrintItem] {
-        visibleSessions.prefix(12).map { session in
+        let pins = pinnedIDs
+        let repo = gitRepo
+        return visibleSessions.prefix(12).map { session in
             WorkspaceChatPrintItem(id: session.id, title: session.displayTitle,
                                    reference: "ses_" + String(session.id.suffix(4)),
-                                   updated: session.createdAt ?? session.updatedAt, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+                                   updated: session.createdAt ?? session.updatedAt, gitRepo: repo, pinned: pins.contains(session.id))
         }
     }
 
@@ -156,9 +139,10 @@ struct ChatsView: View {
         let _ = paletteRevision
         NavigationStack(path: $router.chatsPath) {
             chatsList
+            .modifier(projectBookControls)
             .scrollDisabled(canRevealChats && !chatPrint.displaysRows(reduceMotion: reduceMotion))
             .modifier(WorkspaceChatPrintOverlay(state: $chatPrint))
-            .onChange(of: printRows.map(\.id)) { _ in
+            .onChange(of: visibleSessions.prefix(12).map(\.id)) { _ in
                 // A changed project/order should never send a stale snapshot
                 // flying into the new list.
                 guard chatPrint.printing else { return }
@@ -265,6 +249,38 @@ struct ChatsView: View {
         }
     }
 
+    // Status is read only for the selected project on the main chat list,
+    // never while a conversation is visible or the engine is inactive.
+    private var projectBookScope: ChatProjectBookScope? {
+        guard router.chatsPath.isEmpty, engines.wakeStatus == .idle,
+              let profile = engines.activeProfile, profile.kind.usesOpenCode,
+              profile.id == store.diagnosticsProfileID, store.connection != nil,
+              store.isNetworkActive, !store.menuReceiptScope.isEmpty,
+              let project = selectedProject,
+              store.visibleProjects.contains(where: { $0.scopedID == project.scopedID && $0.canonical == project.canonical }) else { return nil }
+        return .init(auth: store.menuReceiptScope, project: project.canonical,
+                     chat: "project-list|" + profile.id.uuidString + "|" + project.scopedID)
+    }
+
+    private var canConnectProjectBook: Bool { store.busySessions.isEmpty }
+    private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected }
+    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
+        guard currentProjectBook(expected), !Task.isCancelled, !enable || canConnectProjectBook else { throw CancellationError() }
+        let result = try await store.obsidianVault(project: expected.project, enable: enable, expectedScope: expected.auth)
+        guard currentProjectBook(expected), !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    private func refreshProjectBookForMenu() {
+        let scope = projectBookScope
+        Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
+    }
+
+    private var projectBookControls: ChatProjectBookMenuControls {
+        .init(state: projectBookMenu, scope: projectBookScope,
+              current: currentProjectBook, request: requestProjectBook)
+    }
+
     private var mainMenu: some View {
         let projectID = selectedProject?.scopedID
         let projectPath = selectedProject?.scopedCanonical
@@ -277,6 +293,7 @@ struct ChatsView: View {
                                    present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot).append(to: &section)
         }
         tree.section { section in
+            projectBookMenu.append(to: &section, scope: projectBookScope, enabled: canConnectProjectBook, current: currentProjectBook)
             section.item("project.close", L10n.text("Закрыть проект"), symbol: "xmark.circle", enabled: selectedProject != nil) {
                 closeSelectedProject()
             }
@@ -287,7 +304,7 @@ struct ChatsView: View {
             EngineRegistry.shared.activeProfile?.id == profile && server == store.menuReceiptScope && selectedProject?.scopedID == projectID && selectedProject?.scopedCanonical == projectPath
         }
         return PersistentNativeMenu(scope: server + "|chat-list|" + (projectID ?? "") + "|" + (projectPath ?? ""), tree: guarded,
-                                    accessibilityTitle: L10n.text("Ещё")) {
+                                    accessibilityTitle: L10n.text("Ещё"), onOpen: refreshProjectBookForMenu) {
             Image(systemName: "ellipsis").accentActionForeground()
                 .font(.system(size: 18, weight: .semibold)).frame(minWidth: 32, minHeight: 32)
         }
@@ -331,7 +348,10 @@ struct ChatsView: View {
     }
 
     private var chatsList: some View {
-        List {
+        let visible = visibleSessions
+        let pins = pinnedIDs
+        let repo = gitRepo
+        return List {
             Section {
                 header
                     .listRowInsets(EdgeInsets())
@@ -343,22 +363,22 @@ struct ChatsView: View {
                     EmptyView()
                 } else if store.isLoading && sessions.isEmpty {
                     loadingRow
-                } else if pinnedOnly && visibleSessions.isEmpty {
+                } else if pinnedOnly && visible.isEmpty {
                     WorkspaceNoPinnedChats { pinnedOnly = false }
-                } else if visibleSessions.isEmpty {
+                } else if visible.isEmpty {
                     emptyState
                 } else if !chatPrint.displaysRows(reduceMotion: reduceMotion) {
-                    ForEach(visibleSessions) { session in
+                    ForEach(visible) { session in
                         WorkspaceChatPrintPlaceholder(state: $chatPrint, id: session.id) {
-                            SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+                            SessionRow(session: session, gitRepo: repo, pinned: pins.contains(session.id))
                         }
                         .listRowInsets(WorkspaceChatPrintLayout.insets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                     }
                 } else {
-                    ForEach(visibleSessions) { session in
-                        chatContextRow(session)
+                    ForEach(visible) { session in
+                        chatContextRow(session, repo: repo, pinned: pins.contains(session.id))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) { requestChatDeletion(session) } label: {
                                 Label("Удалить чат", systemImage: "trash")
@@ -394,7 +414,7 @@ struct ChatsView: View {
         }
     }
 
-    private func chatContextRow(_ session: SessionInfo) -> some View {
+    private func chatContextRow(_ session: SessionInfo, repo: String?, pinned: Bool) -> some View {
         let server = store.menuReceiptScope
         let profile = EngineRegistry.shared.activeProfile?.id
         let project = selectedProject?.scopedID
@@ -404,18 +424,18 @@ struct ChatsView: View {
             return sessions.first { $0.id == session.id }
         }
         return StableMenuContent(snapshot: MenuContentSnapshot(server, profile, project, session.id,
-            session.displayTitle, session.createdAt ?? session.updatedAt, gitRepo, pinnedIDs.contains(session.id), AppLanguage.current.code, paletteRevision)) {
+            session.displayTitle, session.createdAt ?? session.updatedAt, repo, pinned, AppLanguage.current.code, paletteRevision)) {
             Button {
                 if let fresh = current() { router.chatsPath.append(.session(fresh)) }
             } label: {
-                SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+                SessionRow(session: session, gitRepo: repo, pinned: pinned)
             }
             .buttonStyle(.plain)
             .contentShape(Rectangle())
             .contextMenu {
                 Button { if current() != nil { togglePin(session.id) } } label: {
-                    Label(pinnedIDs.contains(session.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
-                          systemImage: pinnedIDs.contains(session.id) ? "pin.slash" : "pin")
+                    Label(pinned ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                          systemImage: pinned ? "pin.slash" : "pin")
                 }
                 Button(role: .destructive) { if let fresh = current() { requestChatDeletion(fresh) } } label: {
                     Label("Удалить чат", systemImage: "trash")

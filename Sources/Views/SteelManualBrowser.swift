@@ -3,6 +3,15 @@ import UIKit
 import Combine
 import QuartzCore
 import ImageIO
+import os
+
+// Local Instruments Points of Interest, no page content, URLs, credentials,
+// coordinates, or text. Static event labels make a device trace distinguish
+// queue wait, transport/renderer ACK, and delivery of a later browser frame.
+private enum SteelPerformanceTrace {
+    private static let signposter = OSSignposter(subsystem: "com.openedchat", category: .pointsOfInterest)
+    static func event(_ name: StaticString) { signposter.emitEvent(name) }
+}
 
 // Keep only a short-lived arbitration ID so closing a chat or restarting the
 // app does not strand owner control. No Steel credentials or page data are saved.
@@ -122,7 +131,7 @@ final class SteelManualBrowser: ObservableObject {
     private var frameSeedTask: Task<Void, Never>?
     private var geometryRevision: UInt64 = 0
     private var frameEpoch = UUID()
-    private var lastPresentation: TimeInterval?
+    private var lastDecodeStart: TimeInterval?
     @Published private(set) var viewport = CGSize.zero
     @Published private(set) var tabs: [Tab] = []
     @Published private(set) var activeTab: String?
@@ -136,12 +145,15 @@ final class SteelManualBrowser: ObservableObject {
     private var transport: URLSession?
     private var socket: URLSessionWebSocketTask?
     private var receiver: Task<Void, Never>?
-    private var sequence = 0
+    private var frameIngress: SteelFrameIngress<SteelFramePacket>?
+    private var sequence = SteelCommandSequence()
     private var pending: [Int: CheckedContinuation<CodexJSON, Error>] = [:]
     private var pendingTargets: [Int: String] = [:]
     private var clickPending: [Int: (Bool) -> Void] = [:]
     private var timeouts: [Int: Task<Void, Never>] = [:]
-    private var pageSession: String?
+    private var pageSession: String? {
+        didSet { frameIngress?.setScope(pageSession) }
+    }
     private var generation = UUID()
     private var rememberedTarget: String?
     private var rememberedURL = ""
@@ -197,17 +209,39 @@ final class SteelManualBrowser: ObservableObject {
         ws.maximumMessageSize = 8 * 1024 * 1024
         socket = ws
         ws.resume()
+        let ingress = SteelFrameIngress<SteelFramePacket>()
+        frameIngress = ingress
         receiver = Task.detached(priority: .userInitiated) { [weak self] in
+            // ACK directly on the receive executor. A saturated SwiftUI main
+            // thread must not delay Chrome's screencast acknowledgments.
+            var ackSequence = SteelCommandSequence(acknowledgments: true)
             while !Task.isCancelled {
                 do {
                     let wire = try await ws.receive()
-                    guard let self, !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self != nil else { return }
                     guard let incoming = SteelIncoming.parse(wire) else { continue }
-                    // One ACK write per frame, awaited in wire order. There
-                    // are no orphan unbounded ACK tasks and decoding is not
-                    // part of the receive loop or CDP response path.
-                    if let ack = await self.receive(incoming, stamp: stamp) {
-                        try await ws.send(ack)
+                    switch incoming {
+                    case .frame(let packet):
+                        try Task.checkCancellation()
+                        SteelPerformanceTrace.event("Steel Frame Received")
+                        let ack: CodexJSON = ["id": ackSequence.next(), "method": "Page.screencastFrameAck",
+                                              "params": ["sessionId": packet.cast], "sessionId": packet.target]
+                        let bytes = try JSONSerialization.data(withJSONObject: ack)
+                        // Exactly one ordered write per frame, including obsolete
+                        // frames. Do not queue ACK tasks or wait for UI layout.
+                        try await ws.send(.string(String(decoding: bytes, as: UTF8.self)))
+                        try Task.checkCancellation()
+                        if packet.base64 != nil, ingress.offer(packet, scope: packet.target) {
+                            Task { @MainActor [weak self] in
+                                guard let packet = ingress.take(), let self,
+                                      self.generation == stamp, packet.target == self.pageSession,
+                                      !self.finishing else { return }
+                                self.enqueueFrame(packet)
+                            }
+                        }
+                    case .control(let envelope):
+                        if let id = envelope.value["id"] as? Int, SteelCommandSequence.isAcknowledgment(id) { continue }
+                        await self?.receiveControl(envelope, stamp: stamp)
                     }
                 } catch {
                     guard let self, !Task.isCancelled else { return }
@@ -243,6 +277,7 @@ final class SteelManualBrowser: ObservableObject {
     func disconnect() {
         generation = UUID()
         receiver?.cancel(); receiver = nil
+        frameIngress?.setScope(nil); frameIngress = nil
         inputWorker?.cancel(); inputWorker = nil; inputBuffer.removeAll(); dragQueued = false
         viewportRefreshID = UUID(); viewportTask?.cancel(); viewportTask = nil
         lastViewportCheck = 0; lastMetaViewport = nil
@@ -309,25 +344,9 @@ final class SteelManualBrowser: ObservableObject {
         if generation == stamp { failConnection() }
     }
 
-    private func receive(_ incoming: SteelIncoming, stamp: UUID) -> URLSessionWebSocketTask.Message? {
-        guard generation == stamp, socket != nil else { return nil }
-        switch incoming {
-        case .frame(let packet):
-            // Chromium's integer cast ID is distinct from the flattened CDP
-            // target ID. Always acknowledge the cast, even if its page changed.
-            sequence += 1
-            let ack: CodexJSON = ["id": sequence, "method": "Page.screencastFrameAck",
-                                  "params": ["sessionId": packet.cast], "sessionId": packet.target]
-            guard let bytes = try? JSONSerialization.data(withJSONObject: ack) else { return nil }
-            if packet.target == pageSession, !finishing, packet.base64 != nil { enqueueFrame(packet) }
-            return .string(String(decoding: bytes, as: UTF8.self))
-        case .control(let envelope):
-            receiveControl(envelope.value)
-            return nil
-        }
-    }
-
-    private func receiveControl(_ message: CodexJSON) {
+    private func receiveControl(_ envelope: SteelControlEnvelope, stamp: UUID) {
+        guard generation == stamp, socket != nil else { return }
+        let message = envelope.value
         if let id = message["id"] as? Int, let completion = clickPending.removeValue(forKey: id) {
             pendingTargets.removeValue(forKey:id)
             timeouts.removeValue(forKey:id)?.cancel()
@@ -387,7 +406,7 @@ final class SteelManualBrowser: ObservableObject {
         frameWorker?.cancel(); frameWorker = nil
         frameSeedTask?.cancel(); frameSeedTask = nil
         geometryRevision &+= 1
-        frameBuffer.clear(); lastPresentation = nil
+        frameBuffer.clear(); lastDecodeStart = nil
         currentFrame = nil
         if image != nil { image = nil }
     }
@@ -399,7 +418,7 @@ final class SteelManualBrowser: ObservableObject {
         frameWorker = Task {
             defer { if frameEpoch == epoch { frameWorker = nil } }
             while !Task.isCancelled, generation == stamp, frameEpoch == epoch, frameBuffer.hasFrame {
-                let delay = SteelFramePacing.delay(lastPresentation: lastPresentation, now: CACurrentMediaTime())
+                let delay = SteelFramePacing.delay(lastDecodeStart: lastDecodeStart, now: CACurrentMediaTime())
                 if delay > 0 {
                     do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                     catch { return }
@@ -408,6 +427,7 @@ final class SteelManualBrowser: ObservableObject {
                 // that originally woke the consumer.
                 guard generation == stamp, frameEpoch == epoch, !Task.isCancelled,
                       let newest = frameBuffer.take(), let encoded = newest.base64 else { return }
+                lastDecodeStart = CACurrentMediaTime()
                 guard let decoded = await decoder.decode(encoded) else { continue }
                 guard generation == stamp, frameEpoch == epoch, !Task.isCancelled,
                       newest.target == pageSession, !finishing else { return }
@@ -439,9 +459,9 @@ final class SteelManualBrowser: ObservableObject {
             refreshViewport(session: target)
         }
         currentFrame = frame
-        lastPresentation = CACurrentMediaTime()
         if image == nil || previous != frame.size { image = frame }
         framePublisher.send(frame)
+        SteelPerformanceTrace.event("Steel Frame Delivered")
     }
 
     private func cancelPending(target: String) {
@@ -459,8 +479,7 @@ final class SteelManualBrowser: ObservableObject {
         if method.hasPrefix("Input.") || method == "Runtime.evaluate" {
             guard session != nil, session == pageSession else { throw CancellationError() }
         }
-        sequence += 1
-        let id = sequence, stamp = generation
+        let id = sequence.next(), stamp = generation
         var value: CodexJSON = ["id":id, "method":method, "params":params]
         if let session { value["sessionId"] = session }
         let data = try JSONSerialization.data(withJSONObject: value)
@@ -687,16 +706,30 @@ final class SteelManualBrowser: ObservableObject {
                                "button": button, "buttons": button == "right" ? 2 : 1, "clickCount": 1]
         let up: CodexJSON = ["type": "mouseReleased", "x": Double(point.x), "y": Double(point.y),
                              "button": button, "buttons": 0, "clickCount": 1]
-        // Construct both requests before recording a possibly held remote
-        // pointer. No separate asynchronous send tasks may reorder down/up.
-        sequence += 1; let downID = sequence
-        sequence += 1; let upID = sequence
+        let result = try await orderedInputPair("Input.dispatchMouseEvent", down, up, page: page) {
+            // Mark a possibly held pointer only after wire construction.
+            lastMouse = point; mouseHeld = true; heldButton = button; heldTarget = activeTab
+        }
+        guard generation == stamp, pageSession == page else { throw CancellationError() }
+        // Even a missing press acknowledgment doesn't strand the pointer
+        // when Chromium explicitly confirms its release.
+        if result.1 { clearHeldMouse() }
+        guard result.0 && result.1 else { throw GatewayError("Browser click not confirmed") }
+    }
+
+    /// Both mouse and keyboard down/up are two ordered writes, not two RTTs.
+    /// In particular Enter/Backspace no longer build a two-RTT input queue.
+    private func orderedInputPair(_ method: String, _ down: CodexJSON, _ up: CodexJSON,
+                                  page: String, prepare: () -> Void = {}) async throws -> (Bool, Bool) {
+        guard pageSession == page, let socket else { throw CancellationError() }
+        let stamp = generation
+        let downID = sequence.next(), upID = sequence.next()
         func wire(_ id: Int, _ arguments: CodexJSON) throws -> URLSessionWebSocketTask.Message {
-            let value: CodexJSON = ["id": id, "method": "Input.dispatchMouseEvent", "params": arguments, "sessionId": page]
+            let value: CodexJSON = ["id": id, "method": method, "params": arguments, "sessionId": page]
             return .string(String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self))
         }
         let downWire = try wire(downID, down), upWire = try wire(upID, up)
-        lastMouse = point; mouseHeld = true; heldButton = button; heldTarget = activeTab
+        prepare()
         let result: (Bool, Bool) = await withCheckedContinuation { continuation in
             var replies: [Int: Bool] = [:]
             func finish(_ id: Int, _ success: Bool) {
@@ -722,6 +755,7 @@ final class SteelManualBrowser: ObservableObject {
                               clickPending[upID] != nil else { throw CancellationError() }
                         try await socket.send(message)
                     }
+                    if method == "Input.dispatchMouseEvent" { SteelPerformanceTrace.event("Steel Click Pair Written") }
                 } catch {
                     if generation == stamp {
                         completeClick(downID, success: false)
@@ -731,10 +765,11 @@ final class SteelManualBrowser: ObservableObject {
             }
         }
         guard generation == stamp, pageSession == page else { throw CancellationError() }
-        // Even a missing press acknowledgment doesn't strand the pointer
-        // when Chromium explicitly confirms its release.
-        if result.1 { clearHeldMouse() }
-        guard result.0 && result.1 else { throw GatewayError("Browser click not confirmed") }
+        if method == "Input.dispatchMouseEvent" {
+            if result.0 && result.1 { SteelPerformanceTrace.event("Steel Click Acknowledged") }
+            else { SteelPerformanceTrace.event("Steel Click Failed") }
+        }
+        return result
     }
 
     private func completeClick(_ id: Int, success: Bool) {
@@ -810,9 +845,12 @@ final class SteelManualBrowser: ObservableObject {
 
     func click(_ point: CGPoint, right: Bool = false) {
         guard SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
-        enqueue { page in
+        let accepted = enqueue(.action { page in
+            SteelPerformanceTrace.event("Steel Click Dequeued")
             try await self.clickPair(point, button: right ? "right" : "left", page: page)
-        }
+        })
+        if accepted { SteelPerformanceTrace.event("Steel Click Queued") }
+        else { SteelPerformanceTrace.event("Steel Click Rejected") }
     }
     func wheel(at point: CGPoint, dx: CGFloat, dy: CGFloat) {
         guard SteelGestureGeometry.validPoint(point, viewport:viewport), dx.isFinite, dy.isFinite else { return }
@@ -854,8 +892,9 @@ final class SteelManualBrowser: ObservableObject {
         enqueue { page in
             var down: CodexJSON = ["type":"rawKeyDown","key":key,"code":key,"windowsVirtualKeyCode":code,"nativeVirtualKeyCode":code]
             if key == "Enter" { down["text"] = "\r"; down["unmodifiedText"] = "\r"; down["type"] = "keyDown" }
-            _ = try await self.request("Input.dispatchKeyEvent", down, session: page)
-            _ = try await self.request("Input.dispatchKeyEvent", ["type":"keyUp","key":key,"code":key,"windowsVirtualKeyCode":code], session: page)
+            let result = try await self.orderedInputPair("Input.dispatchKeyEvent", down,
+                ["type":"keyUp","key":key,"code":key,"windowsVirtualKeyCode":code], page: page)
+            guard result.0 && result.1 else { throw GatewayError("Browser key not confirmed") }
         }
     }
     func paste() {

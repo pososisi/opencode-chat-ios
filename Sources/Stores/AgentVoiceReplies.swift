@@ -59,7 +59,12 @@ final class AgentVoiceReplies: ObservableObject {
     private func commit(_ mode: AgentVoiceReplyMode, key: String, notify: Bool = true) -> Bool {
         guard journalAvailable else { return false }
         var next = modes
-        next[key] = mode
+        // Plain-text chats arm one accepted command turn too. Drop their empty
+        // journal after a non-command final instead of growing one per chat.
+        if mode.automaticReplies == false, mode.attemptedMessageIDs.isEmpty,
+           mode.authorizedCommandTurns?.isEmpty != false {
+            next.removeValue(forKey: key)
+        } else { next[key] = mode }
         do {
             let data = try JSONEncoder().encode(next)
             guard data.count <= 8 * 1024 * 1024 else { return false }
@@ -74,13 +79,34 @@ final class AgentVoiceReplies: ObservableObject {
     /// authoritative empty conversation (never on an optimistic send).
     func activate(scope: String, conversationID: String, baselineAssistantIDs: Set<String>) {
         guard let key = key(scope: scope, conversationID: conversationID),
-              modes[key] == nil, modes.count < 1024, baselineAssistantIDs.count < 8192 else { return }
-        _ = commit(AgentVoiceReplyMode(baselineAssistantIDs: baselineAssistantIDs), key: key)
+              modes.count < 1024, baselineAssistantIDs.count < 8192 else { return }
+        if var mode = modes[key] {
+            guard mode.automaticReplies == false else { return }
+            mode.automaticReplies = true
+            _ = commit(mode, key: key)
+        } else {
+            _ = commit(AgentVoiceReplyMode(baselineAssistantIDs: baselineAssistantIDs), key: key)
+        }
+    }
+
+    /// The command must belong to the exact accepted user turn, never a
+    /// restored transcript, a remote turn, or a tool/stream snapshot.
+    func prepareCommands(scope: String, conversationID: String, baselineAssistantIDs: Set<String>, turnID: String) {
+        guard let key = key(scope: scope, conversationID: conversationID),
+              modes[key] != nil || modes.count < 1024, baselineAssistantIDs.count < 8192 else { return }
+        var mode = modes[key] ?? AgentVoiceReplyMode(baselineAssistantIDs: baselineAssistantIDs, automaticReplies: false)
+        mode.prepareCommands(baseline: baselineAssistantIDs, turnID: turnID)
+        _ = commit(mode, key: key, notify: false)
     }
 
     func enabled(scope: String, conversationID: String) -> Bool {
         guard let key = key(scope: scope, conversationID: conversationID) else { return false }
-        return modes[key] != nil
+        return modes[key].map { $0.automaticReplies != false } == true
+    }
+
+    func hasMode(scope: String, conversationID: String) -> Bool {
+        guard let key = key(scope: scope, conversationID: conversationID), let mode = modes[key] else { return false }
+        return mode.automaticReplies != false || mode.authorizedCommandTurns?.isEmpty == false
     }
 
     var isBusy: Bool { active != nil }
@@ -89,7 +115,8 @@ final class AgentVoiceReplies: ObservableObject {
     }
 
     func record(scope: String, conversationID: String, messageID: String) -> VoiceNoteRecord? {
-        guard let key = key(scope: scope, conversationID: conversationID), modes[key] != nil || !journalAvailable else { return nil }
+        guard let key = key(scope: scope, conversationID: conversationID),
+              modes[key]?.attemptedMessageIDs.contains(messageID) == true || !journalAvailable else { return nil }
         return VoiceNoteStore.record(scope: scope, conversationID: conversationID, messageID: "assistant:" + messageID)
     }
 
@@ -100,8 +127,8 @@ final class AgentVoiceReplies: ObservableObject {
 
     func failed(scope: String, conversationID: String, messageID: String) -> Bool {
         guard let key = key(scope: scope, conversationID: conversationID),
-              record(scope: scope, conversationID: conversationID, messageID: messageID) == nil else { return false }
-        return modes[key]?.failedMessageIDs.contains(messageID) == true
+              modes[key]?.failedMessageIDs.contains(messageID) == true else { return false }
+        return record(scope: scope, conversationID: conversationID, messageID: messageID) == nil
     }
 
     func cancel(scope: String, conversationID: String) {
@@ -116,13 +143,16 @@ final class AgentVoiceReplies: ObservableObject {
         guard isCurrent(), !VoiceMessageRecorder.microphoneInUse, active == nil,
               let key = key(scope: scope, conversationID: conversationID), var mode = modes[key] else { return }
         for candidate in candidates {
-            guard mode.reserve(candidate), let text = candidate.speechText else { continue }
+            guard mode.reserve(candidate), let text = candidate.speechText else {
+                if mode.consumeFinalWithoutSpeech(candidate), !commit(mode, key: key, notify: false) { return }
+                continue
+            }
             if record(scope: scope, conversationID: conversationID, messageID: candidate.messageID) != nil {
                 mode.markSucceeded(candidate.messageID)
                 guard commit(mode, key: key, notify: false) else { return }
                 continue
             }
-            guard let selection = AgentVoiceSelection.make(store: store, text: text) else {
+            guard let selection = AgentVoiceSelection.make(store: store, text: text, requested: candidate.requestedProvider) else {
                 mode.markFailed(candidate.messageID)
                 mode.proposeSetup(messageID: candidate.messageID, language: AgentSynthesisLanguage.detect(text))
                 if !commit(mode, key: key) { return }
@@ -142,7 +172,7 @@ final class AgentVoiceReplies: ObservableObject {
               let key = key(scope: scope, conversationID: conversationID), var mode = modes[key],
               record(scope: scope, conversationID: conversationID, messageID: candidate.messageID) == nil,
               mode.reserveExplicitRetry(candidate), let text = candidate.speechText else { return }
-        guard let selection = AgentVoiceSelection.make(store: store, text: text) else {
+        guard let selection = AgentVoiceSelection.make(store: store, text: text, requested: candidate.requestedProvider) else {
             mode.markFailed(candidate.messageID)
             mode.proposeSetup(messageID: candidate.messageID, language: AgentSynthesisLanguage.detect(text))
             _ = commit(mode, key: key)
@@ -157,6 +187,14 @@ final class AgentVoiceReplies: ObservableObject {
                        text: String, selection: AgentVoiceSelection, store: AppStore,
                        isCurrent: @escaping @MainActor () -> Bool) {
         let job = Job(ticket: UUID(), scope: scope, conversationID: conversationID, messageID: candidate.messageID)
+        // Freeze all eligible fallback routes before any provider receives
+        // text. Each route is distinct, compatible and enabled; a later key,
+        // provider or policy change can only cancel, never add a new route.
+        let attemptRoutes = AgentVoiceReplyPolicy.fallbackRoutes(initial: selection,
+            allowFallback: candidate.requestedProvider == nil, limit: SpeechProvider.allCases.count,
+            provider: { $0.provider }, next: { excluded in
+                AgentVoiceSelection.make(store: store, text: text, excluding: excluded)
+            })
         active = job
         revision = UUID()
         task = Task { @MainActor in
@@ -166,15 +204,34 @@ final class AgentVoiceReplies: ObservableObject {
                 }
             }
             do {
-                let parts = try await selection.synthesize(text: text, store: store, valid: {
-                    self.active?.ticket == job.ticket && isCurrent() && !VoiceMessageRecorder.microphoneInUse
-                })
+                func valid() -> Bool {
+                    self.active?.ticket == job.ticket && isCurrent() && !VoiceMessageRecorder.microphoneInUse &&
+                        store.agentVoicePolicyRevision == selection.policyRevision
+                }
+                var winner: (route: AgentVoiceSelection, parts: [Data])?
+                for route in attemptRoutes {
+                    try Task.checkCancellation()
+                    guard valid(), route.isCurrent(store: store, text: text) else { throw CancellationError() }
+                    do {
+                        let parts = try await route.synthesize(text: text, store: store, valid: valid)
+                        winner = (route, parts)
+                        break
+                    } catch is AgentVoiceSelection.ProviderFailure {
+                        // The entire failed provider output is local and
+                        // discarded. Never splice chunks across voices, or
+                        // retry a provider after a failure during this job.
+                        try Task.checkCancellation()
+                        guard valid(), route.isCurrent(store: store, text: text) else { throw CancellationError() }
+                    }
+                }
+                guard let winner else { throw VoiceAudioError.speechFailed }
+                let parts = winner.parts
+                let successfulSelection = winner.route
                 try Task.checkCancellation()
                 let conversion = Task.detached(priority: .utility) { try AgentVoiceReplyAudio.merge(parts) }
                 let rendered = try await withTaskCancellationHandler(operation: { try await conversion.value }, onCancel: { conversion.cancel() })
                 try Task.checkCancellation()
-                guard active?.ticket == job.ticket, isCurrent(), !VoiceMessageRecorder.microphoneInUse,
-                      selection == AgentVoiceSelection.make(store: store, text: text) else { throw CancellationError() }
+                guard valid(), successfulSelection.isCurrent(store: store, text: text) else { throw CancellationError() }
                 let playable = try AVAudioPlayer(data: rendered.data)
                 guard playable.duration.isFinite, playable.duration > 0 else { throw VoiceAudioError.exportFailed }
                 _ = try VoiceNoteStore.save(data: rendered.data, filename: "agent-voice.wav", duration: rendered.duration,
@@ -191,7 +248,27 @@ final class AgentVoiceReplies: ObservableObject {
     }
 }
 
+private extension AgentVoiceReplyCandidate {
+    var requestedProvider: SpeechProvider? {
+        switch command?.provider {
+        case "system": return .system
+        case "voicestudio": return .voiceStudio
+        case "supertonic": return .supertonic
+        case "openai": return .openAI
+        case "elevenlabs": return .elevenLabs
+        case "azurespeech": return .azureSpeech
+        case "groq": return .groq
+        case "speechmatics": return .speechmatics
+        case "deepgram": return .deepgram
+        default: return nil
+        }
+    }
+}
+
 private struct AgentVoiceSelection: Equatable {
+    let policyRevision: UUID
+    let excluded: Set<SpeechProvider>
+    var requested: SpeechProvider? = nil
     let selected: SpeechProvider
     let provider: SpeechProvider
     let language: String
@@ -201,14 +278,11 @@ private struct AgentVoiceSelection: Equatable {
     let credentialFingerprint: String?
     var voiceStudioSelection: VoiceStudioSpeechSelection? = nil
 
-    @MainActor static func make(store: AppStore, text: String, language explicitLanguage: String? = nil) -> AgentVoiceSelection? {
-        let selected = store.speechProvider
-        let local = selected == .system ||
-            (selected == .groq && store.groqTTSMode == .system) ||
-            (selected == .speechmatics && store.speechmaticsTTSMode == .system) ||
-            (selected == .deepgram && store.deepgramTTSMode == .system)
+    @MainActor static func make(store: AppStore, text: String, language explicitLanguage: String? = nil,
+                                requested: SpeechProvider? = nil, excluding: Set<SpeechProvider> = []) -> AgentVoiceSelection? {
         let language = explicitLanguage ?? AgentSynthesisLanguage.detect(text)
-        if local {
+        guard let selected = store.agentVoiceProvider(for: text, language: language, preferred: requested, excluding: excluding) else { return nil }
+        if selected == .system {
             let desired: String
             switch language {
             case "ru": desired = "ru-RU"
@@ -222,21 +296,16 @@ private struct AgentVoiceSelection: Equatable {
             }
             guard let voice = SystemVoicePreferences.voice(language: desired),
                   voice.language.split(separator: "-").first.map(String.init) == language else { return nil }
-            return AgentVoiceSelection(selected: selected, provider: .system, language: language,
+            return AgentVoiceSelection(policyRevision: store.agentVoicePolicyRevision, excluded: excluding, requested: requested, selected: selected, provider: .system, language: language,
                 configuration: voice.identifier, appleVoiceID: voice.identifier, appleRate: SystemVoicePreferences.rate, credentialFingerprint: nil)
         }
         if selected == .voiceStudio {
-            guard let voiceStudio = store.voiceStudioSpeechSelection() else { return nil }
-            return AgentVoiceSelection(selected: selected, provider: selected, language: language,
+            guard let voiceStudio = store.voiceStudioSpeechSelection(provider: selected) else { return nil }
+            return AgentVoiceSelection(policyRevision: store.agentVoicePolicyRevision, excluded: excluding, requested: requested, selected: selected, provider: selected, language: language,
                 configuration: "", appleVoiceID: nil, appleRate: nil,
                 credentialFingerprint: voiceStudio.snapshot.credentialFingerprint, voiceStudioSelection: voiceStudio)
         }
-        // Only an explicitly selected and configured compatible provider can
-        // receive this reply. No cloud or Apple fallback on selected failure.
-        guard (!store.voiceTTSRequiresEnglish || language == "en"),
-              (selected != .deepgram || ["ru", "en"].contains(language)),
-              store.voiceUsesProviderTTS(for: text, language: language),
-              let credentialFingerprint = store.agentVoiceCredentialFingerprint() else { return nil }
+        guard let credentialFingerprint = store.agentVoiceCredentialFingerprint(for: selected) else { return nil }
         let detail: String
         switch selected {
         case .system, .voiceStudio: return nil
@@ -246,11 +315,19 @@ private struct AgentVoiceSelection: Equatable {
         case .deepgram: detail = (language == "ru" ? store.deepgramRussianVoice : store.deepgramEnglishVoice).rawValue
         case .elevenLabs: detail = store.elevenLabsVoiceID + "|" + String(store.elevenLabsSpeed)
         case .azureSpeech: detail = (store.azureSpeechVoiceIDs[language] ?? "") + "|" + String(store.azureSpeechSpeed)
-        case .supertonic: detail = SupertonicVoiceClient.selectedVoice
+        case .supertonic: detail = SupertonicVoiceClient.selectedVoice + "|" + String(UserDefaults.standard.double(forKey: SupertonicVoiceClient.speedStorageKey))
         }
-        return AgentVoiceSelection(selected: selected, provider: selected, language: language,
+        return AgentVoiceSelection(policyRevision: store.agentVoicePolicyRevision, excluded: excluding, requested: requested, selected: selected, provider: selected, language: language,
                                    configuration: detail, appleVoiceID: nil, appleRate: nil, credentialFingerprint: credentialFingerprint)
     }
+
+    @MainActor func isCurrent(store: AppStore, text: String) -> Bool {
+        self == Self.make(store: store, text: text, requested: requested, excluding: excluded)
+    }
+
+    /// Only failures thrown during the actual provider synthesis may select a
+    /// fallback. Local merge/storage faults and cancelled/stale jobs must not.
+    struct ProviderFailure: Error {}
 
     @MainActor func synthesize(text: String, store: AppStore, valid: @MainActor () -> Bool) async throws -> [Data] {
         let limit: Int
@@ -265,24 +342,34 @@ private struct AgentVoiceSelection: Equatable {
         var byteCount = 0
         for chunk in chunks {
             try Task.checkCancellation()
-            guard valid(), self == Self.make(store: store, text: text) else { throw CancellationError() }
+            guard valid(), isCurrent(store: store, text: text) else { throw CancellationError() }
             let data: Data
-            if provider == .system {
-                guard let appleVoiceID, let voice = AVSpeechSynthesisVoice(identifier: appleVoiceID),
-                      let appleRate else { throw VoiceAudioError.speechFailed }
-                data = try await VoiceAudioEngine().synthesizeSystemSpeech(text: chunk, voice: voice, rate: appleRate)
-            } else if provider == .voiceStudio {
-                guard let voiceStudioSelection else { throw VoiceAudioError.speechFailed }
-                data = try await store.voiceStudioSpeech(text: chunk, selection: voiceStudioSelection)
-            } else if provider == .deepgram {
-                guard let voice = DeepgramVoice(rawValue: configuration) else { throw VoiceAudioError.speechFailed }
-                data = try await store.deepgramSpeech(text: chunk, voice: voice)
-            } else {
-                data = try await store.voiceSpeech(text: chunk, language: language)
+            do {
+                if provider == .system {
+                    guard let appleVoiceID, let voice = AVSpeechSynthesisVoice(identifier: appleVoiceID),
+                          let appleRate else { throw CancellationError() }
+                    data = try await VoiceAudioEngine().synthesizeSystemSpeech(text: chunk, voice: voice, rate: appleRate)
+                } else if provider == .voiceStudio {
+                    guard let voiceStudioSelection else { throw CancellationError() }
+                    data = try await store.voiceStudioSpeech(text: chunk, selection: voiceStudioSelection)
+                } else if provider == .deepgram {
+                    guard let voice = DeepgramVoice(rawValue: configuration) else { throw CancellationError() }
+                    data = try await store.deepgramSpeech(text: chunk, voice: voice)
+                } else {
+                    data = try await store.voiceSpeech(text: chunk, language: language, provider: provider)
+                }
+            } catch {
+                try Task.checkCancellation()
+                guard valid(), isCurrent(store: store, text: text),
+                      !(error is CancellationError), (error as? URLError)?.code != .cancelled,
+                      !(error is VoiceProviderHTTPS.TransportError) else { throw CancellationError() }
+                throw ProviderFailure()
             }
             try Task.checkCancellation()
-            guard valid(), self == Self.make(store: store, text: text) else { throw CancellationError() }
-            guard !data.isEmpty else { throw VoiceAudioError.exportFailed }
+            guard valid(), isCurrent(store: store, text: text) else { throw CancellationError() }
+            // Definite non-audio is a failed provider reply, not a local
+            // merge/storage fault. A ranked route may try the next provider.
+            guard AgentVoiceReplyPolicy.audioContainerExtension(data) != nil else { throw ProviderFailure() }
             byteCount += data.count
             guard byteCount <= 32 * 1024 * 1024 else { throw VoiceAudioError.exportFailed }
             result.append(data)
@@ -316,10 +403,7 @@ private enum AgentVoiceReplyAudio {
         var channels: AVAudioChannelCount = 0
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
-            let ext: String
-            if part.starts(with: Data("RIFF".utf8)) && part.count >= 12 && part.dropFirst(8).prefix(4) == Data("WAVE".utf8) { ext = "wav" }
-            else if part.starts(with: Data("caff".utf8)) { ext = "caf" }
-            else { throw VoiceAudioError.exportFailed }
+            guard let ext = AgentVoiceReplyPolicy.audioContainerExtension(part) else { throw VoiceAudioError.exportFailed }
             let url = root.appendingPathComponent("part-\(index).\(ext)")
             try part.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             let reader = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)

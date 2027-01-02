@@ -7,6 +7,8 @@ struct OpenedMenuCard: View {
     let api: CodexGateway?
     let directory: String
     let sessionID: String
+    let sourceID: String
+    let onReceipt: (OpenedMenuReceipt, String) -> Bool
     let onCatalog: (String) -> Void
 
     @EnvironmentObject private var store: AppStore
@@ -18,7 +20,7 @@ struct OpenedMenuCard: View {
     @State private var working = false
     @State private var status: String?
     @State private var complete = false
-    @State private var resultForAgent: String?
+    @State private var receiptNotice: Bool?
     @State private var baseline: OpenedMenuReceipt.State?
     @State private var openedScope: String?
     @State private var openedService: String?
@@ -104,17 +106,12 @@ struct OpenedMenuCard: View {
             }
             if let status { Text(verbatim: status).font(.caption).foregroundStyle(complete ? AppTheme.mint : .secondary) }
             if !complete { buttons }
-            if let resultForAgent {
-                ChatWordText(tr("Статус сохранён в контексте чата для следующего запроса.", "Status saved to this chat for the next agent turn.", "Статус збережено в контексті чату для наступного запиту."), field: "menu.\(service).\(request.action).104")
+            if let receiptNotice {
+                ChatWordText(receiptNotice
+                    ? tr("Статус передаётся агенту автоматически.", "Status is sent to the agent automatically.", "Статус передається агенту автоматично.")
+                    : tr("Статус сохранён для следующего запроса.", "Status saved for the next request.", "Статус збережено для наступного запиту."),
+                    field: "menu.\(service).\(request.action).104")
                     .font(.caption2).foregroundStyle(.secondary)
-                Button {
-                    // Optionally prepare a message for an immediate answer;
-                    // normal result delivery is session context, not a paid turn.
-                    onCatalog(resultForAgent)
-                } label: {
-                    Label(tr("Передать результат агенту", "Share result with agent", "Передати результат агенту"), systemImage: "text.badge.checkmark")
-                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
-                }.nativeStretchActionButton(prominent: false).tint(AppTheme.accent)
             }
         }
         .padding(14)
@@ -194,7 +191,7 @@ struct OpenedMenuCard: View {
     private func beginSettings(binding: Bool = false) {
         guard !working else { return }
         status = nil
-        resultForAgent = nil
+        receiptNotice = nil
         xtoolObserved = nil
         matchedPlugin = false
         let target = binding ? "codemagic-bind" : service
@@ -260,7 +257,15 @@ struct OpenedMenuCard: View {
         case .installed: status = tr("Обнаружены установленные инструменты", "Installed tools observed", "Виявлено встановлені інструменти")
         case .reviewed: status = tr("Раздел просмотрен", "Settings section reviewed", "Розділ переглянуто")
         }
-        resultForAgent = "Opened Chat integration status: " + receipt.service + (receipt.plugin.map { " (" + $0 + ")" } ?? "") + " = " + receipt.state.rawValue + ". Historical owner-confirmed observation only."
+        // Only the actual submission boundary consumes the durable slot.
+        // A pending queue that disappears with the chat remains retryable if
+        // the owner deliberately opens this card again.
+        if receipt.canNotifyAutomatically,
+           !OpenedHiddenReceiptTurns.wasAttempted(receipt, scope: scope, session: sessionID, source: sourceID) {
+            receiptNotice = onReceipt(receipt, scope)
+        } else {
+            receiptNotice = false
+        }
     }
 
     private func verify() {

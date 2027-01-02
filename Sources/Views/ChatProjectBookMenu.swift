@@ -23,7 +23,7 @@ final class ChatProjectBookMenuState: ObservableObject {
 
     func append(to tree: inout NativeMenuTree, scope: ChatProjectBookScope?, enabled: Bool, current: @escaping Current) {
         guard let scope, observation?.canConnect(in: scope) == true, !connecting, current(scope) else { return }
-        tree.item("chat.obsidian.connect", CatalogLanguage.text("Подключить книгу", "Connect book", "Підключити книгу"),
+        tree.item("project.obsidian.connect", CatalogLanguage.text("Подключить книгу", "Connect book", "Підключити книгу"),
                   symbol: "book.closed", enabled: enabled) { [weak self] in
             guard let self, enabled, current(scope), self.observation?.canConnect(in: scope) == true, !self.connecting else { return }
             self.confirmation = scope
@@ -49,7 +49,8 @@ final class ChatProjectBookMenuState: ObservableObject {
         do {
             let result = try await request(scope, false)
             guard generation == token, current(scope), !Task.isCancelled else { return }
-            observation = .init(scope: scope, receipt: result)
+            let next = ChatProjectBookObservation(scope: scope, receipt: result)
+            if observation != next { observation = next }
             lastChecked = Date()
             if result != .current(.absent) { cancelConfirmation() }
         } catch {

@@ -1310,8 +1310,8 @@ export function createEnsembleEngine({cwd,stateDir,env=process.env,toolInstructi
         const instructions=primaryOnly?'':await toolInstructions?.({threadId:t.id,cwd:t.cwd,writable:!planning})||''
         turn.openedLatency.instructionsMs=Math.max(0,Math.round(performance.now()-instructionsBegin))
         const description=primaryOnly?[prompt,
-          'Answer this ordinary greeting directly and briefly in the user’s language. Do not plan, consult a worker, inspect the project or use integrations. Post your actual answer to the user, following the managed team-say completion protocol.',aliasInstructions].join('\n\n'):[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
-          params.openedClientReceiptContext||'',aliasInstructions,
+          'Answer this ordinary greeting directly and briefly in the user’s language. Do not plan, consult a worker, inspect the project or use integrations. Post your actual answer to the user, following the managed team-say completion protocol.',params.openedClientVoiceContext||'',aliasInstructions].filter(Boolean).join('\n\n'):[prompt,history?'Previous team findings (context only):\n'+history:'',instructions,
+          params.openedClientReceiptContext||'',params.openedClientVoiceContext||'',aliasInstructions,
           'Work only in the chosen project, do not commit, publish, merge or share attachments without owner instruction. Native terminal approvals must not be bypassed. Use the provided team-say command to post your actual user-facing answer to the team feed (not just a completion marker); terminal-only output is not visible in Opened Chat. Do not send duplicate answers.',directChatAvailable?'Post the final answer to user. For ordinary small talk or simple questions respond directly without a forced implementation plan or reviewer loop. Coordinate only actual needed work.': '',planning?advisoryPlanInstruction:''].filter(Boolean).join('\n\n')
         const launches=[]
         if(managed)for(let i=0;i<runningMembers.length;i++)if(activeRoleModels[roles[i]]===undefined)members.refreshBaseLaunch(runningMembers[i])

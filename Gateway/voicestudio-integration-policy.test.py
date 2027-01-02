@@ -10,10 +10,11 @@ keychain = read('Sources/Network/KeychainStore.swift')
 menu = read('Sources/Views/OpenedMenuEvidence.swift')
 assert 'clientRow(.voiceStudio,' not in settings and 'agentRow(.voiceStudio,' in settings
 assert 'VoiceStudioPreferences.authorize(tts: false' not in settings + ui and 'VoiceStudioPreferences.authorize(tts: true' in settings and 'VoiceStudioPreferences.authorize(tts: true' in ui
-assert 'snapshot.configuration.endpoint' in settings and 'target.configuration.endpoint' in ui
+assert 'store.selectAgentVoice(.voiceStudio)' not in ui and 'value.ttsReady && !value.ttsAuthorized' in ui
+assert 'target.configuration.endpoint' in ui and 'Разрешить передачу текста серверу' in ui
 assert 'VoiceStudioPreferences.isCurrent(target)' in ui and 'sttSection' not in ui
 assert 'case "voicestudio": VoiceStudioSettings()' in read('Sources/Views/CodexIntegrations.swift')
-assert 'ttsAuthorized' in menu and 'sttAuthorized' not in menu and '.credentialFingerprint' not in menu
+assert 'store.agentVoiceReady(.voiceStudio)' in menu and 'sttAuthorized' not in menu and '.credentialFingerprint' not in menu
 assert 'opened.voicestudio.credentials.configuration' in keychain.split('static func save(',1)[0]
 assert 'name == "opened.voicestudio.credentials.configuration"' in keychain
 shared = keychain.split('enum SharedIntegrationCredentials',1)[1].split('static func suppressionSlot',1)[0]

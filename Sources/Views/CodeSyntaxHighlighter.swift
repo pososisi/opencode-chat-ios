@@ -19,6 +19,7 @@ enum CodeSyntaxHighlighter {
     private static let cache: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = 64
+        cache.totalCostLimit = 4 * 1024 * 1024
         return cache
     }()
 
@@ -36,7 +37,8 @@ enum CodeSyntaxHighlighter {
         }
 
         let value = build(code: code, profile: profile)
-        cache.setObject(Box(value), forKey: key)
+        let cost = key.length * 8 + 64
+        if cost <= 512 * 1024 { cache.setObject(Box(value), forKey: key, cost: cost) }
         return value
     }
 

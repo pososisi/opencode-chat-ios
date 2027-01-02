@@ -58,6 +58,8 @@ struct XtoolImportControl: View {
     @State private var choosing = false
     @State private var preferBackground = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
+    @State private var localFolderExpanded = false
     @State private var localArchives: [URL] = []
     @State private var localFolderError: String?
     @State private var candidate: URL?
@@ -221,7 +223,7 @@ struct XtoolImportControl: View {
                     Text(verbatim: tr("Завершается текущая операция на другом сервере.", "Finishing the current operation on another server.", "Завершується поточна операція на іншому сервері."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають")) {
+                DisclosureGroup(tr("Если «Файлы» зависают", "If Files gets stuck", "Якщо «Файли» зависають"), isExpanded: $localFolderExpanded) {
                     Text(verbatim: tr("Если «Файлы» не открывают архив, переместите только XIP в «На iPhone → Opened chat → Xcode» и выберите его здесь.",
                                       "If Files cannot open the archive, move just the XIP to On My iPhone → Opened chat → Xcode and select it here.",
                                       "Якщо «Файли» не відкривають архів, перемістіть лише XIP до «На iPhone → Opened chat → Xcode» та виберіть його тут."))
@@ -230,9 +232,6 @@ struct XtoolImportControl: View {
                         Button { accept(XtoolPickerReceipt(url: url)) } label: {
                             Label(url.lastPathComponent, systemImage: "doc.zipper")
                         }.disabled(disabled || unsupported || choosing || coordinator.hasOtherTransfer(scope: importScope))
-                    }
-                    Button { refreshLocalArchives() } label: {
-                        Label(tr("Обновить список", "Refresh list", "Оновити список"), systemImage: "arrow.clockwise")
                     }
                     if let localFolderError { Text(verbatim: localFolderError).font(.caption2).foregroundStyle(.secondary) }
                 }
@@ -262,6 +261,8 @@ struct XtoolImportControl: View {
         }
         .onAppear { coordinator.reconnect(host: host, store: store); refreshLocalArchives(); deliverCompletion() }
         .onChange(of: completionKey) { _ in deliverCompletion() }
+        .onChange(of: pullRefreshRevision) { _ in refreshLocalArchives() }
+        .onChange(of: localFolderExpanded) { shown in if shown { refreshLocalArchives() } }
         .onChange(of: activeTransfer) { active in if active { clearCandidate(); choosing = false } }
         .onChange(of: importScope) { _ in
             coordinator.reconnect(host: host, store: store)

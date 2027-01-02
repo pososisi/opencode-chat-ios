@@ -12,7 +12,7 @@ for file,kind in [("GraphifySettings.swift",".graphify"),("BrowserDevelopmentCLI
 # Built-in reference catalog has no activation UI. Obsidian creation lives in chat, not settings.
 assert 'ManagedIntegrationToggle' not in read("Sources/Views/AgentSkillsSettings.swift")
 obsidian=read("Sources/Views/ObsidianSettings.swift")
-assert 'ManagedIntegrationToggle' not in obsidian and 'Create project book' not in obsidian and 'Check status' in obsidian
+assert 'ManagedIntegrationToggle' not in obsidian and 'Create project book' not in obsidian and '.refreshable { if connected && !busy { await check() } }' in obsidian
 assert 'name == "xtool"' in source
 assert 'api.egmNativeSupported && api.integrationIsolationSupported && canToggle' in read("Sources/Views/AgentSkillsSettings.swift")
 server=read("Gateway/server.mjs")

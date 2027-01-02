@@ -34,7 +34,10 @@ workflows:
           xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/CLICredentials.swift Sources/Models/CLICredentialRequest.swift Support/cli-credential-request.test.swift -o build/cli-credential-request-test
           build/cli-credential-request-test
           python3 Gateway/cli-hub-reopen.test.py
+          python3 Support/cli-navigation.test.py
+          python3 Support/opencode-connection-scope.test.py
           python3 Gateway/cli-credential-card-policy.test.py
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/automatic-menu-receipts-policy.test.py
           SWIFTC="$(xcrun -f swiftc)" python3 Gateway/cli-credential-client.test.py
           xcrun swiftc Sources/Models/TelegramAccount.swift Sources/Models/TelegramPhoneLogin.swift Support/telegram-phone-login.test.swift -o build/telegram-phone-login-test
           build/telegram-phone-login-test
@@ -54,6 +57,7 @@ workflows:
           build/diagnostics-safety-test
           xcrun swiftc Sources/Models/EngineProfiles.swift Support/engine-profiles.test.swift -o build/engine-profiles-test
           build/engine-profiles-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/inactive-engine-policy.test.py
           python3 Gateway/integration-keychain-selection.test.py
           python3 Gateway/integration-card-layout.test.py
           { echo 'import Foundation'; sed -n '/^enum SharedIntegrationCredentials {/,/^}/p' Sources/Network/KeychainStore.swift; } > build/shared-integration-credentials-fixture.swift
@@ -63,6 +67,12 @@ workflows:
           build/opencode-transport-policy-test
           xcrun swiftc Sources/Models/ChatScrollPolicy.swift Support/chat-scroll-policy.test.swift -o build/chat-scroll-policy-test
           build/chat-scroll-policy-test
+          xcrun swiftc Sources/Models/WorkspaceChatListOrder.swift Support/workspace-chat-list-order.test.swift -o build/workspace-chat-list-order-test
+          build/workspace-chat-list-order-test
+          xcrun swiftc -O Sources/Models/WorkspaceTextMetrics.swift Support/workspace-text-metrics.test.swift -o build/workspace-text-metrics-test
+          build/workspace-text-metrics-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/chat-render-cache.test.py
+          python3 Gateway/message-model-label.test.py
           xcrun swiftc Sources/Models/SteelBrowserGrouping.swift Support/steel-browser-grouping.test.swift -o build/steel-browser-grouping-test
           build/steel-browser-grouping-test
           xcrun swiftc Sources/Models/SteelPageTarget.swift Support/steel-page-target.test.swift -o build/steel-page-target-test
@@ -76,6 +86,8 @@ workflows:
           SWIFTC="$(xcrun -f swiftc)" python3 Gateway/steel-click-wire.test.py
           xcrun swiftc Sources/Models/ComposerMediaPolicy.swift Support/composer-media-policy.test.swift -o build/composer-media-policy-test
           build/composer-media-policy-test
+          xcrun swiftc Sources/Models/ComposerAttachmentGeometry.swift Support/composer-attachment-geometry.test.swift -o build/composer-attachment-geometry-test
+          build/composer-attachment-geometry-test
           xcrun swiftc Sources/Models/ProcessActionKind.swift Support/process-action-kind.test.swift -o build/process-action-kind-test
           build/process-action-kind-test
           xcrun swiftc Sources/Models/EnsembleClientObservation.swift Support/ensemble-client-observation.test.swift -o build/ensemble-client-observation-test
@@ -97,6 +109,9 @@ workflows:
           build/voice-composer-geometry-test
           xcrun swiftc Sources/Models/AgentVoiceReplyPolicy.swift Support/agent-voice-reply.test.swift -o build/agent-voice-reply-test
           build/agent-voice-reply-test
+          xcrun swiftc Sources/Models/SpeechModels.swift Sources/Models/AgentVoiceCapabilities.swift Support/agent-voice-capabilities.test.swift -o build/agent-voice-capabilities-test
+          build/agent-voice-capabilities-test
+          python3 Gateway/agent-voice-capabilities-policy.test.py
           xcrun swiftc Sources/Stores/VoiceNoteStore.swift Support/voice-note-storage.test.swift -o build/voice-note-storage-test
           python3 -c 'import wave,pathlib; p=pathlib.Path("build"); [(lambda w,n: (w.setnchannels(1),w.setsampwidth(2),w.setframerate(16000),w.writeframes(bytes(n*2)),w.close()))(wave.open(str(p/f"voice-fixture-{i}.wav"),"wb"),n) for i,n in enumerate((4000,5600))]'
           afconvert -f m4af -d aac build/voice-fixture-0.wav build/voice-fixture-0.m4a
@@ -125,6 +140,7 @@ workflows:
           if [ "$(uname -s)" = Linux ]; then python3 Gateway/opencode-project-attachment.test.py; fi
           python3 Gateway/menu-stability.test.py
           python3 Gateway/native-menu-accent.test.py
+          python3 Gateway/chat-floating-chrome.test.py
           python3 Gateway/attachment-popup-policy.test.py
           xcrun swiftc Sources/Network/GitHubDeviceOAuth.swift Support/github-device-oauth.test.swift -o build/github-device-oauth-test
           build/github-device-oauth-test
@@ -164,11 +180,20 @@ workflows:
           python3 Gateway/tinyasr-only-ui.test.py
           xcrun swiftc Sources/Models/TinyASRAutomaticLanguage.swift Support/tinyasr-automatic-language.test.swift -o build/tinyasr-automatic-language-test
           build/tinyasr-automatic-language-test
+          python3 Support/tinyasr-routing-policy.test.py
           SWIFTC="$(xcrun -f swiftc)" python3 Support/chat-voice-menu.test.py
           python3 Gateway/chat-voice-menu-policy.test.py
           xcrun swiftc Sources/Models/ProviderOAuthCatalog.swift Support/provider-oauth-catalog.test.swift -o build/provider-oauth-catalog-test
           build/provider-oauth-catalog-test
           python3 Support/provider-oauth-catalog-ui.test.py
+          python3 Support/pull-to-refresh-policy.test.py
+          xcrun swiftc Sources/Models/XtoolInstallProgress.swift Support/xtool-install-progress.test.swift -o build/xtool-install-progress-test
+          build/xtool-install-progress-test
+          xcrun swiftc Sources/Models/ConnectionTrace.swift Support/connection-trace.test.swift -o build/connection-trace-test
+          build/connection-trace-test
+          python3 Support/connection-trace-ui.test.py
+          xcrun swiftc Sources/Models/AppMemoryFootprint.swift Support/app-memory-footprint.test.swift -o build/app-memory-footprint-test
+          build/app-memory-footprint-test
 
       - name: Fetch and verify local TinyASR models
         script: |

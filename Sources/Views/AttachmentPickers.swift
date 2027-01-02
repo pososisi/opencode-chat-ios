@@ -581,7 +581,7 @@ private struct ComposerMiniGallery: View {
                 .accessibilityAction(named: Text(verbatim: t("Закрыть", "Close", "Закрити"))) { onCancel() }
 
             if let assets = library.assets, library.canBrowse {
-                ComposerLibraryGrid(assets: assets, selection: items, limit: maxSelectionCount, onToggle: toggle)
+                ComposerLibraryGrid(assets: assets, selection: items, limit: maxSelectionCount, thumbnails: library.thumbnails, onToggle: toggle)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 14) {
@@ -842,6 +842,8 @@ struct ComposerMediaTile: View {
     var size: CGFloat = 88
     var showsRemove = true
     @State private var image: UIImage?
+    @State private var thumbnailImage: UIImage?
+    @State private var loadedIdentity: UUID?
     @State private var duration: String?
     @State private var videoPreview: WorkspacePreviewPayload?
     @State private var previewDirectory: URL?
@@ -911,7 +913,7 @@ struct ComposerMediaTile: View {
                     .accessibilityLabel(Text(verbatim: name))
                 } else if isImage {
                     if let image {
-                        InteractiveImagePreview(image: image, maxHeight: size, squareThumbnailSize: size)
+                        InteractiveImagePreview(image: image, maxHeight: size, squareThumbnailSize: size, thumbnailImage: thumbnailImage)
                     } else {
                         ZStack {
                             Rectangle().fill(AppTheme.controlFill)
@@ -943,13 +945,21 @@ struct ComposerMediaTile: View {
         }
         .frame(width: size, height: size)
         .task(id: identity) {
+            // Lazy grids can reappear during a scroll. Keep completed media
+            // for this immutable attachment, instead of refetching/decoding.
+            guard loadedIdentity != identity else { return }
             image = nil
+            thumbnailImage = nil
             duration = nil
             if isVideo {
                 await loadVideoThumbnail()
             } else if isImage, !Task.isCancelled {
-                image = UIImage(data: data)
+                let images = await ComposerMediaRendition.worker.imagePair(data: data, maxPixels: 480)
+                guard !Task.isCancelled else { return }
+                image = images?.original
+                thumbnailImage = images?.thumbnail
             }
+            if !Task.isCancelled, image != nil { loadedIdentity = identity }
         }
         .sheet(item: $videoPreview, onDismiss: cleanupPreview) { payload in
             NativeWorkspacePreview(payload: payload)
@@ -957,23 +967,11 @@ struct ComposerMediaTile: View {
         .onDisappear { if videoPreview == nil { cleanupPreview() } }
     }
 
-    private func temporaryVideo() throws -> (directory: URL, file: URL) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-        let ext = UTType(mimeType: mimeType)?.preferredFilenameExtension ?? "mov"
-        let url = dir.appendingPathComponent("Video").appendingPathExtension(ext)
-        do {
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            return (dir, url)
-        } catch {
-            try? FileManager.default.removeItem(at: dir)
-            throw error
-        }
-    }
-
     private func loadVideoThumbnail() async {
-        guard let temp = try? temporaryVideo() else { return }
+        let temporary = await ComposerMediaRendition.worker.videoThumbnailFile(data: data, mimeType: mimeType)
+        guard let temp = temporary else { return }
         defer { try? FileManager.default.removeItem(at: temp.directory) }
+        guard !Task.isCancelled else { return }
         let asset = AVURLAsset(url: temp.file, options: [
             AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
         ])
@@ -993,7 +991,8 @@ struct ComposerMediaTile: View {
     }
 
     private func openVideo() {
-        guard videoPreview == nil, let temp = try? temporaryVideo() else { return }
+        guard videoPreview == nil,
+              let temp = try? ComposerMediaRendition.temporaryVideo(data: data, mimeType: mimeType) else { return }
         cleanupPreview()
         previewDirectory = temp.directory
         videoPreview = WorkspacePreviewPayload(url: temp.file, isVideo: true)
@@ -1003,6 +1002,46 @@ struct ComposerMediaTile: View {
         if let previewDirectory { try? FileManager.default.removeItem(at: previewDirectory) }
         previewDirectory = nil
     }
+}
+
+/// CPU and disk-only media work. The caller can run this on a utility worker
+/// while keeping the full-resolution source available for an explicit preview.
+actor ComposerMediaRendition {
+    static let worker = ComposerMediaRendition()
+
+    func imagePair(data: Data, maxPixels: Int) -> (original: UIImage, thumbnail: UIImage?)? {
+        guard !Task.isCancelled, let original = UIImage(data: data) else { return nil }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        let thumbnailOptions = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary
+        let source = CGImageSourceCreateWithData(data as CFData, sourceOptions)
+        let thumbnail = source.flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, thumbnailOptions) }
+        return (original, thumbnail.map { UIImage(cgImage: $0) })
+    }
+
+    func videoThumbnailFile(data: Data, mimeType: String) -> (directory: URL, file: URL)? {
+        guard !Task.isCancelled else { return nil }
+        return try? Self.temporaryVideo(data: data, mimeType: mimeType)
+    }
+
+    static func temporaryVideo(data: Data, mimeType: String) throws -> (directory: URL, file: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let ext = UTType(mimeType: mimeType)?.preferredFilenameExtension ?? "mov"
+        let url = dir.appendingPathComponent("Video").appendingPathExtension(ext)
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            return (dir, url)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
+        }
+    }
+
 }
 
 

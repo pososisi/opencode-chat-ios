@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum DiagnosticsEngine: String, Codable, CaseIterable, Identifiable, Sendable {
     case opencode, codex, claude, hermes, ensemble
@@ -140,6 +143,11 @@ enum DiagnosticsOperation {
         "/auth/connect/:id", "/other"
     ]
 
+    // Request logging is on every polling path. Precompute only the closed
+    // schema; never cache arbitrary incoming routes or retain IDs/secrets.
+    private static let routeTemplates = routes.map { ($0, $0.split(separator: "/", omittingEmptySubsequences: true)) }
+    private static let allowedOpenCode = Set(verbs.union(["OTHER"]).flatMap { verb in routes.map { verb + " " + $0 } })
+
     static func gateway(_ method: String) -> String {
         rpc.contains(method) ? method : "other"
     }
@@ -149,8 +157,7 @@ enum DiagnosticsOperation {
         // A file route can contain an arbitrary number of path segments.
         if path.hasPrefix("/api/fs/read/") { return verb + " /api/fs/read/:path" }
         let requested = path.split(separator: "/", omittingEmptySubsequences: true)
-        for route in routes {
-            let template = route.split(separator: "/", omittingEmptySubsequences: true)
+        for (route, template) in routeTemplates {
             if template.count == requested.count && zip(template, requested).allSatisfy({ pair in
                 pair.0 == ":id" || pair.0 == pair.1
             }) {
@@ -163,10 +170,7 @@ enum DiagnosticsOperation {
     static func validated(_ operation: String, engine: DiagnosticsEngine) -> String {
         if operation == "shell/result" { return operation }
         guard engine == .opencode else { return gateway(operation) }
-        let allowed = (verbs.union(["OTHER"])).contains { verb in
-            routes.contains { operation == verb + " " + $0 }
-        }
-        return allowed ? operation : "OTHER /other"
+        return allowedOpenCode.contains(operation) ? operation : "OTHER /other"
     }
 }
 
@@ -237,11 +241,57 @@ struct DiagnosticsRequest: Sendable {
     }
 }
 
+/// Saving the bounded diagnostic ring used to encode and copy the entire
+/// history on the main actor for every HTTP response. Only one serial worker
+/// writes snapshots now. While it works, newer snapshots replace the pending
+/// one, but the newest state (including clears) is always written last.
+final class DiagnosticsPersistence: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "opened.diagnostics.persistence", qos: .utility)
+    private let lock = NSLock()
+    private let storageKey: String
+    private var pending: [DiagnosticsEntry]?
+    private var draining = false
+
+    init(storageKey: String) { self.storageKey = storageKey }
+
+    func enqueue(_ entries: [DiagnosticsEntry]) {
+        lock.lock()
+        pending = entries
+        let start = !draining
+        if start {
+            draining = true
+            queue.async { self.drain() }
+        }
+        lock.unlock()
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard let snapshot = pending else {
+                draining = false
+                lock.unlock()
+                return
+            }
+            pending = nil
+            lock.unlock()
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: storageKey)
+            }
+        }
+    }
+
+    /// Explicit log erasure is rare and must not leave an old snapshot on disk.
+    /// Never called by the HTTP logging/polling path.
+    func flush() { queue.sync {} }
+}
+
 @MainActor
 final class DiagnosticsStore: ObservableObject {
     static let shared = DiagnosticsStore()
     private static let storageKey = "opened.diagnostics.sanitized.v1"
     private static let limit = 125
+    private let persistence = DiagnosticsPersistence(storageKey: "opened.diagnostics.sanitized.v1")
     @Published private(set) var entries: [DiagnosticsEntry]
     private var clearedAt: [DiagnosticsEngine: Date] = [:]
     private var profileClearedAt: [UUID: Date] = [:]
@@ -254,6 +304,16 @@ final class DiagnosticsStore: ObservableObject {
         let saved = UserDefaults.standard.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([DiagnosticsEntry].self, from: $0) } ?? []
         entries = Self.trim(saved.map(\.sanitized))
+        #if canImport(UIKit)
+        // The diagnostic singleton lives for the process lifetime. Flush the
+        // bounded latest snapshot during backgrounding, before iOS can suspend
+        // the worker. Do not keep the store or any private request data here.
+        let writer = persistence
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { _ in writer.flush() }
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { _ in writer.flush() }
+        #endif
     }
 
     private static func trim(_ values: [DiagnosticsEntry]) -> [DiagnosticsEntry] {
@@ -273,7 +333,22 @@ final class DiagnosticsStore: ObservableObject {
               entry.timestamp >= clearedAt[entry.engine, default: .distantPast] else { return }
         if let profileID = entry.profileID,
            entry.timestamp < profileClearedAt[profileID, default: .distantPast] { return }
-        entries = Self.trim(entries + [entry])
+        // entries is already sorted and bounded per bucket. Inserting in
+        // order avoids an O(n log n) full sort plus a newly allocated count
+        // dictionary on every request; ties keep old entries first as before.
+        let insertion = entries.firstIndex { $0.timestamp < entry.timestamp } ?? entries.endIndex
+        var ring = entries
+        ring.insert(entry, at: insertion)
+        var count = 0
+        if let overflow = ring.firstIndex(where: {
+            guard $0.bucket == entry.bucket else { return false }
+            count += 1
+            return count > Self.limit
+        }) {
+            if overflow == insertion { return }
+            ring.remove(at: overflow)
+        }
+        entries = ring
         save()
     }
 
@@ -297,17 +372,17 @@ final class DiagnosticsStore: ObservableObject {
         else { allClearedAt = Date() }
         entries.removeAll { engine == nil || $0.engine == engine }
         save()
+        persistence.flush()
     }
 
     func clearProfile(_ profileID: UUID) {
         profileClearedAt[profileID] = Date()
         entries.removeAll { $0.profileID == profileID }
         save()
+        persistence.flush()
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(entries) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
-        }
+        persistence.enqueue(entries)
     }
 }

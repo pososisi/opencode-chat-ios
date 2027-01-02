@@ -11,6 +11,45 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
     case supertonic
     case voiceStudio
 
+    /// Stable policy order: configured private/local high-quality synthesis,
+    /// then connected neural services. Apple remains an opt-in offline choice.
+    static let agentVoicePriority: [Self] = [
+        .voiceStudio, .supertonic, .elevenLabs, .openAI, .azureSpeech,
+        .groq, .deepgram, .speechmatics, .system
+    ]
+
+    /// Old releases stored only the selected provider. Preserve non-system
+    /// choices; a legacy system default does not prove Apple was enabled.
+    static func migratedAgentVoicePreference(automatic: Bool?, remembered: String?, legacy: String?) -> Self? {
+        if automatic == true { return nil }
+        let previous = (remembered ?? legacy).flatMap(Self.init(rawValue:))
+        if automatic == nil && previous == .system { return nil }
+        return previous
+    }
+
+    /// New installs leave Apple opt-in, retaining previous explicit choice.
+    /// Missing stored list never disables already connected neural providers.
+    static func initialAgentVoiceDisabled(saved: [String]?, explicitlySelected: Self?) -> Set<Self> {
+        if let saved { return Set(saved.compactMap(Self.init(rawValue:))) }
+        return explicitlySelected == .system ? [] : [.system]
+    }
+
+    static func changingAgentVoiceDisabled(_ disabled: Set<Self>, provider: Self, enabled: Bool) -> Set<Self> {
+        var updated = disabled
+        if enabled { updated.remove(provider) } else { updated.insert(provider) }
+        return updated
+    }
+
+    /// Selection never retries a second provider after an inference attempt.
+    static func chooseAgentVoice(ready: [Self], manual: Self?, preferred: Self?,
+                                 compatible: (Self, Bool) -> Bool) -> Self? {
+        if let preferred {
+            return ready.contains(preferred) && compatible(preferred, true) ? preferred : nil
+        }
+        if let manual, ready.contains(manual), compatible(manual, true) { return manual }
+        return agentVoicePriority.first { ready.contains($0) && compatible($0, false) }
+    }
+
     var id: String { rawValue }
 
     var title: String {

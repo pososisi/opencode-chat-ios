@@ -65,7 +65,6 @@ struct ContextModeSettings: View {
                     }.tint(AppTheme.accent).disabled(nativeEnabled == nil || nativeBusy || busy)
                     if nativeBusy { ProgressView().controlSize(.small) }
                     if !nativeStatus.isEmpty { Text(verbatim: nativeStatus).font(.caption).foregroundStyle(.secondary) }
-                    Button(t("Проверить состояние", "Check status", "Перевірити стан")) { Task { await nativeActivation(nil) } }.disabled(nativeBusy || busy)
                     Text(verbatim: t("Нативные хуки выполняются внутри движка; применяется управление активацией, не изоляция процесса.", "Native hooks run inside the engine; lifecycle activation, not process isolation.", "Нативні хуки виконуються всередині рушія; керування активацією, а не ізоляція процесу.")).font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -80,11 +79,6 @@ struct ContextModeSettings: View {
                 Button { Task { await prepareInstallation() } } label: {
                     IntegrationCredentialActionLabel(title: installedPreviously ? t("Повторить установку", "Install again", "Повторити встановлення") : t("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
                 }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!supported || busy || jobID != nil)
-                if jobID != nil && !busy {
-                    Button { observation = UUID() } label: {
-                        Label(t("Проверить установку", "Check installation", "Перевірити встановлення"), systemImage: "arrow.clockwise")
-                    }.disabled(!supported)
-                }
                 if !output.isEmpty {
                     DisclosureGroup(t("Журнал установки", "Installation log", "Журнал встановлення")) {
                         Text(verbatim: output).font(.caption.monospaced()).textSelection(.enabled)
@@ -100,6 +94,11 @@ struct ContextModeSettings: View {
             }
         }
         .integrationSurface()
+        .refreshable {
+            guard supported, !busy, !nativeBusy else { return }
+            await resume()
+            await nativeActivation(nil)
+        }
         .navigationTitle("Context Mode")
         .navigationBarTitleDisplayMode(.inline)
         .alert(t("Установить Context Mode?", "Install Context Mode?", "Встановити Context Mode?"), isPresented: $confirm) {

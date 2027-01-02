@@ -74,12 +74,6 @@ struct CodexLimitsView: View {
                     Text("Осталось").font(.title2.bold())
                     Spacer()
                     if api.limitsLoading { ProgressView() }
-                    else if api.supportsLimits {
-                        Button { Task { await api.loadLimits(force: true) } } label: {
-                            Image(systemName: "arrow.clockwise").accentActionForeground().frame(width: 40, height: 40)
-                                .background(ChromeCircleBackground(diameter: 40, floatsOverContent: true))
-                        }.accessibilityLabel("Обновить")
-                    }
                 }
                 if !api.supportsLimits {
                     Text("Для счётчика перезапустите сервер через установщик из билда 64 или новее. Сохраните папку привязки.")

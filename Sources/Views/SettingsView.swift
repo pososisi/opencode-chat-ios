@@ -68,9 +68,9 @@ struct SettingsView: View {
               profile.storageScope == store.storageScope, store.isNetworkActive else { return }
         checkingConnection = true
         defer { checkingConnection = false }
-        let reachable = await store.wakeForUse()
-        guard !Task.isCancelled, engines.activeProfile?.id == profile.id else { return }
-        engines.measure(store.connectionQuality, latency: store.latencyMilliseconds, for: profile.id)
+        guard let reachable = await store.ping(), !Task.isCancelled, store.isNetworkActive,
+              engines.activeProfile?.id == profile.id else { return }
+        engines.measure(store.connectionTelemetry.sample, for: profile.id)
         engines.report(reachable ? .idle : .offline, for: profile.id)
     }
 
@@ -217,7 +217,8 @@ struct LiveSettingsConnectionStatus: View {
 
     var body: some View {
         let sample = profileID.flatMap { measurements.values[$0] }
-        SettingsConnectionStatus(name: name, quality: sample?.quality ?? .unknown, latency: sample?.latency)
+        SettingsConnectionStatus(name: name, quality: sample?.quality ?? .unknown, latency: sample?.latency,
+                                 history: sample?.latencyHistory ?? [], checkedAt: sample?.checkedAt)
     }
 }
 
@@ -227,15 +228,17 @@ struct SettingsConnectionStatus: View {
     let name: String
     let quality: ConnectionQuality
     let latency: Int?
+    var history: [Int] = []
+    var checkedAt: Date?
 
     var body: some View {
         HStack(spacing: 12) {
-            ConnectionPulse(quality: quality, latency: latency, compact: true)
+            ConnectionPulse(quality: quality, latency: latency, history: history, checkedAt: checkedAt, compact: true)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: name).font(.body.weight(.medium)).foregroundStyle(AppTheme.primaryInk)
                 Text(verbatim: L10n.text(quality.title, locale: locale) + (latency.map { " · " + L10n.format("%d мс", $0) } ?? ""))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
         }.frame(minHeight: 44).accessibilityElement(children: .combine)

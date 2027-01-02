@@ -82,9 +82,6 @@ struct CloudMemorySettings: View {
                     Button { confirmBackup = true } label: {
                         Label(CatalogLanguage.text("Сохранить текущий сервер", "Back up current server", "Зберегти поточний сервер"), systemImage: "icloud.and.arrow.up")
                     }.disabled(busy || !connected)
-                    Button { Task { await mega.refreshBackups() } } label: {
-                        Label(CatalogLanguage.text("Обновить копии", "Refresh backups", "Оновити копії"), systemImage: "arrow.clockwise")
-                    }.disabled(busy)
                     if mega.hasLoadedBackupIndex && mega.backups.isEmpty {
                         Button { confirmRestore = true } label: {
                             Label(CatalogLanguage.text("Загрузить последнюю копию", "Restore latest backup", "Завантажити останню копію"), systemImage: "icloud.and.arrow.down")
@@ -170,6 +167,7 @@ struct CloudMemorySettings: View {
             }
         }
         .settingsSurface()
+        .refreshable { if mega.account != nil && !busy { await mega.refreshBackups() } }
         .navigationTitle(Text("Облачная память"))
         .sheet(isPresented: $login) { MegaLoginView(controller: mega) }
         .task { if !autoBackup.isRunning { await mega.refreshBackups() } }

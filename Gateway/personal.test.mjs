@@ -110,6 +110,7 @@ test('personal installer, TLS, device binding, restart and signed calls', {timeo
   assert.equal((await call('xtool/pending',{})).id,undefined)
   assert.equal((await call('status',{})).xtoolImport,true)
   assert.equal((await call('status',{})).voiceConversationContext,true)
+  assert.equal((await call('status',{})).agentVoiceCapabilities,true)
   const archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(350000,0xa7)])
   const target=home+'/Downloads/Xcode.xip'
   assert.equal((await call('xtool/importStart',{size:archive.length})).status,400)
@@ -158,12 +159,31 @@ echo @missing
   assert.equal((await call('xtool/start',{cwd:home+'/work',configuration:'release'})).status,400)
   while (['running','checking'].includes((await setup()).state)) await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'missing')
-  writeFileSync(scriptPath,'echo @import\nexit 1\n')
+  writeFileSync(scriptPath,`echo @import
+printf '\\033[2K[Extracting XIP] 66%%\\r'
+sleep 0.4
+printf '[Extracting XIP] 72%%\\r' >&2
+sleep 0.4
+echo '[Installing SDK]'
+sleep 0.4
+exit 1
+`)
   writeFileSync(home+'/Xcode_27.1.xip','test fixture')
   // Adding Xcode never auto-unpacks. A separate explicit SDK action is required.
   await new Promise(resolve=>setTimeout(resolve,5500))
   assert.equal((await setup()).state,'missing')
   await call('xtool/setup',{phase:'sdk'})
+  const waitProgress=async condition=>{
+    for(let tries=0;tries<30;tries++){
+      const result=await setup()
+      if(condition(result))return result
+      await new Promise(resolve=>setTimeout(resolve,30))
+    }
+    assert.fail('Missing measured XIP progress transition')
+  }
+  await waitProgress(r=>r.state==='running'&&r.stage==='import'&&r.percent===66)
+  await waitProgress(r=>r.state==='running'&&r.stage==='import'&&r.percent===72)
+  await waitProgress(r=>r.state==='running'&&r.stage==='import'&&r.percent===undefined)
   while ((await setup()).state==='running') await new Promise(resolve=>setTimeout(resolve,50))
   assert.equal((await setup()).state,'failed')
   writeFileSync(scriptPath,original)
@@ -213,10 +233,12 @@ exit 2
 
   assert.equal((await call('thread/start',{cwd:path})).cwd,path)
   assert.equal((await call('thread/resume',{cwd:path})).cwd,path)
-  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'},{service:'github',state:'secret payload'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true})
+  const turn = await call('turn/start',{cwd:path,sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'},{service:'github',state:'secret payload'}],openedClientReceiptContext:'not trusted',openedClientVoiceContext:'not trusted voice',openedAgentVoiceCapabilities:{mode:'remembered',preferred:'supertonic',voiceReply:true,available:[{provider:'voicestudio',model:'chatterbox'},{provider:'supertonic',model:'supertonic-3'}]},openedVoiceConversation:true})
   assert.equal(turn.cwd,path)
   assert(!('openedMenuReceipts' in turn))
   assert(!('openedVoiceConversation' in turn))
+  assert(!('openedAgentVoiceCapabilities' in turn));assert(!('openedClientVoiceContext' in turn))
+  assert.match(turn.additionalContext['opened-chat-integrations'].value,/"mode":"remembered","preferred":"supertonic"/)
   assert.match(turn.additionalContext['opened-chat-integrations'].value,/live voice conversation/)
   assert(!('openedClientReceiptContext' in turn))
   assert.match(turn.additionalContext['opened-chat-integrations'].value,/"service":"exa","state":"enabled"/)

@@ -3,6 +3,15 @@ import Foundation
 @main
 struct ProviderOAuthCatalogTests {
     static func main() {
+        precondition(OAuthCatalogPresentation(scope: "") == nil)
+        let first = OAuthCatalogPresentation(scope: "profile-a|server-a")!
+        let second = OAuthCatalogPresentation(scope: first.scope)!
+        precondition(first.scope == second.scope && first.id != second.id)
+        precondition(OAuthCatalogAccess.resolve(expectedScope: first.scope, activeScope: first.scope, online: true, foreground: true) == .ready)
+        precondition(OAuthCatalogAccess.resolve(expectedScope: first.scope, activeScope: "profile-b|server-a", online: true, foreground: true) == .scopeChanged)
+        precondition(OAuthCatalogAccess.resolve(expectedScope: first.scope, activeScope: first.scope, online: false, foreground: true) == .offline)
+        precondition(OAuthCatalogAccess.resolve(expectedScope: first.scope, activeScope: first.scope, online: true, foreground: false) == .inactive)
+        precondition(OAuthCatalogAccess.resolve(expectedScope: "", activeScope: "", online: true, foreground: true) == .scopeChanged)
         let entries = ProviderOAuthCatalog.entries
         precondition(entries.count >= 20 && Set(entries.map(\.id)).count == entries.count)
         precondition(!entries.contains { $0.name.lowercased().contains("vercel") })
@@ -29,6 +38,6 @@ struct ProviderOAuthCatalogTests {
         precondition(state.displayInstructions?.contains("secret") == false)
         precondition(OAuthLoginState.parse(["id": "test", "stage": "pending", "authorizationURL": "https://github.com/login/device", "needsCode": true]) != nil)
         precondition(OAuthLoginState.parse(["id": "test", "stage": "pending", "authorizationURL": "http://github.com/login/device"]) == nil)
-        print("Provider OAuth catalogue policy: 21 checks passed")
+        print("Provider OAuth catalogue policy: catalogue and screen lifecycle checks passed")
     }
 }

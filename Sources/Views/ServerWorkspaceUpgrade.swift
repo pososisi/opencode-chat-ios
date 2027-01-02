@@ -40,14 +40,11 @@ struct ServerWorkspaceUpgrade: View {
                             "Сервер не дозволив розширений доступ. Використовуйте окремого користувача без root та його звичайні права доступу."))
                             .foregroundStyle(.secondary)
                     }
-                    Button {
-                        dismiss()
-                        onRetry()
-                    } label: {
-                        Label(CatalogLanguage.text("Проверить снова", "Check again", "Перевірити знову"), systemImage: "arrow.clockwise")
-                    }
+                    Text(CatalogLanguage.text("Потяните экран вниз, чтобы проверить доступ.", "Pull down to check access again.", "Потягніть екран вниз, щоб перевірити доступ.")).font(.footnote).foregroundStyle(.secondary)
                 }.padding(20)
             }
+            .scrollBounceBehavior(.always)
+            .refreshable { dismiss(); onRetry() }
             .background(AppBackdrop())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

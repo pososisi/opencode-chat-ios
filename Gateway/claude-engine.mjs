@@ -317,34 +317,37 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
       let event;try{event=JSON.parse(line)}catch{return}
       if(event.uuid&&seen.has(event.uuid))return
       if(event.uuid)seen.add(event.uuid)
-      if(event.session_id===t.id)t.sessionStarted=true
+      let changed=false
+      if(event.session_id===t.id&&!t.sessionStarted){t.sessionStarted=true;changed=true}
       if(event.type==='system'&&event.subtype==='init'&&modelName(event.model)) {
+        changed ||= data.observed[model]!==event.model||turn.model!==event.model||turn.openedActualModel!==event.model
         data.observed[model]=event.model
         turn.model=event.model;turn.openedActualModel=event.model
       }
       if(event.type==='assistant') {
         const msg=event.message||{}
-        if(modelName(msg.model)) {turn.model=msg.model;turn.openedActualModel=msg.model;data.observed[model]=msg.model}
+        if(modelName(msg.model)) {changed ||= data.observed[model]!==msg.model||turn.model!==msg.model||turn.openedActualModel!==msg.model;turn.model=msg.model;turn.openedActualModel=msg.model;data.observed[model]=msg.model}
         // Persist actual assistant text and process metadata, not hidden reasoning.
         for(const [index,block] of (Array.isArray(msg.content)?msg.content:[]).entries()) {
           if(block.type==='text'&&typeof block.text==='string') {
             const id=(msg.id||event.uuid||randomUUID())+':'+index
             const prev=turn.items.find(x=>x.id===id)
-            if(prev){prev.text=scrub(block.text).slice(0,maxText);if(modelName(msg.model))prev.openedActualModel=msg.model}else {add({id,type:'agentMessage',text:scrub(block.text).slice(0,maxText),...(turn.openedActualModel?{model:turn.openedActualModel,openedActualModel:turn.openedActualModel}:{})});messageCount++}
+            const text=scrub(block.text).slice(0,maxText)
+            if(prev){changed ||= prev.text!==text||modelName(msg.model)&&prev.openedActualModel!==msg.model;prev.text=text;if(modelName(msg.model))prev.openedActualModel=msg.model}else {add({id,type:'agentMessage',text,...(turn.openedActualModel?{model:turn.openedActualModel,openedActualModel:turn.openedActualModel}:{})});messageCount++;changed=true}
           } else if(block.type==='thinking'||block.type==='redacted_thinking') {
-            add({id:randomUUID(),type:'reasoning',status:'completed',completedAt:stamp()})
+            add({id:randomUUID(),type:'reasoning',status:'completed',completedAt:stamp()});changed=true
           } else if(block.type==='tool_use'&&typeof block.id==='string'&&!byTool.has(block.id)) {
             const name=String(block.name||'tool'),integration=explicitMcp.includes(name)
             const tool=name.split('__').at(-1)
             const type=writeTools.includes(name)?'fileChange':integration?'dynamicToolCall':'toolCall'
             const openedTrace=processToolContext(block.input,scrub)
             const item={id:block.id,type,tool:integration?tool:name,status:'inProgress',startedAt:stamp(),openedTrace}
-            byTool.set(block.id,item);turn.items.push(item)
+            byTool.set(block.id,item);turn.items.push(item);changed=true
           }
         }
       } else if(event.type==='user') {
         for(const block of event.message?.content||[])if(block.type==='tool_result'&&byTool.has(block.tool_use_id)){
-          const item=byTool.get(block.tool_use_id);item.status=block.is_error?'failed':'completed';item.completedAt=stamp()
+          const item=byTool.get(block.tool_use_id);item.status=block.is_error?'failed':'completed';item.completedAt=stamp();changed=true
           const result=typeof block.content==='string'?block.content:Array.isArray(block.content)?block.content.filter(x=>x?.type==='text'&&typeof x.text==='string').map(x=>x.text).join('\n'):''
           const trace=item.openedTrace??{}
           if(result)trace.resultCharacters=result.length
@@ -360,9 +363,11 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
         }
       } else if(event.type==='result') {
         resultSeen=true;failure=event.is_error===true||event.subtype!=='success'
-        if(!failure && !messageCount && typeof event.result==='string')add({id:randomUUID(),type:'agentMessage',text:scrub(event.result).slice(0,maxText),...(turn.openedActualModel?{model:turn.openedActualModel,openedActualModel:turn.openedActualModel}:{})})
+        if(!failure && !messageCount && typeof event.result==='string'){add({id:randomUUID(),type:'agentMessage',text:scrub(event.result).slice(0,maxText),...(turn.openedActualModel?{model:turn.openedActualModel,openedActualModel:turn.openedActualModel}:{})});changed=true}
       }
-      t.updatedAt=stamp();persist()
+      // Progress changes are still written synchronously before any read or
+      // restart. Ignore identical/unsupported informational CLI events.
+      if(changed){t.updatedAt=stamp();persist()}
     }
     createInterface({input:child.stdout}).on('line',handle)
     child.stderr.resume()

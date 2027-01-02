@@ -24,7 +24,6 @@ struct SupertonicVoiceSettings: View {
 
     private var busy: Bool { installing || removing || previewing }
     private var total: Int64 { SupertonicVoiceClient.totalBytes }
-    private var selected: Bool { store.effectiveAgentVoiceProvider == .supertonic }
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
 
     var body: some View {
@@ -109,14 +108,6 @@ struct SupertonicVoiceSettings: View {
                     }
                     .nativeStretchActionButton()
                     .disabled(installing || removing)
-                    Button {
-                        store.selectAgentVoice(.supertonic)
-                    } label: {
-                        Label(t("Использовать для голосовых агента", "Use for agent voice messages", "Використовувати для голосових агента"),
-                              systemImage: selected ? "checkmark.circle.fill" : "speaker.wave.2.fill")
-                            .foregroundStyle(selected ? AppTheme.success : AppTheme.accent)
-                    }
-                    .disabled(busy || selected)
                 } header: {
                     Text(verbatim: t("Голос агента", "Agent voice", "Голос агента"))
                 } footer: {
@@ -206,11 +197,9 @@ struct SupertonicVoiceSettings: View {
         guard !busy else { return }
         removing = true
         problem = nil
-        let previouslySelected = selected
         removeTask = Task { @MainActor in
             do {
                 try await SupertonicVoiceClient.remove()
-                if previouslySelected { store.selectAgentVoice(.system) }
             } catch { problem = error.localizedDescription }
             removing = false
             removeTask = nil

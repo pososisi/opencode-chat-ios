@@ -33,7 +33,7 @@ assert 'delegate: NoRedirect(pin: value.certificatePin)' in coordinator
 assert 'snapshot?.restartsFromZero == true' in control
 assert 'archiveAvailable = lines.contains("@archiveAvailable")\n' in settings
 assert '|| !archiveAvailable)' in settings
-assert 'if importing || (!sdkReady && toolsReady)' in settings
+assert 'if importing || (!installing && !sdkReady && toolsReady)' in settings
 assert 'if !archiveAvailable || importing' in settings
 assert 'if !importing && !sdkReady && !toolsReady' in settings
 assert 'if !importing {\n                    statusRow' in settings
@@ -46,6 +46,15 @@ idle=control.split('} else if let candidate {',1)[1]
 assert idle.index('Button { start() }') < idle.index('candidate.lastPathComponent')
 assert idle.index('openPicker()') < idle.index('if let snapshot {')
 assert 'if !importing && archiveAvailable {' in settings
+assert 'if !importing && installing {' in settings
+assert 'XtoolInstallProgressLabel(progress: installProgress)' in settings
+assert 'installProgress = progressParser.progress' in settings
+card=read("Sources/Views/XtoolChatCard.swift")
+assert 'if !importing && running && operation == .setup {' in card
+assert 'XtoolInstallProgressLabel(progress: installProgress)' in card
+assert 'installProgress = progressParser.progress' in card
+label=read("Sources/Views/XtoolInstallProgressLabel.swift")
+assert 'if let progress {' in label and 'progress.percent' in label
 
 
 assert 'Server import expired. Choose the archive again.' in coordinator

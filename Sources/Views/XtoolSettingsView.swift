@@ -28,7 +28,7 @@ struct XtoolSettingsView: View {
         guard let snapshot = importSnapshot else { return false }
         return snapshot.isBusy || snapshot.phase == .paused || (snapshot.phase == .failed && snapshot.canResume)
     }
-    @State private var percentage: Int?
+    @State private var installProgress: XtoolInstallProgress?
     @State private var lostJob = false
     @State private var refreshRequested = false
 
@@ -70,13 +70,17 @@ struct XtoolSettingsView: View {
                 ManagedIntegrationToggle(activation: .reference("xtool", engine: activationEngine), api: activationAPI, directory: directory, parentBusy: busy)
             }
             Section {
-                if !importing && !sdkReady && !toolsReady {
+                if !importing && installing {
+                    Button {} label: {
+                        XtoolInstallProgressLabel(progress: installProgress)
+                    }.nativeStretchActionButton().tint(AppTheme.accent).disabled(true)
+                } else if !importing && !sdkReady && !toolsReady {
                     Button { confirmation = .install } label: {
                         IntegrationCredentialActionLabel(title: CatalogLanguage.text("Установить", "Install", "Встановити"), busy: busy)
                             .frame(minHeight: 44)
                     }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob)
                 }
-                if importing || (!sdkReady && toolsReady) {
+                if importing || (!installing && !sdkReady && toolsReady) {
                     if !archiveAvailable || importing {
                         XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
                             guard !sdkReady, !working, !installing, !checking else { return }
@@ -96,9 +100,6 @@ struct XtoolSettingsView: View {
                         Text(verbatim: L10n.diagnostic(issue))
                             .font(.footnote).foregroundStyle(.red).textSelection(.enabled)
                     }
-                    Button { refreshRequested = true; watch = UUID() } label: {
-                        Label("Проверить состояние", systemImage: "arrow.clockwise")
-                    }.disabled(working || importing || !availability)
                     if lostJob {
                         Button(role: .destructive) { confirmation = .reset } label: {
                             Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
@@ -134,6 +135,12 @@ struct XtoolSettingsView: View {
             }
         }
         .integrationSurface()
+        .environment(\.openedPullRefreshRevision, watch)
+        .refreshable {
+            guard !working, !checking, !installing, !importing, availability else { return }
+            refreshRequested = true
+            watch = UUID()
+        }
         .navigationTitle("xtool")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watch) {
@@ -147,7 +154,7 @@ struct XtoolSettingsView: View {
             watch = UUID()
         }
         .onChange(of: scope) { _ in
-            issue = nil; output = ""; toolsReady = false; sdkReady = false; sdkMissing = false; archiveAvailable = false
+            issue = nil; output = ""; installProgress = nil; toolsReady = false; sdkReady = false; sdkMissing = false; archiveAvailable = false
             refreshRequested = true; watch = UUID()
         }
         .alert(
@@ -181,19 +188,18 @@ struct XtoolSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                Text(verbatim: status.isEmpty ? L10n.text("Проверка инструментов") : status)
+                Text(verbatim: installing ? (installProgress?.stage.title ?? status) : (status.isEmpty ? L10n.text("Проверка инструментов") : status))
                     .font(.subheadline.weight(.medium))
                 Spacer()
-                if let percentage { Text("\(percentage)%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             }
-            if let percentage { ProgressView(value: Double(percentage), total: 100).tint(AppTheme.accent) }
+            if let installProgress, installing { ProgressView(value: Double(installProgress.percent), total: 100).tint(AppTheme.accent) }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func install() {
         guard !busy && availability && !lostJob else { return }
-        working = true; issue = nil; percentage = nil; output = ""
+        working = true; issue = nil; installProgress = nil; output = ""
         status = L10n.text("Запуск…")
         Task { @MainActor in
             defer { working = false }
@@ -237,8 +243,8 @@ struct XtoolSettingsView: View {
     @MainActor private func observe() async {
         guard !importing else { return }
         guard availability else { status = L10n.text("Не удалось проверить состояние"); return }
-        checking = true; issue = nil; percentage = nil; lostJob = false
-        defer { if !Task.isCancelled { checking = false; installing = false } }
+        checking = true; issue = nil; installProgress = nil; lostJob = false
+        defer { if !Task.isCancelled { checking = false; installing = false; installProgress = nil } }
         do {
             switch host {
             case .codex(let api):
@@ -251,7 +257,7 @@ struct XtoolSettingsView: View {
                     let state = result["state"] as? String ?? "failed"
                     output = result["diagnostic"] as? String ?? ""
                     issue = result["message"] as? String
-                    percentage = result["percent"] as? Int
+                    installProgress = state == "running" ? XtoolInstallProgress.gateway(stage: result["stage"] as? String, percent: result["percent"] as? Int) : nil
                     if let verified = result["toolsReady"] as? Bool, verified || !["running", "checking"].contains(state) { toolsReady = verified }
                     if let available = result["archiveAvailable"] as? Bool { archiveAvailable = available }
                     else if legacyGateway { archiveAvailable = importSnapshot?.phase == .finished }
@@ -293,6 +299,7 @@ struct XtoolSettingsView: View {
 
     @MainActor private func observeShell(id: String, path: String, install: Bool) async throws {
         var cursor = 0
+        var progressParser = XtoolInstallProgress.LogParser()
         output = ""
         while !Task.isCancelled {
             let state = try await store.shellStatus(id: id, directory: path)
@@ -303,6 +310,7 @@ struct XtoolSettingsView: View {
                 try Task.checkCancellation()
                 guard page.cursor > cursor else { break }
                 cursor = page.cursor
+                if install { progressParser.append(page.output) }
                 output = String((output + page.output).suffix(60000))
             } while !state.isRunning && !Task.isCancelled
             if !state.isRunning {
@@ -319,22 +327,14 @@ struct XtoolSettingsView: View {
                 }
                 return
             }
-            if install {
-                let lines = output.components(separatedBy: .newlines)
-                let stage = lines.lastIndex(where: { $0.hasPrefix("@") })
-                if let stage, ["@swiftDownload", "@xtoolDownload"].contains(lines[stage]) {
-                    let last = lines.suffix(from: stage).reversed().first { $0.hasSuffix("%") }
-                    let value = last?.split(separator: " ").last?.dropLast().description
-                    percentage = value.flatMap { Double($0) }.flatMap { $0.isFinite ? Int(min(100, max(0, $0))) : nil }
-                } else { percentage = nil }
-            }
+            if install { installProgress = progressParser.progress }
             try await Task.sleep(nanoseconds: 1_500_000_000)
         }
     }
 
     private func applyResult(_ state: String) {
         onObserved?(OpenedMenuEvidence.xtoolState(state))
-        percentage = nil
+        installProgress = nil
         sdkMissing = state == "missing"
         sdkReady = state == "ready"
         if sdkMissing || sdkReady { toolsReady = true }

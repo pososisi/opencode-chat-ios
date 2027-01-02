@@ -34,7 +34,6 @@ struct DeepgramSettingsView: View {
 
             if isConnected {
                 statusSection
-                dialogSection
                 ttsSection
                 testSection
                 deleteSection
@@ -129,36 +128,8 @@ struct DeepgramSettingsView: View {
         }
     }
 
-    private var dialogSection: some View {
-        Section {
-            if store.speechProvider == .deepgram && store.voiceTTSEnabled {
-                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(AppTheme.success)
-            } else {
-                Button {
-                    store.selectAgentVoice(.deepgram)
-                    AppHaptics.light()
-                } label: {
-                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
-                }
-            }
-        } header: {
-            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
-        } footer: {
-            Text(verbatim: CatalogLanguage.text("Deepgram озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Deepgram speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Deepgram озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
-        }
-    }
-
     private var ttsSection: some View {
         Section {
-            Picker("Озвучка", selection: $store.deepgramTTSMode) {
-                ForEach(DeepgramTTSMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            if store.deepgramTTSMode == .deepgram {
                 persistentChoiceMenu(scope: store.menuReceiptScope + "|deepgramRussianVoice",
                     currentScope: { store.menuReceiptScope + "|deepgramRussianVoice" }, title: L10n.text("Русский голос"),
                     options: DeepgramVoice.russianVoices, optionTitle: { voice in voice.title + " · " + voice.subtitle },
@@ -178,15 +149,10 @@ struct DeepgramSettingsView: View {
                         value: "\(store.deepgramEnglishVoice.title) · \(store.deepgramEnglishVoice.subtitle)"
                     )
                 }
-            }
         } header: {
             Text("Озвучка")
         } footer: {
-            Text(verbatim: store.deepgramTTSMode == .deepgram
-                    ? CatalogLanguage.text("Flux TTS использует русский и английский голоса. При ошибке синтеза остаток фразы прочитает системный голос.",
-                        "Flux TTS uses Russian and English voices. If synthesis fails, the system voice reads the remaining text.",
-                        "Flux TTS використовує російський та англійський голоси. У разі помилки синтезу решту фрази прочитає системний голос.")
-                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
+            Text(verbatim: CatalogLanguage.text("Flux TTS использует русский и английский голоса. Автовыбор учитывает язык.", "Flux TTS supports Russian and English voices. Automatic selection checks the language.", "Flux TTS підтримує російські й англійські голоси. Автовибір враховує мову."))
         }
     }
 

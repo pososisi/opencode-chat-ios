@@ -27,18 +27,11 @@ struct OpenAIVoiceSettings: View {
                     Button("Удалить ключ", role: .destructive) {
                         KeychainStore.delete(OpenAIVoiceClient.keyName)
                         store.openAIVoiceKeyPresent = false
-                        if store.speechProvider == .openAI { store.selectAgentVoice(.system) }
                     }
                     persistentValuePicker(scope: store.menuReceiptScope + "|openai-voice",
                         currentScope: { store.menuReceiptScope + "|openai-voice" }, title: L10n.text("Голос"),
                         choices: OpenAIVoiceClient.voices.map { ($0, $0.capitalized) }, selection: $store.openAIVoice)
                 }
-                Button {
-                    store.selectAgentVoice(.openAI)
-                } label: {
-                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: store.speechProvider == .openAI && store.voiceTTSEnabled ? "checkmark.circle.fill" : "circle")
-                }
-                .disabled(!store.openAIVoiceKeyPresent)
             } header: {
                 Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
             } footer: {

@@ -105,8 +105,12 @@ struct SpeakMessageCard: View {
         isExporting = true
         exportError = nil
         let text = text
-        let selectedProvider = store.speechProvider
-        let voiceStudioSelection = store.voiceStudioSpeechSelection()
+        guard let selectedProvider = store.manualReadAloudProvider(for: text) else {
+            isExporting = false
+            exportError = VoiceAudioError.speechFailed.localizedDescription
+            return
+        }
+        let voiceStudioSelection = store.voiceStudioSpeechSelection(provider: selectedProvider)
 
         Task { @MainActor in
             do {
@@ -131,7 +135,6 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     @Published private(set) var errorText: String?
 
     private let systemVoice = VoiceAudioEngine()
-    private let pipeline = SpeechChunkPipeline()
     private var player: AVAudioPlayer?
     private var task: Task<Void, Never>?
     private var chunks: [String] = []
@@ -141,6 +144,8 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     private var currentProvider: SpeechProvider?
     private var currentVoiceStudioSelection: VoiceStudioSpeechSelection?
     private var currentLanguage: String?
+    private var currentText: String?
+    private var currentVoiceFingerprint: [String]?
     private var playbackTicket = UUID()
     private let playbackIdentity = UUID()
     private var ownsAudioSession = false
@@ -173,9 +178,19 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         loadingID = id
         currentID = id
         currentStore = store
-        currentProvider = store.speechProvider
-        currentVoiceStudioSelection = store.voiceStudioSpeechSelection()
-        currentLanguage = AgentSynthesisLanguage.detect(text)
+        let language = AgentSynthesisLanguage.detect(text)
+        guard let provider = store.manualReadAloudProvider(for: text),
+              let fingerprint = store.agentVoicePlaybackFingerprint(for: provider, language: language) else {
+            stop()
+            errorID = id
+            errorText = VoiceAudioError.speechFailed.localizedDescription
+            return
+        }
+        currentProvider = provider
+        currentVoiceStudioSelection = store.voiceStudioSpeechSelection(provider: provider)
+        currentLanguage = language
+        currentText = text
+        currentVoiceFingerprint = fingerprint
         chunks = Self.chunks(text)
         index = 0
 
@@ -194,7 +209,6 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         playbackTicket = UUID()
         task?.cancel()
         task = nil
-        pipeline.cancelAll()
         systemVoice.stopAll(releaseAudioSession: false)
         player?.delegate = nil
         player?.stop()
@@ -206,6 +220,8 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         currentProvider = nil
         currentVoiceStudioSelection = nil
         currentLanguage = nil
+        currentText = nil
+        currentVoiceFingerprint = nil
         chunks = []
         index = 0
         deactivateSession()
@@ -237,7 +253,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     private func speakNextChunk(token: UUID) async {
         guard !Task.isCancelled, playbackTicket == token else { return }
         guard let store = currentStore, let provider = currentProvider,
-              store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse else {
+              selectionIsCurrent(store, provider: provider), !VoiceMessageRecorder.microphoneInUse else {
             stop()
             return
         }
@@ -252,35 +268,12 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
             return
         }
 
-        // A local ONNX model is single-flight. Do not launch speculative
-        // jobs while a previous Supertonic chunk is being synthesized.
-        let prefetch = provider != .supertonic && provider != .azureSpeech && provider != .voiceStudio && store.voiceUsesProviderTTS(for: chunk, language: currentLanguage)
-        if prefetch {
-            prefetchChunk(index, store: store, provider: provider, token: token)
-            prefetchChunk(index + 1, store: store, provider: provider, token: token)
-        }
-
         do {
-            let data: Data
-            if prefetch {
-                data = try await pipeline.data(
-                    for: index, text: chunk,
-                    synthesize: { [weak self] value in
-                        guard let self else { throw VoiceAudioError.playbackFailed }
-                        return try await self.voiceData(for: value, store: store, provider: provider, token: token)
-                    }
-                )
-            } else {
-                data = try await voiceData(for: chunk, store: store, provider: provider, token: token)
-            }
+            // Single-flight synthesis; no second charge after failure.
+            let data = try await voiceData(for: chunk, store: store, provider: provider, token: token)
             guard !Task.isCancelled, playbackTicket == token, currentID == id else { return }
-            guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse,
-                  provider != .voiceStudio || currentVoiceStudioSelection == store.voiceStudioSpeechSelection() else { stop(); return }
-
-            if prefetch {
-                prefetchChunk(index + 1, store: store, provider: provider, token: token)
-                prefetchChunk(index + 2, store: store, provider: provider, token: token)
-            }
+            guard selectionIsCurrent(store, provider: provider), !VoiceMessageRecorder.microphoneInUse,
+                  provider != .voiceStudio || currentVoiceStudioSelection == store.voiceStudioSpeechSelection(provider: provider) else { stop(); return }
 
             try activateSession()
             let player = try AVAudioPlayer(data: data)
@@ -299,58 +292,31 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         }
     }
 
-    private func prefetchChunk(_ chunkIndex: Int, store: AppStore, provider: SpeechProvider, token: UUID) {
-        guard chunkIndex < chunks.count else { return }
-        let text = chunks[chunkIndex]
-
-        pipeline.schedule(chunkIndex, text: text) { [weak self] value in
-            guard let self else { throw VoiceAudioError.playbackFailed }
-            return try await self.voiceData(for: value, store: store, provider: provider, token: token)
-        }
-    }
-
-    private var fallbackNotice: String {
-        CatalogLanguage.text("Выбранный голос недоступен. Используется локальный Apple.", "Selected voice unavailable. Using the local Apple voice.", "Вибраний голос недоступний. Використовується локальний Apple.")
+    private func selectionIsCurrent(_ store: AppStore, provider: SpeechProvider) -> Bool {
+        guard let currentText, let currentLanguage, let currentVoiceFingerprint else { return false }
+        return store.manualReadAloudProvider(for: currentText) == provider &&
+            store.agentVoicePlaybackFingerprint(for: provider, language: currentLanguage) == currentVoiceFingerprint
     }
 
     private func voiceData(for text: String, store: AppStore, provider: SpeechProvider, token: UUID) async throws -> Data {
         try Task.checkCancellation()
-        guard playbackTicket == token, store.speechProvider == provider,
+        guard playbackTicket == token, selectionIsCurrent(store, provider: provider),
               !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
+        let data: Data
         if provider == .voiceStudio {
             guard let selection = currentVoiceStudioSelection else { throw VoiceAudioError.speechFailed }
-            let data = try await store.voiceStudioSpeech(text: text, selection: selection)
-            try Task.checkCancellation()
-            guard playbackTicket == token, !VoiceMessageRecorder.microphoneInUse,
-                  selection == store.voiceStudioSpeechSelection() else { throw CancellationError() }
-            return data
-        }
-        if store.voiceUsesProviderTTS(for: text, language: currentLanguage) {
-            do {
-                let data = try await store.voiceSpeech(text: text, language: currentLanguage)
-                try Task.checkCancellation()
-                guard playbackTicket == token, store.speechProvider == provider,
-                      !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
-                return data
-            } catch {
-                // A failed local model never triggers a different cloud
-                // provider, and a canceled request never starts Apple speech.
-                try Task.checkCancellation()
-                if error is CancellationError { throw error }
-                guard playbackTicket == token, store.speechProvider == provider,
-                      !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
-                // Do not silently mix local Supertonic with Apple on a busy
-                // model, corrupt installation or other synthesis failure.
-                if provider == .supertonic { throw error }
-                errorID = currentID
-                errorText = fallbackNotice
+            data = try await store.voiceStudioSpeech(text: text, selection: selection)
+        } else if provider == .system {
+            guard let currentLanguage, let voice = SystemVoicePreferences.voice(forLanguageCode: currentLanguage) else {
+                throw VoiceAudioError.speechFailed
             }
-        } else if provider == .supertonic || provider == .azureSpeech {
-            errorID = currentID
-            errorText = fallbackNotice
+            data = try await systemVoice.synthesizeSystemSpeech(text: text, voice: voice, rate: SystemVoicePreferences.rate)
+        } else {
+            data = try await store.voiceSpeech(text: text, language: currentLanguage, provider: provider)
         }
-        let data = try await systemVoice.synthesizeSystemSpeech(text: text)
         try Task.checkCancellation()
+        guard playbackTicket == token, selectionIsCurrent(store, provider: provider),
+              !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
         return data
     }
 
@@ -360,53 +326,40 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         let chunks = Self.chunks(text)
         guard !chunks.isEmpty else { throw VoiceAudioError.exportFailed }
         let provider = selectedProvider
-        guard store.speechProvider == provider else { throw CancellationError() }
         let language = AgentSynthesisLanguage.detect(text)
-        if provider == .voiceStudio {
-            guard let selection = voiceStudioSelection else { throw VoiceAudioError.speechFailed }
-            var parts: [Data] = []
-            var byteCount = 0
-            for chunk in chunks {
-                try Task.checkCancellation()
-                guard !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
-                let part = try await store.voiceStudioSpeech(text: chunk, selection: selection)
-                byteCount += part.count
-                guard byteCount <= 20 * 1024 * 1024 else { throw VoiceAudioError.exportFailed }
-                parts.append(part)
-            }
-            try Task.checkCancellation()
-            guard selection == store.voiceStudioSpeechSelection() else { throw CancellationError() }
-            return try Self.writeAudio(Self.mergeWAV(parts), ext: "wav")
+        guard store.manualReadAloudProvider(for: text) == provider,
+              let fingerprint = store.agentVoicePlaybackFingerprint(for: provider, language: language) else { throw CancellationError() }
+        func current() -> Bool {
+            store.manualReadAloudProvider(for: text) == provider &&
+                store.agentVoicePlaybackFingerprint(for: provider, language: language) == fingerprint &&
+                !VoiceMessageRecorder.microphoneInUse
         }
-        if store.voiceUsesProviderTTS(for: text, language: language) {
-            // Sequential jobs keep Supertonic single-flight and respect
-            // Azure F0 quotas. Preserve the selected provider throughout.
-            var parts: [Data] = []
-            for chunk in chunks {
-                try Task.checkCancellation()
-                guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse,
-                      store.voiceUsesProviderTTS(for: chunk, language: language) else { throw VoiceAudioError.exportFailed }
-                parts.append(try await store.voiceSpeech(text: chunk, language: language))
-            }
+        if provider == .system {
+            guard let voice = SystemVoicePreferences.voice(forLanguageCode: language) else { throw VoiceAudioError.speechFailed }
+            let data = try await VoiceAudioEngine().synthesizeSystemSpeech(text: text, voice: voice, rate: SystemVoicePreferences.rate)
             try Task.checkCancellation()
-            guard store.speechProvider == provider else { throw CancellationError() }
-            if let merged = try? Self.mergeWAV(parts) {
-                return try Self.writeAudio(merged, ext: "wav")
+            guard current() else { throw CancellationError() }
+            return try Self.writeAudio(data, ext: "caf")
+        }
+        var parts: [Data] = []
+        var byteCount = 0
+        for chunk in chunks {
+            try Task.checkCancellation()
+            guard current() else { throw CancellationError() }
+            let part: Data
+            if provider == .voiceStudio {
+                guard let selection = voiceStudioSelection else { throw VoiceAudioError.speechFailed }
+                part = try await store.voiceStudioSpeech(text: chunk, selection: selection)
+            } else {
+                part = try await store.voiceSpeech(text: chunk, language: language, provider: provider)
             }
-            // A remote provider can return a non-WAV format. Keep the
-            // historical system fallback except for the WAV-based new ones.
-            if provider == .supertonic || provider == .azureSpeech || provider == .elevenLabs {
-                throw VoiceAudioError.exportFailed
-            }
-        } else if provider == .supertonic || provider == .azureSpeech {
-            throw GatewayError(CatalogLanguage.text("Выбранный голос недоступен для скачивания. Выберите другой голос.",
-                                                    "Selected voice unavailable for export. Choose another voice.",
-                                                    "Вибраний голос недоступний для завантаження. Виберіть інший голос."))
+            byteCount += part.count
+            guard byteCount <= 20 * 1024 * 1024 else { throw VoiceAudioError.exportFailed }
+            parts.append(part)
         }
         try Task.checkCancellation()
-        guard !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
-        let data = try await VoiceAudioEngine().synthesizeSystemSpeech(text: text)
-        return try Self.writeAudio(data, ext: "caf")
+        guard current() else { throw CancellationError() }
+        return try Self.writeAudio(Self.mergeWAV(parts), ext: "wav")
     }
 
     private static func writeAudio(_ data: Data, ext: String) throws -> URL {
@@ -506,7 +459,6 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     private func finish(keepError: Bool = false) {
         playbackTicket = UUID()
         task = nil
-        pipeline.cancelAll()
         player?.delegate = nil
         player = nil
         activeID = nil
@@ -516,6 +468,8 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         currentProvider = nil
         currentVoiceStudioSelection = nil
         currentLanguage = nil
+        currentText = nil
+        currentVoiceFingerprint = nil
         chunks = []
         index = 0
         if !keepError {

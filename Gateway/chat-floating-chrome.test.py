@@ -24,8 +24,29 @@ assert 'ChatBottomAnchor(state: chatScroll)' in opencode and 'ChatBottomAnchor(s
 print('Chat chrome: both engines have floating top/bottom controls, no hard clipping, 14pt composer lift and preserved keyboard/bottom anchoring')
 assert 'ChatHeaderButtonGlyph(symbol: "chevron.left")' in opencode
 assert 'ChatHeaderButtonGlyph(symbol: "ellipsis")' in opencode
-assert 'ChromeCircleBackground(diameter: 44, floatsOverContent: true)' in opencode
-assert 'ChromeCircleBackground(diameter: 40, floatsOverContent: true)' in read('Sources/Views/CodexLimits.swift')
+# The matte circles no longer paint a gray controlFill over the material.
+glyph=opencode.split('struct ChatHeaderButtonGlyph: View',1)[1].split('struct ChatHeaderChrome',1)[0]
+assert '.frame(width: 44, height: 44)' in glyph and '.contentShape(Circle())' in glyph
+assert '.accentActionForeground()' in glyph
+assert 'glyph.glassEffect(reduceMotion ? .regular : .regular.interactive(), in: Circle())' in glyph
+assert 'if reduceTransparency {' in glyph and 'Circle().fill(Color(uiColor: .secondarySystemBackground))' in glyph
+assert 'glyph.background(Circle().fill(.regularMaterial))' in glyph
+assert 'ChromeCircleBackground(' not in glyph
+# Both engine paths give the visible native glass button its own UIMenu.
+header=opencode.split('private var topBar: some View',1)[1].split('private var bottomInset:',1)[0]
+managed=read('Sources/Views/CodexModelsView.swift').split('private var headerMenu:',1)[1].split('private func',1)[0]
+assert 'glassSymbol: "ellipsis"' in header and 'glassSymbol: "ellipsis"' in managed
+menu=read('Sources/Views/PersistentNativeMenu.swift')
+modern=menu.split('if #available(iOS 26.0, *), let glassSymbol, !reduceTransparency {',1)[1].split('} else {',1)[0]
+assert 'NativeButton(' in modern and '.frame(width: 44, height: 44)' in modern
+assert '.overlay' not in modern and 'label()' not in modern
+assert 'var configuration = UIButton.Configuration.glass()' in menu
+assert 'configuration.cornerStyle = .capsule' in menu and 'configuration.contentInsets = .zero' in menu
+assert 'button.configuration = configuration' in menu and 'button.showsMenuAsPrimaryAction = true' in menu
+assert 'configuration.baseForegroundColor = accent' in menu
+# Keep the existing quota chip and older header/control materials untouched.
+assert '.background(GlassPillBackground())' in read('Sources/Views/CodexLimits.swift')
+assert '.refreshable { await api.loadLimits(force: true) }' in read('Sources/Views/CodexLimits.swift')
 assert 'else if floatsOverContent {\n                Circle().fill(.regularMaterial)' in chrome
 assert 'Circle().fill(Color(uiColor: .secondarySystemBackground))' in chrome
-print('All floating header circles share blurred material and neutral overlay, including the back button.')
+print('Shared chat header: matte circular back button and native visible iOS 26 glass ellipsis menu anchor; legacy and accessibility fallback preserved.')

@@ -20,9 +20,9 @@ assert r'\(OpenedMenuRequest.projectBookGuidance)' in store
 assert r'\(projectBookGuidance)' in swift
 assert 'key: "opened-menu"' in store
 assert 'syncProjectInstructions(sessionID: sessionID, session: session)' in store
-assert 'OPENED_CATALOG_REVISION"] = "19"' in store
-assert 'OPENED_CATALOG_REVISION"] != "19"' in store
-assert 'let signature = "19|"' in store
+assert 'OPENED_CATALOG_REVISION"] = "20"' in store
+assert 'OPENED_CATALOG_REVISION"] != "20"' in store
+assert 'let signature = "20|"' in store
 assert 'referenceIntegrationDisabled, projectBookGuidance }' in wrapper
 assert "process.env.OPENED_ACCOUNT_ENGINE==='opencode-free'?'opencode-free':'opencode'" in wrapper
 # Every managed engine passes the shared builder into its real turn context.

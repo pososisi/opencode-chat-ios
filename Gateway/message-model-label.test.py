@@ -6,7 +6,8 @@ desk=(root/'Sources/Views/CodexDesk.swift').read_text()
 server=(root/'Gateway/server.mjs').read_text()
 assert 'struct ModelAttributionCaption: View' in chat
 assert 'modelLabel: message.isUser ? nil : MessageModelLabel.title' in chat
-assert '.last(where: \\.isUser)?.model' in chat
+assert 'lastUserModel = message.model' in chat and 'models[message.id] = lastUserModel' in chat
+assert 'priorModel: priorModels[message.id]' in chat
 assert '.openCodeFree ? "opencode free" : "opencode"' in chat
 assert 'ModelAttributionCaption(label: model)' in chat
 assert 'MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn, item: item' in desk

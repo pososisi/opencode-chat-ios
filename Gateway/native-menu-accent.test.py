@@ -10,7 +10,10 @@ for field in (r"@Environment(\.paletteRevision)", r"@Environment(\.colorScheme)"
 # The native button uses the chosen tint but doesn't reconstruct during polling.
 assert "let accentChanged = context.coordinator.updateAccent(accent)" in source
 assert "guard accent?.isEqual(color) != true else { return false }" in source
-assert "if accentChanged { button.tintColor = accent }" in source
+accent_update = source.split("if accentChanged {", 1)[1].split("let changed = driver.update", 1)[0]
+assert "configuration.baseForegroundColor = accent" in accent_update
+assert "button.configuration = configuration" in accent_update and "button.tintColor = accent" in accent_update
+assert "baseBackgroundColor" not in accent_update
 assert "driver.update(scope: scope, tree: tree, enabled: enabled) || accentChanged" in source
 assert "button.menu = UIMenu(" in source and source.count("button.menu = UIMenu(") == 1
 assert "if changed {" in source

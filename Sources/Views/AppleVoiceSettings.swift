@@ -25,6 +25,25 @@ enum SystemVoicePreferences {
         return AVSpeechSynthesisVoice(language: language)
     }
 
+    /// Resolve the configured system voice for the actual reply language.
+    /// An unavailable language must not silently become another Apple voice.
+    static func voice(forLanguageCode code: String) -> AVSpeechSynthesisVoice? {
+        let locale: String
+        switch code {
+        case "ru": locale = "ru-RU"
+        case "uk": locale = "uk-UA"
+        case "en": locale = "en-US"
+        default:
+            guard let installed = AVSpeechSynthesisVoice.speechVoices().first(where: {
+                $0.language.split(separator: "-").first.map(String.init) == code
+            }) else { return nil }
+            locale = installed.language
+        }
+        guard let selected = voice(language: locale),
+              selected.language.split(separator: "-").first.map(String.init) == code else { return nil }
+        return selected
+    }
+
     static func language(for text: String) -> String {
         let ukrainian = text.lowercased().contains { "іїєґ".contains($0) }
         let russian = text.lowercased().contains { "ыэёъ".contains($0) }
@@ -90,12 +109,6 @@ struct AppleVoiceSettings: View {
                     synthesizer.speak(utterance)
                 } label: {
                     Label(t("Предпрослушивание", "Preview voice", "Попереднє прослуховування"), systemImage: "play.circle.fill")
-                }
-                Button {
-                    store.selectAgentVoice(.system)
-                } label: {
-                    Label(t("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"),
-                          systemImage: !store.voiceTTSEnabled ? "checkmark.circle.fill" : "speaker.wave.2")
                 }
             } footer: {
                 Text(verbatim: t("Показываются доступные голоса iOS на устройстве. API-ключ не требуется.", "Shows available iOS voices on this device. No API key required.", "Показуються доступні голоси iOS на пристрої. API-ключ не потрібен."))

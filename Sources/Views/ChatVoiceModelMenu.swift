@@ -32,6 +32,7 @@ struct ChatVoiceModelMenu {
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
 
     private func fingerprint(_ provider: SpeechProvider) -> String? {
+        guard store.agentVoiceReady(provider) else { return nil }
         switch provider {
         case .system: return "local"
         case .supertonic: return SupertonicVoiceClient.isInstalled ? "local" : nil
@@ -48,7 +49,7 @@ struct ChatVoiceModelMenu {
 
     private func rows(voiceStudio: VoiceStudioPreferences.Snapshot?) -> [Row] {
         var result: [Row] = []
-        let active = store.effectiveAgentVoiceProvider
+        let active = store.manualAgentVoiceProvider
         func add(_ provider: SpeechProvider, title: String, model: String = "", voice: String = "",
                  language: String = "", languages: [String] = [], id: String, fingerprint: String, checked: Bool) {
             result.append(.init(provider: provider, id: id, title: title + VoiceLanguageTags.suffix(for: languages), model: model,
@@ -56,25 +57,27 @@ struct ChatVoiceModelMenu {
                                 checked: active == provider && checked))
         }
 
-        // Apple remains available offline. Keep the existing per-language
-        // settings: picking a Russian voice must not replace English/Ukraine.
-        let preferences = SystemVoicePreferences.languages
-        let appleVoices = AVSpeechSynthesisVoice.speechVoices()
-        let configuredAppleLanguages = preferences.filter { setting in
-            appleVoices.contains { $0.language.split(separator: "-").first == setting.split(separator: "-").first }
-        }
-        // This selects the saved local voice settings, not a reset of them.
-        add(.system, title: t("Выбранные голоса iOS", "Selected iOS voices", "Вибрані голоси iOS"),
-            languages: configuredAppleLanguages, id: "default", fingerprint: "local", checked: true)
-        for language in preferences {
-            let code = language.split(separator: "-").first
-            let selected = SystemVoicePreferences.voice(language: language)?.identifier
-            let explicit = UserDefaults.standard.string(forKey: SystemVoicePreferences.voiceKey(language)) ?? ""
-            let voices = appleVoices.filter { $0.language.split(separator: "-").first == code }
-            for voice in voices.sorted(by: { menuNameOrder($0.name, $0.identifier, $1.name, $1.identifier) }) {
-                add(.system, title: voice.name + " · " + voice.language, voice: voice.identifier, language: language,
-                    languages: [voice.language], id: language + "|" + voice.identifier, fingerprint: "local",
-                    checked: !explicit.isEmpty && selected == voice.identifier)
+        if let key = fingerprint(.system) {
+            // Apple remains available offline. Keep the existing per-language
+            // settings: picking a Russian voice must not replace English/Ukraine.
+            let preferences = SystemVoicePreferences.languages
+            let appleVoices = AVSpeechSynthesisVoice.speechVoices()
+            let configuredAppleLanguages = preferences.filter { setting in
+                appleVoices.contains { $0.language.split(separator: "-").first == setting.split(separator: "-").first }
+            }
+            // This selects the saved local voice settings, not a reset of them.
+            add(.system, title: t("Выбранные голоса iOS", "Selected iOS voices", "Вибрані голоси iOS"),
+                languages: configuredAppleLanguages, id: "default", fingerprint: key, checked: true)
+            for language in preferences {
+                let code = language.split(separator: "-").first
+                let selected = SystemVoicePreferences.voice(language: language)?.identifier
+                let explicit = UserDefaults.standard.string(forKey: SystemVoicePreferences.voiceKey(language)) ?? ""
+                let voices = appleVoices.filter { $0.language.split(separator: "-").first == code }
+                for voice in voices.sorted(by: { menuNameOrder($0.name, $0.identifier, $1.name, $1.identifier) }) {
+                    add(.system, title: voice.name + " · " + voice.language, voice: voice.identifier, language: language,
+                        languages: [voice.language], id: language + "|" + voice.identifier, fingerprint: key,
+                        checked: !explicit.isEmpty && selected == voice.identifier)
+                }
             }
         }
 
@@ -135,7 +138,7 @@ struct ChatVoiceModelMenu {
                     checked: store.azureSpeechVoiceIDs[voice.language] == voice.shortName)
             }
         }
-        if let snapshot = voiceStudio {
+        if let snapshot = voiceStudio, fingerprint(.voiceStudio) != nil {
             // A connected endpoint is not the same as consent to send text.
             // Only choices advertised by the verified catalogue appear here.
             for model in snapshot.ttsModels {
@@ -152,36 +155,26 @@ struct ChatVoiceModelMenu {
     }
 
     func append(to tree: inout NativeMenuTree, enabled: Bool) {
-        let runtimeScope = store.voiceStudioRuntimeScope
-        let snapshot = VoiceStudioPreferences.snapshot
-        let choices = rows(voiceStudio: snapshot)
-        let refreshable: [SpeechProvider: String] = Dictionary(uniqueKeysWithValues:
-            [SpeechProvider.elevenLabs, .azureSpeech].compactMap { provider in fingerprint(provider).map { (provider, $0) } })
         tree.submenu(t("Голос", "Voice", "Голос"), symbol: "waveform", enabled: enabled) { menu in
-            for provider in SpeechProvider.allCases {
-                let items = choices.filter { $0.provider == provider }
-                guard !items.isEmpty || refreshable[provider] != nil else { continue }
+            let runtimeScope = store.voiceStudioRuntimeScope
+            let snapshot = VoiceStudioPreferences.snapshot
+            let choices = Dictionary(grouping: rows(voiceStudio: snapshot), by: \.provider)
+            menu.section(t("Выбор голоса", "Voice selection", "Вибір голосу")) { section in
+                section.item("voice.auto", t("Авто · лучший из подключённых", "Auto · best connected", "Авто · найкращий з підключених"),
+                             checked: store.manualAgentVoiceProvider.map { !store.agentVoiceReady($0) } ?? true) {
+                    guard canAct(), currentScope() == scope, runtimeScope == store.voiceStudioRuntimeScope else { return }
+                    store.selectAutomaticAgentVoice()
+                }
+            }
+            for provider in SpeechProvider.agentVoicePriority {
+                let items = choices[provider] ?? []
+                guard !items.isEmpty else { continue }
                 menu.section(provider.title) { section in
                     for row in items {
                         section.item(row.actionID, row.title, checked: row.checked) {
                             guard canAct(), currentScope() == scope,
                                   runtimeScope == store.voiceStudioRuntimeScope else { return }
                             pick(row, runtimeScope: runtimeScope, snapshot: snapshot)
-                        }
-                    }
-                    if let key = refreshable[provider] {
-                        section.item("voice.refresh." + provider.rawValue,
-                                     t("Обновить голоса", "Refresh voices", "Оновити голоси"), symbol: "arrow.clockwise") {
-                            guard canAct(), currentScope() == scope, runtimeScope == store.voiceStudioRuntimeScope,
-                                  fingerprint(provider) == key else { return }
-                            Task { @MainActor in
-                                guard canAct(), currentScope() == scope, runtimeScope == store.voiceStudioRuntimeScope,
-                                      fingerprint(provider) == key else { return }
-                                // Metadata only, explicitly requested. Never
-                                // synthesize a preview from the menu.
-                                if provider == .elevenLabs { try? await store.refreshElevenLabsVoices() }
-                                if provider == .azureSpeech { try? await store.refreshAzureSpeechVoices() }
-                            }
                         }
                     }
                 }

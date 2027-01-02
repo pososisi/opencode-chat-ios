@@ -118,7 +118,16 @@ enum ProcessHistory {
     }
 
     static func codex(sessionID: String, turns: [CodexJSON]) -> [SessionProgress] {
-        turns.enumerated().map { index, turn in
+        // These are invocation-local, not shared between archive/live queues.
+        // One formatter per format rather than two constructions per timestamp.
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        func date(_ value: Any?) -> Date? {
+            timestamp(value, fractional: fractional, plain: plain)
+        }
+        return turns.enumerated().map { index, turn in
             let identity = turn["id"] as? String ?? "turn:" + String(index)
             let items = turn["items"] as? [CodexJSON] ?? []
             let started = date(turn["startedAt"]) ?? date(turn["createdAt"])
@@ -314,13 +323,9 @@ enum ProcessHistory {
 
     /// Codex returns Unix timestamps only on server versions supporting them.
     /// Do not invent completion timestamps or elapsed durations on older ones.
-    private static func date(_ value: Any?) -> Date? {
+    private static func timestamp(_ value: Any?, fractional: ISO8601DateFormatter, plain: ISO8601DateFormatter) -> Date? {
         if let text = value as? String {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = formatter.date(from: text) { return date }
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter.date(from: text)
+            return fractional.date(from: text) ?? plain.date(from: text)
         }
         guard let n = value as? NSNumber else { return nil }
         let seconds = n.doubleValue
@@ -333,11 +338,22 @@ enum ProcessHistory {
     /// with the existing record, so it must not erase earlier steps.
     static func merge(old: [SessionProgress], fresh: [SessionProgress]) -> [SessionProgress] {
         var merged = old
+        var turns: [String: Int] = [:]
+        var assistants: [String: Int] = [:]
+        func index(_ summary: SessionProgress, at offset: Int) {
+            if turns[summary.id] == nil { turns[summary.id] = offset }
+            if let assistant = summary.assistantMessageID, assistants[assistant] == nil {
+                assistants[assistant] = offset
+            }
+        }
+        for (offset, summary) in merged.enumerated() { index(summary, at: offset) }
         for summary in fresh {
             var incoming = summary
-            let match = merged.firstIndex {
-                $0.id == summary.id || (summary.assistantMessageID != nil && $0.assistantMessageID == summary.assistantMessageID)
-            }
+            let byTurn = turns[summary.id]
+            let byAssistant = summary.assistantMessageID.flatMap { assistants[$0] }
+            // Match the earliest index just like the original OR predicate,
+            // even when the two IDs point to different existing records.
+            let match = [byTurn, byAssistant].compactMap { $0 }.min()
             if let match {
                 let existing = merged[match]
                 if incoming.id.hasPrefix("partial:"), !existing.id.hasPrefix("partial:") {
@@ -352,15 +368,24 @@ enum ProcessHistory {
                 }
                 // If the later payload lacks detail fields, keep the prior
                 // observed record of the same event, never fabricate data.
-                for index in incoming.steps.indices {
-                    let prior = existing.steps.first { $0.id == incoming.steps[index].id }
-                    if incoming.steps[index].evidence.allSatisfy(\.isArchiveSafe), let prior,
+                let previousSteps = Dictionary(existing.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                for offset in incoming.steps.indices {
+                    let prior = previousSteps[incoming.steps[offset].id]
+                    if incoming.steps[offset].evidence.allSatisfy(\.isArchiveSafe), let prior,
                        prior.evidence.contains(where: { !$0.isArchiveSafe }) {
-                        incoming.steps[index].fields = prior.fields
+                        incoming.steps[offset].fields = prior.fields
                     }
                 }
                 merged[match] = incoming
+                // Rare identity corrections can invalidate a first-index
+                // mapping. Rebuild then, rather than ignoring a duplicate ID.
+                if existing.id != incoming.id || existing.assistantMessageID != incoming.assistantMessageID {
+                    turns.removeAll(keepingCapacity: true)
+                    assistants.removeAll(keepingCapacity: true)
+                    for (offset, summary) in merged.enumerated() { index(summary, at: offset) }
+                }
             } else {
+                index(incoming, at: merged.count)
                 merged.append(incoming)
             }
         }

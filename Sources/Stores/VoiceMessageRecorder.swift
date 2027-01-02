@@ -603,6 +603,11 @@ private final class VoiceTinyASRCache: @unchecked Sendable {
             throw VoiceNoteError.modelMissing
         }
         let model = try TinyASR.Model(asrURL: asr, vadURL: vad, threads: 2)
+        // The bundled multilingual model must actually expose all the exact
+        // recognizer codes we route; never silently substitute another language.
+        guard Set(TinyASRAutomaticLanguage.supported).isSubset(of: Set(model.languages.map { $0.lowercased() })) else {
+            throw VoiceNoteError.modelMissing
+        }
         self.model = model
         return model
     }

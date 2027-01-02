@@ -57,6 +57,7 @@ struct GitHubSettingsView: View {
             }
         }
         .integrationSurface()
+        .refreshable { if github.isConfigured && !github.isBusy { await github.refreshRepos() } }
         .navigationTitle("GitHub")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showOAuth) {
@@ -138,19 +139,7 @@ struct GitHubSettingsView: View {
                 Label(CatalogLanguage.text(github.credentialKind == "oauth" ? "Войти заново через GitHub" : "Перейти на вход через GitHub", github.credentialKind == "oauth" ? "Sign in again with GitHub" : "Switch to GitHub sign-in", github.credentialKind == "oauth" ? "Увійти знову через GitHub" : "Перейти на вхід через GitHub"), systemImage: "person.crop.circle")
             }.disabled(github.isBusy)
 
-            Button {
-                Task { await github.refreshRepos() }
-            } label: {
-                HStack {
-                    Label("Обновить репозитории", systemImage: "arrow.clockwise")
-                    Spacer()
-                    if github.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                }
-            }
-            .disabled(github.isBusy || !github.isConfigured)
+            if github.isBusy { ProgressView().controlSize(.small) }
 
             Button(role: .destructive) {
                 confirmDisconnect = true

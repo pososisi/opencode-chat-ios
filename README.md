@@ -59,7 +59,7 @@ The Ensemble installer provisions and supervises its pinned upstream service; in
 
 iOS deployment target: 16.0 · SwiftUI · XcodeGen · Codemagic. The CI workflow produces an unsigned IPA; signing is separate.
 
-Voice models: run `bash Support/fetch-tinyasr-models.sh` and `bash Support/prepare-supertonic-package.sh` before generating the Xcode project. TinyASR is bundled; the optional Supertonic 3 voice model (~401 MB) is downloaded only from its integration settings. Apple voices need no API key. Azure Speech F0 has a limited free quota; cloud provider use may incur charges.
+Voice models: run `bash Support/fetch-tinyasr-models.sh` and `bash Support/prepare-supertonic-package.sh` before generating the Xcode project. TinyASR is bundled; the optional Supertonic 3 voice model (~401 MB) is downloaded only from its integration settings. Apple voices need no API key. Azure Speech F0 has a limited free quota; cloud provider use may incur charges. Reply synthesis uses the last selected voice, falling back to enabled, language-compatible providers in priority order if unavailable or a request fails. Providers can be enabled independently; the chat Voice menu only shows enabled, configured voices.
 
 [Server setup, TLS and troubleshooting](Gateway/README.md) · [CI workflow](codemagic.yaml) · [Xcode project spec](project.yml)
 

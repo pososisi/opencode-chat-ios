@@ -62,6 +62,7 @@ struct ExaSettingsView: View {
             infoSection
         }
         .integrationSurface()
+        .refreshable { if isConnected && !isRefreshingTools { await refreshTools() } }
         .navigationTitle(Text("Веб-поиск Exa"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -196,20 +197,7 @@ struct ExaSettingsView: View {
 
                 Spacer(minLength: 8)
 
-                Button {
-                    refreshTools()
-                } label: {
-                    if isRefreshingTools {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .accentActionForeground()
-                    }
-                }
-                .buttonStyle(.borderless)
-                .disabled(isRefreshingTools)
-                .accessibilityLabel("Проверить инструменты Exa")
+                if isRefreshingTools { ProgressView().controlSize(.small) }
             }
         } header: {
             Text("Для агента")
@@ -335,13 +323,11 @@ struct ExaSettingsView: View {
         }
     }
 
-    private func refreshTools() {
+    @MainActor private func refreshTools() async {
         guard !isRefreshingTools else { return }
         isRefreshingTools = true
-        Task { @MainActor in
-            await store.reloadAPIProfiles()
-            isRefreshingTools = false
-        }
+        defer { isRefreshingTools = false }
+        await store.reloadAPIProfiles()
     }
 
     private func search() {

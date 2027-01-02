@@ -57,9 +57,6 @@ struct ClaudeAccountLoginView: View {
                 Label(t("Вход подтверждён", "Signed in", "Вхід підтверджено"), systemImage: "checkmark.circle.fill")
                     .font(.headline)
                     .foregroundStyle(AppTheme.accent)
-                WelcomeAction(title: t("Обновить подключение", "Refresh connection", "Оновити підключення")) {
-                    startAction { try await finishConnection() }
-                }.disabled(busy || !current)
             }.listRowBackground(AppTheme.cardBackground)
         } else if let attempt {
             attemptContent(attempt)
@@ -149,15 +146,6 @@ struct ClaudeAccountLoginView: View {
             loadingRow(t("Проверяем вход…", "Verifying sign-in…", "Перевіряємо вхід…"))
         }
         Section {
-            Button {
-                let id = attempt.id
-                startAction {
-                    let result = try await scopedCall(route.prefix + "loginStatus", ["loginId": id])
-                    try await apply(result, existingID: id)
-                }
-            } label: {
-                Label(t("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
-            }.disabled(busy || !current)
             Button(t("Отменить вход", "Cancel sign-in", "Скасувати вхід"), role: .destructive) {
                 startAction { try await cancelLogin() }
             }.disabled(busy || !current)
@@ -179,18 +167,22 @@ struct ClaudeAccountLoginView: View {
                 accountContent
                 if let errorText { Text(verbatim: errorText).font(.footnote).foregroundStyle(AppTheme.danger).listRowBackground(Color.clear) }
                 if let notice { Text(verbatim: notice).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear) }
-                if attempt == nil && !completed && (!busy || errorText != nil) {
-                    Section {
-                        Button { startAction { try await refreshCapabilities() } } label: {
-                            Label(t("Обновить состояние", "Refresh status", "Оновити стан"), systemImage: "arrow.clockwise")
-                        }.disabled(busy || !current)
-                    }.listRowBackground(AppTheme.cardBackground)
-                }
                 if attempt != nil && errorText != nil {
                     Button(t("Закрыть без подтверждения отмены", "Close without confirming cancellation", "Закрити без підтвердження скасування"), role: .destructive) { showAbandonConfirmation = true }.disabled(busy)
                 }
             }
             .settingsSurface()
+            .refreshable {
+                guard current, !busy else { return }
+                startAction {
+                    if completed { try await finishConnection() }
+                    else if let id = attempt?.id {
+                        let result = try await scopedCall(route.prefix + "loginStatus", ["loginId": id])
+                        try await apply(result, existingID: id)
+                    } else { try await refreshCapabilities() }
+                }
+                await actionTask?.value
+            }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(Text("Claude Code"))

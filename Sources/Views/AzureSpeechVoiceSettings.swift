@@ -40,6 +40,11 @@ struct AzureSpeechVoiceSettings: View {
             }
         }
         .integrationSurface()
+        .refreshable {
+            guard store.azureSpeechKeyPresent, !working else { return }
+            refresh()
+            await operation?.value
+        }
         .navigationTitle("Azure Speech")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -93,13 +98,6 @@ struct AzureSpeechVoiceSettings: View {
 
     private var voiceSection: some View {
         Section {
-            Toggle(isOn: Binding(get: { store.effectiveAgentVoiceProvider == .azureSpeech }, set: { enabled in
-                if enabled && store.azureSpeechReady { store.selectAgentVoice(.azureSpeech) }
-                else if !enabled && store.speechProvider == .azureSpeech { store.selectAgentVoice(.system) }
-            })) {
-                Label(t("Голосовые агента", "Agent voices", "Голосові агента"), systemImage: "waveform")
-            }.tint(AppTheme.accent)
-                .disabled(working || (!store.azureSpeechReady && store.speechProvider != .azureSpeech))
             ForEach(AzureSpeechVoiceClient.supportedLanguages, id: \.self) { language in
                 let voices = store.azureSpeechVoices.filter { $0.language == language }
                 if !voices.isEmpty {
@@ -113,9 +111,6 @@ struct AzureSpeechVoiceSettings: View {
                         })
                 }
             }
-            Button { refresh() } label: {
-                Label(t("Обновить голоса", "Refresh voices", "Оновити голоси"), systemImage: "arrow.clockwise")
-            }.disabled(working)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {

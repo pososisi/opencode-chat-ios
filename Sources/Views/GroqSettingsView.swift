@@ -51,7 +51,6 @@ struct GroqSettingsView: View {
 
             if isConnected {
                 statusSection
-                dialogSection
                 textModelSection
                 audioSection
                 if store.groqServerError != nil || store.groqModelsError != nil {
@@ -64,6 +63,7 @@ struct GroqSettingsView: View {
             infoSection
         }
         .integrationSurface()
+        .refreshable { if isConnected { await refresh() } }
         .navigationTitle("Groq")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -165,26 +165,6 @@ struct GroqSettingsView: View {
         }
     }
 
-    private var dialogSection: some View {
-        Section {
-            if store.speechProvider == .groq && store.voiceTTSEnabled {
-                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(AppTheme.success)
-            } else {
-                Button {
-                    store.selectAgentVoice(.groq)
-                    AppHaptics.light()
-                } label: {
-                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
-                }
-            }
-        } header: {
-            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
-        } footer: {
-            Text(verbatim: CatalogLanguage.text("Groq озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Groq speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Groq озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
-        }
-    }
-
     private var textModelSection: some View {
         Section {
             persistentChoiceMenu(scope: store.menuReceiptScope + "|groqTextModel",
@@ -207,14 +187,6 @@ struct GroqSettingsView: View {
 
     private var audioSection: some View {
         Section {
-            Picker("Озвучка", selection: $store.groqTTSMode) {
-                ForEach(GroqTTSMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            if store.groqTTSMode == .groq {
                 persistentChoiceMenu(scope: store.menuReceiptScope + "|groqTTSModel",
                     currentScope: { store.menuReceiptScope + "|groqTTSModel" }, title: L10n.text("Модель озвучки"),
                     options: speechModels, optionTitle: { model in model.displayName },
@@ -234,15 +206,10 @@ struct GroqSettingsView: View {
                         value: selectedVoice.map { "\($0.title) · \($0.language)" } ?? "Не выбран"
                     )
                 }
-            }
         } header: {
             Text("Аудио")
         } footer: {
-            Text(verbatim: store.groqTTSMode == .groq
-                    ? CatalogLanguage.text("Orpheus озвучивает английские и арабские ответы. Для русских и украинских ответов используется системный голос iOS.",
-                        "Orpheus speaks English and Arabic replies. Russian and Ukrainian replies use the iOS system voice.",
-                        "Orpheus озвучує англійські й арабські відповіді. Для російських та українських відповідей використовується системний голос iOS.")
-                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
+            Text(verbatim: CatalogLanguage.text("Orpheus озвучивает английские и арабские ответы. Автовыбор учитывает язык; текст передаётся Groq напрямую.", "Orpheus supports English and Arabic. Automatic selection checks the language; text goes directly to Groq.", "Orpheus підтримує англійську й арабську. Автовибір враховує мову; текст надсилається напряму до Groq."))
         }
     }
 
@@ -259,11 +226,6 @@ struct GroqSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(AppTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            Button {
-                refresh()
-            } label: {
-                Label("Обновить модели Groq", systemImage: "arrow.clockwise")
             }
         } header: {
             Text("Состояние")
@@ -362,18 +324,16 @@ struct GroqSettingsView: View {
         }
     }
 
-    private func refresh() {
-        guard !isTesting else { return }
+    @MainActor private func refresh() async {
+        guard !isTesting, !isSaving, isConnected else { return }
         isTesting = true
         testStatus = nil
-
-        Task { @MainActor in
-            await store.reloadAPIProfiles()
-            await store.refreshGroqModels()
-            isTesting = false
-            testStatus = store.groqModelsError
-                ?? "Моделей Groq: \(store.groqModels.count)"
-        }
+        defer { isTesting = false }
+        await store.reloadAPIProfiles()
+        guard !Task.isCancelled, isConnected else { return }
+        await store.refreshGroqModels()
+        guard !Task.isCancelled else { return }
+        testStatus = store.groqModelsError ?? "Моделей Groq: \(store.groqModels.count)"
     }
 
     private func testKey() {

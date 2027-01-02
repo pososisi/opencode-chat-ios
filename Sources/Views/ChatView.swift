@@ -16,6 +16,7 @@ struct ChatView: View {
     @State private var draftSession: SessionInfo
     @State private var activeID: String
     @State private var draft = ""
+    @State private var automaticReceipts: [OpenedPendingReceipt] = []
     @State private var draftSaveTask: Task<Void, Never>?
     @State private var attachmentSaveTask: Task<Void, Never>?
     @State private var attachments: [PromptAttachment] = []
@@ -32,11 +33,12 @@ struct ChatView: View {
     @State private var showDocumentPicker = false
     @State private var workflowScope: ChatProjectBookScope?
     @State private var showPhotoPicker = false
-    @State private var showAttachmentPopup = false
+    @State private var attachmentPopup = ComposerAttachmentPresentation()
     @State private var showCamera = false
     @State private var isRenaming = false
     @State private var newName = ""
     @State private var sessionModels: [ModelInfo] = []
+    @State private var pullRefreshRevision: UUID?
     @State private var sessionModelScope = ""
     private var modelCatalogueScope: String { store.menuReceiptScope + "|" + (sessionDirectory ?? "") }
     private var scopedSessionModels: [ModelInfo] { sessionModelScope == modelCatalogueScope ? sessionModels : [] }
@@ -65,6 +67,8 @@ struct ChatView: View {
     @State private var processHistory: [SessionProgress] = []
     @State private var archiveScope = ""
     @State private var historyTask: Task<Void, Never>?
+    @State private var historyPending = false
+    @State private var historyGeneration = UUID()
     @State private var processDetailTask: Task<Void, Never>?
     @State private var loadingProcessDetails = false
     @State private var showGit = false
@@ -78,6 +82,7 @@ struct ChatView: View {
     @State private var wordLedger = ChatWordLedger()
     @State private var wordBaseline: Set<String>?
     @State private var timelineCache = ChatTimelineCache()
+    @State private var markupCache = ChatAssistantMarkupCache()
     @State private var lateReplyRetry = UUID()
     @State private var registeredInChat = false
     @State private var agentDraft = AgentFormDraft()
@@ -92,7 +97,6 @@ struct ChatView: View {
     @State private var runningShell: String?
     @State private var pickedMentions: Set<String> = []
     @StateObject private var voiceNotes = VoiceMessageRecorder()
-    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
     @State private var voiceNoteRevision = 0
     @ObservedObject private var agentVoiceReplies = AgentVoiceReplies.shared
     @State private var agentVoiceObservedScope = ""
@@ -124,7 +128,8 @@ struct ChatView: View {
     }
 
     private var messages: [OpenCodeMessage] {
-        timelineCache.visibleMessages(store.messagesBySession[activeID] ?? [])
+        timelineCache.visibleMessages(store.messagesBySession[activeID] ?? [],
+            hiddenUserIDs: OpenedHiddenReceiptTurns.ids(scope: store.menuReceiptScope, session: activeID))
     }
 
     private var runningCodemagicBuilds: [CodemagicBuildRecord] {
@@ -149,6 +154,10 @@ struct ChatView: View {
 
     private var timeline: [ChatTimelineEntry] {
         timelineCache.entries(messages: messages, builds: finishedCodemagicBuilds, runs: finishedGitHubRuns)
+    }
+
+    private var receiptBlockersCleared: Bool {
+        !switchingAccess && activeAgentForm == nil && store.replyDeliveryNotices[activeID] == nil
     }
 
     private var isBusy: Bool {
@@ -593,11 +602,7 @@ struct ChatView: View {
                 }
             }
             .task(id: activeID) { reloadProcessHistory(); if !isPreparingSession { recoverPendingVoiceNotes() } }
-            .onChange(of: store.menuReceiptScope) { _ in
-                outgoing.removeAll { $0.voiceNote != nil }
-                failures.removeAll { $0.voiceNote != nil }
-                recoverPendingVoiceNotes()
-            }
+            .onChange(of: store.menuReceiptScope) { _ in chatAuthScopeChanged() }
             // Only a visible chat performs the finite late-reply reconciliation.
             // The busy flag is part of the key so the task starts after the
             // current send has relinquished the transcript, not during it.
@@ -608,27 +613,30 @@ struct ChatView: View {
             }
             .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory(); observeAgentVoiceReplies() }
             .onChange(of: agentVoiceReplies.revision) { _ in observeAgentVoiceReplies() }
-            .onChange(of: activeID) { _ in observeAgentVoiceReplies() }
-            .onChange(of: store.menuReceiptScope) { _ in observeAgentVoiceReplies() }
+            .onChange(of: activeID) { _ in observeAgentVoiceReplies(); drainAutomaticReceipts() }
+            .onChange(of: store.menuReceiptScope) { _ in observeAgentVoiceReplies(); drainAutomaticReceipts() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
             .onChange(of: isBusy) { busy in
                 if busy {
                     isPreparingSession = false
                     voiceNotes.cancel()
-                } else { observeAgentVoiceReplies() }
+                } else { observeAgentVoiceReplies(); drainAutomaticReceipts() }
             }
+            .onChange(of: isPreparingSession) { busy in if !busy { drainAutomaticReceipts() } }
+            .onChange(of: receiptBlockersCleared) { ready in if ready { drainAutomaticReceipts() } }
+            .onChange(of: store.isNetworkActive) { active in if active { drainAutomaticReceipts() } }
             .onReceive(NotificationCenter.default.publisher(for: .openedVoiceNoteChanged)) { _ in voiceNoteRevision &+= 1 }
             .onChange(of: voiceNotes.busy) { recording in
                 if recording {
                     cancelAgentVoiceReplies()
                     NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
-                    composerFocused = false; showAttachmentPopup = false
-                } else { observeAgentVoiceReplies() }
+                    composerFocused = false; attachmentPopup.close()
+                } else { observeAgentVoiceReplies(); drainAutomaticReceipts() }
             }
             .onChange(of: scenePhase) { phase in
                 if phase != .active { cancelAgentVoiceReplies() }
                 if phase == .background { voiceNotes.cancel() }
-                if phase == .active { observeAgentVoiceReplies() }
+                if phase == .active { observeAgentVoiceReplies(); drainAutomaticReceipts() }
             }
             .onChange(of: selectedProcessID) { key in
                 processDetailTask?.cancel()
@@ -670,16 +678,27 @@ struct ChatView: View {
                 recoverPendingVoiceNotes()
             }
             .onDisappear {
+                automaticReceipts.removeAll()
                 cancelAgentVoiceReplies()
                 voiceNotes.cancel()
-                historyTask?.cancel()
-                processDetailTask?.cancel()
+                invalidateProcessHistory(clear: false)
                 fileSearchTask?.cancel()
                 flushDraft()
                 guard registeredInChat else { return }
                 registeredInChat = false
                 ChatPresence.shared.leaveChat()
             }
+    }
+
+    private func chatAuthScopeChanged() {
+        invalidateProcessHistory(clear: true)
+        archiveScope = ""
+        markupCache = ChatAssistantMarkupCache()
+        outgoing.removeAll { $0.voiceNote != nil }
+        failures.removeAll { $0.voiceNote != nil }
+        recoverPendingVoiceNotes()
+        // Do not derive private details from the previous connection's
+        // cached transcript. The next observed message snapshot will reload.
     }
 
     private func cancelAgentVoiceReplies() {
@@ -700,31 +719,34 @@ struct ChatView: View {
             agentVoiceObservedConversation = conversation
         }
         guard agentVoiceIsCurrent(scope: scope, conversationID: conversation),
-              agentVoiceReplies.enabled(scope: scope, conversationID: conversation),
+              agentVoiceReplies.hasMode(scope: scope, conversationID: conversation),
               let authoritative = store.messagesBySession[conversation] else { return }
         // One actual final assistant message per user turn; a tool-only or
         // failed terminal item does not promote preceding planning text.
         var candidates: [AgentVoiceReplyCandidate] = []
         var last: OpenCodeMessage?
-        var sawUser = false
+        var userTurnID: String?
         func appendFinal() {
-            guard sawUser, let message = last, message.isFinished, message.effectiveError == nil,
+            guard let userTurnID, let message = last, message.isFinished, message.effectiveError == nil,
                   !message.isTerminalError, !message.hasRunningTool, (message.files ?? []).isEmpty,
                   !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "") else { return }
             let display = message.displayText
             if !AgentActionMarker.speakRequests(in: display).isEmpty ||
                 VoiceStudioReferenceRequest.extract(display).request != nil ||
-                CLICredentialRequest.suppressAutomaticSpeech(display) { return }
+                CLICredentialRequest.suppressAutomaticSpeech(display) {
+                candidates.append(AgentVoiceReplyCandidate(messageID: message.id, text: "", isFinal: true, turnID: userTurnID))
+                return
+            }
             let menu = OpenedMenuRequest.extract(display)
             let memory = AgentMemoryRequest.extract(menu.text)
             let videos = ProjectVideoRequest.extract(memory.text)
             let attachments = ProjectAttachmentRequest.extract(videos.text)
             let text = XtoolChatRequest.stripping(from: AgentActionMarker.stripping(from: attachments.text))
-            candidates.append(AgentVoiceReplyCandidate(messageID: message.id, text: text, isFinal: true))
+            candidates.append(AgentVoiceReplyCandidate(messageID: message.id, text: AgentVoiceReplyPolicy.candidateText(raw: display, processed: text), isFinal: true, turnID: userTurnID))
         }
         for message in authoritative {
-            if message.isUser { appendFinal(); sawUser = true; last = nil }
-            else if sawUser && message.isAssistant { last = message }
+            if message.isUser { appendFinal(); userTurnID = message.id; last = nil }
+            else if userTurnID != nil && message.isAssistant { last = message }
         }
         appendFinal()
         agentVoiceReplies.observe(scope: scope, conversationID: conversation, candidates: candidates, store: store,
@@ -793,7 +815,7 @@ struct ChatView: View {
             } footer: {
                 bottomInset
             }
-            .composerAttachmentPopup(presented: $showAttachmentPopup, attachments: attachmentMenuActions, commands: attachmentCommandActions)
+            .composerAttachmentPopup(presentation: attachmentPopup, attachments: self.attachmentMenuActions, commands: self.attachmentCommandActions)
             .background(
                 InteractivePopGesture()
                     .frame(width: 0, height: 0)
@@ -903,6 +925,16 @@ struct ChatView: View {
         }
         .chatBottomAnchoring(chatScroll)
         .chatTranscriptEdges()
+        .scrollBounceBehavior(.always)
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable {
+            guard !isBusy, !isPreparingSession, !voiceNotes.busy else { return }
+            let scope = chatMenuScope
+            if !isDraft { await store.loadMessages(sessionID: activeID) }
+            guard !Task.isCancelled, chatMenuScope == scope else { return }
+            await refreshSessionModels()
+            if !Task.isCancelled, chatMenuScope == scope { pullRefreshRevision = UUID() }
+        }
     }
 
     @ViewBuilder
@@ -926,8 +958,8 @@ struct ChatView: View {
 
         ForEach(timeline) { entry in
             switch entry.content {
-            case .message(let message):
-                messageRow(message)
+            case .message(let message, let priorModel):
+                messageRow(message, priorModel: priorModel)
                     .environment(\.chatWordScope, wordScope(for: message))
             case .browser(let activity):
                 SteelBrowserCard(activity: activity, api: nil, threadID: activeID)
@@ -1037,13 +1069,13 @@ struct ChatView: View {
         return ChatWordScope(ledger: wordLedger, messageID: message.id)
     }
 
-    private func messageRow(_ message: OpenCodeMessage) -> some View {
+    private func messageRow(_ message: OpenCodeMessage, priorModel: ModelRef?) -> some View {
         Group {
             if message.isShell {
                 ShellBubble(message: message, directory: sessionDirectory)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                messageRowBody(message)
+                messageRowBody(message, priorModel: priorModel)
             }
         }
     }
@@ -1084,16 +1116,10 @@ struct ChatView: View {
         }
         return ForEach(requests, id: \.self) { request in
             if let tool = CLIHubCatalog.tool(request.toolID) {
-                CLICredentialRequestCard(tool: tool, api: nil, isCurrentScope: current, onConfigured: {
+                CLICredentialRequestCard(tool: tool, api: nil, isCurrentScope: current, onConfigured: { [session = activeID, auth = store.menuReceiptScope] configured in
                     guard current() else { return }
-                    let receipt = "CLI credential configured: " + tool.id + ". Saved by owner; API access has not been tested."
-                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        draft = receipt
-                        send()
-                    } else {
-                        draft += "\n\n" + receipt
-                        composerFocused = true
-                    }
+                    _ = queueAutomaticReceipt(.init(service: "cli-hub", state: configured ? .configured : .notConfigured, plugin: tool.id),
+                        scope: auth, session: session, viewScope: capturedScope, profile: capturedProfile)
                 })
                 .id(capturedScope + ":" + message.id + ":" + request.toolID)
                 .environmentObject(store)
@@ -1102,22 +1128,24 @@ struct ChatView: View {
         }
     }
 
-    private func messageRowBody(_ message: OpenCodeMessage) -> some View {
+    private func assistantMarkup(for message: OpenCodeMessage, displayText: String) -> ChatAssistantMarkup {
+        let authoritative = ChatAssistantMarkup.requiresFinalValidation(displayText)
+            && isFinalVoiceReferenceRow(message)
+        let allowsGeneralCards = message.isAssistant && message.isFinished && message.effectiveError == nil
+        let allowsAttachmentCards = allowsGeneralCards && !message.isTerminalError && !message.hasRunningTool
+            && !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "")
+        return markupCache.markup(displayText, authoritative: authoritative,
+                                  complete: allowsGeneralCards, attachmentsAllowed: allowsAttachmentCards)
+    }
+
+    private func messageRowBody(_ message: OpenCodeMessage, priorModel: ModelRef?) -> some View {
         // `displayText` joins the content parts and scans for agent markers.
-        // Read it once per row instead of once per check: on a long answer the
-        // repeated joins show up as a hitch whenever a row is created.
-        let priorModel: ModelRef? = {
-            guard message.isAssistant, message.model == nil,
-                  let index = messages.firstIndex(where: { $0.id == message.id }) else { return nil }
-            return messages[..<index].last(where: \.isUser)?.model
-        }()
+        // Read it once per row instead of once per check.
         let _ = voiceNoteRevision
         let displayText = message.displayText
-        let authoritative = isFinalVoiceReferenceRow(message)
-        let reference = authoritative ? VoiceStudioReferenceRequest.extract(displayText)
-            : (text: displayText, request: nil)
-        let credentials = authoritative ? CLICredentialRequest.extract(reference.text)
-            : (text: reference.text, requests: [])
+        let markup = assistantMarkup(for: message, displayText: displayText)
+        let reference = markup.reference
+        let credentials = markup.credentials
         let note = message.isUser
             ? ((message.files ?? []).isEmpty ? VoiceNoteStore.recordForOpenCodeUser(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id, text: message.rawDisplayText) : nil)
             : (reference.request == nil && !CLICredentialRequest.suppressAutomaticSpeech(displayText) ? agentVoiceReplies.record(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) : nil)
@@ -1128,21 +1156,17 @@ struct ChatView: View {
                   ["audio/mp4", "audio/x-m4a", "audio/m4a"].contains(file.mime ?? ""), file.hasInlineMedia else { return nil }
             return file
         }()
-        let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
-            ? OpenedMenuRequest.extract(credentials.text) : (text: credentials.text, requests: [])
-        let memory = message.isAssistant && message.isFinished && message.effectiveError == nil
-            ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
-        let videos = message.isAssistant && message.isFinished && message.effectiveError == nil
-            ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
-        let attachments = message.isAssistant && message.isFinished && message.effectiveError == nil
-            && !message.isTerminalError && !message.hasRunningTool
-            && !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "")
-            ? ProjectAttachmentRequest.extract(videos.text) : (text: videos.text, requests: [])
+        let menu = markup.menu
+        let memory = markup.memory
+        let videos = markup.videos
+        let attachments = markup.attachments
         let attachmentScope = projectBookScope
         let attachmentProfile = EngineRegistry.shared.activeProfile?.id
-        let text = message.isUser ? displayText
+        let processedText = message.isUser ? displayText
             : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: attachments.text)
                 ? AgentActionMarker.stripping(from: attachments.text) : attachments.text)
+        let candidateText = AgentVoiceReplyPolicy.candidateText(raw: displayText, processed: processedText)
+        let text = message.isAssistant ? AgentVoiceReplyPolicy.displayText(candidateText, isFinal: message.isFinished, fallback: processedText) : processedText
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1151,7 +1175,7 @@ struct ChatView: View {
         let workflowRequest = message.isUser
             ? nil
             : AgentActionMarker.githubWorkflowRequest(in: displayText)
-        let speakTexts = message.isUser || reference.request != nil
+        let speakTexts = message.isUser || reference.request != nil || AgentVoiceReplyPolicy.isLiteral(displayText)
             ? []
             : AgentActionMarker.speakRequests(in: displayText)
         let imagePrompts = message.isUser
@@ -1236,8 +1260,9 @@ struct ChatView: View {
                 let viewScope = voiceScope
                 AgentVoiceRetryCard {
                     agentVoiceReplies.retry(scope: scope, conversationID: conversation,
-                        candidate: AgentVoiceReplyCandidate(messageID: message.id, text: text, isFinal: true),
-                        store: store, isCurrent: { voiceScope == viewScope })
+                        candidate: AgentVoiceReplyCandidate(messageID: message.id, text: candidateText, isFinal: true),
+                        store: store, isCurrent: { voiceScope == viewScope && agentVoiceIsCurrent(scope: scope, conversationID: conversation)
+                            && isFinalVoiceReferenceRow(message) })
                 }
                 .frame(maxWidth: 320, alignment: .leading)
             }
@@ -1292,7 +1317,10 @@ struct ChatView: View {
 
             ForEach(menu.requests, id: \.self) { request in
                 OpenedMenuCard(request: request, project: project, api: nil,
-                               directory: sessionDirectory ?? "", sessionID: activeID) { catalog in
+                               directory: sessionDirectory ?? "", sessionID: activeID, sourceID: message.id,
+                               onReceipt: { [session = activeID, viewScope = voiceScope, profile = EngineRegistry.shared.activeProfile?.id] receipt, scope in
+                    queueAutomaticReceipt(receipt, scope: scope, session: session, viewScope: viewScope, profile: profile, sourceID: message.id)
+                }) { catalog in
                     draft += (draft.isEmpty ? "" : "\n\n") + catalog
                     composerFocused = true
                 }
@@ -1460,13 +1488,6 @@ struct ChatView: View {
         return .init(auth: store.menuReceiptScope, project: directory, chat: activeID)
     }
     private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected }
-    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
-        guard currentProjectBook(expected), !Task.isCancelled, !enable || (!isBusy && !isPreparingSession) else { throw CancellationError() }
-        let result = try await store.obsidianVault(project: expected.project, enable: enable, expectedScope: expected.auth)
-        guard currentProjectBook(expected), !Task.isCancelled else { throw CancellationError() }
-        return result
-    }
-
     private var topBar: some View {
         ChatHeaderChrome(
             title: currentSession.displayTitle,
@@ -1476,12 +1497,7 @@ struct ChatView: View {
             onBack: { dismiss() }
         ) {
             PersistentNativeMenu(scope: chatMenuScope, tree: chatMenu,
-                accessibilityTitle: L10n.text("Ещё"), onOpen: {
-                    let scope = projectBookScope
-                    Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
-                }) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
-                .modifier(ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
-                    current: currentProjectBook, request: requestProjectBook))
+                accessibilityTitle: L10n.text("Ещё"), glassSymbol: "ellipsis") { ChatHeaderButtonGlyph(symbol: "ellipsis") }
                 .modifier(ChatVoiceConsentControls(request: $voiceConsent, store: store, currentScope: { chatMenuScope }, available: { !isBusy && !isPreparingSession && !voiceNotes.busy }))
         }
     }
@@ -1945,12 +1961,6 @@ struct ChatView: View {
                         let current = currentSession.model
                         guard current?.id != fresh.id || current?.providerID != fresh.providerID else { return }
                         applyModelSelection(store.modelRef(fresh))
-                    },
-                    refresh: {
-                        Task { @MainActor in
-                            guard chatMenuScope == scope else { return }
-                            await refreshSessionModels()
-                        }
                     }
                 ).append(to: &modelMenu, enabled: available)
                 voiceMenu.append(to: &modelMenu, enabled: available && !isPreparingSession && !voiceNotes.busy)
@@ -1992,7 +2002,6 @@ struct ChatView: View {
             }
         }
         tree.section { management in
-            projectBookMenu.append(to: &management, scope: projectBookScope, enabled: !isBusy && !isPreparingSession, current: currentProjectBook)
             management.item("chat.rename", L10n.text("Переименовать чат"), symbol: "pencil", enabled: !isDraft) {
                 guard chatMenuScope == scope, !isDraft else { return }
                 newName = currentSession.displayTitle
@@ -2080,6 +2089,7 @@ struct ChatView: View {
                 if activeAgentForm == nil, !attachments.isEmpty {
                     attachmentStrip
                         .padding(.top, 6)
+                        .transition(composerAttachmentTransition(reduceMotion: reduceMotion))
                 }
                 HStack(alignment: .bottom, spacing: 9) {
                     if activeAgentForm != nil {
@@ -2097,7 +2107,7 @@ struct ChatView: View {
                             )
                             .accessibilityHidden(true)
                     } else {
-                        ComposerAttachmentButton(presented: $showAttachmentPopup)
+                        ComposerAttachmentButton(presentation: attachmentPopup)
                             .disabled(isLoadingAttachments)
                     }
 
@@ -2184,6 +2194,7 @@ struct ChatView: View {
                 handleDrop(providers)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: dropHighlighted)
+            .animation(composerAttachmentsAnimation(reduceMotion: reduceMotion), value: attachments.map(\.id))
         }
         .padding(.horizontal, 12)
         .padding(.top, 2)
@@ -2229,6 +2240,7 @@ struct ChatView: View {
                         attachments.removeAll { $0.id == attachment.id }
                         if attachments.isEmpty { attachmentError = nil }
                     })
+                    .transition(composerAttachmentTransition(reduceMotion: reduceMotion))
                 }
             }
             .padding(.horizontal, 3)
@@ -2274,42 +2286,94 @@ struct ChatView: View {
         return { Task { @MainActor in await store.interrupt(sessionID: activeID) } }
     }
 
-    private func reloadProcessHistory() {
+    private func invalidateProcessHistory(clear: Bool) {
+        historyGeneration = UUID()
         historyTask?.cancel()
-        guard !isDraft, let endpoint = store.connection?.baseURL else { return }
+        historyTask = nil
+        historyPending = false
+        processDetailTask?.cancel()
+        processDetailTask = nil
+        loadingProcessDetails = false
+        if clear { processHistory = [] }
+    }
+
+    private func processHistoryScope(endpoint: String, storageID: String, auth: String) -> String {
+        [endpoint, storageID, auth].joined(separator: "\u{1f}")
+    }
+
+    private func reloadProcessHistory() {
+        let auth = store.menuReceiptScope
+        guard !isDraft, !auth.isEmpty, let endpoint = store.connection?.baseURL else {
+            invalidateProcessHistory(clear: false)
+            return
+        }
         let sessionID = activeID
         let storageID = store.storageKey(sessionID)
-        let scope = endpoint + "|" + storageID
+        let scope = processHistoryScope(endpoint: endpoint, storageID: storageID, auth: auth)
         if archiveScope != scope {
+            invalidateProcessHistory(clear: true)
             archiveScope = scope
-            processHistory = []
         }
+        // Cancelling an awaiting continuation does not cancel its queued
+        // archive work. Keep at most one derivation in flight for this chat,
+        // with a single pending bit for the newest snapshot.
+        if historyTask != nil {
+            if !historyPending { historyPending = true }
+            return
+        }
+        let generation = historyGeneration
         historyTask = Task { @MainActor in
-            let history = await ProcessHistory.loadDetailedOpenCodeQueued(
-                messages: store.messagesBySession[sessionID] ?? [], live: store.progressBySession[sessionID],
-                backend: "opencode", server: endpoint, sessionID: sessionID, storageID: storageID)
-            guard !Task.isCancelled, archiveScope == scope, activeID == sessionID,
-                  store.connection?.baseURL == endpoint, store.storageKey(sessionID) == storageID else { return }
-            let merged = ProcessHistory.merge(old: processHistory, fresh: history)
-            if processHistory != merged { processHistory = merged }
+            defer {
+                // A superseded worker may return after a replacement starts.
+                if generation == historyGeneration { historyTask = nil }
+            }
+            func current() -> Bool {
+                !Task.isCancelled && generation == historyGeneration && archiveScope == scope &&
+                    activeID == sessionID && store.menuReceiptScope == auth &&
+                    store.connection?.baseURL == endpoint && store.storageKey(sessionID) == storageID
+            }
+            repeat {
+                guard current() else { return }
+                if historyPending { historyPending = false }
+                let history = await ProcessHistory.loadDetailedOpenCodeQueued(
+                    messages: store.messagesBySession[sessionID] ?? [], live: store.progressBySession[sessionID],
+                    backend: "opencode", server: endpoint, sessionID: sessionID, storageID: storageID)
+                guard current() else { return }
+                let merged = ProcessHistory.merge(old: processHistory, fresh: history)
+                if processHistory != merged { processHistory = merged }
+
+                // Bound CPU/disk traffic while the live progress pill follows
+                // its independent real-time state.
+                do { try await Task.sleep(nanoseconds: 120_000_000) }
+                catch { return }
+                guard current() else { return }
+            } while historyPending
         }
     }
 
     /// Only fetch earlier history when the owner opens an old cached process.
     /// Keep its raw, redacted details in memory, not the on-disk archive.
     private func loadSelectedProcessDetails(_ key: String) {
-        guard !isDraft, let endpoint = store.connection?.baseURL,
+        let auth = store.menuReceiptScope
+        guard !isDraft, !auth.isEmpty, let endpoint = store.connection?.baseURL,
               let selected = processHistory.first(where: { $0.id == key }),
               !selected.steps.contains(where: { $0.evidence.contains(where: { !$0.isArchiveSafe }) }) else { return }
         let sessionID = activeID, storageID = store.storageKey(sessionID)
-        let scope = endpoint + "|" + storageID
+        let scope = processHistoryScope(endpoint: endpoint, storageID: storageID, auth: auth)
+        guard archiveScope == scope else { return }
+        let generation = historyGeneration
         loadingProcessDetails = true
         processDetailTask = Task { @MainActor in
-            defer { if selectedProcessID == key && archiveScope == scope { loadingProcessDetails = false } }
-            guard let messages = try? await store.fetchProcessMessages(sessionID: sessionID), !Task.isCancelled else { return }
+            func current() -> Bool {
+                !Task.isCancelled && generation == historyGeneration && archiveScope == scope &&
+                    activeID == sessionID && selectedProcessID == key && store.menuReceiptScope == auth &&
+                    store.connection?.baseURL == endpoint && store.storageKey(sessionID) == storageID
+            }
+            defer { if current() { loadingProcessDetails = false } }
+            guard let messages = try? await store.fetchProcessMessages(sessionID: sessionID), current() else { return }
             let history = await ProcessHistory.loadDetailedOpenCodeQueued(messages: messages, live: nil,
                 backend: "opencode", server: endpoint, sessionID: sessionID, storageID: storageID)
-            guard !Task.isCancelled, archiveScope == scope, activeID == sessionID, selectedProcessID == key else { return }
+            guard current() else { return }
             processHistory = ProcessHistory.merge(old: processHistory, fresh: history)
         }
     }
@@ -2500,6 +2564,47 @@ struct ChatView: View {
             performSend(text: text, files: [], forcePrompt: true, voiceNote: record, voiceRecordScope: scope)
             return true
         } catch { return false }
+    }
+
+    @discardableResult
+    private func queueAutomaticReceipt(_ receipt: OpenedMenuReceipt, scope: String, session: String,
+                                       viewScope: String, profile: UUID?, sourceID: String? = nil) -> Bool {
+        guard receipt.canNotifyAutomatically, let profile, !scope.isEmpty,
+              profile == EngineRegistry.shared.activeProfile?.id, scope == store.menuReceiptScope,
+              session == activeID, viewScope == voiceScope, !isDraft else { return false }
+        OpenedMenuReceiptStore.record(receipt, scope: scope, session: session)
+        let pending = OpenedPendingReceipt(receipt: receipt, scope: scope, session: session, viewScope: viewScope, profile: profile, sourceID: sourceID)
+        guard !pending.alreadyAttempted else { return false }
+        if !automaticReceipts.contains(pending) {
+            automaticReceipts.removeAll { $0.receipt.service == receipt.service && $0.receipt.plugin == receipt.plugin }
+            automaticReceipts.append(pending)
+        }
+        drainAutomaticReceipts()
+        return true
+    }
+
+    private func drainAutomaticReceipts() {
+        automaticReceipts.removeAll { $0.scope != store.menuReceiptScope || $0.session != activeID
+            || $0.viewScope != voiceScope || $0.profile != EngineRegistry.shared.activeProfile?.id || $0.alreadyAttempted }
+        guard let pending = automaticReceipts.first, scenePhase == .active, store.isNetworkActive,
+              !isBusy, !isPreparingSession, !switchingAccess, !voiceNotes.busy, !isDraft,
+              activeAgentForm == nil, store.replyDeliveryNotices[activeID] == nil else { return }
+        // Reserve immediately, without mutating the user's draft or creating
+        // an optimistic bubble. The existing send admission owns the exact ID.
+        let attempt = UUID()
+        sendAttemptID = attempt
+        isPreparingSession = true
+        automaticReceipts.removeFirst()
+        let session = currentSession
+        Task { @MainActor in
+            defer { if sendAttemptID == attempt { isPreparingSession = false; drainAutomaticReceipts() } }
+            guard pending.scope == store.menuReceiptScope, pending.session == activeID,
+                  pending.viewScope == voiceScope, pending.profile == EngineRegistry.shared.activeProfile?.id else { return }
+            // A failed response may have been admitted. Do not replay;
+            // the validated observation remains in historical context.
+            _ = await store.sendPrompt(pending.receipt.notificationText,
+                automaticReceipt: pending, in: session)
+        }
     }
 
     private func send(forcePrompt: Bool = false) {
@@ -2914,9 +3019,62 @@ struct AttachmentError: LocalizedError {
     }
 }
 
+/// Immutable presentation of a transcript row. Parsing is pure; live scope,
+/// message finality, permissions and card action handlers remain outside.
+struct ChatAssistantMarkup {
+    // A normal LF-only reply without a proposal never needs an authoritative
+    // history search. Other newline scalars still need the older normalization
+    // behavior of credential extraction, even when there is no proposal.
+    static func requiresFinalValidation(_ text: String) -> Bool {
+        if text.contains("[[opened-voice-reference: ") || text.contains("[[opened-cli-key: ") { return true }
+        return text.unicodeScalars.contains { CharacterSet.newlines.contains($0) && $0.value != 10 }
+    }
+
+    let reference: (text: String, request: VoiceStudioReferenceRequest?)
+    let credentials: (text: String, requests: [CLICredentialRequest])
+    let menu: (text: String, requests: [OpenedMenuRequest])
+    let memory: (text: String, requests: [AgentMemoryRequest])
+    let videos: (text: String, requests: [ProjectVideoRequest])
+    let attachments: (text: String, requests: [ProjectAttachmentRequest])
+
+    init(_ text: String, authoritative: Bool, complete: Bool, attachmentsAllowed: Bool) {
+        reference = authoritative ? VoiceStudioReferenceRequest.extract(text) : (text, nil)
+        credentials = authoritative ? CLICredentialRequest.extract(reference.text) : (reference.text, [])
+        menu = complete ? OpenedMenuRequest.extract(credentials.text) : (credentials.text, [])
+        memory = complete ? AgentMemoryRequest.extract(menu.text) : (menu.text, [])
+        videos = complete ? ProjectVideoRequest.extract(memory.text) : (memory.text, [])
+        attachments = attachmentsAllowed ? ProjectAttachmentRequest.extract(videos.text) : (videos.text, [])
+    }
+}
+
+final class ChatAssistantMarkupCache {
+    private final class Box: NSObject {
+        let value: ChatAssistantMarkup
+        init(_ value: ChatAssistantMarkup) { self.value = value }
+    }
+    private let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 160
+        cache.totalCostLimit = 6 * 1024 * 1024
+        return cache
+    }()
+
+    func markup(_ text: String, authoritative: Bool, complete: Bool, attachmentsAllowed: Bool) -> ChatAssistantMarkup {
+        let key = "\(authoritative)|\(complete)|\(attachmentsAllowed)|\(text)" as NSString
+        if let cached = cache.object(forKey: key) { return cached.value }
+        let value = ChatAssistantMarkup(text, authoritative: authoritative, complete: complete,
+                                        attachmentsAllowed: attachmentsAllowed)
+        // Parsing may retain several normalized variants plus request payloads.
+        // Give large snapshots weighted cost; don't store giant messages.
+        let cost = key.length * 16 + 128
+        if cost <= 512 * 1024 { cache.setObject(Box(value), forKey: key, cost: cost) }
+        return value
+    }
+}
+
 private struct ChatTimelineEntry: Identifiable {
     enum Content {
-        case message(OpenCodeMessage)
+        case message(OpenCodeMessage, priorModel: ModelRef?)
         case browser(SteelBrowserActivity)
         case codemagic(CodemagicBuildRecord)
         case github(GitHubWorkflowRunRecord)
@@ -2930,17 +3088,44 @@ private struct ChatTimelineEntry: Identifiable {
 private final class ChatTimelineCache {
     private var rawMessages: [OpenCodeMessage] = []
     private var filtered: [OpenCodeMessage] = []
+    private var lastHiddenUserIDs: Set<String> = []
     private var sortedMessages: [OpenCodeMessage] = []
+    private var priorModels: [String: ModelRef] = [:]
+    private var modelRevision = 0
+    private var sortedModelRevision = -1
     private var sortedBuilds: [CodemagicBuildRecord] = []
     private var sortedRuns: [GitHubWorkflowRunRecord] = []
     private var sortedEntries: [ChatTimelineEntry] = []
     private var browserEntries: [ChatTimelineEntry] = []
+    private struct BrowserPart: Equatable {
+        let index: Int
+        let part: OpenCodeMessage.ContentPart
+    }
+    private struct BrowserInput: Equatable {
+        let id: String
+        let createdAt: Date?
+        let startsTurn: Bool
+        let steelParts: [BrowserPart]
+
+        init?(_ message: OpenCodeMessage) {
+            startsTurn = message.isUser && !message.isAgentEvent
+            steelParts = message.isAssistant
+                ? (message.content ?? []).enumerated().compactMap { index, part in
+                    part.isSteelBrowserTool ? BrowserPart(index: index, part: part) : nil
+                }
+                : []
+            guard startsTurn || !steelParts.isEmpty else { return nil }
+            id = message.id
+            createdAt = message.createdAt
+        }
+    }
+    private var browserSource: [BrowserInput] = []
     private var browserRevision = 0
     private var sortedBrowserRevision = -1
 
     // Fold every Steel command (including tabs, retries and stop) into the
     // original card. A reused session keeps its first timeline identity.
-    private func collectBrowsers(_ raw: [OpenCodeMessage]) -> [ChatTimelineEntry] {
+    private func collectBrowsers(_ raw: [BrowserInput]) -> [ChatTimelineEntry] {
         var groups: [(date: Date, activity: SteelBrowserActivity)] = []
         let grouping = SteelBrowserGrouping()
         var groupIndexes: [String: Int] = [:]
@@ -2962,18 +3147,17 @@ private final class ChatTimelineCache {
         }
         var referencesByTurn: [String: Set<String>] = [:]
         for message in ordered {
-            if message.isUser && !message.isAgentEvent { turnID = message.id }
-            guard message.isAssistant else { continue }
-            for part in (message.content ?? []) where part.isSteelBrowserTool {
-                if let reference = evidence(part).0 { referencesByTurn[turnID, default: []].insert(reference) }
+            if message.startsTurn { turnID = message.id }
+            for item in message.steelParts {
+                if let reference = evidence(item.part).0 { referencesByTurn[turnID, default: []].insert(reference) }
             }
         }
 
         turnID = "initial"
         for message in ordered {
-            if message.isUser && !message.isAgentEvent { turnID = message.id }
-            guard message.isAssistant else { continue }
-            for (partIndex, part) in (message.content ?? []).enumerated() where part.isSteelBrowserTool {
+            if message.startsTurn { turnID = message.id }
+            for item in message.steelParts {
+                let partIndex = item.index, part = item.part
                 let (reference, result) = evidence(part)
                 let stepStatus = SteelBrowserActivity.toolStatus(part.state?.status)
                 let pendingStart = reference == nil && part.state?.input?.firstString(["action"]) == "start"
@@ -3004,12 +3188,37 @@ private final class ChatTimelineCache {
         }
     }
 
-    func visibleMessages(_ raw: [OpenCodeMessage]) -> [OpenCodeMessage] {
-        if raw != rawMessages {
+    func visibleMessages(_ raw: [OpenCodeMessage], hiddenUserIDs: Set<String> = []) -> [OpenCodeMessage] {
+        if raw != rawMessages || lastHiddenUserIDs != hiddenUserIDs {
+            lastHiddenUserIDs = hiddenUserIDs
             rawMessages = raw
-            browserEntries = collectBrowsers(raw)
-            browserRevision += 1
-            filtered = raw.filter { $0.isVisible && !$0.isAgentEvent }
+            let source = raw.compactMap(BrowserInput.init)
+            // Unrelated streaming text must not reparse or regroup browser
+            // sessions. Keep turn IDs and original tool part offsets intact.
+            if source != browserSource {
+                browserSource = source
+                browserEntries = collectBrowsers(source)
+                browserRevision += 1
+            }
+            // A hidden settings turn still selects a model. Keep its model
+            // evidence without adding its private user row to the timeline.
+            var visible: [OpenCodeMessage] = []
+            var models: [String: ModelRef] = [:]
+            var lastUserModel: ModelRef?
+            for message in raw where message.isVisible && !message.isAgentEvent {
+                if message.isUser {
+                    lastUserModel = message.model
+                    if hiddenUserIDs.contains(message.id) { continue }
+                } else if message.isAssistant, message.model == nil, let lastUserModel {
+                    models[message.id] = lastUserModel
+                }
+                visible.append(message)
+            }
+            filtered = visible
+            if models != priorModels {
+                priorModels = models
+                modelRevision += 1
+            }
         }
         return filtered
     }
@@ -3017,15 +3226,17 @@ private final class ChatTimelineCache {
     func entries(messages: [OpenCodeMessage], builds: [CodemagicBuildRecord],
                  runs: [GitHubWorkflowRunRecord]) -> [ChatTimelineEntry] {
         guard sortedMessages != messages || sortedBuilds != builds || sortedRuns != runs ||
-                sortedBrowserRevision != browserRevision else {
+                sortedBrowserRevision != browserRevision || sortedModelRevision != modelRevision else {
             return sortedEntries
         }
         sortedMessages = messages
         sortedBuilds = builds
         sortedRuns = runs
         sortedBrowserRevision = browserRevision
-        var entries = messages.map {
-            ChatTimelineEntry(id: "message-\($0.id)", date: $0.createdAt ?? .distantPast, content: .message($0))
+        sortedModelRevision = modelRevision
+        var entries = messages.map { message in
+            ChatTimelineEntry(id: "message-\(message.id)", date: message.createdAt ?? .distantPast,
+                              content: .message(message, priorModel: priorModels[message.id]))
         }
         entries.append(contentsOf: browserEntries)
         entries.append(contentsOf: builds.map {
@@ -4185,7 +4396,7 @@ struct MessageBubble: View {
                             )
                         } else {
                             ChatWordReveal(text: text, field: "assistant.markdown") { rendered in
-                                MarkdownText(text: rendered)
+                                MarkdownText(text: rendered).equatable()
                                     .tint(AppTheme.accent)
                             }
                         }
@@ -4376,14 +4587,28 @@ struct JuiceBubbleShape: Shape {
 // trailing controls (e.g. Codex quota) and the data source differ.
 struct ChatHeaderButtonGlyph: View {
     let symbol: String
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    private var glyph: some View {
         Image(systemName: symbol)
             .font(.system(size: 17, weight: .semibold))
             .accentActionForeground()
             .frame(width: 44, height: 44)
-            .background(ChromeCircleBackground(diameter: 44, floatsOverContent: true))
             .contentShape(Circle())
+    }
+
+    @ViewBuilder var body: some View {
+        if reduceTransparency {
+            glyph.background(Circle().fill(Color(uiColor: .secondarySystemBackground)))
+        } else if #available(iOS 26.0, *) {
+            // No opaque neutral controlFill or extra material underneath:
+            // the regular native glass is the only background layer.
+            glyph.glassEffect(reduceMotion ? .regular : .regular.interactive(), in: Circle())
+        } else {
+            glyph.background(Circle().fill(.regularMaterial))
+                .overlay(Circle().strokeBorder(AppTheme.glassStroke, lineWidth: 0.7))
+        }
     }
 }
 

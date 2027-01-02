@@ -31,9 +31,39 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.askAgentAction) private var askAgentAction
     @Environment(\.selectionStateAction) private var selectionStateAction
 
-    private static let heightCache: NSCache<NSString, NSValue> = {
-        let cache = NSCache<NSString, NSValue>()
-        cache.countLimit = 1200
+    // Exact attributed content (including paragraph style and inline markup)
+    // is part of the key. Plain-string hashes can alias different layouts.
+    private final class LayoutKey: NSObject {
+        let text: NSAttributedString
+        let width: CGFloat
+        let font: UIFont
+        let category: UIContentSizeCategory
+        private let cachedHash: Int
+
+        init(text: NSAttributedString, width: CGFloat, font: UIFont, category: UIContentSizeCategory) {
+            self.text = text
+            self.width = width
+            self.font = font
+            self.category = category
+            var hasher = Hasher()
+            hasher.combine(text.hash)
+            hasher.combine(width)
+            hasher.combine(font.hash)
+            hasher.combine(category.rawValue)
+            cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? LayoutKey else { return false }
+            return width == other.width && font == other.font && category == other.category &&
+                (text === other.text || text.isEqual(to: other.text))
+        }
+    }
+
+    private static let heightCache: NSCache<LayoutKey, NSValue> = {
+        let cache = NSCache<LayoutKey, NSValue>()
+        cache.countLimit = 256
         cache.totalCostLimit = 4 * 1024 * 1024
         return cache
     }()
@@ -79,67 +109,38 @@ struct SelectableText: UIViewRepresentable {
         context.coordinator.askAgent = askAgentAction
         context.coordinator.selectionState = selectionStateAction
 
-        if view.font != font {
-            view.font = font
-        }
-        if view.textColor != color {
-            view.textColor = color
-        }
+        let coordinator = context.coordinator
+        // The closure environment can change on every parent update; do not
+        // touch TextKit for the same attributed content and configuration.
+        guard coordinator.inputChanged(text, font: font, color: color) else { return }
 
-        guard let current = view.attributedText else {
-            view.attributedText = Self.applyingColor(color, to: text)
-            return
-        }
-
-        // The composed string already carries its colors. Avoid copying the
-        // whole message on every SwiftUI update (this is the common case).
-        if current.isEqual(to: text) {
-            context.coordinator.pending = nil
+        let prepared = Self.applyingColor(color, to: text)
+        let current = view.attributedText ?? NSAttributedString()
+        if current.isEqual(to: prepared) {
+            coordinator.pending = nil
             return
         }
 
         // Any change to a text view can dismiss the system edit menu. While
-        // the user has a selection, hold updates back so the menu and the
-        // highlighted range stay exactly where they are. The newest text is
-        // applied when the selection goes away or a menu action is used.
+        // the user has a selection retain only the most recent update.
         if view.selectedRange.length > 0 {
-            context.coordinator.pending = Self.applyingColor(color, to: text)
+            coordinator.pending = prepared
             return
         }
+        coordinator.pending = nil
+        coordinator.invalidateLayout()
 
-        // Streaming appends text at the end. Appending to textStorage keeps the
-        // selection and the system edit menu alive; resetting attributedText
-        // closes the menu even when selectedRange is restored afterwards.
-        // The delta is taken from the incoming string directly so a growing
-        // answer costs O(delta) instead of copying the whole message.
-        if text.length > current.length,
-           (text.string as NSString).hasPrefix(current.string) {
-            let deltaRange = NSRange(
-                location: current.length,
-                length: text.length - current.length
-            )
+        // Appending is safe only if the attributed prefix itself is unchanged;
+        // Markdown delimiters can retroactively change the style of old text.
+        if prepared.length > current.length,
+           (prepared.string as NSString).hasPrefix(current.string),
+           prepared.attributedSubstring(from: NSRange(location: 0, length: current.length)).isEqual(to: current) {
+            let range = NSRange(location: current.length, length: prepared.length - current.length)
             view.textStorage.beginEditing()
-            view.textStorage.append(text.attributedSubstring(from: deltaRange))
+            view.textStorage.append(prepared.attributedSubstring(from: range))
             view.textStorage.endEditing()
-            return
-        }
-
-        let prepared = Self.applyingColor(color, to: text)
-        if current.isEqual(to: prepared) { return }
-
-        let selection = view.selectedRange
-        let selectsEverything = selection.location == 0
-            && selection.length == current.length
-            && current.length > 0
-
-        view.attributedText = prepared
-
-        if selectsEverything {
-            view.selectedRange = NSRange(location: 0, length: prepared.length)
-        } else if selection.length > 0,
-                  selection.location != NSNotFound,
-                  NSMaxRange(selection) <= prepared.length {
-            view.selectedRange = selection
+        } else {
+            view.attributedText = prepared
         }
     }
 
@@ -152,19 +153,20 @@ struct SelectableText: UIViewRepresentable {
             return nil
         }
 
-        let attributed = uiView.attributedText ?? NSAttributedString()
-        guard attributed.length > 0 else {
-            return CGSize(width: 0, height: 0)
+        let coordinator = context.coordinator
+        let category = uiView.traitCollection.preferredContentSizeCategory
+        // Common path during scroll: no attributed-string access, hashing,
+        // boundingRect, or UITextView sizing for an unchanged native row.
+        if let size = coordinator.measuredSize(width: maxWidth, font: font, category: category) {
+            return size
         }
-
-        // Look the measured size up before touching TextKit: even
-        // `boundingRect` for short messages adds up when every visible bubble
-        // re-renders while scrolling. The key is the content itself, so the
-        // size is reused for every row that shows the same text at the same
-        // width and font.
-        let cacheKey = "\(Int(maxWidth.rounded()))|\(font.pointSize)|\(attributed.length)|\(attributed.string.hashValue)" as NSString
+        let attributed = uiView.attributedText ?? NSAttributedString()
+        guard attributed.length > 0 else { return .zero }
+        let cacheKey = LayoutKey(text: attributed, width: maxWidth, font: font, category: category)
         if let cached = Self.heightCache.object(forKey: cacheKey) {
-            return cached.cgSizeValue
+            let size = cached.cgSizeValue
+            coordinator.rememberSize(size, width: maxWidth, font: font, category: category)
+            return size
         }
 
         // Long messages always wrap to the bubble width. Measuring them twice
@@ -187,7 +189,9 @@ struct SelectableText: UIViewRepresentable {
             CGSize(width: width, height: .greatestFiniteMagnitude)
         ).height
         let size = CGSize(width: width, height: ceil(height))
-        Self.heightCache.setObject(NSValue(cgSize: size), forKey: cacheKey, cost: 96)
+        let cost = attributed.length * 8 + 128
+        if cost <= 512 * 1024 { Self.heightCache.setObject(NSValue(cgSize: size), forKey: cacheKey, cost: cost) }
+        coordinator.rememberSize(size, width: maxWidth, font: font, category: category)
         return size
     }
 
@@ -200,13 +204,14 @@ struct SelectableText: UIViewRepresentable {
         to text: NSAttributedString
     ) -> NSAttributedString {
         guard text.length > 0 else { return text }
-        let result = NSMutableAttributedString(attributedString: text)
-        let fullRange = NSRange(location: 0, length: result.length)
-        result.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
-            if value == nil {
-                result.addAttribute(.foregroundColor, value: color, range: range)
-            }
+        let fullRange = NSRange(location: 0, length: text.length)
+        var missing: [NSRange] = []
+        text.enumerateAttribute(.foregroundColor, in: fullRange) { value, range, _ in
+            if value == nil { missing.append(range) }
         }
+        guard !missing.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        for range in missing { result.addAttribute(.foregroundColor, value: color, range: range) }
         return result
     }
 
@@ -216,6 +221,40 @@ struct SelectableText: UIViewRepresentable {
         var pending: NSAttributedString?
 
         private var selectionActive = false
+        private var input: NSAttributedString?
+        private var inputFont: UIFont?
+        private var inputColor: UIColor?
+        private var measured: [CGFloat: CGSize] = [:]
+        private var measuredFont: UIFont?
+        private var measuredCategory: UIContentSizeCategory?
+
+        func inputChanged(_ text: NSAttributedString, font: UIFont, color: UIColor) -> Bool {
+            if inputFont == font, inputColor == color,
+               let input, input === text || input.isEqual(to: text) { return false }
+            input = text
+            inputFont = font
+            inputColor = color
+            return true
+        }
+
+        func invalidateLayout() { measured.removeAll(keepingCapacity: true) }
+
+        func measuredSize(width: CGFloat, font: UIFont, category: UIContentSizeCategory) -> CGSize? {
+            guard measuredFont == font, measuredCategory == category else {
+                invalidateLayout()
+                return nil
+            }
+            return measured[width]
+        }
+
+        func rememberSize(_ size: CGSize, width: CGFloat, font: UIFont, category: UIContentSizeCategory) {
+            if measuredFont != font || measuredCategory != category || measured.count >= 4 {
+                invalidateLayout()
+            }
+            measuredFont = font
+            measuredCategory = category
+            measured[width] = size
+        }
 
         init(
             askAgent: ((String) -> Void)?,
@@ -261,6 +300,7 @@ struct SelectableText: UIViewRepresentable {
         func flushPending(in textView: UITextView) {
             guard let pending else { return }
             self.pending = nil
+            invalidateLayout()
 
             let selection = textView.selectedRange
             UIView.performWithoutAnimation {

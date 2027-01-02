@@ -30,6 +30,17 @@ process.stdin.on('end',()=>{
  const prompt=JSON.parse(input).message.content[0].text
  const emit=x=>console.log(JSON.stringify({...x,session_id:id}))
  emit({type:'system',subtype:'init',model:'claude-sonnet-5-6'})
+ if(prompt==='heartbeat'){
+   const timer=setInterval(()=>{
+     if(!fs.existsSync(process.env.MOCK_LOG+'.pulse'))return
+     clearInterval(timer)
+     for(let i=0;i<100;i++)emit({type:'system',subtype:'informational_status',uuid:'heartbeat-'+i})
+     emit({type:'system',subtype:'init',model:'claude-sonnet-5-6'})
+     fs.writeFileSync(process.env.MOCK_LOG+'.pulsed','done')
+     setInterval(()=>{},1000)
+   },10)
+   return
+ }
  if(prompt==='wait'){setInterval(()=>{},1000);return}
  emit({type:'assistant',uuid:'a',message:{id:'m',model:'claude-sonnet-5-6',content:[{type:'thinking',thinking:'private'},{type:'tool_use',id:'toolu_x',name:'Edit',input:{file_path:'test'}},{type:'text',text:'hello'}]}})
  emit({type:'user',message:{content:[{type:'tool_result',tool_use_id:'toolu_x',content:'ok'}]}})
@@ -144,4 +155,30 @@ process.exit(2)
  const real=await call(prefix+'loginStart',{confirmed:true});await waitLogin(call,prefix,real.loginId,['awaitingCode']);await call(prefix+'loginSubmit',{loginId:real.loginId,code:'test-authorization-code',confirmed:true});assert.equal((await waitLogin(call,prefix,real.loginId,['authenticated'])).verificationUrl,undefined)
  assert.equal((await call('account/read')).account.authMethod,'claude.ai')
  const external=await createClaudeEngine({...f.config,claudeBinary:cli,stateDir:join(f.tmp,'external-state'),env:{HOME:home,CLAUDE_CONFIG_DIR:configDir,PATH:process.env.PATH,ANTHROPIC_API_KEY:'conflicting'}});t.after(()=>external.close());assert.equal((await external.rpc(prefix+'loginCapabilities')).accountLogin,false);await assert.rejects(external.rpc(prefix+'loginStart',{confirmed:true}),/unavailable/)
+})
+
+test('CLI informational heartbeat burst does not rewrite durable transcript; interruption remains durable',async t=>{
+  const {existsSync}=await import('node:fs')
+  const f=fixture(t),engine=await createClaudeEngine(f.config)
+  const {thread:{id}}=await engine.rpc('thread/start',{cwd:f.project})
+  const {turn}=await engine.rpc('turn/start',{threadId:id,input:[{type:'text',text:'heartbeat'}]})
+  let initiated=false
+  for(let i=0;i<100;i++){
+    const {thread}=await engine.rpc('thread/read',{threadId:id})
+    if(thread.turns[0].openedActualModel==='claude-sonnet-5-6'){initiated=true;break}
+    await sleep(10)
+  }
+  assert.equal(initiated,true)
+  const db=join(f.stateDir,'claude-threads.json')
+  const stamp=()=>{const st=statSync(db,{bigint:true});return [st.ino,st.mtimeNs]}
+  const initial=stamp()
+  writeFileSync(f.log+'.pulse','go')
+  for(let i=0;i<100&&!existsSync(f.log+'.pulsed');i++)await sleep(10)
+  assert(existsSync(f.log+'.pulsed'))
+  await sleep(100)
+  assert.deepEqual(stamp(),initial,'100 ignored informational events and an identical init must not rewrite the archive')
+  await engine.rpc('turn/interrupt',{threadId:id,turnId:turn.id})
+  await wait(engine,id,'interrupted')
+  assert.notDeepEqual(stamp(),initial)
+  assert.equal(JSON.parse(readFileSync(db,'utf8')).threads[id].turns[0].status,'interrupted')
 })

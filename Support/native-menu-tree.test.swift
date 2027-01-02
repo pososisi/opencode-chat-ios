@@ -63,6 +63,66 @@ struct NativeMenuTreeTest {
         precondition(revision.update(scope: liveScope, tree: tree(value: "mounted again", guardedScope: liveScope)))
         revision.perform("model.test", generation: revision.generation)
         precondition(effect == "mounted again")
-        print("Native menu generation, unchanged callbacks, real updates, scope races, disabled actions and dismantle guards passed")
+        var guardedCalls = 0
+        var innerAllowed = true, outerAllowed = true
+        var nested = NativeMenuTree()
+        nested.section { child in
+            child.item("nested", "Nested") { guardedCalls += 1 }
+            child = child.guarding { innerAllowed }
+        }
+        nested = nested.guarding { outerAllowed }
+        nested.item("added", "Added after guard") { guardedCalls += 10 }
+        let nestedRevision = NativeMenuRevision()
+        precondition(nestedRevision.update(scope: "nested", tree: nested))
+        innerAllowed = false
+        nestedRevision.perform("nested", generation: nestedRevision.generation)
+        precondition(guardedCalls == 0)
+        innerAllowed = true
+        outerAllowed = false
+        nestedRevision.perform("nested", generation: nestedRevision.generation)
+        precondition(guardedCalls == 0)
+        nestedRevision.perform("added", generation: nestedRevision.generation)
+        precondition(guardedCalls == 10)
+        outerAllowed = true
+        nestedRevision.perform("nested", generation: nestedRevision.generation)
+        precondition(guardedCalls == 11)
+        var doubleGuard = NativeMenuTree()
+        doubleGuard.item("double", "Double guarded") { guardedCalls += 100 }
+        doubleGuard = doubleGuard.guarding { innerAllowed }.guarding { outerAllowed }
+        precondition(nestedRevision.update(scope: "double", tree: doubleGuard))
+        innerAllowed = false
+        nestedRevision.perform("double", generation: nestedRevision.generation)
+        precondition(guardedCalls == 11)
+        innerAllowed = true
+        outerAllowed = false
+        nestedRevision.perform("double", generation: nestedRevision.generation)
+        precondition(guardedCalls == 11)
+        outerAllowed = true
+        nestedRevision.perform("double", generation: nestedRevision.generation)
+        precondition(guardedCalls == 111)
+
+        var constructionCount = 0
+        func expensiveMenu(enabled: Bool, rows: Int) -> NativeMenuTree {
+            var menu = NativeMenuTree()
+            menu.submenu("Heavy catalogue", symbol: "cpu", enabled: enabled) { child in
+                constructionCount += 1
+                for id in 0..<rows {
+                    child.item("model.\(id)", "Model \(id)") {}
+                }
+            }
+            return menu
+        }
+        let catalogueRevision = NativeMenuRevision()
+        precondition(catalogueRevision.update(scope: "chat", tree: expensiveMenu(enabled: false, rows: 10_000)))
+        let disabledGeneration = catalogueRevision.generation
+        for rows in 1...1000 {
+            precondition(!catalogueRevision.update(scope: "chat", tree: expensiveMenu(enabled: false, rows: rows)))
+        }
+        precondition(constructionCount == 0 && catalogueRevision.generation == disabledGeneration)
+        precondition(catalogueRevision.update(scope: "chat", tree: expensiveMenu(enabled: true, rows: 10_000)))
+        precondition(constructionCount == 1 && catalogueRevision.generation != disabledGeneration)
+        precondition(catalogueRevision.update(scope: "chat", tree: expensiveMenu(enabled: false, rows: 10_000)))
+        precondition(constructionCount == 1)
+        print("Native menu generation, unchanged callbacks, real updates, scope races, disabled actions, lazy disabled catalogues and dismantle guards passed")
     }
 }

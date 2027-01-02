@@ -74,10 +74,10 @@ assert "Preview · uses quota" in azure_ui
 assert "case .supertonic: return try await SupertonicVoiceClient.synthesize" in store
 assert "case .azureSpeech: return try await azureSpeech" in store
 assert "speechProvider != .supertonic && voiceUsesProviderTTS(for: text)" in store
-assert "store.voiceUsesProviderTTS(for: text, language:" in player
-assert "provider != .supertonic && provider != .azureSpeech" in player
-assert "for chunk in chunks" in player and "parts.append(try await store.voiceSpeech" in player
-assert "if provider == .supertonic { throw error }" in player
+assert "store.manualReadAloudProvider(for: text)" in player
+assert "prefetchChunk" not in player and "selectionIsCurrent" in player
+assert "for chunk in chunks" in player and "parts.append(part)" in player
+assert "fallbackNotice" not in player and "try await store.voiceSpeech(text: text, language: currentLanguage, provider: provider)" in player
 assert "playbackTicket == token" in player and "player === completedPlayer" in player
 assert "VoiceMessageRecorder.microphoneInUse" in player and ".openedVoicePlaybackStop" in player
 audio_engine = source("Sources/Stores/VoiceAudioEngine.swift")
@@ -89,5 +89,5 @@ assert "renderer.cancel()" in audio_engine and "guard renderer.begin(continuatio
 assert "synthesizer.stopSpeaking(at: .immediate)" in audio_engine
 assert "if speechRenderer === renderer" in audio_engine
 assert "guard !finished" in audio_engine and "continuation = nil" in audio_engine
-assert "currentLanguage" in player and "store.voiceSpeech(text: chunk, language: language)" in player
+assert "currentLanguage" in player and "store.voiceSpeech(text: chunk, language: language, provider: provider)" in player
 print("optional on-device TTS: pinned local model, explicit download, license, routing and player guards passed")

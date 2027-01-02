@@ -42,7 +42,6 @@ struct OpenUIReferenceSettings: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 if let failure {
                     Text(failure).font(.footnote).foregroundStyle(.secondary)
-                    Button(t("Повторить проверку", "Check again", "Повторити перевірку")) { Task { await reload() } }
                 }
             } header: {
                 Text(verbatim: t("Подключение", "Connection", "Підключення"))
@@ -61,6 +60,7 @@ struct OpenUIReferenceSettings: View {
         .navigationTitle("Open UI")
         .navigationBarTitleDisplayMode(.inline)
         .integrationSurface()
+        .refreshable { if !loading && !dependency.busy { await reload() } }
         .integrationDependencyCard(dependency)
         .task { await reload() }
     }

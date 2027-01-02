@@ -3,7 +3,7 @@ import Foundation
 /// A pipe table is a separate block, never an inline Markdown paragraph.
 /// This parser deliberately requires a real header/separator pair so ordinary
 /// pipes and horizontal rules don't turn into tables.
-struct MarkdownTable {
+struct MarkdownTable: Equatable {
     enum Alignment: Equatable {
         case leading, center, trailing
     }

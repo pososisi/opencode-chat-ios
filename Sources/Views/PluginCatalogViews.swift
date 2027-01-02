@@ -320,10 +320,6 @@ struct CodexPlugins: View {
         .integrationSurface().navigationTitle(pt("GPT-плагины", "GPT plugins", "GPT-плагіни"))
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .toolbar { ToolbarItem(placement: .primaryAction) {
-            Button { forceReload = true; reloadToken = UUID() } label: { Image(systemName: "arrow.clockwise").foregroundStyle(AppTheme.accent) }
-                .accessibilityLabel(pt("Обновить каталог", "Refresh catalog", "Оновити каталог"))
-        } }
         .task(id: reloadToken) {
             let force = forceReload
             forceReload = false

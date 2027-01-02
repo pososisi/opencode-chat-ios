@@ -5,6 +5,18 @@ import Security
 
 typealias CodexJSON = [String: Any]
 
+/// JSONSerialization's immutable Foundation result is exclusively created
+/// on the decoding task and then handed to the actor. No mutable containers
+/// or borrowed request state cross the isolation boundary.
+private struct GatewayDecodedJSON: @unchecked Sendable {
+    let value: CodexJSON?
+    static func decode(_ data: Data) async -> Self {
+        await Task.detached(priority: .userInitiated) {
+            Self(value: (try? JSONSerialization.jsonObject(with: data)) as? CodexJSON)
+        }.value
+    }
+}
+
 struct GatewayError: LocalizedError {
     let errorDescription: String?
     init(_ text: String) { errorDescription = text }
@@ -66,6 +78,8 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var supportsVideoAttachments = false
     @Published private(set) var supportsFileAttachments = false
     @Published private(set) var supportsVoiceConversationContext = false
+    @Published private(set) var supportsAgentVoiceCapabilities = false
+    @Published private(set) var supportsAutomaticMenuReceipts = false
     @Published private(set) var supportsThreadManagement = false
     @Published private(set) var supportsWorkspaceTrash = false
     @Published private(set) var supportsWorkspaceImport = false
@@ -100,6 +114,24 @@ final class CodexGateway: ObservableObject {
     private var certificatePin: String?
     private var warming: Task<Void, Error>?
     private var wakeGeneration = UUID()
+    private var probeFlight = ConnectionProbeFlight()
+    private var presenceSession = CodexGateway.makePresenceSession(pin: nil)
+    private(set) var presenceUnavailable = false
+
+    private static func makePresenceSession(pin: String?) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 4
+        configuration.timeoutIntervalForResource = 6
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: NoRedirect(pin: pin), delegateQueue: nil)
+    }
+
+    private func resetPresenceProbe() {
+        probeFlight.invalidate()
+        presenceUnavailable = false
+        presenceSession.invalidateAndCancel()
+        presenceSession = Self.makePresenceSession(pin: certificatePin)
+    }
     private static let autoEngineKey = "opened.gateway.lastEngine"
     private static func savedLinkKey(_ engine: String) -> String { "opened.gateway.link." + engine }
     private static func savedTokenKey(_ engine: String) -> String { "opened.gateway.token." + engine }
@@ -118,8 +150,9 @@ final class CodexGateway: ObservableObject {
         warming?.cancel()
         warming = nil
         wakeGeneration = UUID()
+        resetPresenceProbe()
         claudeAccountLoginPresented = false; suppressClaudeKeyRestore = false
-        ready = false; reachable = false; code = ""; egmNativeSupported = false; egmBundled = false; integrationActivationSupported = false; integrationIsolationSupported = false; supportsVideoAttachments = false; supportsFileAttachments = false; supportsThreadManagement = false; supportsWorkspaceTrash = false; supportsWorkspaceImport = false
+        ready = false; reachable = false; code = ""; egmNativeSupported = false; egmBundled = false; integrationActivationSupported = false; integrationIsolationSupported = false; supportsVideoAttachments = false; supportsFileAttachments = false; supportsAgentVoiceCapabilities = false; supportsAutomaticMenuReceipts = false; supportsThreadManagement = false; supportsWorkspaceTrash = false; supportsWorkspaceImport = false
     }
     func setNetworkActive(_ active: Bool) {
         guard isNetworkActive != active else { return }
@@ -127,6 +160,7 @@ final class CodexGateway: ObservableObject {
         warming?.cancel()
         warming = nil
         wakeGeneration = UUID()
+        resetPresenceProbe()
         session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
         if active {
             session = URLSession(configuration: .ephemeral, delegate: NoRedirect(pin: certificatePin), delegateQueue: nil)
@@ -205,9 +239,11 @@ final class CodexGateway: ObservableObject {
     private func ensembleRoleVisibilityKey(role: String, program: String) -> String {
         "opened.ensemble.hidden." + nativeAuthScope + "." + role + "." + program
     }
+    func ensembleRoleHiddenIDs(role: String, program: String) -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: ensembleRoleVisibilityKey(role: role, program: program)) ?? [])
+    }
     func ensembleRoleModelVisible(_ model: String, role: String, program: String) -> Bool {
-        let hidden = UserDefaults.standard.stringArray(forKey: ensembleRoleVisibilityKey(role: role, program: program)) ?? []
-        return !hidden.contains(model)
+        !ensembleRoleHiddenIDs(role: role, program: program).contains(model)
     }
     func setEnsembleRoleModelVisible(_ model: String, role: String, program: String, visible: Bool) {
         setEnsembleRoleModelsVisible([model], role: role, program: program, visible: visible)
@@ -458,47 +494,64 @@ final class CodexGateway: ObservableObject {
     @Published private(set) var providersSupported = false
     var serverAddress: String { base?.absoluteString ?? "" }
 
-    func measureLatency() async throws -> Int {
-        let start = Date()
-        try await wakeServer()
-        return max(0, Int(Date().timeIntervalSince(start) * 1000))
+    /// Initial connection may explicitly wake the selected workspace. The
+    /// latency itself is measured afterward, never over the wake/retry loop.
+    func measureLatency() async throws -> Int? {
+        if !reachable { try await wakeServer() }
+        return try await probeLatency()
     }
-    /// Periodic measurement uses presence, not /health's worker-warming side effect.
-    /// Legacy gateways can use /health when /presence is missing.
+
+    /// The foreground heartbeat and manual pull share one bounded presence
+    /// probe. /health warms a worker; never call it from a periodic probe.
+    /// A legacy server without /presence is unmeasured, not falsely offline.
     func probeLatency() async throws -> Int? {
-        guard isNetworkActive, ready, !Task.isCancelled, let base, warming == nil else { return nil }
+        guard isNetworkActive, ready, !Task.isCancelled, let base, warming == nil,
+              let probe = probeFlight.begin() else { return nil }
+        defer { probeFlight.finish(probe) }
         let current = wakeGeneration
         let expectedSession = session
-        let started = Date()
+        let expectedPresence = presenceSession
+        let endpoint = base.appendingPathComponent("presence")
+        let started = ConnectionProbePolicy.tick()
         let diagnostic = DiagnosticsRequest(engine: DiagnosticsEngine(rawValue: engineID) ?? .codex, operation: "presence", profileID: diagnosticsProfileID)
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
         defer { diagnostic.finish(Task.isCancelled ? .cancelled : outcome, httpStatus: httpStatus) }
         func validScope() -> Bool {
-            isNetworkActive && ready && wakeGeneration == current && session === expectedSession && !Task.isCancelled
+            isNetworkActive && ready && wakeGeneration == current && session === expectedSession
+                && presenceSession === expectedPresence && probeFlight.contains(probe) && !Task.isCancelled
         }
         do {
-            for endpoint in ["presence", "health"] {
-                guard validScope() else { throw CancellationError() }
-                var request = URLRequest(url: base.appendingPathComponent(endpoint))
-                request.httpMethod = "GET"
-                request.timeoutInterval = 6
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-                let (data, response) = try await expectedSession.data(for: request)
-                guard validScope() else { throw CancellationError() }
-                httpStatus = (response as? HTTPURLResponse)?.statusCode
-                if httpStatus == 200,
-                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any], result["ok"] as? Bool == true {
-                    if !reachable { reachable = true }
-                    outcome = .success
-                    return max(0, Int(Date().timeIntervalSince(started) * 1000))
-                }
-                if endpoint == "presence", let httpStatus, [403, 404, 405].contains(httpStatus) { continue }
+            guard validScope() else { throw CancellationError() }
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 4
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            let (data, response) = try await expectedPresence.data(for: request)
+            guard validScope() else { throw CancellationError() }
+            guard let http = response as? HTTPURLResponse, http.url == endpoint else {
                 throw GatewayError("Server presence unavailable")
+            }
+            httpStatus = http.statusCode
+            if http.statusCode == 200,
+               let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any], result["ok"] as? Bool == true {
+                presenceUnavailable = false
+                if !reachable { reachable = true }
+                outcome = .success
+                return ConnectionProbePolicy.milliseconds(since: started)
+            }
+            if [403, 404, 405].contains(http.statusCode) {
+                presenceUnavailable = true
+                if !reachable { reachable = true }
+                outcome = .unknown // Responding legacy server, no validated RTT sample.
+                return nil
             }
             throw GatewayError("Server presence unavailable")
         } catch {
-            guard validScope() else { throw CancellationError() }
+            guard validScope(), !(error is CancellationError),
+                  (error as? URLError)?.code != .cancelled else { throw CancellationError() }
+            presenceUnavailable = false
             if reachable { reachable = false }
             throw error
         }
@@ -738,7 +791,11 @@ final class CodexGateway: ObservableObject {
             if reachable { reachable = false }
             throw GatewayHTTPError(status: status, message: L10n.text("Сервер пока недоступен. Пробуем восстановить соединение."))
         }
-        guard let result = (try? JSONSerialization.jsonObject(with: body)) as? CodexJSON else {
+        // Large thread/read snapshots (and attachment responses) must not
+        // monopolize the UI actor while Foundation constructs their JSON tree.
+        let decoded = await GatewayDecodedJSON.decode(body)
+        guard isNetworkActive, transport === session, !Task.isCancelled else { throw CancellationError() }
+        guard let result = decoded.value else {
             throw GatewayError("Сервер вернул HTTP \(status) без данных Opened Chat. Проверьте адрес, публикацию порта и работу сервера.")
         }
         guard status == 200 else {
@@ -761,6 +818,7 @@ final class CodexGateway: ObservableObject {
     func wakeServer() async throws {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
         if let warming { return try await warming.value }
+        if probeFlight.current != nil { resetPresenceProbe() }
         guard let base else { throw GatewayError("Нет адреса") }
         let current = wakeGeneration
         let task = Task { @MainActor in
@@ -1172,6 +1230,8 @@ final class CodexGateway: ObservableObject {
         guard ["codex", "claude", "hermes", "ensemble"].contains(engine) else { throw GatewayError("Unknown engine") }
         expectedEngine = engine
         engineID = engine
+        supportsAgentVoiceCapabilities = false
+        supportsAutomaticMenuReceipts = false
         if engine == "claude" && preferClaudeAccount { suppressClaudeKeyRestore = true }
         claudeAPIKeySupported = false; claudeAPIKeyConfigured = false; claudeAccountLoginSupported = false
         warming?.cancel(); warming = nil; wakeGeneration = UUID(); reachable = false
@@ -1190,6 +1250,7 @@ final class CodexGateway: ObservableObject {
         }
         session.invalidateAndCancel()
         certificatePin = fields[1] == "system" ? nil : fields[1]
+        resetPresenceProbe()
         session = URLSession(configuration: .ephemeral,
             delegate: NoRedirect(pin: certificatePin), delegateQueue: nil)
         base = url
@@ -1303,6 +1364,8 @@ final class CodexGateway: ObservableObject {
         supportsVideoAttachments = status["mediaAttachments"] as? Bool == true
         supportsFileAttachments = status["fileAttachments"] as? Bool == true
         supportsVoiceConversationContext = status["voiceConversationContext"] as? Bool == true
+        supportsAgentVoiceCapabilities = status["agentVoiceCapabilities"] as? Bool == true
+        supportsAutomaticMenuReceipts = status["automaticMenuReceipts"] as? Bool == true
         supportsThreadManagement = status["threadManagement"] as? Bool == true
         supportsWorkspaceTrash = status["workspaceTrash"] as? Bool == true
         supportsWorkspaceImport = status["workspaceImport"] as? Bool == true

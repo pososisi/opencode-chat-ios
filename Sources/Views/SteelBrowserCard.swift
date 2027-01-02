@@ -115,6 +115,7 @@ struct SteelBrowserCard: View {
     @State private var previewURL: URL?
     @State private var buttonLabel = ""
     @State private var previewFailed = false
+    @State private var cardVisible = false
     @State private var viewerRevision = UUID()
     @State private var loading = false
     @State private var stopped = false
@@ -150,7 +151,16 @@ struct SteelBrowserCard: View {
 
     private func openBrowser() {
         guard live, !expanded, !loading else { return }
-        Task { await show(fullScreen: true) }
+        // The card already obtained this exact read-only link through the
+        // authenticated control-state call. Open immediately, without another
+        // proxy round trip. Polling still verifies status/expiry, and Retry
+        // obtains a fresh link if the cached player fails.
+        if let previewURL, !previewFailed {
+            unavailable = false; viewFailure = nil
+            viewer = previewURL; viewerRevision = UUID(); expanded = true
+        } else {
+            Task { await show(fullScreen: true) }
+        }
     }
 
     private var cardContents: some View {
@@ -169,7 +179,7 @@ struct SteelBrowserCard: View {
                 }
                 ZStack(alignment: .bottomTrailing) {
                     RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.045))
-                    if let previewURL, let session, !expanded, scenePhase == .active, !previewFailed {
+                    if let previewURL, let session, cardVisible, !expanded, scenePhase == .active, !previewFailed {
                         // The existing read-only viewer, on this card only.
                         // No new browser, controller lease or screenshot upload.
                         SteelLiveView(url: previewURL, id: session.id, onFailure: { _ in
@@ -227,6 +237,7 @@ struct SteelBrowserCard: View {
             }
         }
         .chatIntegrationSurface()
+        .modifier(SteelCardVisibility(visible: $cardVisible))
         .fullScreenCover(isPresented: $expanded, onDismiss: {
             frozenPage = nil; keyboardVisible = false
             controlGeneration = UUID(); controlBusy = false
@@ -246,8 +257,14 @@ struct SteelBrowserCard: View {
             if let lease = SteelOwnerLeaseRegistry.lease(for:session.id) {
                 ownerLease = lease; attemptedTakeover = true
             }
+        }
+        .task(id: expiryKey + ":poll:" + String(cardVisible || expanded) + ":" + String(scenePhase == .active)) {
+            // LazyVStack may retain rows long after they scroll out of sight.
+            // Neither their video decoder nor signed status loop should keep
+            // competing with the active chat or browser on those rows.
+            guard live, (cardVisible || expanded), scenePhase == .active else { return }
             while !Task.isCancelled && live {
-                if scenePhase == .active { await refreshControl() }
+                await refreshControl()
                 // Passive cards need not make signed status calls as often as
                 // a requested handoff or a currently controlled browser.
                 let delay: UInt64 = (controller == "owner" || controller == "requested") ? 1_700_000_000 : 5_000_000_000
@@ -344,7 +361,7 @@ struct SteelBrowserCard: View {
                     SteelManualSurface(image: image, viewport: manual.viewport, browser: manual, visibleFrameSource: visibleFrameSource)
                         .allowsHitTesting(!controlBusy && manual.inputReady && frozenPage == nil)
                         .accessibilityHidden(frozenPage != nil)
-                } else if live, let viewer, let session {
+                } else if live, let viewer, let session, !(ownerMode && attemptedTakeover && controlBusy) {
                     SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
                             guard self.viewerRevision == viewerRevision else { return }
                             viewFailure = reason; unavailable = true
@@ -493,7 +510,7 @@ struct SteelBrowserCard: View {
     private var manualChrome: some View {
         HStack(spacing: 8) {
             circleButton("arrow.left", label: CatalogLanguage.text("Назад", "Back", "Назад")) { manual.back() }
-            circleButton("arrow.clockwise", label: CatalogLanguage.text("Обновить", "Reload", "Оновити")) { manual.reload() }
+            circleButton("arrow.clockwise", label: CatalogLanguage.text("Перезагрузить страницу", "Reload page", "Перезавантажити сторінку")) { manual.reload() }
             Button {
                 keyboardVisible = false; addressDraft = manual.activeURL; addressPrompt = true
             } label: {
@@ -543,7 +560,10 @@ struct SteelBrowserCard: View {
     @MainActor private func applyControl(_ result: CodexJSON) {
         if let mode = result["controller"] as? String, controller != mode { controller = mode }
         if let reason = result["handoffReason"] as? String, handoffReason != reason { handoffReason = reason }
-        if let label = result["buttonLabel"] as? String { buttonLabel = SteelBrowserSession.cleanButtonLabel(label) }
+        if let label = result["buttonLabel"] as? String {
+            let cleaned = SteelBrowserSession.cleanButtonLabel(label)
+            if buttonLabel != cleaned { buttonLabel = cleaned }
+        }
         if let available = result["canControl"] as? Bool, controlAvailable != available { controlAvailable = available }
         if api == nil, result["status"] as? String == "live" {
             let supported = result["controlProtocol"] as? Int == 1
@@ -562,7 +582,7 @@ struct SteelBrowserCard: View {
             } else {
                 result = try await store.steelBrowserControlState(sessionID:id)
             }
-            guard self.session?.id == id, requestGeneration == generation, controlGeneration == controlStamp,
+            guard !Task.isCancelled, self.session?.id == id, requestGeneration == generation, controlGeneration == controlStamp,
                   live, !controlBusy else { return }
             if let status = result["status"] as? String, ["ended","expired"].contains(status) {
                 terminateSession(status); return
@@ -722,6 +742,21 @@ struct SteelBrowserCard: View {
 
 }
 
+/// True viewport visibility on iOS 18+; earlier OS versions use the existing
+/// lazy row lifecycle. No geometry preferences or per-scroll layout callbacks.
+private struct SteelCardVisibility: ViewModifier {
+    @Binding var visible: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollVisibilityChange(threshold: 0.05) { isVisible in
+                if visible != isVisible { visible = isVisible }
+            }.onDisappear { visible = false }
+        } else {
+            content.onAppear { visible = true }.onDisappear { visible = false }
+        }
+    }
+}
+
 // Keep the existing browser material, contrast ink and size; animate the
 // entire pill only during a native Button press, not during keyboard/scroll.
 /// Status overlays can sit on a moving website frame; use a static adaptive
@@ -786,6 +821,9 @@ private struct SteelLiveView: UIViewRepresentable {
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.navigationDelegate = nil
         web.stopLoading()
+        // stopLoading alone does not terminate a JavaScript/video session in
+        // the already loaded document. Navigate locally before releasing it.
+        web.loadHTMLString("", baseURL: nil)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {

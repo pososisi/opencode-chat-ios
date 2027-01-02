@@ -1,23 +1,24 @@
 import SwiftUI
 import UIKit
 
-struct MarkdownText: View {
+struct MarkdownText: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
     @Environment(\.paletteRevision) private var paletteRevision
     let text: String
 
     var body: some View {
         let _ = paletteRevision
-        let segments = Self.parse(text)
+        let segments = Self.parsed(text)
 
         VStack(alignment: .leading, spacing: 10) {
             ForEach(segments.indices, id: \.self) { index in
                 switch segments[index] {
                 case .prose(let value):
-                    ProseText(text: value)
+                    ProseText(text: value).equatable()
                 case .code(let language, let code):
-                    CodeBlockView(language: language, code: code)
+                    CodeBlockView(language: language, code: code).equatable()
                 case .table(let table):
-                    MarkdownTableView(table: table)
+                    MarkdownTableView(table: table).equatable()
                 }
             }
         }
@@ -27,6 +28,32 @@ struct MarkdownText: View {
         case prose(String)
         case code(language: String, code: String)
         case table(MarkdownTable)
+    }
+
+    private final class SegmentBox: NSObject {
+        let value: [Segment]
+        init(_ value: [Segment]) { self.value = value }
+    }
+
+    // Theme-independent structure can survive scroll and palette updates.
+    // Streaming snapshots and exceptionally large messages must not grow
+    // this cache indefinitely.
+    private static let segmentCache: NSCache<NSString, SegmentBox> = {
+        let cache = NSCache<NSString, SegmentBox>()
+        cache.countLimit = 192
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    private static func parsed(_ text: String) -> [Segment] {
+        let key = text as NSString
+        if let cached = segmentCache.object(forKey: key) { return cached.value }
+        let segments = parse(text)
+        let cost = key.length * 4 + segments.count * 64
+        if cost <= 512 * 1024 {
+            segmentCache.setObject(SegmentBox(segments), forKey: key, cost: cost)
+        }
+        return segments
     }
 
     private enum Block {
@@ -43,6 +70,7 @@ struct MarkdownText: View {
     private static let cache: NSCache<NSString, NSAttributedString> = {
         let cache = NSCache<NSString, NSAttributedString>()
         cache.countLimit = 160
+        cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
@@ -55,7 +83,7 @@ struct MarkdownText: View {
 
         let result = NSMutableAttributedString()
 
-        for segment in parse(text) {
+        for segment in parsed(text) {
             switch segment {
             case .prose(let value):
                 appendProse(value, to: result)
@@ -68,8 +96,11 @@ struct MarkdownText: View {
         }
 
         trimTrailingNewlines(result)
-        cache.setObject(result, forKey: key)
-        return result
+        // The UI must never mutate the instance retained in our cache.
+        let immutable = NSAttributedString(attributedString: result)
+        let cost = result.length * 8 + key.length * 2
+        if cost <= 1024 * 1024 { cache.setObject(immutable, forKey: key, cost: cost) }
+        return immutable
     }
 
     private static func appendProse(_ raw: String, to output: NSMutableAttributedString) {
@@ -346,7 +377,23 @@ struct MarkdownText: View {
         return nil
     }
 
+    private final class InlineBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let inlineCache: NSCache<NSString, InlineBox> = {
+        let cache = NSCache<NSString, InlineBox>()
+        cache.countLimit = 384
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
     static func inline(_ value: String) -> AttributedString {
+        let theme = ThemeStore.shared
+        let key = "\(theme.revision)|\(theme.accentID)|\(theme.customHex ?? "")|\(value)" as NSString
+        if let cached = inlineCache.object(forKey: key) { return cached.value }
+
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         options.failurePolicy = .returnPartiallyParsedIfPossible
@@ -367,6 +414,10 @@ struct MarkdownText: View {
                 string[range].underlineStyle = .single
             }
         }
+        let cost = key.length * 8 + 64
+        if cost <= 256 * 1024 {
+            inlineCache.setObject(InlineBox(string), forKey: key, cost: cost)
+        }
         return string
     }
 
@@ -382,7 +433,7 @@ struct MarkdownText: View {
         }
         var index = 0
         while index < lines.count {
-            if let parsed = MarkdownTable.parse(lines, at: index) {
+            if lines[index].contains("|"), let parsed = MarkdownTable.parse(lines, at: index) {
                 flushProse()
                 result.append(.table(parsed.table))
                 index = parsed.next
@@ -441,7 +492,8 @@ struct MarkdownText: View {
 
 /// One run of regular message text. Kept separate from code blocks so a fence
 /// becomes a real card instead of a few lines with a painted background.
-private struct ProseText: View {
+private struct ProseText: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
     @Environment(\.paletteRevision) private var paletteRevision
     let text: String
 
@@ -459,13 +511,16 @@ private struct ProseText: View {
 
 /// Native, scrollable table card. All rows share the same column widths;
 /// content wraps inside cells, while wide tables scroll horizontally.
-private struct MarkdownTableView: View {
+private struct MarkdownTableView: View, Equatable {
+    @Environment(\.paletteRevision) private var paletteRevision
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.table == rhs.table }
     let table: MarkdownTable
     @ScaledMetric(relativeTo: .subheadline) private var narrowColumn: CGFloat = 112
     @ScaledMetric(relativeTo: .subheadline) private var wideColumn: CGFloat = 212
     @ScaledMetric(relativeTo: .subheadline) private var standardColumn: CGFloat = 154
 
     var body: some View {
+        let _ = paletteRevision
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 row(table.headers, header: true, shaded: true)
@@ -532,13 +587,16 @@ private struct MarkdownTableView: View {
 /// A fenced code block rendered as its own card inside the message. Long lines
 /// scroll horizontally instead of wrapping into ragged continuation rows, the
 /// language is labelled, and the whole block can be copied in one tap.
-private struct CodeBlockView: View {
+private struct CodeBlockView: View, Equatable {
+    @Environment(\.paletteRevision) private var paletteRevision
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.language == rhs.language && lhs.code == rhs.code }
     let language: String
     let code: String
 
     @State private var copied = false
 
     var body: some View {
+        let _ = paletteRevision
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(language.isEmpty ? "код" : language.lowercased())

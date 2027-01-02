@@ -36,6 +36,7 @@ struct ToolWorkflowPicker: View {
                 if !error.isEmpty { Text(verbatim: error).font(.caption).foregroundStyle(AppTheme.danger) }
             }
             .settingsSurface()
+            .refreshable { if !editing && selected == nil && !loading && !saving && scopeIsCurrent { await refresh() } }
             .navigationTitle(t("Сценарии", "Workflows", "Сценарії"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -72,11 +73,6 @@ struct ToolWorkflowPicker: View {
                 } label: {
                     Label(t("Создать сценарий", "Create workflow", "Створити сценарій"), systemImage: "plus")
                 }.disabled(!scopeIsCurrent || loading)
-                Button {
-                    Task { await refresh() }
-                } label: {
-                    Label(t("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise")
-                }.disabled(loading || !scopeIsCurrent)
             }
             Section {
                 if files.isEmpty && !loading && error.isEmpty {

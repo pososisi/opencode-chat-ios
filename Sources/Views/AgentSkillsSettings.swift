@@ -122,16 +122,13 @@ struct EGMIntegrationSettings: View {
                     if api.egmNativeSupported && api.integrationIsolationSupported && state == "notInstalled" {
                         Button(t("Установить", "Install", "Встановити")) { installScope = api.nativeAuthScope; confirm = true }.disabled(busy)
                     }
-                    if api.egmNativeSupported {
-                        Button(t("Обновить", "Refresh", "Оновити")) { Task { await refresh() } }.disabled(busy)
-                    }
                     Text(verbatim: t("После подтверждённой установки выбор модели ревьюера появится в «…» чата. Opened Chat запускает отдельный независимый текстовый запрос только после подтверждения; основной агент не меняется. Это адаптация интерфейса, не автоматический цикл нативных субагентов.", "After verified installation, reviewer model selection appears in the chat menu. Opened Chat starts a fresh independent text review only after confirmation; the main agent is unchanged. This is an interface adaptation, not an automatic native subagent loop.", "Після підтвердженого встановлення вибір моделі рев’юера з’явиться в меню чату. Opened Chat запускає окреме незалежне текстове рев’ю лише після підтвердження; основний агент незмінний. Це адаптація інтерфейсу, не автоматичний цикл нативних субагентів.")).font(.footnote).foregroundStyle(.secondary)
                     if let error { Text(verbatim: error).font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             IntegrationDocumentationLink(title: "GitHub · Apache-2.0", destination: URL(string: "https://github.com/google/elephant-goldfish-model/tree/95a088f4348798a1e0053d026d27d9b4b81ec613")!)
         }
-        .integrationSurface().navigationTitle("Elephant Goldfish").navigationBarTitleDisplayMode(.inline)
+        .integrationSurface().refreshable { if api.egmNativeSupported && !busy { await refresh() } }.navigationTitle("Elephant Goldfish").navigationBarTitleDisplayMode(.inline)
         .task(id: api.nativeAuthScope) { state = ""; canToggle = false; busy = false; confirm = false; installScope = ""; operationID = UUID(); error = nil; await refresh() }
         .confirmationDialog(t("Установить официальный плагин?", "Install the official plugin?", "Встановити офіційний плагін?"), isPresented: $confirm, titleVisibility: .visible) {
             Button(t("Установить", "Install", "Встановити")) { let expected = installScope; Task { await install(expectedScope: expected) } }
@@ -276,8 +273,6 @@ struct EGMReviewSettings: View {
                         Text(verbatim: t("Выбранный ревьюер недоступен. Выберите модель в меню чата.", "Selected reviewer unavailable. Choose a model in the chat menu.", "Вибраний рев’юер недоступний. Виберіть модель у меню чату.")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Button(t("Обновить", "Refresh", "Оновити")) { Task { if running, let id = jobID { await refreshStatus(id) } else { await load() } } }
-                    .disabled(busy || !transportReady)
                 if busy { ProgressView() }
                 if remoteBusy && !running && error == nil {
                     Text(verbatim: t("На этом сервере выполняется другое ревью.", "Another review is running on this server.", "На цьому сервері виконується інше рев’ю."))
@@ -316,7 +311,10 @@ struct EGMReviewSettings: View {
             }
             if let error { Text(verbatim: error).font(.footnote).foregroundStyle(.secondary) }
         }
-        .integrationSurface().navigationTitle("Elephant Goldfish").navigationBarTitleDisplayMode(.inline)
+        .integrationSurface().refreshable {
+            guard transportReady, !busy else { return }
+            if running, let id = jobID { await refreshStatus(id) } else { await load() }
+        }.navigationTitle("Elephant Goldfish").navigationBarTitleDisplayMode(.inline)
         .task(id: scope) {
             routes = []; selected = ""; evidence = ""; jobID = nil; result = ""; status = ""; busyID = nil; remoteBusy = false; confirm = false; confirmCancel = false; cancelScope = ""; cancelJobID = nil
             await load()

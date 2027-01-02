@@ -54,6 +54,7 @@ struct ConfirmedToolRequest {
 
 struct ConfirmedIntegrationCard: View {
     @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     let request: ConfirmedToolRequest
     let folder: String
     let threadID: String
@@ -122,8 +123,6 @@ struct ConfirmedIntegrationCard: View {
                 }
                 if state == "ready" {
                     Button("Передать результат агенту") { onUse(result) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
-                } else if !busy {
-                    Button("Проверить состояние") { Task { await poll() } }.buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
             }
         }
@@ -142,6 +141,9 @@ struct ConfirmedIntegrationCard: View {
         .task {
             requestID = UserDefaults.standard.string(forKey: storageKey) ?? ""
             if !requestID.isEmpty { await poll() }
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil && !busy && state != "ready" && !requestID.isEmpty { Task { await poll() } }
         }
     }
 

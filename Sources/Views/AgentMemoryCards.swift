@@ -612,9 +612,6 @@ struct AgentMemorySettings: View {
                         .foregroundStyle(AppTheme.danger)
                     Text(verbatim: t("Подключённые нативные MCP проверяются отдельно.", "Connected native MCP tools are checked separately.", "Підключені нативні MCP перевіряються окремо."))
                         .font(.footnote).foregroundStyle(.secondary)
-                    Button { Task { await reload(force: true) } } label: {
-                        Label(t("Повторить проверку", "Check again", "Повторити перевірку"), systemImage: "arrow.clockwise")
-                    }.tint(AppTheme.accent)
                 }.listRowBackground(AppTheme.cardBackground)
             }
         }

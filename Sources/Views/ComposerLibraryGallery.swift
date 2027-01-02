@@ -17,6 +17,7 @@ final class ComposerGalleryLibrary: NSObject, ObservableObject, PHPhotoLibraryCh
     @Published private(set) var assets: PHFetchResult<PHAsset>?
     private var observing = false
     private var active = false
+    let thumbnails = ComposerThumbnailCache()
     private var images = true
     private var videos = true
 
@@ -31,8 +32,12 @@ final class ComposerGalleryLibrary: NSObject, ObservableObject, PHPhotoLibraryCh
 
     func refresh() {
         guard active else { return }
-        authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard canBrowse else { assets = nil; unobserve(); return }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        // A limited-library selection can change even when the permission
+        // enum itself is unchanged (for example after Settings).
+        thumbnails.removeAll()
+        if authorization != status { authorization = status }
+        guard canBrowse else { assets = nil; thumbnails.removeAll(); unobserve(); return }
         if !observing {
             PHPhotoLibrary.shared().register(self)
             observing = true
@@ -56,6 +61,7 @@ final class ComposerGalleryLibrary: NSObject, ObservableObject, PHPhotoLibraryCh
 
     func stop() {
         active = false
+        thumbnails.removeAll()
         unobserve()
     }
 
@@ -67,8 +73,16 @@ final class ComposerGalleryLibrary: NSObject, ObservableObject, PHPhotoLibraryCh
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            guard let self, self.observing else { return }
-            self.refresh()
+            guard let self, self.observing, self.active else { return }
+            // Unrelated PhotoKit changes should not rebuild an entire lazy
+            // grid or cancel/enqueue its thumbnail work. Preserve the native
+            // fetch result and replace it only for a relevant change.
+            guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == self.authorization,
+                  let assets = self.assets else { self.refresh(); return }
+            if let changes = changeInstance.changeDetails(for: assets) {
+                self.thumbnails.removeAll()
+                self.assets = changes.fetchResultAfterChanges
+            }
         }
     }
 }
@@ -79,10 +93,14 @@ struct ComposerLibraryGrid: View {
     let assets: PHFetchResult<PHAsset>
     let selection: [PHAsset]
     let limit: Int
+    let thumbnails: ComposerThumbnailCache
     let onToggle: (PHAsset) -> Void
     private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 2), count: 3)
 
     var body: some View {
+        // Selection order is fixed once for the grid update instead of
+        // traversing the selected list once per visible cell.
+        let orders = Dictionary(selection.enumerated().map { ($0.element.localIdentifier, $0.offset + 1) }, uniquingKeysWith: { min($0, $1) })
         if assets.count == 0 {
             Text(CatalogLanguage.text("Нет доступных медиа", "No available media", "Немає доступних медіа"))
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,10 +109,10 @@ struct ComposerLibraryGrid: View {
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(0..<assets.count, id: \.self) { index in
                         let asset = assets.object(at: index)
-                        let order = selection.firstIndex { $0.localIdentifier == asset.localIdentifier }.map { $0 + 1 }
+                        let order = orders[asset.localIdentifier]
                         Button { onToggle(asset) } label: {
-                            ComposerLibraryThumbnail(asset: asset, order: order)
-                                .id(asset.localIdentifier)
+                            ComposerLibraryThumbnail(asset: asset, order: order, thumbnails: thumbnails)
+                                .id(ComposerThumbnailCache.key(for: asset))
                         }
                         .buttonStyle(.plain)
                         .disabled(order == nil && selection.count >= limit)
@@ -109,9 +127,30 @@ struct ComposerLibraryGrid: View {
     }
 }
 
+/// Scoped to a visible picker, never persisted or shared across permissions.
+final class ComposerThumbnailCache {
+    private let cache = NSCache<NSString, UIImage>()
+    private(set) var generation = UUID()
+    init() {
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 80
+    }
+    static func key(for asset: PHAsset) -> String {
+        asset.localIdentifier + "|" + String(asset.modificationDate?.timeIntervalSinceReferenceDate ?? 0)
+    }
+    func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+    func put(_ image: UIImage, for key: String, generation: UUID) {
+        guard self.generation == generation else { return }
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 480 * 480 * 4
+        cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
+    func removeAll() { generation = UUID(); cache.removeAllObjects() }
+}
+
 private struct ComposerLibraryThumbnail: View {
     let asset: PHAsset
     let order: Int?
+    let thumbnails: ComposerThumbnailCache
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
     @State private var generation = UUID()
@@ -164,8 +203,20 @@ private struct ComposerLibraryThumbnail: View {
 
     private func load() {
         if let request { PHImageManager.default().cancelImageRequest(request) }
+        request = nil
         let current = UUID()
         generation = current
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { image = nil; return }
+        let key = ComposerThumbnailCache.key(for: asset)
+        let cacheGeneration = thumbnails.generation
+        // Limited access can revoke a single asset without changing the
+        // authorization enum. Let PhotoKit validate those reads every time;
+        // the reusable thumbnail cache is full-library-access only.
+        if status == .authorized, let cached = thumbnails.image(for: key) {
+            image = cached
+            return
+        }
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
@@ -174,8 +225,14 @@ private struct ComposerLibraryThumbnail: View {
         request = PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 480, height: 480),
                                                          contentMode: .aspectFill, options: options) { value, info in
             guard (info?[PHImageCancelledKey] as? Bool) != true, let value else { return }
+            let final = (info?[PHImageResultIsDegradedKey] as? Bool) != true
             DispatchQueue.main.async {
                 guard generation == current else { return }
+                let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                guard status == .authorized || status == .limited else { image = nil; return }
+                if final && status == .authorized {
+                    thumbnails.put(value, for: key, generation: cacheGeneration)
+                }
                 image = value
             }
         }

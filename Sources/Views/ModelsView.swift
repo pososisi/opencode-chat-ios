@@ -8,15 +8,13 @@ struct ModelsView: View {
     @State private var search = ""
     @State private var showAddProvider = false
     @State private var showCustomProvider = false
-    @State private var showOAuthProvider = false
-    @State private var oauthPresentationScope = ""
+    @State private var oauthPresentation: OAuthCatalogPresentation?
     private var oauthScope: String {
         guard !store.isOpenCodeFree, let profile = EngineRegistry.shared.activeProfile, profile.kind == .openCode, !store.menuReceiptScope.isEmpty else { return "" }
         return profile.id.uuidString + "|" + store.menuReceiptScope
     }
     private func openOAuthCatalog() {
-        guard !oauthScope.isEmpty else { return }
-        oauthPresentationScope = oauthScope; showOAuthProvider = true
+        oauthPresentation = OAuthCatalogPresentation(scope: oauthScope)
     }
     @State private var apiProvider: ProviderInfo?
     @State private var editingProvider: CustomProviderInput?
@@ -154,8 +152,10 @@ struct ModelsView: View {
             } message: { _ in
                 Text("Ключи будут удалены. Провайдер из встроенного каталога будет отключён, но его можно подключить заново.")
             }
-            .sheet(isPresented: $showOAuthProvider) {
-                ProviderOAuthCatalogView(scope: oauthPresentationScope, currentScope: { oauthScope }, onConnected: { await store.refreshCatalog() })
+            .sheet(item: $oauthPresentation) { presentation in
+                ProviderOAuthCatalogView(scope: presentation.scope, currentScope: { oauthScope }, onConnected: {
+                    if oauthScope == presentation.scope { await store.refreshCatalog() }
+                })
                     .environmentObject(store)
             }
             .sheet(isPresented: $showCustomProvider) {

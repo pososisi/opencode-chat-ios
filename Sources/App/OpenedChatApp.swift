@@ -21,6 +21,7 @@ struct OpenedChatApp: App {
     }
 
     init() {
+        RootView.applyTabBarAppearance()
         UNUserNotificationCenter.current().delegate = BuildNotifications.shared
     }
 
@@ -34,6 +35,12 @@ struct OpenedChatApp: App {
                     ScreenshotBrand(accent: theme.accent,
                                     style: ScreenshotBadgeStyle(rawValue: screenshotBadgeStyle) ?? .adaptive,
                                     enabled: screenshotBadgeEnabled)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .background {
+                    AppMemoryCounter()
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)

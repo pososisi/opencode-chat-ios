@@ -9,32 +9,47 @@ assert "anchorPreference" in menu and "overlayPreferenceValue" in menu and "geom
 assert ".shadow(color: .black.opacity" in menu
 assert "Color.clear.contentShape(Rectangle())" in menu and ".onTapGesture { dismiss() }" in menu
 assert ".blur(" not in menu and ".ultraThinMaterial" not in menu
-# Native morph: actual source and destination are in one isolated overlay
-# container, sourced from the existing composer anchor. No other glass
-# surfaces are descendants of that container.
-assert "GlassEffectContainer(spacing: 12)" in menu
-assert ".glassEffect(.regular.interactive(), in: Circle())" in menu
-assert ".glassEffect(.regular, in: shape)" in menu
-assert '@Namespace private var glassNamespace' in menu
-assert '.glassEffectID("attachment-button", in: glassNamespace)' in menu
-assert '.glassEffectID("attachment-menu", in: glassNamespace)' in menu
-assert menu.count(".glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)") == 2
-assert ".position(x: bounds.midX, y: bounds.midY)" in menu
-assert "bounds.minY - 8" in menu
+# The real source stays in the composer. No replacement placeholder or
+# always-running duplicated glass control in the overlay.
+button = menu.split("struct ComposerAttachmentButton:", 1)[1].split("private struct ComposerAttachmentCard", 1)[0]
+overlay = menu.split("private struct ComposerAttachmentPopupModifier:", 1)[1]
+assert 'Image(systemName: "paperclip")' in button
+assert button.count(".frame(width: ComposerAttachmentGeometry.buttonDiameter, height: ComposerAttachmentGeometry.buttonDiameter)") == 2
+assert ".fixedSize()" in button and ".contentShape(Circle())" in button
+assert ".glassEffect(.regular.interactive(), in: Circle())" in button
+assert "if reduceMotion { glyph.glassEffect(.regular, in: Circle()) }" in button
+assert ".onChange(of: anchor?.enabled == true)" in overlay and "if !available { presentation.close() }" in overlay
+assert ".glassEffect(.regular, in: shape)" in overlay
+assert "ComposerAttachmentGeometry(viewport: geometry.size, source: bounds)" in overlay
+assert "UnitPoint(x: layout.pivot.x, y: layout.pivot.y)" in overlay
+assert ".frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)" in overlay
+assert ".scale(scale: 0.04, anchor: pivot).combined(with: .opacity)" in overlay
+assert 'Image(systemName: "paperclip")' not in overlay and "Color.clear.frame(width: 40" not in menu
 assert ".spring(response: 0.32, dampingFraction: 0.86)" in menu
-assert "reduceMotion ? nil" in menu and "return !reduceTransparency" in menu
+assert "reduceMotion ? nil" in menu and "!reduceTransparency" in menu
 assert "shape.fill(.regularMaterial)" in menu and "shape.fill(Color(uiColor: .secondarySystemBackground))" in menu
-assert ".scale(scale: 0.08, anchor: .bottomLeading).combined(with: .opacity)" in menu
-assert "if presented {\n                    dismissSurface" in menu
-assert "Color.clear.frame(width: 40, height: 40)" in menu
-assert ".disabled(!enabled && !presented)" in menu
-assert ".accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))" in menu
-assert "ViewThatFits(in: .vertical)" in menu and "ScrollView { card }" in menu
-assert "guard action.enabled else { return }" in menu
+assert ".allowsHitTesting(anchor?.enabled == true && presentation.presented)" in overlay
+assert "if presentation.presented {" in overlay
+assert ".accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))" in button
+assert "ViewThatFits(in: .vertical)" in menu and "ScrollView { rows }" in menu
+assert "guard presentation.presented, action.enabled else { return }" in menu
+assert "guard let current, current.enabled else { dismiss(); return }" in overlay
+assert "current.perform()" in overlay
+assert "ComposerAttachmentAnchorValue(bounds: $0, enabled: enabled)" in button
+# Actions and menu presentation are isolated from the expensive transcript.
+assert "attachments: @autoclosure @escaping () -> [ComposerAttachmentAction]" in menu
+assert "commands: @autoclosure @escaping () -> [ComposerAttachmentAction]" in menu
+assert "attachments: attachments(), commands: presentation.commandsExpanded ? commands() : []" in overlay
+assert "@ObservedObject var presentation: ComposerAttachmentPresentation" in overlay
+assert "let presentation: ComposerAttachmentPresentation" in button
+assert "if !presented && commandsExpanded { commandsExpanded = false }" in menu
 
 for screen in (open_code,gateway):
-    assert ".composerAttachmentPopup(presented:" in screen
-    assert "ComposerAttachmentButton(presented:" in screen
+    assert ".composerAttachmentPopup(presentation: attachmentPopup," in screen
+    assert "ComposerAttachmentButton(presentation: attachmentPopup)" in screen
+    assert "@State private var attachmentPopup = ComposerAttachmentPresentation()" in screen
+    assert "composerAttachmentTransition(reduceMotion: reduceMotion)" in screen
+    assert "composerAttachmentsAnimation(reduceMotion: reduceMotion)" in screen
     actions = screen.split("private var attachmentMenuActions",1)[1].split("private var attachmentCommandActions",1)[0]
     assert "Голосовой режим" not in actions and "Записать голосовое" not in actions
     for key in ("files","photos","camera"): assert 'id: "'+key+'"' in actions
@@ -50,4 +65,4 @@ for screen in (open_code, gateway):
     assert 'VoiceMessageComposer(recorder: voiceNotes' in screen
     assert 'onSendText: sendVoiceText, onSendAudio: sendVoiceAudio' in screen
     assert 'openVoiceConversation()' not in screen
-print("Shared attachment popup: native anchored glass morph, accessible fallback and local vignette; commands functional and recorder separate")
+print("Shared attachment popup: fixed paperclip, actual center pivot, local glass, lazy actions and identity-scoped attachment transitions; commands and recorder preserved")

@@ -370,3 +370,43 @@ def close(sess):
  assert.equal((await engine.rpc('oauth/providers')).providers.find(p=>p.providerID==='openrouter').connected,true)
  await assert.rejects(engine.rpc('oauth/complete',{id:bad.id,code:'provider-approved',confirmed:true}),/not found/)
 })
+
+test('unchanged busy Hermes polls do not rewrite all history; actual approval/model and terminal changes do',async t=>{
+  const {statSync,readFileSync}=await import('node:fs')
+  const dir=mkdtempSync(tmpdir()+'/hermes-poll-writes-'),project=dir+'/project',stateDir=dir+'/state';mkdirSync(project)
+  let response={status:'running'},polls=0
+  const server=createServer((req,res)=>{
+    let out
+    if(req.url==='/v1/capabilities')out={platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true}}
+    else if(req.url==='/api/model/options')out={providers:[{slug:'openrouter',models:['test-model']}]}
+    else if(req.url==='/v1/runs')out={run_id:'run1'}
+    else if(req.url==='/v1/runs/run1'){polls++;out=response}
+    else {res.statusCode=404;out={}}
+    req.resume();res.setHeader('Content-Type','application/json');res.end(JSON.stringify(out))
+  })
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+  const env={OPENED_HERMES_API_KEY:'fake-test-key',OPENED_HERMES_API_URL:'http://127.0.0.1:'+server.address().port,OPENED_HERMES_ALLOW_NATIVE_TOOLS:'1'}
+  const engine=await createHermesEngine({cwd:project,stateDir,env})
+  t.after(()=>{engine.close();server.close();rmSync(dir,{recursive:true,force:true})})
+  const {thread}=await engine.rpc('thread/start',{cwd:project})
+  await engine.rpc('turn/start',{threadId:thread.id,cwd:project,model:'openrouter/test-model',input:[{type:'text',text:'hello'}],sandboxPolicy:{type:'dangerFullAccess'}})
+  const file=stateDir+'/hermes-threads.json'
+  const read=()=>engine.rpc('thread/read',{threadId:thread.id})
+  const stamp=()=>{const st=statSync(file,{bigint:true});return [st.ino,st.mtimeNs]}
+  const before=stamp()
+  for(let i=0;i<20;i++)assert.equal((await read()).thread.turns[0].status,'inProgress')
+  assert(polls>=20)
+  assert.deepEqual(stamp(),before,'20 identical live polls must not rewrite the archive')
+  response={status:'waiting_for_approval',runtime:{model:'actual-model'},approval:{request_id:'approve1',command:'echo hello',choices:['once','deny']}}
+  const approval=(await read()).thread.turns[0]
+  assert.equal(approval.openedApproval.requestID,'approve1');assert.equal(approval.openedActualModel,'actual-model')
+  const afterApproval=stamp()
+  assert.notDeepEqual(afterApproval,before)
+  for(let i=0;i<10;i++)await read()
+  assert.deepEqual(stamp(),afterApproval)
+  response={status:'completed',output:'final answer'}
+  assert.equal((await read()).thread.turns[0].items.find(i=>i.type==='agentMessage').text,'final answer')
+  const saved=JSON.parse(readFileSync(file,'utf8'))[thread.id].turns[0]
+  assert.equal(saved.status,'completed');assert.equal(saved.openedApproval,undefined)
+  assert.notDeepEqual(stamp(),afterApproval)
+})

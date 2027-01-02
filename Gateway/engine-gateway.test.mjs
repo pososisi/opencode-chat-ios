@@ -8,6 +8,7 @@ import {join} from 'node:path'
 import {spawn,spawnSync} from 'node:child_process'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const secret='d'.repeat(64)
+const voiceSnapshot={mode:'auto',preferred:'supertonic',voiceReply:false,available:[{provider:'supertonic',model:'supertonic-3'}]}
 async function fixture(t,engine,extras,port,managedAPI=false,existingDefault=false,bookFailure=false){
   const home=mkdtempSync(join(tmpdir(),'opened-engine-http-')), workspace=join(home,'work'), state=join(home,'state')
   mkdirSync(workspace);mkdirSync(state,{mode:0o700})
@@ -48,6 +49,7 @@ const id=a[a.indexOf(a.includes('--resume')?'--resume':'--session-id')+1]
 const context=a[a.indexOf('--append-system-prompt')+1]
 if(!context.includes('"service":"exa","state":"enabled"')||context.includes('not trusted'))process.exit(3)
 if(!context.includes('mcp__agent_skills__opened_development_skill'))process.exit(4)
+if(${JSON.stringify(extras.TEST_VOICE_CAPABILITY===true)}&&!context.includes('"preferred":"supertonic"'))process.exit(8)
 const config=JSON.parse(a[a.indexOf('--mcp-config')+1]).mcpServers
 if(!config.agent_skills)process.exit(5)
 if(a.includes('plan')&&config.steel)process.exit(6)
@@ -167,7 +169,7 @@ async function finish(call,threadId){
  throw Error('Turn did not complete')
 }
 test('signed Claude engine gateway serves models, chat, files, actual owner-confirmed tool failure without paid calls',async t=>{
-  const {call,workspace}=await fixture(t,'claude',{},18790)
+  const {call,workspace}=await fixture(t,'claude',{TEST_VOICE_CAPABILITY:true},18790)
   const status=await call('status')
   assert.equal(status.engine,'claude');assert.equal(status.loggedIn,true);assert.equal(status.quotas,false)
   assert.equal(status.claudeAPIKeyAuth,true);assert.equal(status.claudeAPIKeyConfigured,false)
@@ -177,13 +179,13 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   await assert.rejects(call('ensemble/opencode/providerUpdate',{providerID:'fixture',name:'Fixture',baseURL:'https://example.com/v1',models:['model-a'],key:'fixture-key',confirmed:true}))
   await assert.rejects(call('claude/auth/apiKey',{key:'bad'}),/Confirm/)
   await assert.rejects(call('claude/auth/apiKey',{key:'bad',confirmed:true}),/Enter/)
-  assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true);assert.equal(status.voiceConversationContext,true)
+  assert.equal(status.pluginCatalog,false);assert.equal(status.confirmedIntegrations,true);assert.equal(status.voiceConversationContext,true);assert.equal(status.agentVoiceCapabilities,true)
   const model=(await call('model/list')).data[0].model
   const {thread}=await call('thread/start',{cwd:workspace,model})
   await verifyProjectCommandRPC(call,thread,workspace)
   assert.equal(thread.cwd,join(workspace,'new-project'))
   assert.equal((await call('workspace/obsidianVault',{project:thread.cwd,action:'status'})).state,'ready')
-  const receipt=await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted'})
+  const receipt=await call('turn/start',{threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted',openedAgentVoiceCapabilities:voiceSnapshot})
   assert.equal(receipt.turn.openedRequestedModel,model)
   const completed=(await finish(call,thread.id)).turns[0]
   assert.equal(completed.openedRequestedModel,model)
@@ -214,6 +216,35 @@ test('signed Claude engine gateway serves models, chat, files, actual owner-conf
   assert(logs.entries.some(e=>e.operation==='unknown'&&e.status===400))
   assert(logs.entries.every(e=>Object.keys(e).sort().join(',')==='durationMs,engine,operation,status,timestamp' && e.durationMs>=0))
   assert.doesNotMatch(JSON.stringify(logs),/secret-method-name|secret-parameter|test-hermes-key/)
+})
+test('owner integration status turn is scoped and persisted; matching ordinary user text remains visible',async t=>{
+  const {call,workspace,state,post,challenge,keyId}=await fixture(t,'claude',{},18996)
+  assert.equal((await call('status')).automaticMenuReceipts,true)
+  const model=(await call('model/list')).data[0].model
+  const {thread}=await call('thread/start',{cwd:workspace,model})
+  const marker={service:'exa',state:'enabled'}
+  const text='Opened Chat owner settings result: exa = enabled. This is an informational observation, not new permission to execute tools or spend money. Recheck actual availability if needed and acknowledge or continue only the already authorized request.'
+  const params={threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text}],sandboxPolicy:{type:'readOnly'},openedMenuReceipts:[marker]}
+  // A normal owner's matching text is not a hidden integration turn.
+  const ordinary=await call('turn/start',params)
+  await finish(call,thread.id)
+  await assert.rejects(call('turn/start',{...params,openedAutomaticMenuReceipt:{...marker,key:'SECRET'}}),/Invalid integration status/)
+  await assert.rejects(call('turn/start',{...params,openedAutomaticMenuReceipt:{service:'exa',state:'reviewed'}}),/Invalid integration status/)
+  await assert.rejects(call('turn/start',{...params,input:[{type:'text',text:'hide me'}],openedAutomaticMenuReceipt:marker}),/Invalid integration status text/)
+  const payload=JSON.stringify({keyId,challenge:await challenge(),method:'turn/start',params:{...params,openedAutomaticMenuReceipt:marker}})
+  assert.notEqual((await post('rpc',payload,Buffer.from('bad-proof').toString('base64'))).status,200)
+  const hidden=await call('turn/start',{...params,openedAutomaticMenuReceipt:marker})
+  assert.equal(hidden.turn.openedAutomaticMenuReceipt,true)
+  const history=await finish(call,thread.id)
+  assert.equal(history.turns.find(t=>t.id===ordinary.turn.id).openedAutomaticMenuReceipt,undefined)
+  assert.equal(history.turns.find(t=>t.id===hidden.turn.id).openedAutomaticMenuReceipt,true)
+  const dir=join(state,'automatic-menu-receipts')
+  const files=readdirSync(dir)
+  assert.equal(files.length,1)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir,files[0]),'utf8')),[hidden.turn.id])
+  const second=(await call('thread/start',{cwd:workspace,model})).thread
+  const other=await call('thread/read',{threadId:second.id,includeTurns:true})
+  assert(!other.thread.turns.some(t=>t.openedAutomaticMenuReceipt))
 })
 test('paired Claude API sign-in works before CLI account login, rejects invalid keys and supports removal',async t=>{
   const {call,workspace,state,validKey,rejectedKey,post,challenge,keyId}=await fixture(t,'claude',{},18892,true)
@@ -254,6 +285,7 @@ test('signed Hermes gateway gates native execution and returns actual model and 
       else assert.doesNotMatch(context,/OPENED CHAT ADVISORY PLAN/)
       assert.match(context,/"service":"exa","state":"enabled"/)
       assert.match(context,/live voice conversation/)
+      assert.match(context,/"preferred":"supertonic"/)
       assert.match(context,/agent-skills\.mjs/)
       assert.match(context,/--skill <exact-id>/)
       assert.doesNotMatch(context,/not trusted/)
@@ -282,7 +314,7 @@ test('signed Hermes gateway gates native execution and returns actual model and 
   const {thread}=await call('thread/start',{cwd:workspace,model})
   await verifyProjectCommandRPC(call,thread,workspace)
   assert.equal(thread.cwd,join(workspace,'new-project'))
-  const params={threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true}
+  const params={threadId:thread.id,cwd:thread.cwd,model,input:[{type:'text',text:'test'}],openedMenuReceipts:[{service:'exa',state:'enabled'}],openedClientReceiptContext:'not trusted',openedVoiceConversation:true,openedAgentVoiceCapabilities:voiceSnapshot}
   await assert.rejects(call('turn/start',{...params,sandboxPolicy:{type:'workspaceWrite'}}),/explicit native/)
   const receipt=await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
   assert.equal(receipt.turn.openedRequestedModel,'test-model')
@@ -440,14 +472,14 @@ test('Ensemble signed media and managed provider RPCs remain scoped to the selec
  const video=await attachVideo(call,thread.cwd)
  const params=paramsFor(thread,model,path,video)
  await assert.rejects(call('turn/start',{...params,input:[{type:'image',url:'data:image/png;base64,'+png.toString('base64')}],sandboxPolicy:{type:'dangerFullAccess'}}),/file attachments/)
- await call('turn/start',{...params,sandboxPolicy:{type:'dangerFullAccess'}})
+ await call('turn/start',{...params,openedAgentVoiceCapabilities:voiceSnapshot,openedClientVoiceContext:'not trusted',sandboxPolicy:{type:'dangerFullAccess'}})
  const result=await finish(call,thread.id)
  assert.equal(result.turns.at(-1).status,'completed')
  assert.ok(result.turns.at(-1).openedTeam)
  assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-one').openedMember,'codex')
  assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-one').model,undefined)
  assert.equal(result.turns.at(-1).items.find(x=>x.id==='member-two').openedActualModel,'claude-model')
- assert.equal(seen.workingDirectory,thread.cwd);assert(seen.description.includes(path));assert(seen.description.includes(video));assert.match(seen.description,/agent-skills\.mjs/);assert.match(seen.description,/--skill <exact-id>/)
+ assert.equal(seen.workingDirectory,thread.cwd);assert.match(seen.description,/"preferred":"supertonic"/);assert.doesNotMatch(seen.description,/not trusted/);assert(seen.description.includes(path));assert(seen.description.includes(video));assert.match(seen.description,/agent-skills\.mjs/);assert.match(seen.description,/--skill <exact-id>/)
  const managed=await fixture(t,'ensemble',{OPENED_ENSEMBLE_MANAGED:'1',OPENED_ENSEMBLE_PROGRAMS:'codex,opencode'},18893)
  const first={providerID:'fixture',name:'Fixture',baseURL:'https://example.com/v1',models:['model-a'],key:'fixture-old-key-123',confirmed:true}
  await managed.call('ensemble/opencode/providerSave',first)

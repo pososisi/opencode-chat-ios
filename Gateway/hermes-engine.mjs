@@ -687,7 +687,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
       catalog=rows;catalogAt=Date.now();return rows
     }
     if(!refresh&&catalogAt&&Date.now()-catalogAt<30000)return catalog
-    const rows=[]
+    const rows=[],modelIDs=new Set()
     let nativeProviders=[]
     if(configureProvider){
       nativeProviders=(await readConfiguredProviders()).providers
@@ -704,7 +704,8 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     const isGroqOSS=(groq,model)=>groq&&/^openai\/gpt-oss-(20|120)b$/.test(model)
     const add=(provider,model,displayName,providerName,caps={},route)=>{
       const id=`${provider}/${model}`,groq=isGroq(route,provider)
-      if(!model||model==='hermes-agent'||(groq&&groqNonChat(model))||rows.some(x=>x.model===id))return
+      if(!model||model==='hermes-agent'||(groq&&groqNonChat(model))||modelIDs.has(id))return
+      modelIDs.add(id)
       const groqOSS=isGroqOSS(groq,model)
       const levels=groqOSS?groqReasoning:caps.reasoning===true&&Array.isArray(caps.reasoning_efforts)?caps.reasoning_efforts.filter(x=>typeof x==='string'&&['none','minimal','low','medium','high','xhigh','max','ultra'].includes(x)&&!(x==='none'&&caps.can_disable_reasoning===false)):[]
       rows.push({model:id,displayName,openedProviderName:providerName,openedProviderID:provider,
@@ -809,6 +810,11 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     turn.openedApproval={requestID, message:message||'Hermes requires approval for a native tool.',canApprove:!!requestID&&complete&&choices.includes('once'),canDeny:!!requestID}
   }
   function settle(thread,turn,result){
+    // A busy run is polled by both foreground reads and reconciliation.
+    // Rewriting the entire saved history for identical running metadata
+    // blocks the Node event loop and wears disk without recording progress.
+    const beforeStatus=turn.status,beforeModel=turn.model,beforeActual=turn.openedActualModel
+    const beforeApproval=JSON.stringify(turn.openedApproval)
     const status=result.status
     const runtimeModel=attributionModel(result.runtime?.model)
     if(runtimeModel){turn.model=runtimeModel;turn.openedActualModel=runtimeModel}
@@ -832,8 +838,10 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     else if(['cancelled','interrupted'].includes(status)){turn.status='interrupted';recordRun(turn,'interrupted','runtime',undefined,result.runtime)}
     else if(status==='unknown'){turn.error={message:'Hermes cannot confirm this run after a restart. Check the server before retrying.'};turn.status='failed';thread.uncertain=true;recordRun(turn,'unknown','status',{reason:'run_unknown',source:'api_poll'})}
     else if(status==='stopping')turn.status='stopping'
-    if(!active.has(turn.status)){thread.updatedAt=now();for(const item of turn.items)if(item.type==='dynamicToolCall'&&item.status==='inProgress')item.status='unknown'}
-    save()
+    if(!active.has(turn.status)){
+      thread.updatedAt=now();for(const item of turn.items)if(item.type==='dynamicToolCall'&&item.status==='inProgress')item.status='unknown'
+      save() // terminal or late final output always durable before reply
+    }else if(beforeStatus!==turn.status||beforeModel!==turn.model||beforeActual!==turn.openedActualModel||beforeApproval!==JSON.stringify(turn.openedApproval))save()
   }
   const eventReaders=new Map()
   async function observe(thread,turn){
@@ -957,7 +965,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         finally{providerWriting=false}
       }
       case 'model/list':return {data:(await models()).map(({providerModel,provider,groqOSS,...item})=>item),nextCursor:null}
-      case 'thread/list':{const data=Object.values(threads).filter(t=>!t.archived).sort((a,b)=>b.updatedAt-a.updatedAt).filter(t=>!params.cwd||t.cwd===directory(params.cwd)).map(t=>clean(t));return {data,nextCursor:null}}
+      case 'thread/list':{const all=Object.values(threads).filter(t=>!t.archived),project=params.cwd&&all.length?directory(params.cwd):null;const data=all.filter(t=>!project||t.cwd===project).sort((a,b)=>b.updatedAt-a.updatedAt).map(t=>clean(t));return {data,nextCursor:null}}
       case 'thread/start':{const t={id:uuid(),cwd:directory(params.cwd),name:'',preview:'',createdAt:now(),updatedAt:now(),turns:[]};threads[t.id]=t;save();return {thread:clean(t,true)}}
       case 'thread/name/set':{const t=get(params.threadId);if(t.archived||t.turns.some(x=>active.has(x.status)))throw Error('Chat is archived or running');t.name=safe(params.name);save();return {}}
       case 'thread/archive':{const t=get(params.threadId);if(t.uncertain||t.turns.some(x=>active.has(x.status)))throw Error('Check the current run before archiving');t.archived=true;save();return {}}

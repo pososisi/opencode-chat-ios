@@ -127,6 +127,7 @@ private struct BuildCardHeightMemory: ViewModifier {
 }
 
 struct CodemagicBuildBubble: View {
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     let record: CodemagicBuildRecord
     let project: Project?
     let sessionID: String
@@ -155,6 +156,9 @@ struct CodemagicBuildBubble: View {
             // Ask once per build. The store coalesces the request, so a row
             // that is recreated while scrolling costs nothing.
             await codemagic.ensureInfo(buildID: record.id)
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil { Task { await refresh() } }
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
@@ -222,14 +226,6 @@ struct CodemagicBuildBubble: View {
                     }
                 }
 
-                Button {
-                    Task { await refresh() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-                .accentActionForeground(minimumContrast: 4.5)
             }
         }
         .padding(.horizontal, 14)
@@ -368,7 +364,7 @@ struct CodemagicBuildBubble: View {
         }
     }
 
-    /// The "Обновить" button. Everything else is handled by the shared store
+    /// Explicit parent pull-to-refresh. Everything else is handled by the shared store
     /// monitor, so the card has no polling loop to restart on every scroll.
     private func refresh() async {
         do {
@@ -381,6 +377,7 @@ struct CodemagicBuildBubble: View {
 }
 
 struct GitHubRunBubble: View {
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     let record: GitHubWorkflowRunRecord
     let project: Project?
     var artifactRules: ArtifactDisplayRules? = nil
@@ -408,6 +405,9 @@ struct GitHubRunBubble: View {
             // One shared fetch per workflow run, no matter how often the row
             // is rebuilt during scrolling.
             await github.ensureRun(for: record)
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil { Task { await refresh() } }
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
@@ -479,14 +479,6 @@ struct GitHubRunBubble: View {
                     }
                 }
 
-                Button {
-                    Task { await refresh() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-                .accentActionForeground(minimumContrast: 4.5)
             }
         }
         .padding(.horizontal, 14)
@@ -631,7 +623,7 @@ struct GitHubRunBubble: View {
         }
     }
 
-    /// The "Обновить" button; refreshing is otherwise owned by the store.
+    /// Explicit parent pull-to-refresh; refreshing is otherwise owned by the store.
     private func refresh() async {
         do {
             _ = try await github.reloadRun(for: record)

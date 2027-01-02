@@ -30,7 +30,6 @@ struct SpeechmaticsSettingsView: View {
 
             if isConnected {
                 statusSection
-                dialogSection
                 ttsSection
                 testSection
                 deleteSection
@@ -122,36 +121,8 @@ struct SpeechmaticsSettingsView: View {
         }
     }
 
-    private var dialogSection: some View {
-        Section {
-            if store.speechProvider == .speechmatics && store.voiceTTSEnabled {
-                Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(AppTheme.success)
-            } else {
-                Button {
-                    store.selectAgentVoice(.speechmatics)
-                    AppHaptics.light()
-                } label: {
-                    Label(CatalogLanguage.text("Использовать для озвучивания", "Use for response speech", "Використовувати для озвучування"), systemImage: "waveform")
-                }
-            }
-        } header: {
-            Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
-        } footer: {
-            Text(verbatim: CatalogLanguage.text("Speechmatics озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Speechmatics speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Speechmatics озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
-        }
-    }
-
     private var ttsSection: some View {
         Section {
-            Picker("Озвучка", selection: $store.speechmaticsTTSMode) {
-                ForEach(SpeechmaticsTTSMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            if store.speechmaticsTTSMode == .speechmatics {
                 persistentChoiceMenu(scope: store.menuReceiptScope + "|speechmaticsVoice",
                     currentScope: { store.menuReceiptScope + "|speechmaticsVoice" }, title: L10n.text("Голос"),
                     options: SpeechmaticsVoice.allCases, optionTitle: { voice in voice.title + " · " + voice.subtitle },
@@ -161,15 +132,10 @@ struct SpeechmaticsSettingsView: View {
                         value: "\(store.speechmaticsVoice.title) · \(store.speechmaticsVoice.subtitle)"
                     )
                 }
-            }
         } header: {
             Text("Озвучка")
         } footer: {
-            Text(verbatim: store.speechmaticsTTSMode == .speechmatics
-                    ? CatalogLanguage.text("Speechmatics озвучивает только английские ответы. Русский и украинский текст читает системный голос iOS.",
-                        "Speechmatics speaks English only. Russian and Ukrainian text uses the iOS system voice.",
-                        "Speechmatics озвучує лише англійські відповіді. Російський та український текст читає системний голос iOS.")
-                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
+            Text(verbatim: CatalogLanguage.text("Speechmatics озвучивает только английские ответы. Автовыбор учитывает язык.", "Speechmatics supports English only. Automatic selection checks the language.", "Speechmatics підтримує лише англійську. Автовибір враховує мову."))
         }
     }
 

@@ -29,6 +29,7 @@ struct TelegramAccountSettings: View {
     let directory: String
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
+    @State private var pullRefreshRevision: UUID?
     @State private var state: String = ""
     @State private var busy = false
     @State private var confirm = false
@@ -90,9 +91,6 @@ struct TelegramAccountSettings: View {
                         confirmationScope = scope; confirm = true
                     }.disabled(!connected || busy || TelegramAccount.base(engine) == nil || state == "OPENED_TG_UNSUPPORTED" || state == "OPENED_TG_INVALID")
                 }
-                Button { Task { await run(install: false) } } label: {
-                    Label(accountText("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
-                }.disabled(!connected || busy)
                 if !connected {
                     Text(accountText("Подключите выбранный сервер.", "Connect the selected server.", "Підключіть вибраний сервер.")).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -114,7 +112,7 @@ struct TelegramAccountSettings: View {
                         if let command = TelegramAccount.loginCommand(engine) {
                             copyRow(accountText("Скопировать команду входа", "Copy sign-in command", "Скопіювати команду входу"), command: command, key: "login")
                         }
-                        Text(accountText("Выполните команду в интерактивной консоли сервера (SSH), не в чате агента. После входа нажмите «Проверить состояние».", "Run the command in the server's interactive console (SSH), not in agent chat. After signing in, check status.", "Виконайте команду в інтерактивній консолі сервера (SSH), не в чаті агента. Після входу перевірте стан.")).font(.footnote).foregroundStyle(.secondary)
+                        Text(accountText("Выполните команду в интерактивной консоли сервера (SSH), не в чате агента. После входа потяните список вниз.", "Run the command in the server's interactive console (SSH), not in agent chat. After signing in, pull the list down to check status.", "Виконайте команду в інтерактивній консолі сервера (SSH), не в чаті агента. Після входу потягніть список вниз.")).font(.footnote).foregroundStyle(.secondary)
                     }
                     if let command = TelegramAccount.logoutCommand(engine) {
                         copyRow(accountText("Скопировать команду выхода", "Copy sign-out command", "Скопіювати команду виходу"), command: command, key: "logout")
@@ -128,6 +126,8 @@ struct TelegramAccountSettings: View {
             }
         }
         .integrationSurface()
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable { if connected && !busy { await run(install: false); pullRefreshRevision = UUID() } }
         .navigationTitle("Telegram").navigationBarTitleDisplayMode(.inline)
         .alert(accountText("Установить Telegram CLI?", "Install Telegram CLI?", "Встановити Telegram CLI?"), isPresented: $confirm) {
             Button(accountText("Установить", "Install", "Встановити")) {

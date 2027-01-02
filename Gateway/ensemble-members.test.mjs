@@ -658,6 +658,7 @@ test('managed exact greeting starts only chosen primary, returns actual forming 
    assert.equal(body.agents[0].role,'lead')
    assert.match(body.agents[0].program,/^codex-opened-role-/)
    assert(!body.description.includes('fixture instructions'))
+   assert(body.description.includes('validated voice capability context'))
    owned={id:'primary-team',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map(a=>({...a,name:'codex-1',status:'spawning',agentId:''})),status:'forming'}
    await delayed
    return{team:{...owned,status:'active',agents:owned.agents.map(a=>({...a,status:'active',delivery:'confirmed',agentId:'member-one'}))}}
@@ -675,7 +676,7 @@ test('managed exact greeting starts only chosen primary, returns actual forming 
  await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
  const {thread}=await f.call('thread/start',{model:'codex+opencode'})
  const start=performance.now()
- const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',openedRoleModels:{main:'codex/custom',reviewer:'missing/worker'},input:[{type:'text',text:'Шо ты?'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',openedRoleModels:{main:'codex/custom',reviewer:'missing/worker'},openedClientVoiceContext:'validated voice capability context',input:[{type:'text',text:'Шо ты?'}],sandboxPolicy:{type:'dangerFullAccess'}})
  assert(performance.now()-start<2000)
  assert.equal(posts,1);assert(reads>=1);assert.equal(instructions,0)
  assert.equal(turn.status,'inProgress');assert.equal(turn.openedExecutionMode,'primary')

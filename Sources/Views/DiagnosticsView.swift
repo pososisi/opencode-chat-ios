@@ -99,6 +99,7 @@ struct DiagnosticsView: View {
             }
         }
         .integrationSurface()
+        .refreshable { if showServer && !serverLoading { await loadServer() } }
         .navigationTitle(t("Логи", "Logs", "Журнали"))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -136,14 +137,11 @@ struct DiagnosticsView: View {
 
     private var serverSection: some View {
         Section {
-            Button { Task { await loadServer() } } label: {
-                HStack {
-                    Label(engines.entries.profiles.first(where: { $0.id == profileID })?.name ?? engine.title, systemImage: "server.rack")
-                    Spacer()
-                    if serverLoading { ProgressView() }
-                    else { Image(systemName: "arrow.clockwise") }
-                }
-            }.disabled(serverLoading)
+            HStack {
+                Label(engines.entries.profiles.first(where: { $0.id == profileID })?.name ?? engine.title, systemImage: "server.rack")
+                Spacer()
+                if serverLoading { ProgressView() }
+            }
             if serverFailed {
                 Text(verbatim: t("Сервер не ответил или не поддерживает безопасные логи. Локальные записи доступны ниже.",
                                  "The server did not respond or does not support safe logs. Device entries remain available below.",

@@ -15,10 +15,10 @@ assert 'VoiceNoteStore.save(data: rendered.data' in coordinator and 'messageID: 
 assert 'VoiceNoteStore.record(scope:' in coordinator and 'AVAudioPlayer(data: rendered.data)' in coordinator
 assert 'mode.proposeSetup(messageID:' in coordinator and 'mode.markFailed(candidate.messageID)' in coordinator
 assert 'VoiceSettingsView(initialAgentCategory: true)' in coordinator
-assert 'selection == AgentVoiceSelection.make(store: store, text: text)' in coordinator
-assert 'voiceUsesProviderTTS(for: text, language: language)' in coordinator and 'agentVoiceCredentialFingerprint()' in app
-assert 'self == Self.make(store: store, text: text)' in coordinator and 'valid()' in coordinator
-assert 'store.voiceSpeech(text: chunk, language: language)' in coordinator
+assert 'successfulSelection.isCurrent(store: store, text: text)' in coordinator
+assert 'agentVoiceProvider(for: text, language: language, preferred: requested, excluding: excluding)' in coordinator and 'agentVoiceCredentialFingerprint(for: selected)' in coordinator
+assert 'self == Self.make(store: store, text: text, requested: requested, excluding: excluded)' in coordinator and 'valid()' in coordinator
+assert 'store.voiceSpeech(text: chunk, language: language, provider: provider)' in coordinator
 assert 'VoiceAudioEngine().synthesizeSystemSpeech(text: chunk, voice: voice, rate: appleRate)' in coordinator
 assert 'Task.detached(priority: .utility)' in coordinator and 'conversion.cancel()' in coordinator
 assert 'try? await store.voiceSpeech' not in coordinator
@@ -28,7 +28,14 @@ assert 'guard agentVoiceIsCurrent(scope: scope, conversationID: conversation)' i
 assert 'message.isFinished, message.effectiveError == nil' in chat and 'isTerminalError' in chat
 assert 'store.messagesBySession[conversation]' in chat and 'store.menuReceiptScope' in chat
 assert 'for turn in rawTurns' in desk and 'openedFinalPending' in desk
-assert 'event["openedPhase"] as? String == "reply"' in desk and 'messageID == turnKey + "-summary"' in desk
+assert 'item["openedPhase"] as? String == "reply"' in policy and 'id != turnID + "-summary"' in policy
 assert 'agentVoiceFinalMessageIDs.contains(item.id)' in desk and 'api.nativeAuthScope' in desk
 assert 'cancelAgentVoiceReplies()' in chat and 'cancelAgentVoiceReplies()' in desk
-print('Agent voice reply: scoped durable attempt before synthesis, no automatic retry/fallback, actual audio persistence, terminal replies only, explicit setup and retry.')
+assert 'allowFallback: candidate.requestedProvider == nil' in coordinator and 'store.agentVoicePolicyRevision == selection.policyRevision' in coordinator
+assert 'for route in attemptRoutes' in coordinator and 'catch is AgentVoiceSelection.ProviderFailure' in coordinator
+assert 'guard AgentVoiceReplyPolicy.audioContainerExtension(data) != nil else { throw ProviderFailure() }' in coordinator
+assert 'guard let ext = AgentVoiceReplyPolicy.audioContainerExtension(part)' in coordinator
+assert 'authorizedCommandTurns' in policy and 'consumeFinalWithoutSpeech' in policy
+assert 'prepareCommands(scope:' in desk and 'turnID: userTurnID' in chat
+assert 'AgentVoiceReplyPolicy.displayText(candidate' in chat and 'AgentVoiceReplyPolicy.displayText(candidate' in desk
+print('Agent voice reply: scoped durable attempt before synthesis, no duplicate attempt, bounded enabled fallback, actual audio persistence, terminal replies only, explicit setup and retry.')

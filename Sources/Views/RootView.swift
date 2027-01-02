@@ -140,7 +140,7 @@ private struct EngineWorkspace: View {
         }
         .onReceive(store.connectionTelemetry.$sample) { sample in
             guard profile.kind.usesOpenCode, canConnect else { return }
-            engines.measure(sample.quality, latency: sample.latency, for: profile.id)
+            engines.measure(sample, for: profile.id)
             if opened, sample.quality == .offline, engines.wakeStatus != .offline {
                 backupScheduled = false
                 autoBackup.disconnect(profileID: profile.id)
@@ -178,10 +178,6 @@ private struct EngineWorkspace: View {
         .onChange(of: store.busySessions) { sessions in
             guard engines.activeProfile?.id == profile.id else { return }
             LiveWork.set("opencode.chat", kind: .chat, count: sessions.count)
-        }
-        .onChange(of: store.progressBySession) { _ in
-            guard engines.activeProfile?.id == profile.id, !store.busySessions.isEmpty else { return }
-            LiveWork.set("opencode.chat", kind: .chat, count: store.busySessions.count)
         }
     }
 
@@ -248,23 +244,42 @@ private struct EngineWorkspace: View {
     /// One lightweight heartbeat for the selected, foreground workspace only.
     /// Never refresh the settings list, wake another profile, or retry in a tight loop.
     private func monitorConnection() async {
+        var delay = ConnectionProbePolicy.interval
         while canMonitorConnection, !Task.isCancelled {
-            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
             guard canMonitorConnection, !Task.isCancelled else { return }
             if profile.kind.usesOpenCode {
-                await store.ping()
+                let result = await store.ping()
+                guard canMonitorConnection, !Task.isCancelled else { return }
+                // A skipped in-flight sample is not a failure.
+                delay = result == false ? ConnectionProbePolicy.failureInterval : ConnectionProbePolicy.interval
+                if store.connectionQuality != .offline && !store.busySessions.isEmpty {
+                    LiveWork.set("opencode.chat", kind: .chat, count: store.busySessions.count)
+                }
                 scheduleBackupOnce()
             } else {
                 do {
-                    guard let latency = try await gateway.probeLatency(), canMonitorConnection, !Task.isCancelled else { continue }
+                    let latency = try await gateway.probeLatency()
+                    guard canMonitorConnection, !Task.isCancelled else { return }
+                    if gateway.presenceUnavailable {
+                        engines.measure(.unknown, latency: nil, for: profile.id)
+                        delay = ConnectionProbePolicy.failureInterval
+                        continue
+                    }
+                    delay = ConnectionProbePolicy.interval
+                    guard let latency else { continue }
                     let quality: ConnectionQuality = latency < 300 ? .excellent : latency < 700 ? .good : latency < 1400 ? .fair : .poor
                     engines.measure(quality, latency: latency, for: profile.id)
                     if engines.wakeStatus == .offline {
                         engines.report(.idle, for: profile.id)
                     }
                     scheduleBackupOnce()
+                } catch is CancellationError {
+                    // Explicit retry or lifecycle change superseded this probe.
+                    guard canMonitorConnection, !Task.isCancelled else { return }
                 } catch {
                     guard canMonitorConnection, !Task.isCancelled else { return }
+                    delay = ConnectionProbePolicy.failureInterval
                     backupScheduled = false
                     autoBackup.disconnect(profileID: profile.id)
                     engines.report(.offline, for: profile.id)
@@ -300,7 +315,7 @@ private struct EngineWorkspace: View {
                 guard reachable else { throw OpenCodeError.unreachable }
                 // A retry may clear the registry while the store still has an
                 // identical sample. Restore the actual measurement on wake.
-                engines.measure(store.connectionQuality, latency: store.latencyMilliseconds, for: profile.id)
+                engines.measure(store.connectionTelemetry.sample, for: profile.id)
                 if profile.kind == .openCodeFree {
                     engines.report(.settingUpOmniRoute, for: profile.id)
                     await store.ensureManagedOmniRoute()
@@ -324,8 +339,12 @@ private struct EngineWorkspace: View {
                 }
                 let latency = try await gateway.measureLatency()
                 guard canConnect, !Task.isCancelled else { return }
-                let quality: ConnectionQuality = latency < 300 ? .excellent : latency < 700 ? .good : latency < 1400 ? .fair : .poor
-                engines.measure(quality, latency: latency, for: profile.id)
+                if let latency {
+                    let quality: ConnectionQuality = latency < 300 ? .excellent : latency < 700 ? .good : latency < 1400 ? .fair : .poor
+                    engines.measure(quality, latency: latency, for: profile.id)
+                } else if gateway.presenceUnavailable || engines.measurements[profile.id] == nil {
+                    engines.measure(.unknown, latency: nil, for: profile.id)
+                }
             }
             engines.report(.idle, for: profile.id)
             scheduleBackupOnce()
@@ -345,10 +364,6 @@ struct OpenCodeTabs: View {
     @ObservedObject private var theme = ThemeStore.shared
     @ObservedObject private var router = AppRouter.shared
 
-
-    init() {
-        RootView.applyTabBarAppearance()
-    }
 
     var body: some View {
         Group {

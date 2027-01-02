@@ -417,3 +417,61 @@ test('the agent can add, change or remove the duplicate browser card button with
   await assert.rejects(resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:'Reopen'}),/session has ended/)
   assert.equal(requests,2)
 })
+
+test('concurrent viewer status reads share one remote request, without caching subsequent revocation',async()=>{
+  let calls=0,releaseStatus,enteredStatus,ended=false
+  const gate=new Promise(resolve=>releaseStatus=resolve)
+  const entered=new Promise(resolve=>enteredStatus=resolve)
+  const browser=new SteelBrowser({fetcher:async url=>{
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/'+id)){
+      calls++
+      enteredStatus()
+      await gate
+      return ended?Response.json({},{status:410}):Response.json({id,status:'live',debugUrl:debug,wsUrl:control})
+    }
+    throw Error('Unexpected request')
+  }})
+  await browser.run('chat','test-key',{action:'start'})
+  const first=browser.view('chat',id,'test-key')
+  await entered
+  const others=Array.from({length:19},()=>browser.view('chat',id,'test-key'))
+  await assert.rejects(browser.view('other',id,'test-key'),/Unknown browser/)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls,1,'20 overlapping views must perform just one status GET')
+  releaseStatus()
+  const views=await Promise.all([first,...others])
+  assert(views.every(v=>v.debugUrl===debug&&v.canControl&&!JSON.stringify(v).includes('session-only-token')))
+  ended=true
+  assert.equal((await browser.view('chat',id,'test-key')).status,'ended')
+  assert.equal(calls,2,'no time-based cache hides revocation')
+})
+
+test('agent command completion is independent of a slow missing-viewer recovery',async()=>{
+  let detailCalls=0,releaseDetails,enterDetails
+  const gate=new Promise(resolve=>releaseDetails=resolve)
+  const entered=new Promise(resolve=>enterDetails=resolve)
+  const browser=new SteelBrowser({fetcher:async url=>{
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',websocketUrl:control})
+    if(url.endsWith('/live-details')){
+      if(++detailCalls<=2)return Response.json({})
+      enterDetails()
+      await gate
+      return Response.json({id,sessionViewerUrl:debug,wsUrl:control})
+    }
+    if(url.endsWith('/commands'))return Response.json({state:'completed',next:'op_1',results:[{ok:true}],observe:{snapshot:'- link Example [ref=e1]'}})
+    if(url.endsWith('/release'))return Response.json({success:true})
+    throw Error('Unexpected request')
+  }})
+  await browser.run('chat','test-key',{action:'start'})
+  const command=browser.run('chat','test-key',{action:'snapshot',sessionId:id})
+  await entered
+  const result=await Promise.race([command,new Promise(resolve=>setTimeout(()=>resolve(null),100))])
+  assert.equal(result?.ok,true,'snapshot must return before the viewer fetch finishes')
+  assert.equal(browser.ownerState('chat',id).busy,false)
+  await browser.stopByOwner('chat',id,'test-key')
+  releaseDetails()
+  await command
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(browser.ownerState('chat',id).debugUrl,'','late recovery must not resurrect a released browser')
+})

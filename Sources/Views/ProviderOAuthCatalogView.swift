@@ -1,4 +1,6 @@
 import SwiftUI
+import Combine
+import UIKit
 
 /// The shared catalogue isn't an OAuth broker. Every enabled connection goes
 /// through a confirmed current engine's native login or an explicit, documented
@@ -16,7 +18,10 @@ struct ProviderOAuthCatalogView: View {
     let currentScope: () -> String
     let onAccount: (() -> Void)?
     let onConnected: (() async -> Void)?
-    @State private var expectedScope: String
+    private let expectedScope: String
+    @State private var appForeground = false
+    @State private var managedAvailability = ""
+    @State private var managedCatalogCapabilities = ""
 
     @State private var ensembleDirectAvailable = false
     @State private var methods: [OAuthProviderMethod] = []
@@ -38,20 +43,42 @@ struct ProviderOAuthCatalogView: View {
          onConnected: (() async -> Void)? = nil) {
         self.api = api; self.member = member; self.ensembleTarget = ensembleTarget; self.currentScope = currentScope
         self.onAccount = onAccount; self.onConnected = onConnected
-        _expectedScope = State(initialValue: scope)
+        expectedScope = scope
     }
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String { CatalogLanguage.text(ru, en, uk) }
     private var sameScope: Bool { !expectedScope.isEmpty && currentScope() == expectedScope }
     private var online: Bool { api?.isNetworkActive ?? store.isNetworkActive }
-    private var current: Bool { sameScope && online && scenePhase == .active }
+    private var access: OAuthCatalogAccess {
+        OAuthCatalogAccess.resolve(expectedScope: expectedScope, activeScope: currentScope(), online: online,
+            foreground: scenePhase != .background && appForeground && UIApplication.shared.applicationState == .active)
+    }
+    private var current: Bool { access == .ready }
+    private var managedChanges: AnyPublisher<Void, Never> {
+        guard let api else { return Empty<Void, Never>(completeImmediately: false).eraseToAnyPublisher() }
+        return api.objectWillChange.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+    private func refreshManagedAvailability() {
+        guard let api else { return }
+        let state = [currentScope(), api.engineID, String(api.isNetworkActive), String(api.ready),
+            String(api.busy), String(api.multiProviderSupported), String(api.hermesProvidersSupported),
+            String(api.claudeAccountLoginSupported)].joined(separator: "|")
+        if managedAvailability != state { managedAvailability = state }
+        // Catalogue contents (native account rows in particular) can be
+        // different after the managed session has completed its handshake.
+        // Do not key this to the ordinary busy flag or latency changes.
+        let capabilities = [String(api.ready), String(api.multiProviderSupported),
+            String(api.hermesProvidersSupported), String(api.claudeAccountLoginSupported),
+            String(api.claudeAPIKeyConfigured)].joined(separator: "|")
+        if managedCatalogCapabilities != capabilities { managedCatalogCapabilities = capabilities }
+    }
     private var engineID: String { member ?? api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var remoteMethodsEnabled: Bool { (api == nil && !store.isOpenCodeFree) || (api?.engineID == "hermes" && member == nil) || (api?.engineID == "ensemble" && member == "opencode") }
     private let accountMethod = "openedchat-native-account"
     private let directMethodPrefix = DirectOAuthCatalogPolicy.methodPrefix
     private func directProvider(_ method: OAuthProviderMethod) -> DirectOAuthProvider? { DirectOAuthCatalogPolicy.provider(for: method) }
     private var directAvailable: Bool {
-        sameScope && online && (ensembleDirectAvailable ? api?.busy == false : OpenRouterOAuthConnector.canConnect(store: store, api: api, member: member))
+        current && (ensembleDirectAvailable ? api?.busy == false : OpenRouterOAuthConnector.canConnect(store: store, api: api, member: member))
     }
     private var displayMethods: [OAuthProviderMethod] {
         DirectOAuthCatalogPolicy.entries(native: methods, engine: engineID, loaded: loaded, connectionAvailable: directAvailable,
@@ -70,6 +97,7 @@ struct ProviderOAuthCatalogView: View {
     }
 
     var body: some View {
+        let _ = managedAvailability
         NavigationStack {
             List {
                 if let selected {
@@ -79,6 +107,17 @@ struct ProviderOAuthCatalogView: View {
                 }
             }
             .settingsSurface()
+            .refreshable {
+                guard current, !busy else { return }
+                if let state = attempt, state.stage == .pending && !state.needsCode {
+                    startOperation {
+                        guard attempt?.id == state.id else { throw CancellationError() }
+                        let result = try await requestNext(id: state.id)
+                        try await apply(result, expectedID: state.id)
+                    }
+                    await operation?.value
+                } else if selected == nil { await load() }
+            }
             .navigationTitle(Text(verbatim: selected?.name ?? "OAuth"))
             .navigationBarTitleDisplayMode(.inline)
             .scrollIndicators(.hidden)
@@ -103,9 +142,29 @@ struct ProviderOAuthCatalogView: View {
             }
         }
         .interactiveDismissDisabled(busy || attempt?.stage == .pending)
+        .onAppear {
+            appForeground = UIApplication.shared.applicationState == .active
+            refreshManagedAvailability()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in appForeground = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in appForeground = false }
+        .onReceive(managedChanges) { _ in refreshManagedAvailability() }
         .task(id: String(current)) {
-            guard current, !loaded, !busy, selected == nil else { return }
+            // A failed verification is not a loaded catalogue. On foreground
+            // or network reactivation, make another read-only attempt.
+            guard current, (!loaded || catalogIssue), selected == nil else { return }
+            while busy {
+                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                guard current, (!loaded || catalogIssue), selected == nil, !Task.isCancelled else { return }
+            }
+            guard current, (!loaded || catalogIssue), selected == nil, !Task.isCancelled else { return }
             await load()
+        }
+        .onChange(of: managedCatalogCapabilities) { _ in
+            // First presentation is handled by the activation task. A
+            // subsequent capability change must refresh a completed result.
+            guard loaded, current, selected == nil, !busy else { return }
+            Task { await load() }
         }
         .task(id: (attempt?.id ?? "") + "|" + String(current)) {
             guard current, let original = attempt, original.stage == .pending, !original.needsCode else { return }
@@ -160,7 +219,7 @@ struct ProviderOAuthCatalogView: View {
     }
 
     private func saveDirect(_ provider: DirectOAuthProvider, model: String, key: String) async -> Bool {
-        guard directAvailable, engineID != "opencode-free", !Task.isCancelled else { return false }
+        guard current, directAvailable, engineID != "opencode-free", !Task.isCancelled else { return false }
         let saved: Bool
         if let api, let ensembleTarget, ensembleDirectAvailable {
             saved = await OpenRouterOAuthConnector.saveEnsembleOpenCode(api: api, target: ensembleTarget, model: model, key: key, provider: provider, isCurrent: { sameScope && online })
@@ -183,13 +242,15 @@ struct ProviderOAuthCatalogView: View {
                                  "Підключення перевіряються окремо від маршрутів OmniRoute; пункт не підтверджує доступність моделі за безкоштовним тарифом."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            if busy && !loaded { ProgressView(t("Проверяем OAuth…", "Checking OAuth…", "Перевіряємо OAuth…")) }
+            if !current {
+                Text(verbatim: accessStatus).font(.footnote).foregroundStyle(AppTheme.danger)
+            } else if !loaded {
+                ProgressView(t("Проверяем OAuth…", "Checking OAuth…", "Перевіряємо OAuth…"))
+            }
             if catalogIssue {
                 Text(verbatim: t("Не удалось подтвердить каталог выбранного движка.", "Could not verify this engine's catalogue.", "Не вдалося підтвердити каталог вибраного рушія."))
                     .font(.footnote).foregroundStyle(AppTheme.danger)
             }
-            Button { startOperation { await load() } } label: { Label(t("Обновить", "Refresh", "Оновити"), systemImage: "arrow.clockwise") }
-                .disabled(busy || !current)
         }.listRowBackground(AppTheme.cardBackground)
         CatalogSearchRow(text: $search, placeholder: t("Поиск провайдера", "Search provider", "Пошук провайдера"))
         Section {
@@ -209,6 +270,15 @@ struct ProviderOAuthCatalogView: View {
                 Text(verbatim: t("Ничего не найдено", "No results", "Нічого не знайдено")).foregroundStyle(.secondary)
             }
         }.listRowBackground(AppTheme.cardBackground)
+    }
+
+    private var accessStatus: String {
+        switch access {
+        case .ready: return ""
+        case .scopeChanged: return t("Движок или сервер изменился. Закройте OAuth и откройте снова.", "Engine or server changed. Reopen OAuth.", "Рушій або сервер змінився. Відкрийте OAuth знову.")
+        case .offline: return t("Нет активного подключения к выбранному движку.", "The selected engine is offline.", "Немає активного підключення до вибраного рушія.")
+        case .inactive: return t("Ожидаем возвращения в приложение.", "Waiting for the app to become active.", "Очікуємо повернення до застосунку.")
+        }
     }
 
     private func unavailableText(_ entry: ProviderOAuthCatalog.Entry) -> String {
@@ -353,14 +423,6 @@ struct ProviderOAuthCatalogView: View {
                             try await apply(result, expectedID: state.id)
                         }
                     }.disabled(!current || busy || !OAuthLoginState.validSubmission(code.trimmingCharacters(in: .whitespacesAndNewlines), paste: state.paste))
-                } else {
-                    Button(t("Проверить вход", "Check sign-in", "Перевірити вхід")) {
-                        startOperation {
-                            guard attempt?.id == state.id else { throw CancellationError() }
-                            let result = try await requestNext(id: state.id)
-                            try await apply(result, expectedID: state.id)
-                        }
-                    }.disabled(busy || !current)
                 }
                 Button(t("Отменить вход", "Cancel sign-in", "Скасувати вхід"), role: .destructive) {
                     startOperation { try await cancel() }
@@ -402,7 +464,7 @@ struct ProviderOAuthCatalogView: View {
     }
 
     private func load() async {
-        guard current, selected == nil else { return }
+        guard current, selected == nil, !busy else { return }
         busy = true
         defer { busy = false }
         methods = []; loaded = false; catalogIssue = false; ensembleDirectAvailable = false

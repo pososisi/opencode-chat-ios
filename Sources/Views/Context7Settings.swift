@@ -56,14 +56,13 @@ struct Context7Settings: View {
                     }
                 }
                 if let issue { Text(verbatim: issue).font(.footnote).foregroundStyle(AppTheme.danger) }
-                Button(t("Проверить настройку", "Check configuration", "Перевірити налаштування")) { Task { await reload() } }.disabled(busy || !connected)
             } header: { Text(verbatim: t("Выбранный сервер", "Selected server", "Вибраний сервер")) }
             Section {
                 IntegrationDocumentationLink(title: "Context7", destination: URL(string: "https://context7.com/")!)
                 IntegrationDocumentationLink(title: "GitHub · Context7", destination: URL(string: "https://github.com/upstash/context7")!)
             }
         }
-        .integrationSurface().navigationTitle("Context7").navigationBarTitleDisplayMode(.inline)
+        .integrationSurface().refreshable { if connected && !busy { await reload() } }.navigationTitle("Context7").navigationBarTitleDisplayMode(.inline)
         .task(id: scope) { busyID = nil; confirm = false; confirmationScope = ""; key = ""; useExisting = false; loaded = false; await reload() }
         .onDisappear { key = "" }
         .confirmationDialog(t("Сохранить настройку Context7?", "Save Context7 configuration?", "Зберегти налаштування Context7?"), isPresented: $confirm, titleVisibility: .visible) {

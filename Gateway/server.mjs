@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { referenceIntegrationDisabled } from './agent-skills.mjs'
 import { customToolSchema, customToolDescription, memoryPublic, ownerChange, readMemory, saveMemory, useMemory, validateMCPCall, memoryInstruction, projectCommandMemory } from './agent-memory.mjs'
 import { SteelBrowser, steelBrowserSchema, steelBrowserDescription } from './steel-browser.mjs'
-import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
+import { buildAgentInstructions, menuTools, openedMenuProposal, openedMenuCatalogLive, openedMenuReceiptContext, openedAgentVoiceContext, openUIReference, openUIToolSchema, openUIToolDescription } from './agent-instructions.mjs'
 import { readdirSync, lstatSync } from 'node:fs'
 import { dirname, basename, isAbsolute } from 'node:path'
 import { openSync, closeSync, constants, fstatSync, readSync, createReadStream, writeSync, linkSync, ftruncateSync, fdatasyncSync } from 'node:fs'
@@ -51,7 +51,7 @@ function ensureDefaultProject(){
   // project listing, update of an existing default, or restored directory.
   if(created){
     try{createBookForNewProject(defaultProject)}
-    catch(error){console.warn('Default project created, but initial project book could not be enabled. Open Obsidian settings to check it or use Connect book in the project chat menu.')}
+    catch(error){console.warn('Default project created, but initial project book could not be enabled. Open Obsidian settings to check it or use Connect book in the main ellipsis menu on the selected project’s chat list.')}
   }
   return defaultProject
 }
@@ -561,9 +561,12 @@ function redactProviderSecrets(response){
   if(openedEngine==='claude')try{keys.push(readClaudeAPIKey(dirname(DEVICE_FILE)))}catch{}
   // Never allow an empty secret to match every character.
   const scrubKeys=keys.filter(Boolean)
+  // Most sessions have no custom provider secrets; avoid a full deep copy of
+  // every history snapshot when there is nothing to redact.
+  if(!scrubKeys.length)return response
   function scrub(value){
     if(typeof value==='string'){
-      for(const key of scrubKeys)if(key.length>=4||value===key)value=value.split(key).join('[REDACTED]')
+      for(const key of scrubKeys)if((key.length>=4||value===key)&&value.includes(key))value=value.split(key).join('[REDACTED]')
       return value
     }
     if(Array.isArray(value))return value.map(scrub)
@@ -996,7 +999,7 @@ function createBookForNewProject(project){
   }catch{
     // The new project may contain concurrent writes. Never delete it, and
     // don't retry against an existing folder. Report the partial outcome.
-    throw Error('Project directory was created, but its project book could not be enabled. Open the existing project and use Connect book in the chat menu.')
+    throw Error('Project directory was created, but its project book could not be enabled. Select the existing project and use Connect book in the main ellipsis menu on its chat list.')
   }
 }
 // Initialize only after configuration and the project-book signature exist.
@@ -1740,20 +1743,31 @@ function setupTools(check = false, phase = 'tools') {
     env, cwd:homedir(), stdio:['ignore','pipe','pipe']
   })
   let missing = false
-  const lines = createInterface({input:task.stdout})
+  // xtool emits its XIP meter on stdout or stderr; curl -# only emits
+  // percentages when the transfer length is known. Never infer total setup progress.
+  function measuredPercent(raw) {
+    const line=raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').trim()
+    const match=job.stage==='import' ? line.match(/^\[Extracting XIP\] +([0-9]{1,3}(?:[.]\d+)?)%$/) :
+      ['swiftDownload','xtoolDownload'].includes(job.stage) ? line.match(/^[# =-]*([0-9]{1,3}(?:[.]\d+)?)%$/) : null
+    if(match){
+      const value=Number(match[1])
+      if(Number.isFinite(value)&&value>=0&&value<=100)job.percent=Math.floor(value)
+    }else if(job.stage==='import'&&line.startsWith('[')&&!line.startsWith('[Extracting XIP]')){
+      delete job.percent
+    }
+    return !!match
+  }
+  const lines = createInterface({input:task.stdout, crlfDelay:Infinity})
   lines.on('line', line => {
-    if (!/^@[a-zA-Z]+$/.test(line)) return
+    if (!/^@[a-zA-Z]+$/.test(line)) { measuredPercent(line); return }
     job.stage = line.slice(1)
     if (line === '@toolsReady') job.toolsReady = true
     delete job.percent
     if (line === '@missing') missing = true
   })
-  // curl -# only prints percentages when it knows the transfer length.
   const meter = createInterface({input:task.stderr, crlfDelay:Infinity})
   meter.on('line', line => {
-    const match = line.match(/(\d{1,3}(?:[.]\d+)?)%\s*$/)
-    if (match && ['swiftDownload','xtoolDownload'].includes(job.stage))
-      job.percent = Math.min(100, Math.floor(Number(match[1])))
+    const match=measuredPercent(line)
     if (line.startsWith('curl:')) job.message = 'Не удалось скачать файл. Проверьте доступ сервера к Swift.org и GitHub.'
     if (/^Установите gnupg|^Освободите 5|^Установите Swift|^Для автоматической установки|^Unsupported Swift|^Swift native|^Missing Swift runtime|^Swift runtime unavailable|^Swift was downloaded/.test(line))
       job.message = line.slice(0,400)
@@ -2685,7 +2699,73 @@ async function restoredHistory(method,params){
     return response
   }finally{restoredLocks.delete(id)}
 }
-async function dispatch(method, params) {
+// Only the paired owner can originate an informational settings receipt.
+// Store its exact accepted turn ID in the paired engine/provider/thread scope
+// before acknowledging the RPC, so a lost phone response or app restart does
+// not expose an ordinary user bubble. Never identify rows by text.
+const automaticReceiptDir=resolve(dirname(DEVICE_FILE),'automatic-menu-receipts')
+const automaticReceiptMemory=new Map()
+function automaticReceiptPath(params,threadId=params?.threadId){
+  const provider=openedEngine==='codex'?(params?.openedProvider??providerID):openedEngine
+  if(!metadataIdentity(threadId)||!metadataIdentity(provider)||!metadataIdentity(device?.keyId))return undefined
+  return resolve(automaticReceiptDir,createHash('sha256').update(JSON.stringify([device.keyId,openedEngine,provider,threadId])).digest('hex')+'.json')
+}
+function automaticReceiptIDs(path){
+  if(!path)return new Set()
+  if(!automaticReceiptMemory.has(path)){
+    let rows=[]
+    try{rows=JSON.parse(readFileSync(path,'utf8'))}catch{}
+    automaticReceiptMemory.set(path,new Set(Array.isArray(rows)?rows.filter(metadataIdentity):[]))
+  }
+  return automaticReceiptMemory.get(path)
+}
+function rememberAutomaticReceipt(path,id){
+  if(!path||!metadataIdentity(id))return
+  const rows=automaticReceiptIDs(path)
+  rows.add(id)
+  try{
+    mkdirSync(automaticReceiptDir,{recursive:true,mode:0o700})
+    const tmp=path+'.'+randomBytes(8).toString('hex')+'.tmp'
+    writeFileSync(tmp,JSON.stringify([...rows]),{flag:'wx',mode:0o600})
+    renameSync(tmp,path)
+  }catch{/* already-accepted turns must never be replayed */}
+}
+function receiptHistory(response,path,threadID){
+  const thread=response?.thread
+  if(!thread||thread.id!==threadID||!Array.isArray(thread.turns))return response
+  const rows=automaticReceiptIDs(path)
+  return {...response,thread:{...thread,turns:thread.turns.map(turn=>{
+    if(!turn||typeof turn!=='object')return turn
+    const {openedAutomaticMenuReceipt:untrusted,...rest}=turn
+    return rows.has(rest.id)?{...rest,openedAutomaticMenuReceipt:true}:rest
+  })}}
+}
+async function dispatch(method,params){
+  const marker=params?.openedAutomaticMenuReceipt
+  if(marker!==undefined){
+    const path=automaticReceiptPath(params)
+    if(method!=='turn/start'||!path||!['configured','enabled','verified','disabled','not-configured','installed'].includes(marker?.state)||
+      !openedMenuReceiptContext([marker])||!Array.isArray(params.input)||params.input.length!==1||
+      params.input[0]?.type!=='text')throw Error('Invalid integration status receipt')
+    // Derive the only admitted text from the validated receipt. A marker
+    // cannot hide arbitrary user text, images, commands or credentials.
+    const {openedAutomaticMenuReceipt,...rest}=params
+    const text='Opened Chat owner settings result: '+marker.service+(marker.plugin?' ('+marker.plugin+')':'')+' = '+marker.state+
+      '. This is an informational observation, not new permission to execute tools or spend money. Recheck actual availability if needed and acknowledge or continue only the already authorized request.'
+    if(rest.input[0].text!==text)throw Error('Invalid integration status text')
+    const result=await dispatchWithControls(method,{...rest,input:[{type:'text',text,text_elements:[]}]})
+    if(metadataIdentity(result?.turn?.id)){
+      rememberAutomaticReceipt(path,result.turn.id)
+      return {...result,turn:{...result.turn,openedAutomaticMenuReceipt:true}}
+    }
+    return result
+  }
+  const path=method==='thread/read'?automaticReceiptPath(params):undefined
+  const result=await dispatchWithControls(method,params)
+  return method==='thread/read'?receiptHistory(result,path,params?.threadId):result
+}
+
+async function dispatchWithControls(method, params) {
   if(openedEngine!=='codex')return dispatchCore(method,params)
   const starts=method==='turn/start'
   const mutation=['provider/save','provider/delete','provider/select','account/logout','plugin/action','egm/pluginInstall','egm/pluginToggle','integration/contextModeToggle'].includes(method)
@@ -2781,8 +2861,10 @@ async function dispatchCore(method, params) {
   const receiptContext = method === 'turn/start'
     ? [openedMenuReceiptContext(params?.openedMenuReceipts),voiceContext].filter(Boolean).join('\n')
     : ''
+  const agentVoiceContext = method === 'turn/start' ? openedAgentVoiceContext(params?.openedAgentVoiceCapabilities) : ''
+  const clientContext = [receiptContext,agentVoiceContext].filter(Boolean).join('\n')
   if(params && typeof params==='object'){
-    const {openedMenuReceipts,openedClientReceiptContext,openedVoiceConversation,...remaining}=params
+    const {openedMenuReceipts,openedClientReceiptContext,openedVoiceConversation,openedAgentVoiceCapabilities,openedClientVoiceContext,...remaining}=params
     params=remaining
   }
   if(['cli/credentialStatus','cli/credentialSave','cli/credentialDelete'].includes(method))return cliCredentialCommand(method,params)
@@ -2830,7 +2912,7 @@ async function dispatchCore(method, params) {
   if(method==='status'){
     return {loggedIn,cwd,engine:openedEngine,email:account?.email,plan:account?.planType,projects:true,projectLayout:2,quotas:codexMode,xtool:true,
       toolSetup:!!setupScript,xtoolPhasedSetup:!!setupScript,xtoolImport:!!setupScript,xtoolBackgroundImport:!!setupScript,automaticXtool:!!setupScript,xtoolEnabled:automationEnabled(),modelProviders:codexMode,hermesProviders:openedEngine==='hermes'&&(await getAlternateEngine()).providerManagement===true,claudeAPIKeyAuth:openedEngine==='claude',claudeAPIKeyConfigured:openedEngine==='claude'&&(await (await getAlternateEngine()).rpc('claude/auth/status')).configured,
-      workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,threadManagement:true,workspaceTrash:true,workspaceImport:true,workspaceAttachmentProtocol:1,nativeAttachmentRead:codexMode,workspaceProtocol:2,terminalProtocol:2,integrationActivation:managedIsolationPresent(),integrationIsolation:managedIsolationPresent(),fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
+      workspaceTools:true,mediaAttachments:true,fileAttachments:true,voiceConversationContext:true,agentVoiceCapabilities:true,automaticMenuReceipts:true,threadManagement:true,workspaceTrash:true,workspaceImport:true,workspaceAttachmentProtocol:1,nativeAttachmentRead:codexMode,workspaceProtocol:2,terminalProtocol:2,integrationActivation:managedIsolationPresent(),integrationIsolation:managedIsolationPresent(),fullServerBrowsing:process.getuid?.()!==0,pluginCatalog:codexMode,
       egmNativePlugin:['codex','claude'].includes(openedEngine),egmBundled:openedEngine==='ensemble',ensembleRoleModels:openedEngine==='ensemble'&&(await getAlternateEngine()).roleModelsAvailable===true,advisoryPlan:['hermes','ensemble'].includes(openedEngine),nativeAccessRequired:['hermes','ensemble'].includes(openedEngine),nativeTools:(openedEngine==='hermes'&&env.OPENED_HERMES_ALLOW_NATIVE_TOOLS==='1')||(openedEngine==='ensemble'&&env.OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS==='1'),images:!['hermes','ensemble'].includes(openedEngine),confirmedIntegrations:!codexMode}
   }
   if (codexMode && method === 'login' && !loggedIn) return rpc('account/login/start',{type:'chatgptDeviceCode'})
@@ -2966,7 +3048,7 @@ async function dispatchCore(method, params) {
     if(!methods.includes(method))throw Error('This operation is not supported by the selected engine')
     const engine=await getAlternateEngine()
     if(['turn/start','turn/interrupt'].includes(method))for(const ticket of steelBridgeTickets.values())if(ticket.threadId===params.threadId)ticket.project=undefined
-    const response=await engine.rpc(method,method==='turn/start' ? {...params,openedClientReceiptContext:receiptContext} : params)
+    const response=await engine.rpc(method,method==='turn/start' ? {...params,openedClientReceiptContext:openedEngine==='ensemble'?receiptContext:clientContext,...(openedEngine==='ensemble'?{openedClientVoiceContext:agentVoiceContext}:{})} : params)
     if(method==='thread/read'){const browsers=steelBrowser.records(params.threadId);if(browsers.length)return {...response,openedBrowsers:browsers}}
     return response
   }
@@ -3007,7 +3089,7 @@ async function dispatchCore(method, params) {
       if (method === 'thread/start') params.dynamicTools = [buildTool,...integrationTools,...menuTools,...(useCustom?[]:[nativePluginTool])]
     } else {
       params = { ...params, additionalContext:{ ...params.additionalContext,
-        'opened-chat-integrations':{kind:'application',value:[buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true }),customContext('opened_custom'),useCustom?'This third-party provider uses an isolated Codex home. The primary ChatGPT account plugins and hosted connectors are not shared with it. Never claim or request their credentials.':'If asked whether an app such as Gmail is available, use opened_native_plugins if exposed and distinguish installed packages, accessible account apps and model-visible runtime tools. If an actual native tool is missing, tell the user and suggest Settings > GPT plugins and a new chat after connecting. Do not call shell commands to inspect or copy connector credentials or infer availability from cached skill files.',receiptContext].filter(Boolean).join('\n')} } }
+        'opened-chat-integrations':{kind:'application',value:[buildAgentInstructions({ enabled:publicIntegrations(), dynamicTools:true }),customContext('opened_custom'),useCustom?'This third-party provider uses an isolated Codex home. The primary ChatGPT account plugins and hosted connectors are not shared with it. Never claim or request their credentials.':'If asked whether an app such as Gmail is available, use opened_native_plugins if exposed and distinguish installed packages, accessible account apps and model-visible runtime tools. If an actual native tool is missing, tell the user and suggest Settings > GPT plugins and a new chat after connecting. Do not call shell commands to inspect or copy connector credentials or infer availability from cached skill files.',clientContext].filter(Boolean).join('\n')} } }
       // A custom worker can be evicted when idle. Reopen only its own thread
       // before a new turn; never replay a turn or fall back to another worker.
       if(useCustom&&typeof params.threadId==='string'&&!route.resumedThreads.has(params.threadId)){
@@ -3165,8 +3247,15 @@ server.on('request', async (req,res) => {
         const records=historyList()
         const nativeKeys=new Set(records.filter(t=>t.nativeID).map(t=>(t.nativeProvider??openedEngine)+':'+t.nativeID))
         const native=result.data.filter(t=>!nativeKeys.has((t.openedProvider??(params.openedProvider==='all'?'chatgpt':params.openedProvider)??openedEngine)+':'+t.id))
+        const nativeByProvider=new Map()
+        for(const n of result.data){
+          const provider=n.openedProvider??params.openedProvider??openedEngine
+          let index=nativeByProvider.get(provider)
+          if(!index){index=new Map();nativeByProvider.set(provider,index)}
+          if(!index.has(n.id))index.set(n.id,n) // retain first match
+        }
         const archived=records.filter(t=>!params?.cwd||t.cwd===params.cwd).map(t=>{
-          const live=result.data.find(n=>t.nativeID===n.id&&(n.openedProvider??params.openedProvider??openedEngine)===(t.nativeProvider??openedEngine))
+          const live=nativeByProvider.get(t.nativeProvider??openedEngine)?.get(t.nativeID)
           return historyPublicMeta(live?{...t,updatedAt:live.updatedAt??t.updatedAt}:t)
         })
         result={...result,data:[...archived,...native]}

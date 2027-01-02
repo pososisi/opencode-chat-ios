@@ -36,5 +36,5 @@ assert 'if access { candidate.stopAccessingSecurityScopedResource() }' in view
 for surface in (settings,card):
     assert 'XtoolImportCoordinator.shared' in surface and 'snapshot.isBusy' in surface
     assert 'onBusyChanged' not in surface and '@State private var importing' not in surface
-assert 'if importing || (!sdkReady && toolsReady)' in settings and 'if importing || sdkMissing' in card
+assert 'if importing || (!installing && !sdkReady && toolsReady)' in settings and 'if importing || sdkMissing' in card
 print('XIP UI: shared scope/revision receipts, explicit resume/cancel, app-owned active transfer across screen recreation')

@@ -16,7 +16,7 @@ assert 'awaitingFinalResponse' in s and 'Receiving response…' in s
 assert 'if !active.isEmpty && !awaitingFinalResponse {' in s and '.disabled(awaitingFinalResponse || !canSend)' in s
 assert 'readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false' in s
 assert 'await reload(quiet: true)' in s and 'if failures < 6 { continue }' in s
-assert 'if finalResponseMissing && active.isEmpty && !retry {' in s and 'Button("Загрузить ещё раз")' in s
+assert 'if finalResponseMissing && active.isEmpty && !retry {' in s and 'Потяните чат вниз, чтобы проверить ответ.' in s and '.refreshable {' in s and 'await reload(); poll = UUID()' in s
 assert 'The turn completed, but the response text has not arrived yet.' in s
 assert 'finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns), scope: cacheScope)' in read and 'finalReplyCache.remember(turns, scope: cacheScope)' in read
 assert 'finalReplyCache = DeskFinalReplyCache()' in s

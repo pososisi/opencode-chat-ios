@@ -7,6 +7,7 @@ struct BrowserDevelopmentCLISettings: View {
     let directory: String
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
+    @State private var pullRefreshRevision: UUID?
     @State private var busyID: UUID?
     private var busy: Bool { busyID != nil }
     @State private var stopInProgress = false
@@ -47,9 +48,7 @@ struct BrowserDevelopmentCLISettings: View {
                     Button { Task { await prepare() } } label: { IntegrationCredentialActionLabel(title: t("Установить CLI", "Install CLI", "Встановити CLI"), busy: busy) }
                         .nativeStretchActionButton().tint(AppTheme.accent).disabled(!connected || busy)
                 }
-                if jobID == nil { Button(t("Проверить состояние", "Check status", "Перевірити стан")) { Task { await check() } }.disabled(!connected || busy) }
-                else {
-                    if !busy { Button(t("Проверить установку", "Check installation", "Перевірити встановлення")) { Task { await resume() } }.disabled(!connected) }
+                if jobID != nil {
                     Button(t("Остановить установку", "Stop installation", "Зупинити встановлення"), role: .destructive) { Task { await stop() } }.disabled(!connected || stopInProgress || stopRequested == jobID)
                     if lostJob && !busy {
                         Button(t("Сбросить отслеживание", "Reset tracking", "Скинути відстеження")) { confirmationScope = scope; resetConfirm = true }.disabled(!connected)
@@ -67,7 +66,9 @@ struct BrowserDevelopmentCLISettings: View {
                 IntegrationDocumentationLink(title: tool.title, destination: URL(string: tool.source)!)
             }
         }
-        .integrationSurface().navigationTitle(tool.title).navigationBarTitleDisplayMode(.inline)
+        .integrationSurface()
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable { if connected && !busy { if jobID == nil { await check() } else { await resume() }; pullRefreshRevision = UUID() } }.navigationTitle(tool.title).navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(t("Установить CLI?", "Install CLI?", "Встановити CLI?"), isPresented: $confirm, titleVisibility: .visible) {
             Button(t("Подтвердить установку", "Confirm installation", "Підтвердити встановлення")) { Task { await install() } }
             Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) { confirmationScope = nil; onObserved?(.canceled) }

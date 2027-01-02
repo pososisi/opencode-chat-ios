@@ -933,7 +933,7 @@ struct OpenCodeClient {
         detectMissingSteelRecord: Bool = false
     ) async throws -> Data {
         guard !Task.isCancelled, lease?.isActive != false else { throw CancellationError() }
-        let startedAt = Date()
+        let startedAt = ConnectionProbePolicy.tick()
         let diagnostic = DiagnosticsRequest(engine: .opencode, operation: DiagnosticsOperation.openCode(method, path: path), profileID: diagnosticsProfileID)
         var outcome = DiagnosticsOutcome.failure
         var httpStatus: Int?
@@ -948,6 +948,10 @@ struct OpenCodeClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
+        if method == "GET", path == "/api/info" {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         request.setValue("OpenedChat/0.9.48", forHTTPHeaderField: "User-Agent")
@@ -978,7 +982,7 @@ struct OpenCodeClient {
         httpStatus = http.statusCode
         if [502, 503, 504].contains(http.statusCode) { reportTransport?(false, nil) }
         else if (200..<300).contains(http.statusCode) {
-            let measured = method == "GET" && path == "/api/info" ? Int(Date().timeIntervalSince(startedAt) * 1000) : nil
+            let measured = method == "GET" && path == "/api/info" ? ConnectionProbePolicy.milliseconds(since: startedAt) : nil
             reportTransport?(true, measured)
         }
         if http.statusCode == 401 {

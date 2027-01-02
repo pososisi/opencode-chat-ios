@@ -8,17 +8,20 @@ struct InteractiveImagePreview: View {
     var maxHeight: CGFloat = 300
     var shareURL: URL? = nil
     var squareThumbnailSize: CGFloat? = nil
+    // A small display rendition can avoid expanding the full image while
+    // scrolling; the native zoom viewer still uses the original image.
+    var thumbnailImage: UIImage? = nil
 
     var body: some View {
         Group {
             if let size = squareThumbnailSize {
-                Image(uiImage: image)
+                Image(uiImage: thumbnailImage ?? image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
                     .clipped()
             } else {
-                Image(uiImage: image)
+                Image(uiImage: thumbnailImage ?? image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity)

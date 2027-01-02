@@ -15,7 +15,7 @@ assert 'SteelBrowserCard(activity:' in chat and 'SteelBrowserCard(activity:' in 
 assert 'isSteelBrowserTool' in model and 'isSteelBrowserStart' not in model
 assert '.fullScreenCover(isPresented: $expanded, onDismiss:' in card
 assert 'SteelLiveView(url: viewer' in card and '.allowsHitTesting(false)' in card
-assert 'if let previewURL, let session, !expanded, scenePhase == .active, !previewFailed' in card
+assert 'if let previewURL, let session, cardVisible, !expanded, scenePhase == .active, !previewFailed' in card
 assert 'SteelLiveView(url: previewURL' in card
 assert card.count('Button(action: openBrowser)') == 2
 assert 'if !buttonLabel.isEmpty' in card and 'Text(verbatim: buttonLabel)' in card

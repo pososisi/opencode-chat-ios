@@ -3,6 +3,74 @@ import AVKit
 import ImageIO
 import UIKit
 
+/// A per-transfer writer keeps file creation, chunk decoding/writes and
+/// preview decoding out of the main actor while preserving the exact limits.
+private actor ProjectAttachmentFileWriter {
+    let folder: URL
+    let file: URL
+    private var handle: FileHandle?
+    private var created = false
+
+    init(folder: URL, file: URL) {
+        self.folder = folder
+        self.file = file
+    }
+
+    func open() throws {
+        try Task.checkCancellation()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete])
+        created = true
+        guard FileManager.default.createFile(atPath: file.path, contents: nil,
+            attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.complete]) else {
+            throw WorkspaceError.unavailable
+        }
+        handle = try FileHandle(forWritingTo: file)
+    }
+
+    func append(_ data: Data, count: Int) throws {
+        try Task.checkCancellation()
+        guard let handle, data.count == count else { throw WorkspaceError.unavailable }
+        try handle.write(contentsOf: data)
+    }
+
+    func appendBase64(_ encoded: String, count: Int) throws {
+        try Task.checkCancellation()
+        guard encoded.utf8.count <= ((count + 2) / 3) * 4,
+              let decoded = Data(base64Encoded: encoded) else { throw WorkspaceError.unavailable }
+        try append(decoded, count: count)
+    }
+
+    func finish() throws -> Data {
+        try Task.checkCancellation()
+        guard let handle else { throw WorkspaceError.unavailable }
+        try handle.synchronize()
+        try handle.close()
+        self.handle = nil
+        let preview = try FileHandle(forReadingFrom: file)
+        defer { try? preview.close() }
+        return (try? preview.read(upToCount: 32)) ?? Data()
+    }
+
+    func thumbnail() -> UIImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(file as CFURL,
+            [kCGImageSourceShouldCache: false] as CFDictionary),
+            let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+                kCGImageSourceShouldCacheImmediately: true
+            ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: thumbnail)
+    }
+
+    func discard() {
+        try? handle?.close()
+        handle = nil
+        if created { try? FileManager.default.removeItem(at: folder); created = false }
+    }
+}
+
 /// Download is only initiated by the owner. A message marker is display-only.
 struct ProjectAttachmentCard: View {
     let request: ProjectAttachmentRequest
@@ -124,11 +192,9 @@ struct ProjectAttachmentCard: View {
                   (api?.isNetworkActive ?? store.isNetworkActive) else { throw CancellationError() }
         }
         loading = Task { @MainActor in
-            var temporary: URL?
-            defer {
-                if let temporary { try? FileManager.default.removeItem(at: temporary) }
-                if attempt == ticket { loading = nil }
-            }
+            var published = false
+            var writer: ProjectAttachmentFileWriter?
+            defer { if attempt == ticket { loading = nil } }
             do {
                 try check()
                 let info: PortableFileInfo
@@ -142,40 +208,32 @@ struct ProjectAttachmentCard: View {
                 guard info.size >= 0, info.size <= ProjectAttachmentRequest.maximumBytes,
                       !info.version.isEmpty, info.version.utf8.count <= 256 else { throw WorkspaceError.unavailable }
                 let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opened-file-" + ticket.uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete])
-                temporary = folder
                 let file = folder.appendingPathComponent(fileName)
-                guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.complete]) else { throw WorkspaceError.unavailable }
-                let handle = try FileHandle(forWritingTo: file)
-                defer { try? handle.close() }
+                let worker = ProjectAttachmentFileWriter(folder: folder, file: file)
+                writer = worker
+                try await worker.open()
                 var offset: Int64 = 0
                 while offset < info.size {
                     try check()
                     let count = Int(min(Int64(ProjectAttachmentRequest.chunkSize), info.size - offset))
-                    let data: Data
                     if let api {
                         let response = try await api.call("workspace/attachmentChunk", ["project": directory, "path": request.path, "version": info.version, "offset": Int(offset), "count": count])
                         guard response["offset"] as? Int == Int(offset) + count,
-                              let base64 = response["dataBase64"] as? String,
-                              base64.utf8.count <= ((count + 2) / 3) * 4,
-                              let decoded = Data(base64Encoded: base64) else { throw WorkspaceError.unavailable }
-                        data = decoded
+                              let base64 = response["dataBase64"] as? String else { throw WorkspaceError.unavailable }
+                        try check()
+                        try await worker.appendBase64(base64, count: count)
                     } else {
-                        data = try await store.projectAttachmentChunk(directory: directory, path: request.path, info: info, offset: offset, count: count)
+                        let data = try await store.projectAttachmentChunk(directory: directory, path: request.path, info: info, offset: offset, count: count)
+                        try check()
+                        try await worker.append(data, count: count)
                     }
                     try check()
-                    guard data.count == count else { throw WorkspaceError.unavailable }
-                    try handle.write(contentsOf: data)
-                    offset += Int64(data.count)
+                    offset += Int64(count)
                     progress = Double(offset) / Double(info.size)
                 }
-                try handle.synchronize()
-                try handle.close()
+                let header = try await worker.finish()
                 try check()
                 // Only local media assets; forbid network-backed reference movies/playlists.
-                let preview = try FileHandle(forReadingFrom: file)
-                let header = (try? preview.read(upToCount: 32)) ?? Data()
-                try? preview.close()
                 let permitted = ProjectAttachmentRequest.permitsMediaPreview(extension: ext, header: header)
                 if permitted, audio || video {
                     let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)])
@@ -186,25 +244,21 @@ struct ProjectAttachmentCard: View {
                         ready.allowsExternalPlayback = false
                         player = ready
                     }
-                } else if permitted, picture, info.size <= 20 * 1024 * 1024,
-                          let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-                          let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                            kCGImageSourceCreateThumbnailFromImageAlways: true,
-                            kCGImageSourceCreateThumbnailWithTransform: true,
-                            kCGImageSourceThumbnailMaxPixelSize: 1600,
-                            kCGImageSourceShouldCacheImmediately: true
-                          ] as CFDictionary) {
-                    image = UIImage(cgImage: thumbnail)
+                } else if permitted, picture, info.size <= 20 * 1024 * 1024 {
+                    let thumbnail = await worker.thumbnail()
+                    try check()
+                    image = thumbnail
                 }
                 try check()
                 localURL = file
-                temporary = nil
+                published = true
             } catch is CancellationError {
             } catch {
                 if attempt == ticket && isCurrent() {
                     self.error = t("Не удалось загрузить файл. Проверьте доступ и обновление сервера.", "Could not download the file. Check project access and server update.", "Не вдалося завантажити файл. Перевірте доступ та оновлення сервера.")
                 }
             }
+            if let writer, !published { await writer.discard() }
         }
     }
 }

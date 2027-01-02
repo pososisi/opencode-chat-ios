@@ -15,7 +15,7 @@ codex = read("Sources/Views/CodexVoiceController.swift")
 # Device-owned configuration is never sent via the agent/model API. A captured
 # snapshot binds the endpoint, selected models/voice, key fingerprint and
 # persisted role consent, and a different engine/profile/connection invalidates it.
-selection = store.split("func voiceStudioSpeechSelection()")[1].split("func voiceSpeech(")[0]
+selection = store.split("func voiceStudioSpeechSelection(provider:")[1].split("func voiceSpeech(")[0]
 assert "snapshot.ttsReady, snapshot.ttsAuthorized" in selection
 assert "selection.scope == voiceStudioRuntimeScope" in selection
 assert "VoiceStudioPreferences.isCurrent(selection.snapshot)" in selection
@@ -42,12 +42,12 @@ assert "Recording kept" in composer
 # No speculative VoiceStudio TTS and no fallback to Apple/other cloud when this
 # selected service is unavailable. Retained automatic voice reply has its own
 # explicit failure and retry policy; the manual/legacy paths use same snapshot.
-assert "guard let voiceStudio = store.voiceStudioSpeechSelection()" in reply
+assert "guard let voiceStudio = store.voiceStudioSpeechSelection(" in reply
 assert "data = try await store.voiceStudioSpeech(text: chunk, selection: voiceStudioSelection)" in reply
-assert "provider == .voiceStudio" in card and "provider != .voiceStudio && store.voiceUsesProviderTTS" in card
-card_voice = card.split("private func voiceData(")[1].split("if store.voiceUsesProviderTTS")[0]
+assert "provider == .voiceStudio" in card and "prefetchChunk" not in card and "selectionIsCurrent" in card
+card_voice = card.split("private func voiceData(")[1].split("func exportAudio(text:")[0]
 assert "data = try await store.voiceStudioSpeech" in card_voice and "return data" in card_voice
-export = card.split("func exportAudio(text:")[1].split("if store.voiceUsesProviderTTS")[0]
+export = card.split("func exportAudio(text:")[1].split("private static func writeAudio")[0]
 assert "return try Self.writeAudio(Self.mergeWAV(parts), ext: \"wav\")" in export
 assert "providerTTS && provider != .supertonic && provider != .voiceStudio" in codex
 assert "engine != .system && engine != .voiceStudio" in dialogue

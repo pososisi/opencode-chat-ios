@@ -9,6 +9,25 @@ struct AppBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        BackdropLayers(
+            dark: colorScheme == .dark, reduceTransparency: reduceTransparency,
+            accentID: theme.accentID, customHex: theme.customHex,
+            secondaryHex: theme.secondaryHex, secondaryEnabled: theme.secondaryEnabled
+        ).equatable()
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+}
+
+private struct BackdropLayers: View, Equatable {
+    let dark: Bool
+    let reduceTransparency: Bool
+    let accentID: String
+    let customHex: String?
+    let secondaryHex: String?
+    let secondaryEnabled: Bool
+
+    var body: some View {
         ZStack {
             AppTheme.chatBackground
 
@@ -22,7 +41,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.22 : 0.12),
+                                    AppTheme.accent.opacity(dark ? 0.22 : 0.12),
                                     AppTheme.accent.opacity(0.03),
                                     .clear
                                 ],
@@ -39,7 +58,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.13 : 0.08),
+                                    AppTheme.accentSecondary.opacity(dark ? 0.13 : 0.08),
                                     .clear
                                 ],
                                 center: .center,
@@ -55,7 +74,7 @@ struct AppBackdrop: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    AppTheme.accent.opacity(colorScheme == .dark ? 0.12 : 0.06),
+                                    AppTheme.accent.opacity(dark ? 0.12 : 0.06),
                                     .clear
                                 ],
                                 center: .center,
@@ -86,14 +105,12 @@ struct AppBackdrop: View {
                 }
                 context.stroke(
                     path,
-                    with: .color(Color.primary.opacity(colorScheme == .dark ? 0.026 : 0.032)),
+                    with: .color(Color.primary.opacity(dark ? 0.026 : 0.032)),
                     lineWidth: 0.5
                 )
             }
             }
         }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
     }
 }
 

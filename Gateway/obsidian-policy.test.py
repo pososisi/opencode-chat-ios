@@ -31,7 +31,7 @@ assert 'visibleProjects.first(where: { $0.canonical == directory })' in ui
 assert 'MEGA' in ui and 'secret' in ui
 assert 'method == "workspace/obsidianVault") ? nativeAuthScope' in read('Sources/Network/CodexGateway.swift')
 assert 'workspace/obsidianVault' in read('Sources/Stores/DiagnosticsStore.swift')
-assert 'OPENED_CATALOG_REVISION"] = "19"' in read('Sources/Stores/AppStore.swift')
+assert 'OPENED_CATALOG_REVISION"] = "20"' in read('Sources/Stores/AppStore.swift')
 assert 'import { agentSkillsLookup, obsidianSkillsLookup, referenceIntegrationDisabled, projectBookGuidance }' in read('Sources/Views/OpenCodeAgentMemoryTool.swift')
 assert 'Copyright (c) 2026 Steph Ango (@kepano)' in read('ThirdParty/OBSIDIAN-SKILLS-LICENSE.txt')
 receipt=read('Sources/Models/ProjectBookReceipt.swift')

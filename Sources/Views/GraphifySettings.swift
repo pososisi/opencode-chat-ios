@@ -6,6 +6,7 @@ struct GraphifySettings: View {
     let directory: String
     var onObserved: ((OpenedMenuReceipt.State) -> Void)? = nil
     @EnvironmentObject private var store: AppStore
+    @State private var pullRefreshRevision: UUID?
     @State private var busy = false
     @State private var installed = false
     @State private var checked = false
@@ -35,9 +36,6 @@ struct GraphifySettings: View {
                         IntegrationCredentialActionLabel(title: tr("Установить на сервер", "Install on server", "Встановити на сервер"), busy: busy)
                     }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!connected || busy)
                 }
-                Button { Task { await check() } } label: {
-                    Label(tr("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
-                }.disabled(!connected || busy)
                 if busy { ProgressView().controlSize(.small) }
                 if !status.isEmpty { Text(verbatim: status).font(.footnote).foregroundStyle(.secondary) }
                 if checked, let python {
@@ -56,7 +54,9 @@ struct GraphifySettings: View {
                 IntegrationDocumentationLink(title: tr("Документация", "Documentation", "Документація"), destination: URL(string: "https://docs.graphify.com/open-source/quickstart")!)
             }
         }
-        .integrationSurface().navigationTitle("Graphify").navigationBarTitleDisplayMode(.inline)
+        .integrationSurface()
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable { if connected && !busy { await check(); pullRefreshRevision = UUID() } }.navigationTitle("Graphify").navigationBarTitleDisplayMode(.inline)
         .alert(tr("Установить Graphify?", "Install Graphify?", "Встановити Graphify?"), isPresented: $confirm) {
             Button(tr("Установить", "Install", "Встановити")) { Task { await install() } }
             Button(tr("Отмена", "Cancel", "Скасувати"), role: .cancel) { confirmationScope = nil }

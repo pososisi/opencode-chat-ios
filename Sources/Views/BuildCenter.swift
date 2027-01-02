@@ -24,6 +24,7 @@ struct BuildCenter: View {
     @ObservedObject private var magic = CodemagicStore.shared
     @AppStorage("opened.build.provider") private var saved = ""
     @State private var busy = false
+    @State private var pullRefreshRevision: UUID?
 
     private var options: [BuildProvider] {
         BuildProvider.allCases.filter { $0 != .actions || github.isConfigured }
@@ -71,6 +72,8 @@ struct BuildCenter: View {
                 else { NavigationLink("Подключить Codemagic") { CodemagicSettingsView() } }
             }
         }
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable { if !busy { pullRefreshRevision = UUID() } }
         .scrollContentBackground(.hidden).background(AppBackdrop())
         .navigationTitle(Text("Сборка приложений")).navigationBarTitleDisplayMode(.inline)
     }
@@ -189,10 +192,7 @@ struct ProjectIntegrationMenu {
         tree.submenu(githubTitle, symbol: "arrow.triangle.branch", enabled: snapshot.githubConfigured && project != nil) { child in
             child.item("github.none", CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), symbol: "minus.circle") { if GitHubStore.shared.isConfigured, project != nil { bindRepo(nil) } }
             if snapshot.repositories.isEmpty {
-                child.item("github.refresh", CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), symbol: "arrow.clockwise") {
-                    guard GitHubStore.shared.isConfigured, project != nil else { return }
-                    Task { await GitHubStore.shared.refreshRepos() }
-                }
+                child.text(CatalogLanguage.text("Потяните список чатов вниз", "Pull the chat list down", "Потягніть список чатів вниз"))
             } else {
                 for name in snapshot.repositories {
                     child.item("github.repo." + name, name, checked: repo == name) {
@@ -262,12 +262,15 @@ struct ProjectIntegrationSheet: View {
 struct ServiceBuildLauncher: View {
     let useActions: Bool
     @State private var busy = false
+    @State private var pullRefreshRevision: UUID?
     var body: some View {
         List {
             if useActions { ActionsLauncher(busy: $busy) }
             else { MagicLauncher(busy: $busy) }
         }
         .settingsSurface()
+        .environment(\.openedPullRefreshRevision, pullRefreshRevision)
+        .refreshable { if !busy { pullRefreshRevision = UUID() } }
         .navigationTitle(useActions ? "GitHub Actions" : "Codemagic")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -275,6 +278,7 @@ struct ServiceBuildLauncher: View {
 
 private struct ActionsLauncher: View {
     @Binding var busy: Bool
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @ObservedObject private var github = GitHubStore.shared
     @State private var repo = ""
     @State private var branch = ""
@@ -303,13 +307,15 @@ private struct ActionsLauncher: View {
                     selection: $workflow, enabled: !busy, validChoice: { value in !busy && (value == nil || workflows.contains(where: { $0.id == value })) })
             }
             if loading || github.isBusy || busy { ProgressView() }
-            Button("Обновить список") { reload = UUID() }.disabled(busy || loading || github.isBusy)
             Button("Запустить workflow") { launch() }
                 .disabled(busy || loading || !github.isConfigured || workflow == nil || branch.trimmingCharacters(in: .whitespaces).isEmpty)
             if let issue = error ?? github.errorMessage { Text(issue).foregroundStyle(.red) }
             if let result { Link("Запрос принят · Открыть Actions", destination: result) }
         } header: { Text("GitHub Actions") } footer: {
             Text("Нужны workflow_dispatch без обязательных полей и право Actions на запись. Запуск использует выбранную ветку GitHub.")
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil && !busy && !loading && !github.isBusy { reload = UUID() }
         }
     }
 
@@ -351,6 +357,7 @@ private struct ActionsLauncher: View {
 
 private struct MagicLauncher: View {
     @Binding var busy: Bool
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @ObservedObject private var magic = CodemagicStore.shared
     @ObservedObject private var github = GitHubStore.shared
     @State private var discovered: [CodemagicWorkflow] = []
@@ -407,12 +414,14 @@ private struct MagicLauncher: View {
                     })
             }
             if busy || loading { ProgressView() }
-            Button("Обновить список") { reload = UUID() }.disabled(busy || loading)
             Button("Запустить сборку") { launch() }
                 .disabled(busy || loading || appID.isEmpty || branch.trimmingCharacters(in: .whitespaces).isEmpty ||
                           workflow.trimmingCharacters(in: .whitespaces).isEmpty)
             if let error { Text(error).foregroundStyle(.red) }
             if let result { Link("Открыть сборку и артефакты", destination: result) }
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            if revision != nil && !busy && !loading { reload = UUID() }
         }
         .task(id: reload) {
             guard let token = magic.token else { return }

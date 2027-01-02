@@ -38,6 +38,7 @@ struct XtoolChatCard: View {
     @State private var working = false
     @State private var running = false
     @State private var status = ""
+    @State private var installProgress: XtoolInstallProgress?
     @State private var output = ""
     @State private var issue: String?
     @State private var sdkMissing = false
@@ -54,6 +55,7 @@ struct XtoolChatCard: View {
     @State private var watch = UUID()
     @State private var terminalState: String?
     @State private var forceRefresh = false
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @ObservedObject private var theme = ThemeStore.shared
 
     private var scope: String {
@@ -86,10 +88,10 @@ struct XtoolChatCard: View {
             if !importing && !status.isEmpty {
                 HStack {
                     if running { ProgressView().controlSize(.small) }
-                    Text(verbatim: status).font(.subheadline)
+                    Text(verbatim: running && operation == .setup ? (installProgress?.stage.title ?? status) : status).font(.subheadline)
                 }
             }
-            if importing || sdkMissing && !archiveAvailable {
+            if importing || sdkMissing && !archiveAvailable && !(running && operation == .setup) {
                 VStack(alignment: .leading, spacing: 6) {
                     ChatWordText(CatalogLanguage.text("Нужен SDK для компиляции, не для подписи. Подойдут собственный Xcode.xip, Xcode.app или darwin.xtoolsdk из официального Xcode.", "The SDK is required for compiling, not signing. Use your own Xcode.xip, Xcode.app or darwin.xtoolsdk built from official Xcode.", "SDK потрібен для компіляції, а не підпису. Підійдуть власний Xcode.xip, Xcode.app або darwin.xtoolsdk з офіційного Xcode."), field: "xtool.sdk.description")
                         .font(.caption).foregroundStyle(.secondary)
@@ -126,14 +128,15 @@ struct XtoolChatCard: View {
                         .frame(maxWidth: .infinity)
                 }.nativeStretchActionButton().disabled(busy || directory.isEmpty || sdkMissing)
             }
-            if !importing && (!sdkMissing || archiveAvailable) {
+            if !importing && running && operation == .setup {
+                Button {} label: {
+                    XtoolInstallProgressLabel(progress: installProgress)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(true)
+            } else if !importing && (!sdkMissing || archiveAvailable) {
                 Button { confirmation = .setup } label: {
                     Label(sdkMissing ? CatalogLanguage.text("Продолжить", "Continue", "Продовжити") : CatalogLanguage.text("Установить", "Install", "Встановити"), systemImage: "arrow.down.circle")
                         .frame(maxWidth: .infinity)
                 }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || directory.isEmpty || (sdkMissing && !archiveAvailable))
-            }
-            if sdkMissing && !importing {
-                Button(CatalogLanguage.text("Проверить состояние", "Check status", "Перевірити стан")) { Task { await refreshArchive() } }.font(.caption).disabled(busy)
             }
             if let issue { Text(verbatim: L10n.diagnostic(issue)).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             if !artifactPath.isEmpty {
@@ -147,9 +150,6 @@ struct XtoolChatCard: View {
                 } else {
                     Button { download() } label: { Label("Скачать IPA", systemImage: "arrow.down.circle") }.disabled(busy)
                 }
-            }
-            if running {
-                Button("Проверить состояние") { watch = UUID() }.font(.caption)
             }
         }
         .padding(14)
@@ -172,6 +172,11 @@ struct XtoolChatCard: View {
         }
         .task(id: watch) {
             await resume()
+        }
+        .onChange(of: pullRefreshRevision) { revision in
+            guard revision != nil, !working, !importing else { return }
+            if running { watch = UUID() }
+            else if sdkMissing && !checkingArchive { Task { await refreshArchive() } }
         }
     }
 
@@ -222,7 +227,7 @@ struct XtoolChatCard: View {
         guard !busy else { return }
         confirmation = nil
         working = true
-        output = ""; issue = nil; artifactPath = ""; localURL = nil
+        output = ""; issue = nil; artifactPath = ""; localURL = nil; installProgress = nil
         status = L10n.text("Запуск…")
         Task { @MainActor in
             defer { working = false }
@@ -281,12 +286,13 @@ struct XtoolChatCard: View {
         forceRefresh = false
         if !refresh, restoreTerminal() { if sdkMissing && !importing { await refreshArchive() }; return }
         running = true
-        issue = nil
+        issue = nil; installProgress = nil
         status = L10n.text(action == .setup ? "Проверка инструментов" : "Сборка…")
         do {
             switch host {
             case .openCode:
                 var cursor = 0
+                var progressParser = XtoolInstallProgress.LogParser()
                 output = ""
                 while !Task.isCancelled {
                     let state = try await store.shellStatus(id: job, directory: directory)
@@ -295,6 +301,7 @@ struct XtoolChatCard: View {
                         let page = try await store.shellOutput(id: job, directory: directory, cursor: cursor)
                         guard page.cursor > cursor else { break }
                         cursor = page.cursor
+                        if action == .setup { progressParser.append(page.output) }
                         output = String((output + page.output).suffix(60000))
                     } while !state.isRunning && !Task.isCancelled
                     if !state.isRunning {
@@ -313,6 +320,7 @@ struct XtoolChatCard: View {
                         } else { buildResult(!state.failed && lines.contains("@buildSuccess")) }
                         break
                     }
+                    if action == .setup { installProgress = progressParser.progress }
                     try await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             case .codex(let api):
@@ -326,9 +334,8 @@ struct XtoolChatCard: View {
                         if let available = result["archiveAvailable"] as? Bool { archiveAvailable = available }
                         if result["toolsReady"] as? Bool == true && state != "ready" { sdkMissing = true }
                         if !["running","checking"].contains(state) { setupResult(state); break }
-                        if let percentage = result["percent"] as? Int {
-                            status = L10n.text("Установка…") + " \(percentage)%"
-                        } else { status = L10n.text("Установка…") }
+                        installProgress = state == "running" ? XtoolInstallProgress.gateway(stage: result["stage"] as? String, percent: result["percent"] as? Int) : nil
+                        status = L10n.text(state == "running" ? "Установка…" : "Проверка инструментов")
                     } else {
                         let result = try await api.call("xtool/status")
                         try Task.checkCancellation()
@@ -344,12 +351,12 @@ struct XtoolChatCard: View {
                     try await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             }
-            if !Task.isCancelled { running = false }
+            if !Task.isCancelled { running = false; installProgress = nil }
         } catch {
             if !Task.isCancelled {
                 issue = error.localizedDescription
                 status = L10n.text("Не удалось проверить состояние")
-                running = false
+                running = false; installProgress = nil
             }
         }
     }

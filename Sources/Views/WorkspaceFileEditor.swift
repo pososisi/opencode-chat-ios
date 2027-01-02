@@ -5,14 +5,21 @@ import QuickLook
 
 /// Both server modes use the same project-scoped browser and editor. Paths
 /// passed to the backend are relative to the selected project, never to "/".
-struct WorkspaceEntry: Identifiable, Hashable {
+struct WorkspaceEntry: Identifiable, Hashable, Sendable {
     let path: String
     let isDirectory: Bool
     let size: Int?
     var modifiedAt: Double? = nil
 
     var id: String { path }
-    var name: String { (path as NSString).lastPathComponent }
+    let name: String
+    init(path: String, isDirectory: Bool, size: Int?, modifiedAt: Double? = nil) {
+        self.path = path
+        self.isDirectory = isDirectory
+        self.size = size
+        self.modifiedAt = modifiedAt
+        self.name = (path as NSString).lastPathComponent
+    }
     var symbol: String {
         if isDirectory { return "folder.fill" }
         switch (name as NSString).pathExtension.lowercased() {
@@ -26,7 +33,7 @@ struct WorkspaceEntry: Identifiable, Hashable {
     }
 }
 
-struct WorkspaceSnapshot {
+struct WorkspaceSnapshot: Sendable {
     let data: Data
     let modifiedAt: Double?
     let writable: Bool
@@ -78,7 +85,13 @@ struct WorkspaceBrowser: View {
     @State private var export: FileSharePayload?
     @State private var createKind = true
     @State private var showingCreate = false
-    @State private var loadedPath: String?
+    private struct LoadKey: Equatable {
+        let root: String
+        let scope: String
+        let path: String
+    }
+    @State private var loadedLocation: LoadKey?
+    @State private var loadGeneration = UUID()
     @State private var newName = ""
     @State private var busy = false
     @State private var pendingTrash: WorkspaceEntry?
@@ -98,7 +111,7 @@ struct WorkspaceBrowser: View {
         let scope = importScope
         func current() -> WorkspaceEntry? {
             guard EngineRegistry.shared.activeProfile?.id == profile, absolute == folder,
-                  importScope == scope, !busy, loadedPath == (history.last ?? "") else { return nil }
+                  importScope == scope, !busy, loadedLocation == loadKey else { return nil }
             return entries.first { $0.path == entry.path && $0.isDirectory == entry.isDirectory }
         }
         return StableMenuContent(snapshot: MenuContentSnapshot(profile, folder, scope, entry, busy, loading, trash != nil,
@@ -169,7 +182,6 @@ struct WorkspaceBrowser: View {
                 showingImport = true
             }
         }
-        tree.item("files.refresh", L10n.text("Обновить"), symbol: "arrow.clockwise") { Task { await load() } }
         return PersistentNativeMenu(scope: scope + "|" + shownPath, tree: tree.guarding {
             EngineRegistry.shared.activeProfile?.id == profile && importScope == scope && absolute == shownPath && !busy && !root.isEmpty
         }, accessibilityTitle: L10n.text("Файлы"), enabled: !busy && !root.isEmpty) {
@@ -178,13 +190,17 @@ struct WorkspaceBrowser: View {
     }
 
     private var current: String { history.last ?? "" }
+    private var loadKey: LoadKey { LoadKey(root: root, scope: importScope, path: current) }
     private var absolute: String { current.isEmpty ? root : (root as NSString).appendingPathComponent(current) }
     private var filtered: [WorkspaceEntry] {
-        (loadedPath == current ? entries : []).filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+        guard loadedLocation == loadKey else { return [] }
+        guard !filter.isEmpty else { return entries }
+        return entries.filter { $0.name.localizedCaseInsensitiveContains(filter) }
     }
 
     var body: some View {
         let _ = paletteRevision
+        let visibleEntries = filtered
         List {
             Section {
                 HStack(spacing: 12) {
@@ -236,20 +252,21 @@ struct WorkspaceBrowser: View {
                     Button("Повторить") { Task { await load() } }
                 }
             }
-            if loadedPath != current || (loading && entries.isEmpty) {
+            if loadedLocation != loadKey || (loading && entries.isEmpty) {
                 WorkspaceFilesLoading()
             } else if entries.isEmpty && problem == nil {
                 Text("Папка пустая").foregroundStyle(.secondary)
-            } else if filtered.isEmpty {
+            } else if visibleEntries.isEmpty {
                 Text("Ничего не найдено").foregroundStyle(.secondary)
             } else {
+                let folderCount = entries.reduce(into: 0) { if $1.isDirectory { $0 += 1 } }
                 Section {
-                    ForEach(filtered) { entry in
+                    ForEach(visibleEntries) { entry in
                         workspaceContextRow(entry)
                     }
                 } header: {
-                    Text(L10n.format("%lld папок · %lld файлов", Int64(entries.filter(\.isDirectory).count),
-                                     Int64(entries.filter { !$0.isDirectory }.count)))
+                    Text(L10n.format("%lld папок · %lld файлов", Int64(folderCount),
+                                     Int64(entries.count - folderCount)))
                 }
             }
         }
@@ -310,7 +327,7 @@ struct WorkspaceBrowser: View {
         .onChange(of: importScope) { _ in importTask?.cancel(); importDestination = nil }
         .onChange(of: current) { _ in importTask?.cancel(); importDestination = nil; importStatus = nil }
         .onDisappear { if importTask != nil { importTask?.cancel(); importDestination = nil } }
-        .task(id: current) { await load() }
+        .task(id: loadKey) { await load() }
         .refreshable { if !busy { await load() } }
     }
 
@@ -342,24 +359,33 @@ struct WorkspaceBrowser: View {
     }
 
     @MainActor private func load() async {
-        let requested = current
+        let requested = loadKey
+        let generation = UUID()
+        loadGeneration = generation
         loading = true
         problem = nil
         do {
-            let result = try await list(requested)
+            let result = try await list(requested.path)
             try Task.checkCancellation()
-            guard requested == current else { return }
-            entries = result.sorted { a, b in
-                if a.isDirectory != b.isDirectory { return a.isDirectory }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-            loadedPath = requested
+            guard generation == loadGeneration, requested == loadKey else { return }
+            // Large repositories may have thousands of siblings. Collation
+            // (including natural numeric sorting) need not block scrolling.
+            let sorted = await Task.detached(priority: .userInitiated) {
+                result.sorted { a, b in
+                    if a.isDirectory != b.isDirectory { return a.isDirectory }
+                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                }
+            }.value
+            try Task.checkCancellation()
+            guard generation == loadGeneration, requested == loadKey else { return }
+            entries = sorted
+            loadedLocation = requested
             loading = false
         } catch {
-            guard !Task.isCancelled, requested == current else { return }
+            guard !Task.isCancelled, generation == loadGeneration, requested == loadKey else { return }
             problem = L10n.error(error)
             entries = []
-            loadedPath = requested
+            loadedLocation = requested
             loading = false
         }
     }
@@ -436,13 +462,13 @@ struct WorkspaceBrowser: View {
     }
 
     private func requestTrash(_ entry: WorkspaceEntry) {
-        guard trash != nil, !busy, !loading, loadedPath == current, entries.contains(entry) else { return }
+        guard trash != nil, !busy, !loading, loadedLocation == loadKey, entries.contains(entry) else { return }
         pendingTrash = entry
         showTrashConfirmation = true
     }
 
     @MainActor private func moveToTrash(_ entry: WorkspaceEntry) async {
-        guard let trash, !busy, !loading, loadedPath == current, entries.contains(entry) else { return }
+        guard let trash, !busy, !loading, loadedLocation == loadKey, entries.contains(entry) else { return }
         busy = true
         defer { busy = false }
         do {
@@ -507,6 +533,9 @@ struct WorkspaceFileEditor: View {
     @State private var snapshot: WorkspaceSnapshot?
     @State private var original = ""
     @State private var text = ""
+    @State private var textMetrics = WorkspaceTextMetrics("")
+    @State private var previewImage: UIImage?
+    @State private var previewThumbnail: UIImage?
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var query = ""
     @State private var problem: String?
@@ -521,16 +550,12 @@ struct WorkspaceFileEditor: View {
     @State private var showingSearch = false
 
     private var dirty: Bool { editable && original != text }
-    private var lineNumber: Int {
-        let ns = text as NSString
-        let offset = min(selection.location, ns.length)
-        return ns.substring(to: offset).reduce(1) { $1.isNewline ? $0 + 1 : $0 }
-    }
-    private var lines: Int { text.reduce(1) { $1.isNewline ? $0 + 1 : $0 } }
-    private var column: Int {
-        let ns = text as NSString
-        let prefix = ns.substring(to: min(selection.location, ns.length))
-        return (prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last?.count ?? 0) + 1
+    private var textBinding: Binding<String> {
+        Binding(get: { text }, set: { value in
+            guard text != value else { return }
+            textMetrics = WorkspaceTextMetrics(value)
+            text = value
+        })
     }
 
     var body: some View {
@@ -545,19 +570,20 @@ struct WorkspaceFileEditor: View {
                 } else if textReadable {
                     if !editable { Text("Только чтение").font(.caption).foregroundStyle(.secondary).padding(6) }
                     if showingSearch { searchBar }
-                    CodeDocumentTextView(text: $text, selection: $selection, editable: editable)
+                    CodeDocumentTextView(text: textBinding, selection: $selection, editable: editable)
                         .background(Color(uiColor: .systemBackground))
+                    let position = textMetrics.position(atUTF16Offset: selection.location)
                     HStack {
-                        Text(L10n.format("Стр. %lld/%lld · Столб. %lld", Int64(lineNumber), Int64(lines), Int64(column)))
+                        Text(L10n.format("Стр. %lld/%lld · Столб. %lld", Int64(position.line), Int64(textMetrics.lines), Int64(position.column)))
                         Spacer()
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count), countStyle: .file))
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(textMetrics.byteCount), countStyle: .file))
                         if dirty { Image(systemName: "circle.fill").foregroundStyle(AppTheme.accent).font(.caption2) }
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(10)
                         .background(.thinMaterial)
                 } else if let snapshot {
                     VStack(spacing: 16) {
-                        if let image = UIImage(data: snapshot.data) {
-                            InteractiveImagePreview(image: image, maxHeight: 250)
+                        if let image = previewImage {
+                            InteractiveImagePreview(image: image, maxHeight: 250, thumbnailImage: previewThumbnail)
                         } else {
                             Image(systemName: entry.symbol).font(.system(size: 45)).foregroundStyle(AppTheme.accent)
                         }
@@ -660,9 +686,23 @@ struct WorkspaceFileEditor: View {
         defer { loading = false }
         do {
             let value = try await read()
+            let decoded = await Task.detached(priority: .userInitiated) { () -> String? in
+                guard value.data.count <= 180_000, let text = String(data: value.data, encoding: .utf8),
+                      !text.contains("\0"), Data(text.utf8) == value.data else { return nil }
+                return text
+            }.value
+            let images: (original: UIImage, thumbnail: UIImage?)?
+            if decoded == nil {
+                // Decode the image container once per snapshot, never inside
+                // the view body while menus/selection trigger invalidation.
+                images = await ComposerMediaRendition.worker.imagePair(data: value.data, maxPixels: 1600)
+            } else { images = nil }
+            try Task.checkCancellation()
             snapshot = value
-            if value.data.count <= 180_000, let decoded = String(data: value.data, encoding: .utf8),
-               !decoded.contains("\0"), Data(decoded.utf8) == value.data {
+            previewImage = images?.original
+            previewThumbnail = images?.thumbnail
+            if let decoded {
+                textMetrics = WorkspaceTextMetrics(decoded)
                 text = decoded
                 original = decoded
                 textReadable = true

@@ -21,6 +21,8 @@ struct EngineMeasurement: Codable, Equatable {
     let quality: ConnectionQuality
     let latency: Int?
     var checkedAt = Date()
+    var sampleID = UUID()
+    var latencyHistory: [Int] = []
 }
 
 /// Keep heartbeat samples out of the navigation publisher. Only the live
@@ -29,9 +31,13 @@ struct EngineMeasurement: Codable, Equatable {
 final class EngineConnectionMeasurements: ObservableObject {
     @Published private(set) var values: [UUID: EngineMeasurement] = [:]
 
-    func save(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
-        if let previous = values[id], previous.quality == quality, previous.latency == latency { return }
-        values[id] = EngineMeasurement(quality: quality, latency: latency)
+    func save(_ observation: EngineMeasurement, for id: UUID) {
+        let previous = values[id]
+        guard previous?.sampleID != observation.sampleID else { return }
+        if observation.latency == nil, previous?.latency == nil, previous?.quality == observation.quality { return }
+        var sample = observation
+        sample.latencyHistory = ConnectionProbePolicy.appending(observation.latency, previous: previous?.latencyHistory ?? [])
+        values[id] = sample
     }
 
     func remove(_ id: UUID) {
@@ -52,7 +58,7 @@ final class OpenCodeConnectionTelemetry: ObservableObject {
     @Published private(set) var sample = EngineMeasurement(quality: .unknown, latency: nil)
 
     func update(quality: ConnectionQuality, latency: Int?) {
-        guard sample.quality != quality || sample.latency != latency else { return }
+        guard latency != nil || sample.quality != quality || sample.latency != nil else { return }
         sample = EngineMeasurement(quality: quality, latency: latency)
     }
 }
@@ -236,13 +242,18 @@ final class EngineRegistry: ObservableObject {
         saveMeasurement(quality, latency: latency, for: id)
     }
 
+    func measure(_ sample: EngineMeasurement, for id: UUID) {
+        guard entries.activeID == id else { return }
+        connectionMeasurements.save(sample, for: id)
+    }
+
     func clearMeasurement(for id: UUID) {
         guard entries.activeID == id else { return }
         connectionMeasurements.remove(id)
     }
 
     private func saveMeasurement(_ quality: ConnectionQuality, latency: Int?, for id: UUID) {
-        connectionMeasurements.save(quality, latency: latency, for: id)
+        connectionMeasurements.save(EngineMeasurement(quality: quality, latency: latency), for: id)
     }
 
 }

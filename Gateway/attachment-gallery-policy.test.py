@@ -49,7 +49,18 @@ thumbnail=library.split('private struct ComposerLibraryThumbnail: View',1)[1].sp
 assert '.background(Color.white.opacity(0.94), in: Circle())' in thumbnail
 assert 'Rectangle().strokeBorder(AppTheme.accent' not in thumbnail
 assert 'PHPhotoLibrary.requestAuthorization(for: .readWrite)' in library
-assert 'guard canBrowse else { assets = nil; unobserve(); return }' in library
+# Revoked library access must remove the fetch result, stop observation and
+# clear reusable thumbnails; late callbacks cannot repopulate that cache.
+refresh=library.split('func refresh()',1)[1].split('func requestAccess()',1)[0]
+revoke=refresh.split('guard canBrowse else {',1)[1].split('}',1)[0]
+assert all(token in revoke for token in ('assets = nil','thumbnails.removeAll()','unobserve()','return'))
+assert refresh.index('thumbnails.removeAll()') < refresh.index('guard canBrowse')
+assert 'generation = UUID(); cache.removeAllObjects()' in library
+assert 'guard self.generation == generation else { return }' in library
+assert 'if status == .authorized, let cached = thumbnails.image(for: key)' in thumbnail
+assert 'if final && status == .authorized' in thumbnail
+assert thumbnail.count('guard status == .authorized || status == .limited else') >= 2
+assert 'guard generation == current else { return }' in thumbnail
 assert 'options.isNetworkAccessAllowed = false' in library and 'cancelImageRequest' in library
 assert 'PHAsset.fetchAssets(withLocalIdentifiers: [asset.localIdentifier]' in library
 assert 'PHAssetResourceManager.default().requestData' in library

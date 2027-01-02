@@ -18,8 +18,8 @@ enum CatalogLanguage { static func text(_ a:String,_ b:String,_ c:String)->Strin
 @MainActor @main struct Test {
     static func main() async throws {
         let state=ChatProjectBookMenuState()
-        let a=ChatProjectBookScope(auth:"server-1",project:"/work/a",chat:"chat-1")
-        let b=ChatProjectBookScope(auth:"server-2",project:"/work/b",chat:"chat-2")
+        let a=ChatProjectBookScope(auth:"server-1",project:"/work/a",chat:"project-list|profile-1")
+        let b=ChatProjectBookScope(auth:"server-2",project:"/work/b",chat:"project-list|profile-2")
         var scope:ChatProjectBookScope?=a
         let current:ChatProjectBookMenuState.Current={scope==$0}
         var next:ProjectBookReceipt = .current(.absent), calls:[Bool]=[]
@@ -97,7 +97,24 @@ enum CatalogLanguage { static func text(_ a:String,_ b:String,_ c:String)->Strin
         let failing:ChatProjectBookMenuState.Request={_,_ in throw CancellationError()}
         await state.refresh(scope:a,current:current,request:failing)
         precondition(action(a)==nil)
-        print("Obsidian chat action: exact receipt/scope, stale read and tap rejection, cancellation, recheck, one enable, ready hides, legacy/conflict/unknown hidden passed.")
+        // A hidden main list (conversation visible) clears the prior verified
+        // absent observation; it cannot issue an idle status request.
+        scope=a;next = .current(.absent)
+        await state.refresh(scope:a,current:current,request:request)
+        let hiddenAction=action(a)!
+        let beforeHidden=calls.count
+        scope=nil
+        await state.refresh(scope:nil,current:current,request:request)
+        hiddenAction()
+        precondition(calls.count==beforeHidden && state.observation==nil && state.confirmation==nil)
+        // Another engine profile with the same endpoint and project must
+        // independently pre-read status; the old callback cannot connect it.
+        let otherProfile=ChatProjectBookScope(auth:a.auth, project:a.project, chat:"project-list|other-profile")
+        scope=otherProfile
+        await state.refresh(scope:otherProfile,current:current,request:request)
+        hiddenAction()
+        precondition(state.confirmation==nil && action(otherProfile) != nil)
+        print("Obsidian main-project menu action: exact receipt/scope, stale read and tap rejection, cancellation, recheck, one enable, ready hides, legacy/conflict/unknown hidden passed.")
     }
 }
 '''
@@ -108,23 +125,40 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(cmd,check=True)
     subprocess.run([str(path/'test')],check=True)
 
-# Actual routed entry points. The two OpenCode engines share ChatView; the
-# four managed engines share CodexDesk/CodexModelMenu rather than fake menus.
+# Actual routed entry points: both lists share the exact state machine;
+# the conversation header keeps workflow scope but never checks book status.
 chat=(root/'Sources/Views/ChatView.swift').read_text()
 desk=(root/'Sources/Views/CodexDesk.swift').read_text()
+chats=(root/'Sources/Views/ChatsView.swift').read_text()
 managed=(root/'Sources/Views/CodexModelsView.swift').read_text()
 native=(root/'Sources/Views/PersistentNativeMenu.swift').read_text()
-assert 'store.obsidianVault(project: expected.project, enable: enable, expectedScope: expected.auth)' in chat
-assert 'store.visibleProjects.contains(where: { $0.canonical == directory })' in chat
-assert 'sessionDirectory == directory' in chat
-assert 'bookProject: projects.contains(currentFolder)' in desk
-assert 'ProjectLayout.isDirectChild(bookProject, root: api.cwd)' in managed
-assert 'api.call("workspace/obsidianVault", params, allowWakeRetry: false)' in managed
-assert 'ProjectBookReceipt.parse(project: expected.project, response: result)' in managed
-for view in (chat, managed):
-    assert 'projectBookMenu.append(to: &management' in view
-    assert 'ChatProjectBookMenuControls(state: projectBookMenu' in view
+assert 'store.obsidianVault(project: expected.project, enable: enable, expectedScope: expected.auth)' in chats
+assert 'router.chatsPath.isEmpty' in chats
+assert 'profile.id == store.diagnosticsProfileID' in chats
+assert 'store.visibleProjects.contains(where: { $0.scopedID == project.scopedID && $0.canonical == project.canonical })' in chats
+assert 'store.isNetworkActive' in chats
+assert '!showingThread, engines.wakeStatus == .idle' in desk
+assert 'profile.id == api.diagnosticsProfileID' in desk
+assert 'projects.contains(currentFolder)' in desk
+assert 'api.ready, api.isNetworkActive, api.workspaceToolsSupported' in desk
+assert 'ProjectLayout.isDirectChild(currentFolder, root: home)' in desk
+assert 'api.call("workspace/obsidianVault", params, allowWakeRetry: false)' in desk
+assert 'ProjectBookReceipt.parse(project: expected.project, response: result)' in desk
+for view in (chats, desk):
+    menu=view.split('private var mainMenu: some View {',1)[1].split('private var ',1)[0]
+    assert 'projectBookMenu.append(to: &section' in menu
+    assert 'private var projectBookControls: ChatProjectBookMenuControls' in view
+    assert 'chatsList\n            .modifier(projectBookControls)' in view
+    assert '.modifier(projectBookControls)' not in menu
+    assert 'onOpen: refreshProjectBookForMenu' in menu
     assert 'projectBookMenu.refresh(scope: scope' in view
+    assert 'currentProjectBook(expected), !Task.isCancelled, !enable || canConnectProjectBook' in view
+for view in (chat, managed):
+    assert 'ChatProjectBookMenuControls' not in view and 'projectBookMenu' not in view
+    assert 'requestProjectBook' not in view and 'workspace/obsidianVault' not in view
+assert 'bookProject:' not in desk
+assert 'workflowScope: ChatProjectBookScope?' in chat and 'projectBookScope == attachmentScope' in chat
 assert '.menuActionTriggered' in native
 assert '.task(id: scope)' in source and 'while true' not in source
-print("All shared chat paths are scoped to actual projects and use the native read/enable protocol.")
+assert 'project.obsidian.connect' in source and 'chat.obsidian.connect' not in source
+print("Both main project lists use the native read/enable protocol; no book requests in chat headers.")

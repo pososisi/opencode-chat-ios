@@ -57,7 +57,7 @@ script=$(curl -fsS "https://raw.githubusercontent.com/pososisi/opencode-chat-ios
 
 ## Збірка клієнта
 
-Голосові моделі: перед XcodeGen виконайте `bash Support/fetch-tinyasr-models.sh` та `bash Support/prepare-supertonic-package.sh`. TinyASR вбудовано в збірку; модель Supertonic 3 (~401 МБ) завантажується лише за вибором у налаштуваннях інтеграції. Голоси Apple не потребують API-ключа. Azure Speech F0 має обмежену безплатну квоту; хмарні сервіси можуть бути платними.
+Голосові моделі: перед XcodeGen виконайте `bash Support/fetch-tinyasr-models.sh` та `bash Support/prepare-supertonic-package.sh`. TinyASR вбудовано в збірку; модель Supertonic 3 (~401 МБ) завантажується лише за вибором у налаштуваннях інтеграції. Голоси Apple не потребують API-ключа. Azure Speech F0 має обмежену безплатну квоту; хмарні сервіси можуть бути платними. Для голосових відповідей використовується останній вибраний голос; при недоступності або помилці обирається наступний увімкнений голос, сумісний з мовою відповіді. Провайдери вмикаються незалежно; меню «Голос» у чаті показує лише увімкнені й налаштовані.
 
 Цільова версія iOS: 16.0 · SwiftUI · XcodeGen · Codemagic. CI збирає непідписану IPA; підпис окремо.
 

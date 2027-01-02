@@ -124,27 +124,7 @@ struct GitHubRepoView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
 
-                if isLoading {
-                    Spacer()
-                    ProgressView("Загружаем GitHub…")
-                    Spacer()
-                } else if let errorText {
-                    Spacer()
-                    VStack(spacing: 10) {
-                        Image(systemName: "lock.trianglebadge.exclamationmark")
-                            .font(.system(size: 34, weight: .light))
-                            .foregroundStyle(AppTheme.warning)
-                        Text(errorText)
-                            .font(.subheadline.weight(.medium))
-                            .multilineTextAlignment(.center)
-                        Text("Проверьте права токена и выбранные репозитории.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(.horizontal, 30)
-                    Spacer()
-                } else if selectedTab == 0 {
+                if selectedTab == 0 {
                     filesList
                 } else {
                     historyList
@@ -161,13 +141,6 @@ struct GitHubRepoView: View {
                     Button {
                         dismiss()
                     } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await load() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise").accentActionForeground()
-                    }
                 }
             }
         }
@@ -200,9 +173,26 @@ struct GitHubRepoView: View {
         .padding(.vertical, 8)
     }
 
+    @ViewBuilder private var repositoryStatus: some View {
+        if isLoading && summary == nil {
+            ProgressView("Загружаем GitHub…").frame(maxWidth: .infinity)
+                .padding(.vertical, 32).listRowBackground(Color.clear)
+        } else if let errorText {
+            VStack(spacing: 10) {
+                Image(systemName: "lock.trianglebadge.exclamationmark")
+                    .font(.system(size: 34, weight: .light)).foregroundStyle(AppTheme.warning)
+                Text(errorText).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                Text("Проверьте права токена и выбранные репозитории.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity).padding(.vertical, 32).listRowBackground(Color.clear)
+        }
+    }
+
     private var filesList: some View {
         List {
-            if files.isEmpty {
+            repositoryStatus
+            if (isLoading && summary == nil) || errorText != nil { EmptyView() }
+            else if files.isEmpty {
                 Text("В репозитории нет файлов или нет доступа к дереву.")
                     .foregroundStyle(.secondary)
             } else {
@@ -223,12 +213,15 @@ struct GitHubRepoView: View {
             }
         }
         .integrationSurface()
+        .refreshable { if !isLoading { await load() } }
         .scrollIndicators(.hidden)
     }
 
     private var historyList: some View {
         List {
-            if commits.isEmpty {
+            repositoryStatus
+            if (isLoading && summary == nil) || errorText != nil { EmptyView() }
+            else if commits.isEmpty {
                 Text("История пуста или нет доступа к коммитам.")
                     .foregroundStyle(.secondary)
             } else {
@@ -257,6 +250,7 @@ struct GitHubRepoView: View {
             }
         }
         .integrationSurface()
+        .refreshable { if !isLoading { await load() } }
         .scrollIndicators(.hidden)
     }
 

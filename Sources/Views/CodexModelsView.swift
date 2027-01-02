@@ -26,9 +26,8 @@ struct CodexModelsView: View {
     @State private var key = ""
     @State private var edit = false
     @State private var claudeKeySheet = false
-    @State private var showOAuthProvider = false
-    @State private var oauthPresentationScope = ""
-    @State private var pendingOAuthAccount = false
+    @State private var oauthPresentation: OAuthCatalogPresentation?
+    @State private var pendingOAuthAccountScope: String?
     private var oauthScope: String {
         guard let profile = EngineRegistry.shared.activeProfile, !profile.kind.usesOpenCode,
               profile.storageScope == api.profileScope, !api.nativeAuthScope.isEmpty else { return "" }
@@ -341,14 +340,15 @@ struct CodexModelsView: View {
     @ViewBuilder private func ensembleProviderGroups(_ models: [EnsembleModelEntry], program: String) -> some View {
         let role = ensembleRoleTab.rawValue
         let actionScope = ensembleRoleScope
+        let hidden = api.ensembleRoleHiddenIDs(role: role, program: program)
         ForEach(ensembleGroups(models)) { group in
-            ensembleProviderSection(group, program: program, role: role, actionScope: actionScope)
+            ensembleProviderSection(group, program: program, role: role, actionScope: actionScope, hidden: hidden)
         }
     }
 
-    private func ensembleProviderSection(_ group: EnsembleProviderGroup, program: String, role: String, actionScope: String) -> some View {
+    private func ensembleProviderSection(_ group: EnsembleProviderGroup, program: String, role: String, actionScope: String, hidden: Set<String>) -> some View {
         let allEntries = group.allIDs
-        let enabled = allEntries.filter { api.ensembleRoleModelVisible($0, role: role, program: program) }.count
+        let enabled = allEntries.filter { !hidden.contains($0) }.count
         return ModelProviderSection {
             ModelProviderHeader(title: group.title, subtitle: "\(enabled) / \(allEntries.count)", active: enabled > 0,
                 onActivation: {
@@ -361,7 +361,7 @@ struct CodexModelsView: View {
             }
         } rows: {
             ForEach(group.entries) { model in
-                let enabled = api.ensembleRoleModelVisible(model.id, role: role, program: program)
+                let enabled = !hidden.contains(model.id)
                 ModelToggleRow(title: model.title, subtitle: model.title == model.id ? "" : model.id,
                     isEnabled: enabled, isAvailable: !api.busy, onToggle: {
                         guard ensembleRoleScope == actionScope else { return }
@@ -583,9 +583,8 @@ struct CodexModelsView: View {
             }
         }
         tree.item("provider.oauth", "OAuth", symbol: "person.crop.circle.badge.checkmark") {
-            oauthPresentationScope = scope
-            pendingOAuthAccount = false
-            showOAuthProvider = true
+            pendingOAuthAccountScope = nil
+            oauthPresentation = OAuthCatalogPresentation(scope: scope)
         }
         return PersistentNativeMenu(scope: scope + "|provider-add", tree: tree.guarding {
             !scope.isEmpty && oauthScope == scope && !api.busy && api.isNetworkActive
@@ -633,15 +632,15 @@ struct CodexModelsView: View {
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
         }
-        .sheet(isPresented: $showOAuthProvider, onDismiss: {
-            let login = pendingOAuthAccount
-            pendingOAuthAccount = false
-            if login, oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
-        }) {
-            ProviderOAuthCatalogView(api: api, scope: oauthPresentationScope, currentScope: { oauthScope }, onAccount: {
-                guard oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
-                pendingOAuthAccount = true; showOAuthProvider = false
-            }, onConnected: { if oauthScope == oauthPresentationScope { await refreshModels() } })
+        .sheet(item: $oauthPresentation, onDismiss: {
+            let scope = pendingOAuthAccountScope
+            pendingOAuthAccountScope = nil
+            if let scope, oauthScope == scope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
+        }) { presentation in
+            ProviderOAuthCatalogView(api: api, scope: presentation.scope, currentScope: { oauthScope }, onAccount: {
+                guard oauthScope == presentation.scope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
+                pendingOAuthAccountScope = presentation.scope; oauthPresentation = nil
+            }, onConnected: { if oauthScope == presentation.scope { await refreshModels() } })
         }
         .sheet(isPresented: $claudeKeySheet) { ClaudeCustomKeyView(api: api) }
     }
@@ -778,7 +777,8 @@ struct CodexModelsView: View {
     private func providerSection(_ group: ProviderGroup) -> some View {
         let provider = group.card
         let ids = group.allIDs ?? api.IDs(for: provider.id)
-        let enabledCount = ids.filter { !api.hiddenIDs(for: provider.id).contains($0) }.count
+        let hidden = api.hiddenIDs(for: provider.id)
+        let enabledCount = ids.filter { !hidden.contains($0) }.count
         return ModelProviderSection(footer: api.engineID == "hermes" && !provider.active && !ids.isEmpty
                                     ? L10n.text("Провайдер выключен — его модели скрыты в выборе модели в чате.") : nil) {
             ModelProviderHeader(
@@ -802,7 +802,7 @@ struct CodexModelsView: View {
         } rows: {
             ForEach(group.models) { entry in
                 let id = entry.id
-                let enabled = !api.hiddenIDs(for: provider.id).contains(id)
+                let enabled = !hidden.contains(id)
                 ModelToggleRow(
                     title: entry.title,
                     subtitle: id == entry.title || api.engineID == "hermes" ? "" : id,
@@ -1000,11 +1000,11 @@ struct CodexModelsView: View {
 
 struct CodexModelMenu: View {
     @Environment(\.paletteRevision) private var paletteRevision
+    @Environment(\.openedPullRefreshRevision) private var pullRefreshRevision
     @EnvironmentObject private var api: CodexGateway
     @EnvironmentObject private var store: AppStore
     @State private var voiceConsent: ChatVoiceConsentRequest?
     @State private var reasoningRequest: ReasoningSliderRequest?
-    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
     private struct ReviewerOption: Equatable {
         let id: String
         let provider: String
@@ -1051,30 +1051,12 @@ struct CodexModelMenu: View {
     @Binding var nativeMode: NativeChatAccessMode
     var accessLocked = false
     var chatScope = ""
-    var bookProject: String? = nil
     var actionScopeIsCurrent: () -> Bool = { false }
     var onRename: () -> Void = {}
     var onRemove: () -> Void = {}
 
     private var locked: Bool { api.busy || turnRunning }
 
-    private var projectBookScope: ChatProjectBookScope? {
-        guard api.ready, api.isNetworkActive, api.workspaceToolsSupported, !api.nativeAuthScope.isEmpty,
-              let bookProject, ProjectLayout.path(bookProject) == bookProject,
-              ProjectLayout.isDirectChild(bookProject, root: api.cwd), bookProject == reviewDirectory,
-              actionScopeIsCurrent() else { return nil }
-        return .init(auth: api.nativeAuthScope, project: bookProject, chat: chatScope + "|" + reviewChat)
-    }
-    private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected && actionScopeIsCurrent() }
-    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
-        guard currentProjectBook(expected), !Task.isCancelled, !enable || (!locked && !accessLocked) else { throw CancellationError() }
-        var params: CodexJSON = ["project": expected.project, "action": enable ? "enable" : "status"]
-        if enable { params["confirmed"] = true }
-        let result = try await api.call("workspace/obsidianVault", params, allowWakeRetry: false)
-        guard currentProjectBook(expected), !Task.isCancelled,
-              let receipt = ProjectBookReceipt.parse(project: expected.project, response: result) else { throw WorkspaceError.unavailable }
-        return receipt
-    }
     private var levels: [String] { ReasoningDepth.ordered(api.levels) }
     private var readAccessTitle: String {
         api.engineID == "claude" ? CatalogLanguage.text("Планирование · Plan", "Planning · Plan", "Планування · Plan")
@@ -1117,7 +1099,11 @@ struct CodexModelMenu: View {
     private var scopedReviewerOptions: [ReviewerOption] {
         guard reviewerLoadedScope == reviewerScope, reviewerInstalled, api.egmNativeSupported,
               api.isNetworkActive, api.ready else { return [] }
-        return reviewerOptions.filter { api.IDs(for: $0.provider, visibleOnly: true).contains($0.model) }
+        let providers = Set(reviewerOptions.map(\.provider))
+        let visible = Dictionary(uniqueKeysWithValues: providers.map { provider in
+            (provider, Set(api.IDs(for: provider, visibleOnly: true)))
+        })
+        return reviewerOptions.filter { visible[$0.provider]?.contains($0.model) == true }
     }
     private var selectedReviewer: ReviewerOption? {
         scopedReviewerOptions.first { $0.identity == reviewerIdentity }
@@ -1221,11 +1207,15 @@ struct CodexModelMenu: View {
 
     private func modelChoices(_ menu: inout NativeMenuTree, reviewer: Bool = false) {
         let role = reviewer ? "reviewer" : "main"
+        let reviewerChoices = reviewer ? scopedReviewerOptions : []
+        let reviewerIDs = Dictionary(grouping: reviewerChoices, by: \.provider)
+            .mapValues { Set($0.map(\.model)) }
+        let selectedReviewer = reviewerChoices.first { $0.identity == reviewerIdentity }
         if api.multiProviderSupported && (canChooseProvider || reviewer) {
             for provider in menuProviderIDs {
-                let ids = api.IDs(for: provider, visibleOnly: true).filter { id in
-                    !reviewer || scopedReviewerOptions.contains { $0.provider == provider && $0.model == id }
-                }
+                let allowedIDs = reviewerIDs[provider] ?? []
+                if reviewer && allowedIDs.isEmpty { continue }
+                let ids = api.IDs(for: provider, visibleOnly: true).filter { !reviewer || allowedIDs.contains($0) }
                 guard !ids.isEmpty else { continue }
                 menu.submenu(api.providerTitle(provider)) { models in
                     for model in ids {
@@ -1241,8 +1231,9 @@ struct CodexModelMenu: View {
             }
         } else {
             let provider = api.providerID
+            let allowedIDs = reviewerIDs[provider] ?? []
             let models = api.visibleIDs.sorted { menuNameOrder(api.modelTitle($0), $0, api.modelTitle($1), $1) }.filter { id in
-                !reviewer || scopedReviewerOptions.contains { $0.provider == provider && $0.model == id }
+                !reviewer || allowedIDs.contains(id)
             }
             for model in models {
                 menu.item(role + ".model." + provider + "|" + model, api.modelTitle(model),
@@ -1260,8 +1251,9 @@ struct CodexModelMenu: View {
         let reviewer: String
     }
     private var roleTeams: [RoleTeam] {
-        api.catalog(for: api.engineID).compactMap { row in
-            guard let id = row["model"] as? String, api.visibleIDs.contains(id),
+        let visible = Set(api.visibleIDs)
+        return api.catalog(for: api.engineID).compactMap { row in
+            guard let id = row["model"] as? String, visible.contains(id),
                   let members = row["openedEnsembleMembers"] as? [String], members.count == 2,
                   members[0] != members[1] else { return nil }
             return RoleTeam(id: id, lead: members[0], reviewer: members[1])
@@ -1314,8 +1306,13 @@ struct CodexModelMenu: View {
             scope: reviewerScope)
     }
     private func visibleRoleChoices(_ role: String) -> [RoleOption] {
-        let visible: [RoleOption] = currentRoleOptions.filter { option in
-            option.role == role && api.ensembleRoleModelVisible(option.id, role: role, program: option.program)
+        let choices = currentRoleOptions.filter { $0.role == role }
+        let programs = Set(choices.map(\.program))
+        let hidden = Dictionary(uniqueKeysWithValues: programs.map { program in
+            (program, api.ensembleRoleHiddenIDs(role: role, program: program))
+        })
+        let visible = choices.filter { option in
+            hidden[option.program]?.contains(option.id) != true
         }
         return visible.sorted { left, right in
             menuNameOrder(left.id, left.id, right.id, right.id)
@@ -1370,17 +1367,14 @@ struct CodexModelMenu: View {
 
     private func roleMenu(_ role: String, tree: inout NativeMenuTree) {
         let isReviewer = role == "reviewer"
-        let choices = visibleRoleChoices(role)
+        let selectedTeam = self.selectedTeam
         let member = isReviewer ? selectedTeam?.reviewer : selectedTeam?.lead
         let hiddenSelection = roleSelectionHidden(role, member: member)
         let title = roleMenuTitle(role, hiddenSelection: hiddenSelection)
         tree.submenu(title, symbol: isReviewer ? "checkmark.shield" : "cpu", enabled: !locked && selectedTeam != nil) { menu in
-            roleModelChoices(&menu, role: role, choices: choices, member: member)
+            roleModelChoices(&menu, role: role, choices: visibleRoleChoices(role), member: member)
             roleSelectionActions(&menu, role: role, hiddenSelection: hiddenSelection)
             if isReviewer && api.egmBundled { roleIndependentReviewActions(&menu, hiddenSelection: hiddenSelection) }
-            menu.item(role + ".refresh", tr("Обновить", "Refresh", "Оновити"), symbol: "arrow.clockwise") {
-                Task { await loadReviewers() }
-            }
         }
     }
 
@@ -1397,10 +1391,6 @@ struct CodexModelMenu: View {
                     onPick: {
                         guard reviewerScope == scope, !locked else { return }
                         api.select($0.id)
-                    },
-                    refresh: {
-                        guard reviewerScope == scope, !locked else { return }
-                        api.run { try await api.loadModels(); try await api.loadHermesProviders() }
                     }).append(to: &modelMenu, enabled: !locked)
             } else if api.engineID == "ensemble" {
                 roleMenu("main", tree: &modelMenu)
@@ -1419,9 +1409,6 @@ struct CodexModelMenu: View {
                     menu.section { actions in
                         actions.item("native.review.start", tr("Начать независимое ревью", "Start independent review", "Почати незалежне рев’ю"),
                                      symbol: "checklist", enabled: selectedReviewer != nil) { launchReview(selectedReviewer) }
-                        actions.item("native.review.refresh", tr("Обновить", "Refresh", "Оновити"), symbol: "arrow.clockwise") {
-                            Task { await loadReviewers() }
-                        }
                     }
                 }
             }
@@ -1469,7 +1456,6 @@ struct CodexModelMenu: View {
             }
         }
         tree.section { management in
-            projectBookMenu.append(to: &management, scope: projectBookScope, enabled: !locked && !accessLocked, current: currentProjectBook)
             management.item("chat.rename", L10n.text("Переименовать чат"), symbol: "pencil", enabled: canManageChat && !locked) {
                 guard canManageChat, !locked, reviewerScope == scope else { return }
                 onRename()
@@ -1489,23 +1475,15 @@ struct CodexModelMenu: View {
     // the combined modifier chain.
     private var headerMenu: some View {
         PersistentNativeMenu(scope: reviewerScope, tree: chatMenuTree,
-                             accessibilityTitle: L10n.text("Модель и режим"),
-                             onOpen: refreshProjectBookForMenu) {
+                             accessibilityTitle: L10n.text("Модель и режим"), glassSymbol: "ellipsis") {
             ChatHeaderButtonGlyph(symbol: "ellipsis")
         }
     }
 
-    private func refreshProjectBookForMenu() {
-        let scope = projectBookScope
-        Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
-    }
-
     private var menuWithControls: some View {
-        let bookControls = ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
-            current: currentProjectBook, request: requestProjectBook)
         let voiceControls = ChatVoiceConsentControls(request: $voiceConsent, store: store,
             currentScope: { reviewerScope }, available: { actionScopeIsCurrent() && !locked && !accessLocked })
-        return headerMenu.modifier(bookControls).modifier(voiceControls)
+        return headerMenu.modifier(voiceControls)
     }
 
     private var reviewerTaskID: String {
@@ -1541,6 +1519,9 @@ struct CodexModelMenu: View {
     var body: some View {
         menuWithControls
             .task(id: reviewerTaskID) { await loadReviewers() }
+            .onChange(of: pullRefreshRevision) { revision in
+                if revision != nil && !locked { Task { await loadReviewers() } }
+            }
             .sheet(item: $reviewSheet, content: reviewContent)
             .sheet(item: $reasoningRequest, content: reasoningContent)
     }

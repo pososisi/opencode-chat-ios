@@ -8,7 +8,6 @@ struct OpenCodeInlineModelMenu {
     let current: ModelRef?
     let title: String
     let onPick: (ModelInfo) -> Void
-    let refresh: () -> Void
 
     private struct Group: Identifiable {
         let id: String
@@ -27,9 +26,9 @@ struct OpenCodeInlineModelMenu {
 
     func append(to tree: inout NativeMenuTree, enabled: Bool) {
         tree.submenu(title, symbol: "cpu", enabled: enabled) { menu in
+            let groups = self.groups
             if groups.isEmpty {
                 menu.text(L10n.text("Моделей пока нет"))
-                menu.item("model.refresh", L10n.text("Обновить модели"), symbol: "arrow.clockwise", action: refresh)
             } else {
                 for group in groups {
                     menu.section(group.title) { section in

@@ -52,7 +52,10 @@ assert 'mode: .customAPI)' in add_menu and 'expectedScope: scope' in add_menu
 assert 'ensembleAddMenu' in view.split('private var catalogToolbar:', 1)[1].split('private var catalogLifecycle:', 1)[0]
 assert 'ensembleSelectedMember == program' in section and 'expectedScope == nil || expectedScope == ensembleRoleScope' in section
 assert 'ModelProviderHeader' in catalog and 'ModelToggleRow' in catalog
-assert 'allEntries.filter { api.ensembleRoleModelVisible($0, role: role, program: program) }' in catalog
+assert 'let hidden = api.ensembleRoleHiddenIDs(role: role, program: program)' in catalog
+assert 'ensembleProviderSection(group, program: program, role: role, actionScope: actionScope, hidden: hidden)' in catalog
+assert 'allEntries.filter { !hidden.contains($0) }' in catalog
+assert 'let enabled = !hidden.contains(model.id)' in catalog
 assert 'api.setEnsembleRoleModelsVisible(allEntries, role: role, program: program' in catalog
 assert 'api.setEnsembleRoleModelVisible(model.id, role: role, program: program' in catalog
 assert 'guard !api.busy, ensembleRoleScope == actionScope else { return }' in catalog
@@ -112,7 +115,10 @@ assert 'roleMenu("main", tree: &modelMenu)' in chat_tree and 'roleMenu("reviewer
 assert 'chooseRoleModel(choice)' in role_menu and 'api.select(' not in role_menu
 assert 'roleCatalogueAvailable && roleDefaults[role] == nil' in role_menu
 assert 'tr("Выберите модель", "Choose a model", "Оберіть модель")' in role_menu
-assert 'currentRoleOptions.filter { option in' in role_menu and 'option.role == role && api.ensembleRoleModelVisible' in role_menu
+assert 'currentRoleOptions.filter { $0.role == role }' in role_menu
+assert r'Set(choices.map(\.program))' in role_menu
+assert '(program, api.ensembleRoleHiddenIDs(role: role, program: program))' in role_menu
+assert 'hidden[option.program]?.contains(option.id) != true' in role_menu
 assert 'roleChoices[role]' in chat.split('private func roleSelected(_ role: String)',1)[1].split('private func chooseRoleModel',1)[0]
 assert 'api.setEnsembleRoleSelection(chat: reviewChat, team: api.model, role: option.role, model: option.id)' in chat
 assert 'api.call("ensemble/roleModels", ["team": team], allowWakeRetry: false)' in chat
@@ -132,7 +138,10 @@ print('Ensemble chat role models: scope-bound actual member catalog, separate se
 assert '"opened.ensemble.hidden." + nativeAuthScope + "." + role + "." + program' in gate
 assert 'hidden.subtract(models)' in gate and 'hidden.formUnion(models)' in gate
 assert 'guard hidden != previous else { return }' in gate
-assert 'api.ensembleRoleModelVisible(option.id, role: role, program: option.program)' in role_menu
+visibility = gate.split('func ensembleRoleHiddenIDs(role:', 1)[1].split('func setEnsembleRoleModelVisible',1)[0]
+assert 'Set(UserDefaults.standard.stringArray(forKey: ensembleRoleVisibilityKey(role: role, program: program)) ?? [])' in visibility
+assert '!ensembleRoleHiddenIDs(role: role, program: program).contains(model)' in visibility
+assert 'hidden[option.program]?.contains(option.id) != true' in role_menu
 assert 'api.ensembleRoleModelVisible(option.id, role: option.role, program: option.program)' in chat
 assert 'api.ensembleRoleModelVisible($0.id, role: "reviewer", program: $0.program)' in chat
 assert 'selectedEnsembleRoles.allSatisfy' in desk and 'api.ensembleRoleModelVisible(selected, role: role, program:' in desk

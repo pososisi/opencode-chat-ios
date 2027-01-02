@@ -42,6 +42,11 @@ struct ElevenLabsVoiceSettings: View {
             }
         }
         .integrationSurface()
+        .refreshable {
+            guard store.elevenLabsKeyPresent, !working else { return }
+            refresh()
+            await operation?.value
+        }
         .navigationTitle("ElevenLabs")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -98,28 +103,16 @@ struct ElevenLabsVoiceSettings: View {
 
     private var voiceSection: some View {
         Section {
-            Toggle(isOn: Binding(get: { store.speechProvider == .elevenLabs }, set: { enabled in
-                if enabled && canSpeak { store.selectAgentVoice(.elevenLabs) }
-                else if !enabled && store.speechProvider == .elevenLabs { store.selectAgentVoice(.system) }
-            })) {
-                Label(t("Голосовые агента", "Agent voices", "Голосові агента"), systemImage: "waveform")
-            }
-            .tint(AppTheme.accent)
-            .disabled(working || (!canSpeak && store.speechProvider != .elevenLabs))
-
             if !store.elevenLabsVoices.isEmpty {
                 persistentValuePicker(scope: store.menuReceiptScope + "|elevenlabs-voice",
                     currentScope: { store.menuReceiptScope + "|elevenlabs-voice" }, title: t("Голос", "Voice", "Голос"),
                     choices: store.elevenLabsVoices.map { ($0.voiceID, $0.name) }, selection: $store.elevenLabsVoiceID,
                     enabled: !working, validChoice: { id in !working && store.elevenLabsVoices.contains(where: { $0.voiceID == id }) })
             } else {
-                Text(verbatim: t("Обновите доступные голоса.", "Refresh available voices.", "Оновіть доступні голоси."))
+                Text(verbatim: t("Потяните список вниз, чтобы загрузить голоса.", "Pull down to load available voices.", "Потягніть список вниз, щоб завантажити голоси."))
                     .foregroundStyle(.secondary)
             }
 
-            Button { refresh() } label: {
-                Label(t("Обновить голоса", "Refresh voices", "Оновити голоси"), systemImage: "arrow.clockwise")
-            }.disabled(working)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
