@@ -1162,7 +1162,7 @@ struct CodexDesk: View {
                 }
             }
             .chatBottomAnchoring(chatScroll)
-            .scrollBounceBehavior(.always)
+            .openedAlwaysVerticalBounce()
             .refreshable {
                 guard api.isNetworkActive, !api.busy, active.isEmpty, !loading, !voiceNotes.busy else { return }
                 let scope = api.nativeAuthScope, opening = selection

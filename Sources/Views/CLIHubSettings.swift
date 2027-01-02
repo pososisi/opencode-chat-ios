@@ -83,10 +83,10 @@ struct CLIHubSettings: View {
     }
     private var visible: [CLIHubTool] {
         let search = CatalogQuery(query)
-        let inventory = scopedInventory
+        let inventorySnapshot = scopedInventory
         let filterInstalled = installedOnly && inventoryVerified
         return CLIHubCatalog.tools.filter {
-            (!readyOnly || $0.canInstall) && (!filterInstalled || inventory[$0.id]?.verifiedInstalled == true) &&
+            (!readyOnly || $0.canInstall) && (!filterInstalled || inventorySnapshot[$0.id]?.verifiedInstalled == true) &&
                 search.matches([$0.id, $0.name, $0.detail, $0.requirements, $0.localizedDetail, $0.localizedRequirements, $0.category, $0.badge])
         }.sorted { a, b in
             if a.canInstall != b.canInstall { return a.canInstall }
@@ -104,8 +104,8 @@ struct CLIHubSettings: View {
                     .navigationTitle("CLI")
             }
         } else {
-            let visible = self.visible
-            let inventory = scopedInventory
+            let visibleTools = self.visible
+            let inventorySnapshot = scopedInventory
             List {
                 Section {
                     IntegrationDetailHeader(title: "CLI", detail: cliText("Программы и командные инструменты для агента. Устанавливаются отдельно на выбранный сервер.", "Apps and command-line tools for the agent. Install individually on the selected server.", "Програми й командні інструменти для агента. Встановлюються окремо на вибраний сервер."), symbol: "terminal", metadata: .init(address: "clianything.cc", hashtags: ["#cli", "#local", "#agent"]), embeddedInSection: true)
@@ -120,18 +120,18 @@ struct CLIHubSettings: View {
                 }
                 Section {
                     if checkingInventory { ProgressView().controlSize(.small) }
-                    if inventoryVerified && !inventory.values.contains(where: \.verifiedInstalled) {
+                    if inventoryVerified && !inventorySnapshot.values.contains(where: \.verifiedInstalled) {
                         Text(cliText("Установленных CLI не обнаружено.", "No managed CLIs found.", "Встановлених CLI не виявлено."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if !inventoryError.isEmpty { Text(verbatim: inventoryError).font(.footnote).foregroundStyle(.secondary) }
-                    ForEach(visible.filter { inventory[$0.id]?.verifiedInstalled == true }) { tool in row(tool, state: inventory[tool.id]) }
+                    ForEach(visibleTools.filter { inventorySnapshot[$0.id]?.verifiedInstalled == true }) { tool in row(tool, state: inventorySnapshot[tool.id]) }
                 } header: {
                     Text(cliText("Установленные", "Installed", "Встановлені"))
                 }
                 Section {
-                    ForEach(visible.filter { $0.canInstall && inventory[$0.id]?.verifiedInstalled != true }) { tool in row(tool, state: inventory[tool.id]) }
-                    if visible.isEmpty {
+                    ForEach(visibleTools.filter { $0.canInstall && inventorySnapshot[$0.id]?.verifiedInstalled != true }) { tool in row(tool, state: inventorySnapshot[tool.id]) }
+                    if visibleTools.isEmpty {
                         Text(cliText("Ничего не найдено", "No results", "Нічого не знайдено"))
                             .foregroundStyle(.secondary)
                     }
@@ -145,9 +145,9 @@ struct CLIHubSettings: View {
                         Text(verbatim: cliText("Снимок CLI-Anything + проверенные инструменты: ", "CLI-Anything registry snapshot + reviewed tools: ", "Знімок CLI-Anything + перевірені інструменти: ") + CLIHubCatalog.registryDate)
                     }
                 }
-                if visible.contains(where: { !$0.canInstall }) {
+                if visibleTools.contains(where: { !$0.canInstall }) {
                     Section {
-                        ForEach(visible.filter { !$0.canInstall }) { tool in row(tool, state: inventory[tool.id]) }
+                        ForEach(visibleTools.filter { !$0.canInstall }) { tool in row(tool, state: inventorySnapshot[tool.id]) }
                     } header: {
                         Text(cliText("Ручная настройка / не поддерживается", "Manual setup / unsupported", "Ручне налаштування / не підтримується"))
                     }
@@ -169,7 +169,7 @@ struct CLIHubSettings: View {
                 guard !toolPresented else { return }
                 if inventoryScope != scope {
                     inventoryScope = scope
-                    inventory = [:]; inventoryChecked = false; installedOnly = false; inventoryError = ""
+                    self.inventory = [:]; inventoryChecked = false; installedOnly = false; inventoryError = ""
                 }
                 // Check real status on entry/return, never rely on a prior local
                 // account's installation flag and never wake an inactive server.

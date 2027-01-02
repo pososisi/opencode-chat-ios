@@ -18,6 +18,8 @@ assert "let generation = historyGeneration" in history
 assert "if generation == historyGeneration { historyTask = nil }" in history
 assert "archiveScope == scope" in history and "store.menuReceiptScope == auth" in history
 assert history.count("guard current() else { return }") >= 3
+# Local functions do not inherit the surrounding Task actor isolation in Swift 5.
+assert history.count("@MainActor func current() -> Bool {") == 2
 assert "[endpoint, storageID, auth].joined" in view
 assert "invalidateProcessHistory(clear: true)" in view.split("private func chatAuthScopeChanged()", 1)[1].split("private func cancelAgentVoiceReplies()", 1)[0]
 # Test harness substitutes types the cached code consumes, not the cache itself.

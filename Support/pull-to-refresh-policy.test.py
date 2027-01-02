@@ -23,6 +23,18 @@ paths = {
 for name, call in paths.items():
     text = src(name)
     assert '.refreshable {' in text and call in text, name
+# iOS 16.0 is still the application deployment target. The newer
+# SwiftUI bounce API must be guarded; old transcripts use UIKit's actual
+# scroll view while the native refresh action stays installed.
+for name in ['ChatView', 'CodexDesk', 'ServerWorkspaceUpgrade']:
+    text = src(name)
+    assert '.openedAlwaysVerticalBounce()' in text and '.scrollBounceBehavior(' not in text, name
+bounce = src('OpenedPullRefresh')
+assert 'func openedAlwaysVerticalBounce()' in bounce
+assert '#available(iOS 16.4, *)' in bounce and 'self.scrollBounceBehavior(.always, axes: .vertical)' in bounce
+observer = src('ChatScrollObserver')
+assert '#unavailable(iOS 16.4)' in observer and 'scrollView.alwaysBounceVertical = true' in observer
+assert all('.scrollBounceBehavior(' not in f.read_text() for f in root.glob('*.swift') if f.name != 'OpenedPullRefresh.swift')
 for name in ['ChatVoiceModelMenu', 'ModelPickerView', 'CodexModelsView', 'WorkspaceFileEditor']:
     text = src(name)
     assert '"voice.refresh.' not in text and '"model.refresh"' not in text and '"files.refresh"' not in text and '"native.review.refresh"' not in text, name

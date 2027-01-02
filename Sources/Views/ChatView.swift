@@ -925,7 +925,7 @@ struct ChatView: View {
         }
         .chatBottomAnchoring(chatScroll)
         .chatTranscriptEdges()
-        .scrollBounceBehavior(.always)
+        .openedAlwaysVerticalBounce()
         .environment(\.openedPullRefreshRevision, pullRefreshRevision)
         .refreshable {
             guard !isBusy, !isPreparingSession, !voiceNotes.busy else { return }
@@ -2327,7 +2327,7 @@ struct ChatView: View {
                 // A superseded worker may return after a replacement starts.
                 if generation == historyGeneration { historyTask = nil }
             }
-            func current() -> Bool {
+            @MainActor func current() -> Bool {
                 !Task.isCancelled && generation == historyGeneration && archiveScope == scope &&
                     activeID == sessionID && store.menuReceiptScope == auth &&
                     store.connection?.baseURL == endpoint && store.storageKey(sessionID) == storageID
@@ -2364,7 +2364,7 @@ struct ChatView: View {
         let generation = historyGeneration
         loadingProcessDetails = true
         processDetailTask = Task { @MainActor in
-            func current() -> Bool {
+            @MainActor func current() -> Bool {
                 !Task.isCancelled && generation == historyGeneration && archiveScope == scope &&
                     activeID == sessionID && selectedProcessID == key && store.menuReceiptScope == auth &&
                     store.connection?.baseURL == endpoint && store.storageKey(sessionID) == storageID

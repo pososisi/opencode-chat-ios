@@ -30,5 +30,11 @@ refresh = listing.split("private func refreshInventory()", 1)[1]
 assert "selectedTool =" not in refresh
 assert "inventoryScope != original" in refresh
 assert "inventoryScope == scope && connected" in listing
+# The immutable render snapshot must never shadow the mutable @State
+# inventory captured by the .task. Xcode rejected the former let assignment.
+assert "let inventory = scopedInventory" not in listing
+assert "let inventorySnapshot = scopedInventory" in listing
+assert "self.inventory = [:]; inventoryChecked = false" in listing.split(".task(id:",1)[1]
+assert "inventorySnapshot[tool.id]" in listing
 assert ".task(id:" in detail
 print("CLI navigation structural policy: view-based stable detail, independent inventory and scope passed")

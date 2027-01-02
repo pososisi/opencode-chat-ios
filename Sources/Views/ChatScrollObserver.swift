@@ -32,6 +32,11 @@ final class ChatScrollState: ObservableObject {
         // Keep the reader's intent when SwiftUI rebuilds the backing scroll
         // view; a refresh isn't a new conversation.
         scrollView.showsVerticalScrollIndicator = false
+        if #unavailable(iOS 16.4) {
+            // Native pull-to-refresh remains reachable for empty/short chat
+            // transcripts on systems without the SwiftUI bounce modifier.
+            scrollView.alwaysBounceVertical = true
+        }
         // iOS 16 predates scrollClipDisabled. The UIKit-backed transcript
         // can still paint below its floating safe-area controls.
         if #unavailable(iOS 17.0) {

@@ -204,7 +204,10 @@ final class AgentVoiceReplies: ObservableObject {
                 }
             }
             do {
-                func valid() -> Bool {
+                // Swift local functions do not inherit the enclosing Task's
+                // actor isolation. The live fence must run on the main actor,
+                // where the job, recorder and selected provider state live.
+                @MainActor func valid() -> Bool {
                     self.active?.ticket == job.ticket && isCurrent() && !VoiceMessageRecorder.microphoneInUse &&
                         store.agentVoicePolicyRevision == selection.policyRevision
                 }

@@ -43,7 +43,7 @@ struct ServerWorkspaceUpgrade: View {
                     Text(CatalogLanguage.text("Потяните экран вниз, чтобы проверить доступ.", "Pull down to check access again.", "Потягніть екран вниз, щоб перевірити доступ.")).font(.footnote).foregroundStyle(.secondary)
                 }.padding(20)
             }
-            .scrollBounceBehavior(.always)
+            .openedAlwaysVerticalBounce()
             .refreshable { dismiss(); onRetry() }
             .background(AppBackdrop())
             .navigationBarTitleDisplayMode(.inline)

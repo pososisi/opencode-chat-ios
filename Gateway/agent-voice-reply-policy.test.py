@@ -33,6 +33,7 @@ assert 'agentVoiceFinalMessageIDs.contains(item.id)' in desk and 'api.nativeAuth
 assert 'cancelAgentVoiceReplies()' in chat and 'cancelAgentVoiceReplies()' in desk
 assert 'allowFallback: candidate.requestedProvider == nil' in coordinator and 'store.agentVoicePolicyRevision == selection.policyRevision' in coordinator
 assert 'for route in attemptRoutes' in coordinator and 'catch is AgentVoiceSelection.ProviderFailure' in coordinator
+assert '@MainActor func valid() -> Bool {' in coordinator, 'the nested live job fence must retain main-actor isolation'
 assert 'guard AgentVoiceReplyPolicy.audioContainerExtension(data) != nil else { throw ProviderFailure() }' in coordinator
 assert 'guard let ext = AgentVoiceReplyPolicy.audioContainerExtension(part)' in coordinator
 assert 'authorizedCommandTurns' in policy and 'consumeFinalWithoutSpeech' in policy
