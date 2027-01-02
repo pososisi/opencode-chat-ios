@@ -63,12 +63,10 @@ struct DiagnosticsView: View {
         let _ = paletteRevision
         List {
             Section {
-                Picker(t("Движок", "Engine", "Рушій"), selection: $filter) {
-                    Text(verbatim: t("Все серверы", "All servers", "Усі сервери")).tag(nil as UUID?)
-                    ForEach(engines.entries.profiles) { item in
-                        Text(verbatim: item.name).tag(Optional(item.id))
-                    }
-                }
+                persistentValuePicker(scope: "diagnostics.engine", currentScope: { "diagnostics.engine" },
+                    title: t("Движок", "Engine", "Рушій"),
+                    choices: [(nil as UUID?, t("Все серверы", "All servers", "Усі сервери"))] + engines.entries.profiles.map { (Optional($0.id), $0.name) },
+                    selection: $filter, validChoice: { id in id == nil || engines.entries.profiles.contains(where: { $0.id == id }) })
             } footer: {
                 Text(verbatim: t("Транспорт HTTP и результат запуска модели показаны отдельно. Адреса, ключи, тексты и пути не записываются.", "HTTP transport and model run outcomes are separate. Addresses, keys, texts and paths are not logged.", "Транспорт HTTP і результат запуску моделі показані окремо. Адреси, ключі, тексти та шляхи не записуються."))
             }

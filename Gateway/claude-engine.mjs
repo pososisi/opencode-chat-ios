@@ -274,7 +274,7 @@ export async function createClaudeEngine({cwd,stateDir,env=process.env,toolInstr
     if(runs.has(t.id))throw Error('Claude Code turn already running')
     // Only the explicit integration names supplied by the trusted gateway are
     // granted unattended permission, not the MCP server wildcard.
-    const config=typeof mcpConfig==='function' ? await mcpConfig({threadId:t.id,writable}) : (mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG)
+    const config=typeof mcpConfig==='function' ? await mcpConfig({threadId:t.id,cwd:t.cwd,writable}) : (mcpConfig || env.OPENED_CLAUDE_MCP_CONFIG)
     const explicitMcp=config?mcpTools.filter(x=>/^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/.test(x)&&(writable||x==='mcp__agent_skills__opened_development_skill')):[]
     const instructions=typeof toolInstructions==='function' ? await toolInstructions({threadId:t.id,cwd:t.cwd,writable,browserNative:explicitMcp.includes('mcp__steel__opened_browser')}) : toolInstructions
     if(authChanging||accountLogin.busy()||review.busy()||nativePlugin.busy())throw Error('Claude authentication, plugin installation or review is in progress')

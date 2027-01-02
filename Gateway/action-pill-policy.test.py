@@ -51,7 +51,7 @@ for name, binding in (
     ('AgentIntegrationSettings', '.nativeStretchActionButton().tint(AppTheme.accent)'),
     ('CLIHubSettings', '.nativeStretchActionButton().tint(AppTheme.accent).disabled(!mayPrepare)'),
     ('XtoolImportControl', '.nativeStretchActionButton().tint(AppTheme.accent).disabled(disabled || unsupported)'),
-    ('SteelBrowserCard', '.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(loading || controlBusy)'),
+    ('SteelBrowserCard', '.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)'),
     ('CodexDesk', '.nativeStretchActionButton().disabled(api.busy)'),
     ('ModelsView', '.nativeStretchActionButton()'),
 ):
@@ -68,13 +68,17 @@ assert '#available(iOS 26.0, *), enabled, !delivered, !reduceMotion, !reduceTran
 assert 'label.glassEffect(.regular.interactive(), in: Capsule())' in galleryStyle
 assert galleryStyle.count('.background(Capsule().fill(fill))') == 2
 browser = read('SteelBrowserCard')
+# Retry is only rendered in the branch after loading/controlBusy progress.
+assert browser.index('else if loading || controlBusy') < browser.index('Button(CatalogLanguage.text("Повторить", "Retry"')
+assert 'guard live, let session, !controlBusy else { return }' in browser
 browserStyle = browser.split('private struct SteelControlPillButtonStyle: ButtonStyle', 1)[1].split('private struct SteelLiveView', 1)[0]
 assert browser.count('.buttonStyle(SteelControlPillButtonStyle())') == 2
 assert '.disabled(controlBusy || manual.changingTab || manual.dialog != nil)' in browser
 assert '.disabled(controlBusy || loading)' in browser
 assert '#available(iOS 26.0, *), enabled, !reduceMotion, !reduceTransparency' in browserStyle
 assert 'label.glassEffect(.regular.interactive(), in: Capsule())' in browserStyle
-assert browserStyle.count('.background(.regularMaterial, in: Capsule())') == 2
+assert '.background(.regularMaterial, in: Capsule())' not in browserStyle
+assert 'label.background(GlassPillBackground())' in browserStyle
 for custom in (galleryStyle, browserStyle):
     assert 'configuration.label' in custom and 'configuration.isPressed' in custom
     for gesture in ('DragGesture(', 'onTapGesture', 'onLongPressGesture', 'PrimitiveButtonStyle', 'configuration.trigger'):

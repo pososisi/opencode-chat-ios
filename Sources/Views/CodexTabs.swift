@@ -40,6 +40,14 @@ struct CodexSettings: View {
     @State private var confirmLogout = false
     @State private var confirmDisconnect = false
     @State private var showClaudeAPIForm = false
+    @State private var showOAuthProvider = false
+    @State private var oauthPresentationScope = ""
+    @State private var pendingOAuthAccount = false
+    private var oauthScope: String {
+        guard let profile = engines.activeProfile, profile.storageScope == api.profileScope,
+              !api.nativeAuthScope.isEmpty else { return "" }
+        return profile.id.uuidString + "|" + api.nativeAuthScope
+    }
     @State private var confirmClaudeKeyRemoval = false
 
     var body: some View {
@@ -137,6 +145,10 @@ struct CodexSettings: View {
                     Button { showClaudeAPIForm = true } label: {
                         Text(verbatim: "Custom Key")
                     }.disabled(api.busy)
+                    Button {
+                        guard !oauthScope.isEmpty else { return }
+                        oauthPresentationScope = oauthScope; pendingOAuthAccount = false; showOAuthProvider = true
+                    } label: { Text(verbatim: "OAuth") }.disabled(api.busy || !api.isNetworkActive)
                     if api.claudeAPIKeyConfigured {
                         Button(CatalogLanguage.text("Удалить API-ключ", "Remove API key", "Видалити API-ключ"), role: .destructive) { confirmClaudeKeyRemoval = true }
                             .disabled(api.busy)
@@ -174,6 +186,16 @@ struct CodexSettings: View {
         .settingsSurface()
         .navigationTitle(Text("Подключение"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showOAuthProvider, onDismiss: {
+            let login = pendingOAuthAccount
+            pendingOAuthAccount = false
+            if login, oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
+        }) {
+            ProviderOAuthCatalogView(api: api, scope: oauthPresentationScope, currentScope: { oauthScope }, onAccount: {
+                guard oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
+                pendingOAuthAccount = true; showOAuthProvider = false
+            })
+        }
         .sheet(isPresented: $showClaudeAPIForm) { ClaudeCustomKeyView(api: api) }
         .refreshable { await measureConnection() }
         .alert(confirmLogout ? L10n.text("Выйти из ChatGPT на сервере?") : L10n.text("Отключиться от сервера?"),

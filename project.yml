@@ -16,8 +16,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.9.80"
-    CURRENT_PROJECT_VERSION: "91"
+    MARKETING_VERSION: "0.9.81"
+    CURRENT_PROJECT_VERSION: "92"
     CODE_SIGN_STYLE: Automatic
 
 targets:
@@ -46,6 +46,8 @@ targets:
       - path: Gateway/hermes-engine.mjs
         buildPhase: resources
       - path: Gateway/ensemble-engine.mjs
+        buildPhase: resources
+      - path: Gateway/ensemble-opencode-oauth.mjs
         buildPhase: resources
       - path: Gateway/egm-review.mjs
         buildPhase: resources

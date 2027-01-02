@@ -10,8 +10,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     @ObservedObject private var recorder: VoiceMessageRecorder
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @EnvironmentObject private var store: AppStore
-    @AppStorage(ClientVoiceProvider.storageKey) private var providerSelection = ClientVoiceProvider.tinyASR.rawValue
+    @ScaledMetric(relativeTo: .body) private var transcriptFontSize: CGFloat = 16
 
     private let microphoneVisible: Bool
     private let scopeID: String
@@ -21,10 +20,6 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     private let normalContent: () -> NormalContent
 
     @State private var draft: VoiceMessageDraft?
-    @State private var localDraft: VoiceMessageDraft?
-    @State private var refinedProvider: ClientVoiceProvider?
-    @State private var refining = false
-    @State private var refinementFailed = false
     @State private var sendAsText = false
     @State private var isBeginning = false
     @State private var isFinalizing = false
@@ -32,6 +27,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     @State private var cancelArmed = false
     @State private var dragOffset: CGSize = .zero
     @State private var press: MicPress?
+    @State private var ignoreMicUntilRelease = false
     @State private var operationID = UUID()
     @State private var operation: Task<Void, Never>?
     @State private var player: AVAudioPlayer?
@@ -72,29 +68,16 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         recorder.busy || isBeginning || isFinalizing || draft != nil
     }
 
-    private var selectedProvider: ClientVoiceProvider {
-        ClientVoiceProvider(rawValue: providerSelection) ?? .tinyASR
-    }
-
-    private var finalizing: Bool { recorder.isFinishing || isFinalizing || refining }
+    private var heldRecording: Bool { showingVoice && !locked && draft == nil && !finalizing && press?.action == .begin }
+    private var activeRecording: Bool { recorder.isRecording && !recorder.isPaused && !finalizing && draft == nil }
+    private var finalizing: Bool { recorder.isFinishing || isFinalizing }
     private var preparing: Bool { recorder.isStarting || isBeginning }
     private var transcript: String {
         (draft?.transcript ?? recorder.transcript).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private func canSendDraft(asText: Bool) -> Bool {
-        guard isCurrentScope(), let draft, !sendingDraft, !refining, !draft.data.isEmpty else { return false }
-        let provider = selectedProvider
-        if asText {
-            return !transcript.isEmpty || (provider != .tinyASR && refinedProvider != provider)
-        }
-        return true
-    }
-
-    private var canSendLocal: Bool {
-        guard isCurrentScope(), let localDraft, !refining, !sendingDraft else { return false }
-        return sendAsText
-            ? !localDraft.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            : !localDraft.data.isEmpty
+        guard isCurrentScope(), let draft, !sendingDraft, !draft.data.isEmpty else { return false }
+        return !asText || !draft.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -106,19 +89,18 @@ struct VoiceMessageComposer<NormalContent: View>: View {
                     normalContent()
                 }
 
-                if recorder.isRecording && draft == nil && !finalizing {
-                    pauseControl
-                        .padding(.trailing, 27)
-                        .padding(.bottom, 78)
-                        .zIndex(1)
-                }
                 if microphoneVisible || showingVoice {
                     microphone
-                        // Match the existing inner composer padding (7/6)
-                        // plus its outer horizontal/bottom padding (12/2).
-                        .padding(.trailing, showingVoice ? 10 : 19)
-                        .padding(.bottom, showingVoice ? 3 : 8)
+                        .padding(.trailing, showingVoice ? 12 : 19)
+                        .padding(.bottom, showingVoice ? 2 : 8)
                         .zIndex(2)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if heldRecording {
+                    lockGuide
+                        .padding(.trailing, 22)
+                        .padding(.bottom, 94)
                 }
             }
             if let problem = playbackProblem ?? recorder.problem, !problem.isEmpty {
@@ -129,40 +111,10 @@ struct VoiceMessageComposer<NormalContent: View>: View {
                     .padding(.horizontal, 24)
                     .accessibilityLabel(Text(verbatim: problem))
             }
-            if refinementFailed && draft != nil {
-                Button {
-                    guard canSendLocal, let localDraft else { return }
-                    dispatchDraft(localDraft, asText: sendAsText)
-                } label: {
-                    Text(verbatim: tr("Отправить локально", "Send locally", "Надіслати локально"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 24)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSendLocal)
-                .opacity(canSendLocal ? 1 : 0.45)
-                .accessibilityHint(Text(verbatim: tr("Не передавать запись сервису распознавания", "Do not send the recording to a transcription service", "Не передавати запис сервісу розпізнавання")))
-            }
+
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showingVoice)
         .onChange(of: scopeID) { _ in reset() }
-        .onChange(of: providerSelection) { _ in
-            // Do not deliver a result for a service no longer selected by the
-            // owner, and restore the local draft before the next explicit send.
-            guard draft != nil else { return }
-            if refining {
-                operationID = UUID()
-                operation?.cancel()
-                operation = nil
-                refining = false
-            }
-            draft = localDraft ?? draft
-            refinedProvider = nil
-            refinementFailed = false
-            playbackProblem = nil
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openedVoicePlaybackStop)) { notification in
             if notification.object as? UUID != playbackIdentity { stopPlayback() }
         }
@@ -177,6 +129,11 @@ struct VoiceMessageComposer<NormalContent: View>: View {
             // A competing system gesture can cancel DragGesture without
             // calling onEnded. Never leave an unlocked mic recording silently.
             DispatchQueue.main.async {
+                if !fingerDown && ignoreMicUntilRelease {
+                    ignoreMicUntilRelease = false
+                    press = nil
+                    return
+                }
                 if !fingerDown && press != nil {
                     press = nil
                     cancelArmed = false
@@ -193,18 +150,14 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     }
 
     private var voiceContent: some View {
-        VStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 8) {
+            // While the microphone is held, keep clear of the expanding blob.
+            // Otherwise both send arrows share one column.
             transcriptCard
-            if let disclosure = refinementDisclosure {
-                Label(disclosure, systemImage: selectedProvider.isRemote ? "cloud" : "waveform")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-            }
+                .padding(.trailing, heldRecording ? VoiceComposerGeometry.heldInset : 0)
             transportCard
+                .padding(.trailing, heldRecording ? VoiceComposerGeometry.heldInset : VoiceComposerGeometry.sendInset)
         }
-        .padding(.trailing, 70)
         .padding(.horizontal, 12)
         .padding(.bottom, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,62 +168,89 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     private var canSendText: Bool {
         guard isCurrentScope(), !finalizing, !preparing, !sendingDraft else { return false }
         if draft != nil { return canSendDraft(asText: true) }
-        // A separate tap must not race the still-held microphone gesture.
-        return locked && recorder.isRecording && press == nil &&
-            (!transcript.isEmpty || selectedProvider != .tinyASR)
+        // A deliberate tap on the upper arrow is allowed during recording,
+        // including a second-finger tap while the mic is held. The action
+        // consumes the press before finalizing so releasing the mic cannot
+        // send a second (audio) message.
+        return recorder.isRecording && !cancelArmed &&
+            !transcript.isEmpty
     }
 
     private var transcriptCard: some View {
-        HStack(alignment: .center, spacing: 8) {
-            transcriptText
-                .font(.subheadline)
-                .lineLimit(4)
-                .truncationMode(.head)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                guard canSendText else { return }
-                if draft != nil {
-                    sendDraft(asText: true)
-                } else {
-                    finish(sendImmediately: true, asText: true)
-                }
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(Color.black.opacity(0.9))
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(AppTheme.actionGradient))
-                    Text(verbatim: tr("Текст", "Text", "Текст"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(minWidth: 44, minHeight: 48)
-                .contentShape(Rectangle())
+        HStack(alignment: .top, spacing: 4) {
+            TranscriptTailLayout {
+                liveTranscript
             }
-            .buttonStyle(.plain)
-            .disabled(!canSendText)
-            .opacity(canSendText ? 1 : 0.42)
-            .accessibilityLabel(Text(verbatim: tr("Отправить текст", "Send text", "Надіслати текст")))
-            .accessibilityHint(Text(verbatim: tr("Отправить только расшифровку, без голосового сообщения", "Send only the transcript, without the voice message", "Надіслати лише розшифровку, без голосового повідомлення")))
+            .clipped()
+            .mask {
+                GeometryReader { geometry in
+                    if geometry.size.height >= VoiceComposerGeometry.textMaximum {
+                        LinearGradient(stops: [.init(color: .clear, location: 0),
+                                               .init(color: .black, location: 0.16),
+                                               .init(color: .black, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    } else { Rectangle().fill(.black) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 12)
+            .padding(.trailing, 0)
+            .padding(.vertical, 9)
+
+            if showingVoice {
+                Button {
+                    guard canSendText else { return }
+                    if draft != nil { sendDraft(asText: true) }
+                    else {
+                        // Claim the held recording before an explicit text send.
+                        // The original mic gesture's subsequent release is a no-op.
+                        ignoreMicUntilRelease = press != nil || fingerDown
+                        press = nil
+                        dragOffset = .zero
+                        cancelArmed = false
+                        locked = true
+                        finish(sendImmediately: true, asText: true)
+                    }
+                } label: {
+                    sendGlyph(diameter: 34)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSendText)
+                .opacity(canSendText ? 1 : 0.30)
+                .accessibilityLabel(Text(verbatim: tr("Отправить текст", "Send text", "Надіслати текст")))
+                .accessibilityHint(Text(verbatim: tr("Отправить только расшифровку, без голосового сообщения", "Send only the transcript, without the voice message", "Надіслати лише розшифровку, без голосового повідомлення")))
+                .padding(.trailing, 1)
+            }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 7)
-        .background(VoiceTranscriptGlass(active: recorder.isRecording && !recorder.isPaused && !finalizing && draft == nil))
+        .frame(minHeight: VoiceComposerGeometry.fieldMinimum)
+        .background(VoiceTranscriptGlass(active: activeRecording, level: recorder.meter))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: transcript)
     }
 
-    private var refinementDisclosure: String? {
-        let provider = selectedProvider
-        guard showingVoice, provider != .tinyASR, provider != refinedProvider else { return nil }
-        if refining {
-            return tr("Распознаём через ", "Transcribing with ", "Розпізнаємо через ") + provider.title
+    @ViewBuilder private var liveTranscript: some View {
+        if activeRecording && !reduceMotion {
+            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                let cursorOn = Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
+                (transcriptText + Text(verbatim: "│").foregroundColor(AppTheme.accent.opacity(cursorOn ? 1 : 0)))
+                    .font(.system(size: transcriptFontSize))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(verbatim: transcript.isEmpty ? transcriptPlaceholder : transcript))
+            }
+        } else {
+            transcriptText
+                .font(.system(size: transcriptFontSize))
+                .fixedSize(horizontal: false, vertical: true)
         }
-        return provider.isRemote
-            ? tr("При отправке аудио уйдёт в ", "Sending will share audio with ", "При надсиланні аудіо перейде до ") + provider.title
-            : tr("Расшифровка при отправке: ", "Transcription on send: ", "Розпізнавання при надсиланні: ") + provider.title
+    }
+
+    private func sendGlyph(diameter: CGFloat) -> some View {
+        Image(systemName: "arrow.up")
+            .font(.system(size: 16, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: diameter, height: diameter)
+            .background(Circle().fill(AppTheme.actionGradient))
     }
 
     private var transcriptText: Text {
@@ -297,91 +277,123 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         return tr("Говорите…", "Speak…", "Говоріть…")
     }
 
-    private var transportCard: some View {
-        HStack(spacing: 10) {
-            if let draft {
-                Button {
-                    togglePlayback(draft)
-                } label: {
+    @ViewBuilder private var transportCard: some View {
+        if let draft {
+            HStack(spacing: 7) {
+                discardButton
+                Button { togglePlayback(draft) } label: {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(width: 28, height: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(refining)
-                .accessibilityLabel(Text(verbatim: isPlaying ? tr("Пауза", "Pause", "Пауза") : tr("Прослушать", "Play recording", "Прослухати")))
-            } else {
-                Circle()
-                    .fill(recorder.isRecording && !recorder.isPaused ? Color.red : AppTheme.accent)
-                    .frame(width: 9, height: 9)
-                    .scaleEffect(recorder.isRecording && !reduceMotion ? 1 + min(0.3, max(0, recorder.meter) * 0.3) : 1)
-                    .accessibilityHidden(true)
-            }
-
-            Text(verbatim: formattedTime(isPlaying ? playbackTime : (draft?.duration ?? recorder.elapsed)))
-                .font(.system(.footnote, design: .monospaced).weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .fixedSize()
-                .accessibilityLabel(Text(verbatim: tr("Длительность", "Duration", "Тривалість") + " " + formattedTime(draft?.duration ?? recorder.elapsed)))
-
-            if draft == nil && locked && recorder.isRecording && !finalizing {
-                Button {
-                    guard press == nil else { return }
-                    finish()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AppTheme.accent)
                         .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: tr("Завершить и прослушать", "Stop and preview", "Завершити й прослухати")))
+                .accessibilityLabel(Text(verbatim: isPlaying ? tr("Пауза", "Pause", "Пауза") : tr("Прослушать", "Play recording", "Прослухати")))
+                waveform(progress: draft.duration > 0 ? playbackTime / draft.duration : 0, seekDraft: draft)
+                timeLabel(isPlaying || playbackTime > 0 ? playbackTime : draft.duration, detailed: false)
             }
-
-            Spacer(minLength: 2)
-
-            if draft == nil && !locked && !finalizing && !preparing {
-                Image(systemName: "chevron.left")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .frame(height: VoiceComposerGeometry.transportHeight)
+            .background(GlassPillBackground())
+        } else if recorder.isPaused {
+            HStack(spacing: 8) {
+                discardButton
+                Button {
+                    guard press == nil else { return }
+                    finish(previewPlayback: true)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: tr("Прослушать запись", "Preview recording", "Прослухати запис")))
+                waveform(progress: 1)
+                timeLabel(recorder.elapsed, detailed: false)
+                pauseControl
+            }
+            .padding(.horizontal, 7)
+            .frame(height: VoiceComposerGeometry.transportHeight)
+            .background(GlassPillBackground())
+        } else {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(recorder.isRecording ? Color.red : AppTheme.accent)
+                    .frame(width: 7, height: 7)
+                    .opacity(recorder.isRecording && !reduceMotion ? 0.5 + min(0.5, recorder.meter) : 1)
                     .accessibilityHidden(true)
-            }
-
-            Button {
-                reset()
-            } label: {
-                Text(verbatim: tr("Отмена", "Cancel", "Скасувати"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(cancelArmed ? Color.red : .primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                timeLabel(recorder.elapsed, detailed: true)
+                Spacer(minLength: 2)
+                Button { reset() } label: {
+                    HStack(spacing: 4) {
+                        if heldRecording {
+                            Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(verbatim: tr("Отмена", "Cancel", "Скасувати"))
+                            .font(.system(size: 15))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(cancelArmed ? Color.red : .secondary)
                     .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: tr("Удалить запись", "Discard recording", "Видалити запис")))
+                if locked && recorder.isRecording && !finalizing { pauseControl }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: tr("Удалить запись", "Discard recording", "Видалити запис")))
+            .padding(.horizontal, 12)
+            .frame(height: VoiceComposerGeometry.transportHeight)
+            .background(GlassPillBackground())
         }
-        .padding(.horizontal, 13)
-        .frame(minHeight: 52)
-        .background(GlassRoundedBackground(cornerRadius: 28))
+    }
+
+    private var discardButton: some View {
+        Button { reset() } label: {
+            Image(systemName: "trash")
+                .font(.system(size: 16))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: tr("Удалить запись", "Discard recording", "Видалити запис")))
+    }
+
+    private func timeLabel(_ time: TimeInterval, detailed: Bool) -> some View {
+        Text(verbatim: detailed ? formattedTime(time) : String(formattedTime(time).split(separator: ",").first ?? "0:00"))
+            .font(.system(size: 13, weight: .regular, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+            .fixedSize()
+            .accessibilityLabel(Text(verbatim: tr("Длительность", "Duration", "Тривалість") + " " + formattedTime(time)))
+    }
+
+    private var lockGuide: some View {
+        VStack(spacing: 7) {
+            Image(systemName: "lock.fill").font(.system(size: 14, weight: .medium))
+            Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+        .frame(width: 36, height: 58)
+        .background(GlassPillBackground())
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var pauseControl: some View {
         Button {
+            guard press == nil else { return }
             locked = true
             cancelArmed = false
             dragOffset = .zero
             if recorder.isPaused { recorder.resume() } else { recorder.pause() }
             feedback()
         } label: {
-            Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
-                .font(.system(size: 16, weight: .bold))
+            Image(systemName: recorder.isPaused ? "mic.fill" : "pause.fill")
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(AppTheme.accent)
-                .frame(width: 40, height: 40)
-                .background(ChromeCircleBackground(diameter: 40))
-                .contentShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(recorder.isPaused && !recorder.canResume)
@@ -390,37 +402,79 @@ struct VoiceMessageComposer<NormalContent: View>: View {
             : tr("Приостановить запись", "Pause recording", "Призупинити запис")))
     }
 
+    private func waveform(progress: Double, seekDraft: VoiceMessageDraft? = nil) -> some View {
+        GeometryReader { geo in
+            if let seekDraft {
+                VoiceClipWaveform(samples: recorder.waveformSamples, progress: progress)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in seekPlayback(value.location.x, width: geo.size.width, draft: seekDraft) })
+                    .accessibilityElement()
+                    .accessibilityLabel(Text(verbatim: tr("Позиция воспроизведения", "Playback position", "Позиція відтворення")))
+                    .accessibilityValue(Text(verbatim: formattedTime(playbackTime)))
+                    .accessibilityAdjustableAction { direction in
+                        let step: Double
+                        switch direction {
+                        case .increment: step = 5
+                        case .decrement: step = -5
+                        @unknown default: return
+                        }
+                        guard seekDraft.duration > 0 else { return }
+                        let fraction = (playbackTime + step) / seekDraft.duration
+                        seekPlayback(CGFloat(fraction) * geo.size.width, width: geo.size.width, draft: seekDraft)
+                    }
+            } else {
+                VoiceClipWaveform(samples: recorder.waveformSamples, progress: progress)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(height: 28)
+    }
+
     private var microphone: some View {
-        let diameter: CGFloat = showingVoice ? 70 : 40
+        let diameter: CGFloat = heldRecording ? VoiceComposerGeometry.heldOrb : (showingVoice ? VoiceComposerGeometry.sendOrb : 40)
         return ZStack {
-            if showingVoice && draft == nil && recorder.isRecording && !recorder.isPaused && !reduceMotion {
+            if heldRecording && activeRecording && !reduceMotion {
                 Circle()
-                    .fill(AppTheme.accent.opacity(0.18))
+                    .fill(AppTheme.accent.opacity(0.15))
                     .frame(width: diameter, height: diameter)
-                    .scaleEffect(1.10 + min(0.4, max(0, recorder.meter) * 0.4))
-                    .animation(.linear(duration: 0.1), value: recorder.meter)
+                    .scaleEffect(1.2 + min(0.35, max(0, recorder.meter) * 0.35))
+                    .animation(.linear(duration: 0.10), value: recorder.meter)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                Circle()
+                    .fill(AppTheme.accentSecondary.opacity(0.14))
+                    .frame(width: diameter + 8, height: diameter + 8)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
 
-            Circle()
-                .fill(AppTheme.actionGradient)
-                .frame(width: diameter, height: diameter)
-                .shadow(color: AppTheme.accent.opacity(0.36), radius: 7, x: 0, y: 2)
-                .opacity(draft != nil && !canSendDraft(asText: false) ? 0.45 : 1)
+            if heldRecording {
+                Circle()
+                    .fill(AppTheme.actionGradient)
+                    .opacity(0.55)
+                    .frame(width: diameter, height: diameter)
+                    .background(GlassPillBackground())
+            } else {
+                Circle()
+                    .fill(AppTheme.actionGradient)
+                    .frame(width: diameter, height: diameter)
+                    .shadow(color: AppTheme.accent.opacity(0.36), radius: 7, x: 0, y: 2)
+                    .opacity(draft != nil && !canSendDraft(asText: false) ? 0.45 : 1)
+            }
 
             if finalizing || preparing {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Color.black.opacity(0.75))
+                ProgressView().controlSize(.small).tint(.white)
             } else {
-                Image(systemName: microphoneSymbol)
-                    .font(.system(size: showingVoice ? 21 : 17, weight: .bold))
-                    .foregroundStyle(Color(red: 0.08, green: 0.04, blue: 0.01))
+                Image(systemName: heldRecording ? "waveform" : microphoneSymbol)
+                    .font(.system(size: heldRecording ? 25 : 17, weight: .bold))
+                    .foregroundStyle(.white)
             }
         }
-        .frame(width: diameter, height: diameter)
-        .contentShape(Circle())
+        // Stable 44pt layout and gesture anchor. Blob expands only in drawing,
+        // not by forcing the whole composer to resize or displacing its mic.
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
         .offset(dragOffset)
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -440,7 +494,9 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     private var microphoneSymbol: String {
         if draft != nil { return "arrow.up" }
         if locked && recorder.isRecording { return "arrow.up" }
-        return "mic.fill"
+        // The original idle chat voice shortcut used this waveform glyph.
+        // The microphone still records with the existing hold/lock gestures.
+        return "waveform"
     }
 
     private var microphoneLabel: String {
@@ -451,6 +507,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     }
 
     private func handlePress(_ value: DragGesture.Value) {
+        guard !ignoreMicUntilRelease else { return }
         if press == nil {
             if draft != nil {
                 press = MicPress(action: .send, started: value.time)
@@ -480,6 +537,12 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     }
 
     private func handleRelease(_ value: DragGesture.Value) {
+        if ignoreMicUntilRelease {
+            ignoreMicUntilRelease = false
+            press = nil
+            dragOffset = .zero
+            return
+        }
         guard let activePress = press else { return }
         press = nil
         dragOffset = .zero
@@ -529,9 +592,6 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         guard isCurrentScope(), !showingVoice, microphoneVisible else { return }
         recorder.clearProblem()
         playbackProblem = nil
-        localDraft = nil
-        refinedProvider = nil
-        refinementFailed = false
         cancelArmed = false
         locked = false
         isBeginning = true
@@ -552,7 +612,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         }
     }
 
-    private func finish(sendImmediately: Bool = false, asText: Bool = false) {
+    private func finish(sendImmediately: Bool = false, asText: Bool = false, previewPlayback: Bool = false) {
         // Beginning can finish synchronously just before a gesture release.
         // Require an active recording; the async permission path is never sent.
         guard isCurrentScope(), recorder.isRecording, !isFinalizing else { return }
@@ -561,9 +621,8 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         cancelArmed = false
         isBeginning = false
         isFinalizing = true
-        // Bind release to the mode and service disclosed while recording.
-        // A change during local finalization must not send to a new service.
-        let releasedProvider = selectedProvider
+        // Finalization captures the local TinyASR recording and text mode.
+        // No second recognizer or upload can be triggered by a stale preference.
         let releasedTextMode = asText
         sendAsText = asText
         let id = UUID()
@@ -574,102 +633,44 @@ struct VoiceMessageComposer<NormalContent: View>: View {
             guard id == operationID, !Task.isCancelled else { return }
             guard isCurrentScope() else { reset(); return }
             draft = result
-            localDraft = result
-            refinedProvider = nil
-            refinementFailed = false
             operation = nil
             isFinalizing = false
 
+            if previewPlayback, let result { togglePlayback(result) }
             guard sendImmediately, let result else { return }
             // Preserve the recording if text mode has no transcript; never
             // silently turn an explicitly chosen text send into audio.
-            guard selectedProvider == releasedProvider,
-                  ClientVoiceProvider.current == releasedProvider,
-                  sendAsText == releasedTextMode else {
-                playbackProblem = tr("Настройки изменились. Запись сохранена.", "Settings changed. Recording kept.", "Налаштування змінилися. Запис збережено.")
+            guard sendAsText == releasedTextMode else { return }
+            if releasedTextMode && result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                playbackProblem = tr("TinyASR не распознал речь. Запись сохранена.", "TinyASR recognized no speech. Recording kept.", "TinyASR не розпізнав мовлення. Запис збережено.")
                 return
             }
-            if releasedTextMode && releasedProvider == .tinyASR
-                && result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                playbackProblem = tr("Текст не распознан. Запись сохранена, выберите ГС.", "No transcript. Recording kept; choose audio.", "Текст не розпізнано. Запис збережено, виберіть ГП.")
-                return
-            }
-            // The same explicit send path handles a hold-release and a
-            // locked preview's arrow, including cloud opt-in and failure.
             sendDraft(asText: releasedTextMode)
         }
     }
 
     private func sendDraft(asText: Bool) {
         guard let note = draft, canSendDraft(asText: asText) else { return }
-        let provider = selectedProvider
-        // The disclosure and the actual request must refer to the same service.
-        // If defaults changed before this view re-rendered, require a new tap.
-        guard ClientVoiceProvider.current == provider else { return }
-        let textMode = asText
         sendAsText = asText
-        if provider == .tinyASR {
-            dispatchDraft(localDraft ?? note, asText: textMode)
-        } else if refinedProvider == provider {
-            // If the final pass succeeded but the chat rejected delivery,
-            // retry the accepted result without paying for transcription twice.
-            dispatchDraft(note, asText: textMode)
-        } else {
-            stopPlayback()
-            playbackProblem = nil
-            refinementFailed = false
-            refining = true
-            let id = UUID()
-            operationID = id
-            let source = localDraft ?? note
-            operation = Task { @MainActor in
-                do {
-                    let refined = try await ClientVoiceTranscription.refine(source, provider: provider, store: store,
-                        isCurrentScope: {
-                            id == operationID && isCurrentScope() && ClientVoiceProvider.current == provider
-                        })
-                    guard id == operationID, !Task.isCancelled, ClientVoiceProvider.current == provider else { return }
-                    guard isCurrentScope() else { reset(); return }
-                    draft = refined
-                    refinedProvider = provider
-                    refining = false
-                    operation = nil
-                    if textMode && refined.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        playbackProblem = tr("Сервис не распознал текст. Отправьте голосовое.", "The service returned no transcript. Send the audio instead.", "Сервіс не розпізнав текст. Надішліть голосове.")
-                        refinementFailed = true
-                    } else {
-                        dispatchDraft(refined, asText: textMode)
-                    }
-                } catch {
-                    guard id == operationID, !Task.isCancelled, ClientVoiceProvider.current == provider else { return }
-                    guard isCurrentScope() else { reset(); return }
-                    // No silent switch of service and no second automatic
-                    // request. The original audio and TinyASR text stay here.
-                    draft = source
-                    refinedProvider = nil
-                    if let problem = error as? ClientVoiceTranscriptionError,
-                       let description = problem.errorDescription {
-                        playbackProblem = provider.title + ": " + description
-                    } else {
-                        // Do not display arbitrary provider response bodies or
-                        // transport errors that could contain credentials.
-                        playbackProblem = tr("Не удалось распознать через ", "Transcription failed with ", "Не вдалося розпізнати через ") + provider.title
-                    }
-                    refinementFailed = true
-                    refining = false
-                    operation = nil
-                }
-            }
-        }
+        dispatchDraft(note, asText: asText)
     }
 
     private func dispatchDraft(_ note: VoiceMessageDraft, asText: Bool) {
         // SwiftUI's onChange is useful cleanup, not a security boundary:
         // an old callback can run before the view reconciles a new host/chat.
         // Verify the captured scope synchronously immediately before delivery.
-        guard isCurrentScope(), !sendingDraft, !refining else { return }
+        guard isCurrentScope(), !sendingDraft else { return }
         let text = note.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard asText ? !text.isEmpty : !note.data.isEmpty else { return }
+        guard !note.data.isEmpty else { return }
+        // All model transports consume the transcript as ordinary user text.
+        // A failed recognition must not submit raw audio to an unsupported
+        // text model, or pretend that the note was sent.
+        guard !text.isEmpty else {
+            playbackProblem = tr("TinyASR не распознал речь. Запись сохранена, можно прослушать.",
+                "TinyASR recognized no speech. Recording kept; you can play it.",
+                "TinyASR не розпізнав мовлення. Запис збережено; можна прослухати.")
+            return
+        }
         // The engine can refuse a concurrent request or unavailable target.
         // Keep the preview until the normal composer accepts it.
         sendingDraft = true
@@ -677,9 +678,6 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         sendingDraft = false
         if accepted {
             draft = nil
-            localDraft = nil
-            refinedProvider = nil
-            refinementFailed = false
             stopPlayback()
             recorder.clearProblem()
             playbackProblem = nil
@@ -694,12 +692,9 @@ struct VoiceMessageComposer<NormalContent: View>: View {
         operation = nil
         recorder.cancel()
         recorder.clearProblem()
+        ignoreMicUntilRelease = fingerDown
         press = nil
         draft = nil
-        localDraft = nil
-        refinedProvider = nil
-        refinementFailed = false
-        refining = false
         isBeginning = false
         isFinalizing = false
         locked = false
@@ -724,7 +719,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
 
         do {
             guard !VoiceMessageRecorder.microphoneInUse else { throw VoiceAudioError.playbackFailed }
-            if !refinementFailed { playbackProblem = nil }
+            playbackProblem = nil
             NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: playbackIdentity)
             if player == nil {
                 let decoded = try AVAudioPlayer(data: note.data)
@@ -732,6 +727,7 @@ struct VoiceMessageComposer<NormalContent: View>: View {
                     throw VoiceAudioError.playbackFailed
                 }
                 player = decoded
+                decoded.currentTime = min(decoded.duration, max(0, playbackTime))
             }
             guard !VoiceMessageRecorder.microphoneInUse, let player else { throw VoiceAudioError.playbackFailed }
             let session = AVAudioSession.sharedInstance()
@@ -753,6 +749,13 @@ struct VoiceMessageComposer<NormalContent: View>: View {
             stopPlayback()
             playbackProblem = tr("Не удалось прослушать запись", "Couldn't play recording", "Не вдалося прослухати запис")
         }
+    }
+
+    private func seekPlayback(_ x: CGFloat, width: CGFloat, draft: VoiceMessageDraft) {
+        guard draft.duration > 0, let fraction = VoiceComposerGeometry.seekFraction(x: x, width: width) else { return }
+        let target = draft.duration * fraction
+        playbackTime = target
+        if let player { player.currentTime = min(player.duration, target) }
     }
 
     private func stopPlayback() {
@@ -788,10 +791,54 @@ struct VoiceMessageComposer<NormalContent: View>: View {
     }
 }
 
-/// A glass surface with two theme-coloured breathing highlights. Keep the
-/// animation in the decorative layer, separate from recognition/hit testing.
+/// Report the natural one-to-three-line field height, then align the whole
+/// transcript to the bottom. The newest words remain visible even when the
+/// first paragraphs exceed the field; no character-based truncation.
+private struct TranscriptTailLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let proposed = proposal.width ?? 220
+        let width = max(1, proposed.isFinite ? proposed : 220)
+        let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: VoiceComposerGeometry.textHeight(size.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        let measured = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        view.place(at: CGPoint(x: bounds.minX, y: bounds.maxY - measured.height),
+                   anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: measured.height))
+    }
+}
+
+/// True recording levels from the local capture, aggregated into display-width
+/// bins. No decorative/random waveform is substituted for the recording.
+private struct VoiceClipWaveform: View {
+    let samples: [CGFloat]
+    let progress: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let count = max(1, min(56, Int(size.width / 3.5)))
+            let safeProgress = progress.isFinite ? max(0, min(1, progress)) : 0
+            let bins = VoiceComposerGeometry.waveformBins(samples, count: count)
+            for (index, level) in bins.enumerated() {
+                let height = max(2, 22 * level)
+                let rect = CGRect(x: CGFloat(index) * size.width / CGFloat(count),
+                                  y: (size.height - height) * 0.5, width: 2, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1),
+                             with: .color(Double(index) / Double(count) < safeProgress
+                                          ? AppTheme.accent : Color.secondary.opacity(0.52)))
+            }
+        }
+    }
+}
+
+/// Native glass with independently moving, localized reflections. The highlights
+/// are radial light sources (not a neon border or full-field gradient).
 private struct VoiceTranscriptGlass: View {
     let active: Bool
+    let level: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject private var theme = ThemeStore.shared
@@ -799,44 +846,53 @@ private struct VoiceTranscriptGlass: View {
     private var animateGlow: Bool { active && !reduceMotion && !reduceTransparency }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 25, style: .continuous)
-        GlassRoundedBackground(cornerRadius: 25)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        GlassRoundedBackground(cornerRadius: 20)
             .overlay {
                 if animateGlow {
-                    // Timeline is only present while capturing. No repeating
-                    // animation/async timer survives pause or cancellation.
-                    TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
-                        let phase = context.date.timeIntervalSinceReferenceDate
-                        let breath = 0.5 + 0.5 * sin(phase * 2 * .pi / 2.8)
-                        glow(shape: shape, breath: breath)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                        let seconds = context.date.timeIntervalSinceReferenceDate
+                        glow(shape: shape, seconds: seconds)
                     }
-                } else if !reduceTransparency {
-                    glow(shape: shape, breath: 0.5)
-                } else {
-                    shape.strokeBorder(theme.accent.opacity(0.35), lineWidth: 1)
+                } else if active && !reduceTransparency {
+                    glow(shape: shape, seconds: 0)
                 }
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 
-    private func glow(shape: RoundedRectangle, breath: Double) -> some View {
-        let intensity = active ? 1.0 : 0.40
-        return ZStack {
-            shape.fill(LinearGradient(
-                colors: [
-                    theme.accent.opacity((0.06 + 0.16 * breath) * intensity),
-                    theme.secondary.opacity((0.06 + 0.16 * (1 - breath)) * intensity)
-                ],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            ))
-            shape.strokeBorder(LinearGradient(
-                colors: [
-                    theme.accent.opacity((0.28 + 0.45 * breath) * intensity),
-                    theme.secondary.opacity((0.28 + 0.45 * (1 - breath)) * intensity)
-                ],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            ), lineWidth: 1.1)
+    private func glow(shape: RoundedRectangle, seconds: Double) -> some View {
+        GeometryReader { geometry in
+            let w = geometry.size.width
+            let h = geometry.size.height
+            let first = perimeterPoint(time: seconds / 7, width: w, height: h)
+            let second = perimeterPoint(time: -seconds / 9 + 0.45, width: w, height: h)
+            let power = 0.38 + 0.35 * Double(max(0, min(1, level)))
+            ZStack {
+                light(color: theme.accent, at: first, width: w, height: h, strength: power)
+                light(color: theme.secondary, at: second, width: w, height: h, strength: power * 0.85)
+            }
+            .clipShape(shape)
         }
+    }
+
+    private func light(color: Color, at point: CGPoint, width: CGFloat, height: CGFloat, strength: Double) -> some View {
+        let center = UnitPoint(x: point.x / max(1, width), y: point.y / max(1, height))
+        return Rectangle().fill(RadialGradient(colors: [
+            color.opacity(strength), color.opacity(strength * 0.32), .clear
+        ], center: center, startRadius: 0, endRadius: 46))
+    }
+
+    // Independent rectangular perimeter coordinates; clipping by the native
+    // round glass rounds off the reflections as they move past the corners.
+    private func perimeterPoint(time: Double, width: CGFloat, height: CGFloat) -> CGPoint {
+        let total = 2 * (width + height)
+        let wrapped = time - floor(time)
+        let distance = CGFloat(wrapped) * total
+        if distance < width { return CGPoint(x: distance, y: 0) }
+        if distance < width + height { return CGPoint(x: width, y: distance - width) }
+        if distance < 2 * width + height { return CGPoint(x: 2 * width + height - distance, y: height) }
+        return CGPoint(x: 0, y: total - distance)
     }
 }

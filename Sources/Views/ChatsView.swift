@@ -49,27 +49,25 @@ enum WorkspaceChatSort: String, CaseIterable, Identifiable {
     }
 }
 
-struct WorkspaceChatSortMenu: View {
+@MainActor
+struct WorkspaceChatSortMenu {
     @Binding var sort: WorkspaceChatSort
     @Binding var pinnedOnly: Bool
 
-    var body: some View {
-        Menu {
-            Picker(selection: $sort) {
-                ForEach(WorkspaceChatSort.allCases) { option in
-                    Label(option.title, systemImage: option.symbol).tag(option)
+    func append(to tree: inout NativeMenuTree) {
+        tree.submenu(CatalogLanguage.text("Сортировка", "Sort", "Сортування"), symbol: "arrow.up.arrow.down") { child in
+            child.section(CatalogLanguage.text("Порядок чатов", "Chat order", "Порядок чатів")) { section in
+                for option in WorkspaceChatSort.allCases {
+                    section.item("sort." + option.rawValue, option.title, symbol: option.symbol, checked: sort == option) {
+                        sort = option
+                    }
                 }
-            } label: {
-                Text(verbatim: CatalogLanguage.text("Порядок чатов", "Chat order", "Порядок чатів"))
-            }.pickerStyle(.inline)
-            Divider()
-            Toggle(isOn: $pinnedOnly) {
-                Label(CatalogLanguage.text("Только закреплённые", "Pinned only", "Лише закріплені"), systemImage: "pin")
             }
-        } label: {
-            Label(CatalogLanguage.text("Сортировка", "Sort", "Сортування"), systemImage: "arrow.up.arrow.down")
+            child.section { section in
+                section.item("sort.pinned", CatalogLanguage.text("Только закреплённые", "Pinned only", "Лише закріплені"),
+                             symbol: "pin", checked: pinnedOnly) { pinnedOnly.toggle() }
+            }
         }
-        .accessibilityValue(Text(verbatim: sort.title))
     }
 }
 
@@ -228,12 +226,13 @@ struct ChatsView: View {
             }
             .sheet(isPresented: $showNewProject) {
                 NewProjectView(loadRoot: { try await store.openCodeProjectsRoot() },
-                               createFolder: { root, name in
-                    try await store.createWorkspaceItem(directory: root, path: name, isDirectory: true)
-                    return (root as NSString).appendingPathComponent(name)
-                }, onPick: { directory in
+                               currentScope: { store.menuReceiptScope },
+                               createFolder: { root, name, scope in
+                    try await store.createFreshProject(root: root, name: name, expectedScope: scope)
+                }, onPick: { created, scope in
+                    guard store.menuReceiptScope == scope else { return }
                     showNewProject = false
-                    createProject(at: directory)
+                    createProject(at: created.path, expectedScope: scope)
                 })
             }
             .confirmationDialog("Удалить чат", isPresented: $confirmChatDeletion, titleVisibility: .visible, presenting: pendingChatDeletion) { session in
@@ -267,36 +266,31 @@ struct ChatsView: View {
     }
 
     private var mainMenu: some View {
-        StableMenuContent(snapshot: MenuContentSnapshot(
-            integrationMenuState.snapshot.menuContent(for: selectedProject).values,
-            selectedProject?.displayName, chatSort.rawValue, pinnedOnly, AppLanguage.current.code
-        )) {
-        Menu {
-            WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
-            Divider()
+        let projectID = selectedProject?.scopedID
+        let projectPath = selectedProject?.scopedCanonical
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly).append(to: &tree)
+        tree.section { section in
             ProjectIntegrationMenu(project: selectedProject, bindRepo: bindRepo,
-                                   present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot)
-            Divider()
-
-            Button {
-                closeSelectedProject()
-            } label: {
-                Label("Закрыть проект", systemImage: "xmark.circle")
-            }
-            .disabled(selectedProject == nil)
-
-            Button(role: .destructive) {
-                confirmDeleteProject = true
-            } label: {
-                Label("Удалить все чаты…", systemImage: "trash")
-            }
-            .disabled(selectedProject == nil)
-        } label: {
-            Image(systemName: "ellipsis").accentActionForeground()
-                .font(.system(size: 18, weight: .semibold))
+                                   present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot).append(to: &section)
         }
-        .accessibilityLabel("Ещё")
-        }.equatable()
+        tree.section { section in
+            section.item("project.close", L10n.text("Закрыть проект"), symbol: "xmark.circle", enabled: selectedProject != nil) {
+                closeSelectedProject()
+            }
+            section.item("project.deleteChats", L10n.text("Удалить все чаты…"), symbol: "trash",
+                         enabled: selectedProject != nil, destructive: true) { confirmDeleteProject = true }
+        }
+        let guarded = tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && server == store.menuReceiptScope && selectedProject?.scopedID == projectID && selectedProject?.scopedCanonical == projectPath
+        }
+        return PersistentNativeMenu(scope: server + "|chat-list|" + (projectID ?? "") + "|" + (projectPath ?? ""), tree: guarded,
+                                    accessibilityTitle: L10n.text("Ещё")) {
+            Image(systemName: "ellipsis").accentActionForeground()
+                .font(.system(size: 18, weight: .semibold)).frame(minWidth: 32, minHeight: 32)
+        }
     }
 
     private var header: some View {
@@ -364,24 +358,7 @@ struct ChatsView: View {
                     }
                 } else {
                     ForEach(visibleSessions) { session in
-                        Button {
-                            router.chatsPath.append(.session(session))
-                        } label: {
-                            SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
-                        }
-                        .buttonStyle(.plain)
-                        .contentShape(Rectangle())
-                        .contextMenu {
-                            Button { togglePin(session.id) } label: {
-                                Label(pinnedIDs.contains(session.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
-                                      systemImage: pinnedIDs.contains(session.id) ? "pin.slash" : "pin")
-                            }
-                            Button(role: .destructive) {
-                                requestChatDeletion(session)
-                            } label: {
-                                Label("Удалить чат", systemImage: "trash")
-                            }
-                        }
+                        chatContextRow(session)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) { requestChatDeletion(session) } label: {
                                 Label("Удалить чат", systemImage: "trash")
@@ -417,16 +394,52 @@ struct ChatsView: View {
         }
     }
 
+    private func chatContextRow(_ session: SessionInfo) -> some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let project = selectedProject?.scopedID
+        func current() -> SessionInfo? {
+            guard store.menuReceiptScope == server, EngineRegistry.shared.activeProfile?.id == profile,
+                  selectedProject?.scopedID == project else { return nil }
+            return sessions.first { $0.id == session.id }
+        }
+        return StableMenuContent(snapshot: MenuContentSnapshot(server, profile, project, session.id,
+            session.displayTitle, session.createdAt ?? session.updatedAt, gitRepo, pinnedIDs.contains(session.id), AppLanguage.current.code, paletteRevision)) {
+            Button {
+                if let fresh = current() { router.chatsPath.append(.session(fresh)) }
+            } label: {
+                SessionRow(session: session, gitRepo: gitRepo, pinned: pinnedIDs.contains(session.id))
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button { if current() != nil { togglePin(session.id) } } label: {
+                    Label(pinnedIDs.contains(session.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                          systemImage: pinnedIDs.contains(session.id) ? "pin.slash" : "pin")
+                }
+                Button(role: .destructive) { if let fresh = current() { requestChatDeletion(fresh) } } label: {
+                    Label("Удалить чат", systemImage: "trash")
+                }
+            }
+        }.equatable()
+    }
+
     @MainActor
     private func revealChats() async {
         await WorkspaceChatPrintState.reveal(ready: canRevealChats, reduceMotion: reduceMotion, rows: printRows, state: $chatPrint)
     }
 
     private var projectSelector: some View {
-        ProjectPickerAnchor(expanded: $projectsExpanded, onDismiss: {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        func isCurrent() -> Bool {
+            EngineRegistry.shared.activeProfile?.id == profile && store.menuReceiptScope == server
+        }
+        return ProjectPickerAnchor(expanded: $projectsExpanded, scope: server + "|" + (profile?.uuidString ?? ""), onDismiss: {
             guard pendingProjectCreation else { return }
+            guard isCurrent() else { pendingProjectCreation = false; return }
             pendingProjectCreation = false
-            DispatchQueue.main.async { showNewProject = true }
+            DispatchQueue.main.async { if isCurrent() { showNewProject = true } }
         }) {
                 HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up.fill")
@@ -456,6 +469,7 @@ struct ChatsView: View {
             let closed = store.projects.filter { store.closedProjectIDs.contains($0.id) }
             ProjectPickerPanel(rowCount: max(1, visibleProjects.count) + closed.count,
                                sectionCount: closed.isEmpty ? 0 : 1, create: {
+                    guard isCurrent() else { return }
                     pendingProjectCreation = true
                     projectsExpanded = false
                 }) {
@@ -465,6 +479,7 @@ struct ChatsView: View {
                     }
                     ForEach(visibleProjects) { project in
                         Button {
+                            guard isCurrent(), visibleProjects.contains(where: { $0.id == project.id }) else { projectsExpanded = false; return }
                             selectedProjectID = project.id
                             projectsExpanded = false
                         } label: {
@@ -479,7 +494,8 @@ struct ChatsView: View {
                             .padding(.horizontal, 12)
                         ForEach(closed) { project in
                             Button {
-                                store.reopenProject(project)
+                                guard isCurrent(), let fresh = store.projects.first(where: { $0.id == project.id }), store.closedProjectIDs.contains(project.id) else { projectsExpanded = false; return }
+                                store.reopenProject(fresh)
                                 selectedProjectID = project.id
                                 projectsExpanded = false
                             } label: {
@@ -554,14 +570,16 @@ struct ChatsView: View {
         Task { await loadSelected() }
     }
 
-    private func createProject(at directory: String) {
+    private func createProject(at directory: String, expectedScope: String) {
         Task { @MainActor in
+            guard store.menuReceiptScope == expectedScope else { return }
             do {
                 let project = try await store.createProject(directory: directory)
+                guard store.menuReceiptScope == expectedScope, !Task.isCancelled else { return }
                 selectedProjectID = project.id
                 await loadSelected()
             } catch {
-                deleteSummary = error.localizedDescription
+                if store.menuReceiptScope == expectedScope, !Task.isCancelled { deleteSummary = error.localizedDescription }
             }
         }
     }

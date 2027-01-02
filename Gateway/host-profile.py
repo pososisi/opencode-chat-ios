@@ -45,14 +45,19 @@ SYSTEM_PREFIXES = (Path("/usr"), Path("/bin"), Path("/sbin"), Path("/lib"), Path
 class HostError(Exception):
     pass
 
-def process_env(home: Path | None = None) -> dict:
+def process_env(home: Path | None = None, npm_config_dir: Path | None = None) -> dict:
     # No executable PATH overrides, PYTHONPATH, NODE_OPTIONS, npm config/token,
     # LD_PRELOAD or agent/project environment in trusted toolchain probes.
     env = {"PATH": BASE_PATH, "LANG": "C", "LC_ALL": "C",
-           "PYTHONNOUSERSITE": "1", "NPM_CONFIG_USERCONFIG": "/dev/null", "NPM_CONFIG_GLOBALCONFIG": "/dev/null",
-           "NPM_CONFIG_UPDATE_NOTIFIER": "false"}
+           "PYTHONNOUSERSITE": "1", "NPM_CONFIG_UPDATE_NOTIFIER": "false"}
     if home is not None:
         env["HOME"] = str(home)
+    if npm_config_dir is not None:
+        # npm 11 rejects loading the same path as both user and global
+        # configuration, even if it is /dev/null. Use separate private,
+        # empty config files; never inherit the account's npmrc or tokens.
+        env["NPM_CONFIG_USERCONFIG"] = str(npm_config_dir / "user.npmrc")
+        env["NPM_CONFIG_GLOBALCONFIG"] = str(npm_config_dir / "global.npmrc")
     return env
 
 def check_parents(path: Path, owner: int, stop: Path | None = None) -> None:
@@ -176,9 +181,23 @@ def get_native_arch(manager: str, command, runner) -> str:
     return "unknown"
 
 def run_probe(path: Path, args: list[str], home: Path | None = None) -> str:
-    result = subprocess.run([str(path), *args], env=process_env(home),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=8, check=True, text=True)
+    def run(env, cwd=None):
+        return subprocess.run([str(path), *args], env=env, cwd=cwd,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=8, check=True, text=True)
+    if home is None:
+        result = run(process_env())
+    else:
+        # Node/npm/npx probes execute outside the project (no project .npmrc).
+        # Give npm distinct config paths in a fresh private directory, with a
+        # local package marker so npm cannot walk up to a parent project.
+        with tempfile.TemporaryDirectory(prefix=".opened-node-probe.") as tmp:
+            isolated = Path(tmp)
+            for name in ("user.npmrc", "global.npmrc"):
+                (isolated / name).touch(mode=0o600, exist_ok=False)
+            with (isolated / "package.json").open("x") as package:
+                package.write("{}\n")
+            result = run(process_env(home, isolated), cwd=isolated)
     if len(result.stdout) > 4096:
         raise HostError("Unexpected toolchain probe output")
     return result.stdout.strip()

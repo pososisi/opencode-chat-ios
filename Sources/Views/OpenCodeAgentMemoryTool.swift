@@ -7,7 +7,7 @@ enum OpenCodeAgentMemoryTool {
                 throw GatewayError("Agent catalog resource is missing")
             }
             let source = try String(contentsOf: url, encoding: .utf8)
-            return source.replacingOccurrences(of: "import { agentSkillsLookup, obsidianSkillsLookup, referenceIntegrationDisabled } from './agent-skills.mjs'\n", with: "")
+            return source.replacingOccurrences(of: "import { agentSkillsLookup, obsidianSkillsLookup, referenceIntegrationDisabled, projectBookGuidance } from './agent-skills.mjs'\n", with: "")
         }
         return modules.joined(separator: "\n") + "\n" + #"""
         import { createInterface } from 'node:readline'

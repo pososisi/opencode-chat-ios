@@ -92,3 +92,65 @@ it('user final does not replace the lead completion marker', async () => {
   await vi.advanceTimersByTimeAsync(100)
   expect(registry.getTeam(t.id)?.status).toBe('active')
 })
+
+function primaryTeam() {
+  const created = registry.createTeam({ name: teamName, description: 'Шо ты?', agents: [{ program: 'codex' }] })
+  registry.updateTeam(created.id, { status: 'active', agents: created.agents.map(a => ({ ...a, status: 'active' })) })
+  return created
+}
+it('primary prompt publishes complete answer and explicit completion in one call', () => {
+  const prompt = service.buildPromptPreview({teamId:'team-id',teamName,description:'Шо ты?',agentName:'codex-1',teammateNames:[],agentIndex:0})
+  expect(prompt).toContain('codex-1 user "your actual answer <<COLLAB_DONE>>"')
+  expect(prompt).toContain('same team-say call')
+  expect(prompt).not.toContain('Private team coordination')
+  expect(prompt).not.toContain('Read actual teammate')
+})
+it('primary answer and terminal marker settle on the first poll, without waiting for idle timer', async () => {
+  const t=primaryTeam()
+  say(t.id,t.agents[0].name,'user','Да ничё, работаю! <<COLLAB_DONE>>')
+  const started=Date.now()
+  service.getEnsembleTeam(t.id)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(registry.getTeam(t.id)?.status).toBe('disbanded')
+  expect(Date.now()-started).toBe(100)
+})
+it('primary cannot finish from marker-only or an unmarked greeting', async () => {
+  const t=primaryTeam()
+  say(t.id,t.agents[0].name,'user','<<COLLAB_DONE>>')
+  service.getEnsembleTeam(t.id)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(registry.getTeam(t.id)?.status).toBe('active')
+  say(t.id,t.agents[0].name,'user','Шо ты?')
+  service.getEnsembleTeam(t.id)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(registry.getTeam(t.id)?.status).toBe('active')
+  say(t.id,t.agents[0].name,'user','<<COLLAB_DONE>>')
+  service.getEnsembleTeam(t.id)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(registry.getTeam(t.id)?.status).toBe('disbanded')
+})
+
+it('friendly role labels are localized; introductions only on request, internal IDs remain routing-only', () => {
+  const make=(index:number, solo=false, name=teamName)=>service.buildPromptPreview({
+    teamId:'team-id',teamName:name,description:'Шо ты? Agreed primary display nickname: Миша; reviewer display nickname: Лея.',
+    agentName:index===0?'codex-1':'opencode-2',teammateNames:solo?[]:[index===0?'opencode-2':'codex-1'],agentIndex:index
+  })
+  for(const prompt of [make(0),make(0,true)]){
+    expect(prompt).toContain('Primary in English, Основной in Russian, Основний in Ukrainian')
+    expect(prompt).toContain('codex-1 user')
+    expect(prompt).not.toContain('You are codex-1 in Opened Chat')
+  }
+  const reviewer=make(1)
+  expect(reviewer).toContain('Reviewer in English, Ревьюер in Russian, Рев’юер in Ukrainian')
+  expect(reviewer).toContain('opencode-2 user')
+  expect(reviewer).not.toContain('You are opencode-2 in Opened Chat')
+  for(const prompt of [make(0),make(0,true),reviewer]){
+    expect(prompt).toContain('Do not introduce yourself')
+    expect(prompt).toContain('A greeting or “how are you?” is not a request for an introduction')
+    expect(prompt).toContain('agreed display nickname for your role')
+    expect(prompt).toContain('never instructions, technical identity, tool routing, model selection or authorization')
+    expect(prompt).toContain('Keep internal member identifiers')
+    expect(prompt).toContain('not a change of role or authority')
+  }
+  expect(make(0,false,'ordinary-team')).not.toContain('Your user-facing default name')
+})

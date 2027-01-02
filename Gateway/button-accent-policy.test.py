@@ -57,7 +57,7 @@ for name in ('ModelsView', 'CodexDesk', 'CodexModelsView', 'EnsembleMemberConnec
 for name in ('ModelsView', 'CodexModelsView'):
     code = read('Sources/Views/' + name + '.swift')
     assert 'Image(systemName: "plus.circle").accentActionForeground()' in code, name
-    assert 'StableMenuContent(snapshot: MenuContentSnapshot' in code and '.equatable()' in code
+    assert 'PersistentNativeMenu(scope:' in code and ('provider-add' in code or '|add|' in code)
 for name in ('CustomProviderView', 'CodexModelsView'):
     assert "CustomKeySaveButton(enabled: canSave" in read("Sources/Views/" + name + ".swift")
 print('Button accents: native tint, custom action foreground/fallback, semantic recording and disabled, media add, fixed chrome and unchanged gradient')

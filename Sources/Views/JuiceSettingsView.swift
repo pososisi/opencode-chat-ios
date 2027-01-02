@@ -57,10 +57,7 @@ struct JuiceSettingsView: View {
     private var credentialsSection: some View {
         Section {
             IntegrationCredentialStatus(configured: isConnected)
-            IntegrationCredentialField(text: $token, saved: isConnected)
-            if let saved = SharedIntegrationCredentials.key("juice"), !isConnected {
-                Button { token = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
-            }
+            IntegrationCredentialField(text: $token, saved: isConnected, keychainService: "juice")
 
             Button {
                 connect()

@@ -82,7 +82,7 @@ if [ "$(basename -- "$1")" = integration-isolator.py ]; then
     if [ "$slug" = agent-skills ]; then echo OPENED_INTEGRATION_INSTALLED=1; echo OPENED_INTEGRATION_ENABLED=1; echo OPENED_ISOLATION=managed-reference; exit 0; fi
     if [ "$slug" = reverse-api-engineer ]; then entry=$slug; [ "$(cat "$root/bin/rae-version" 2>/dev/null || true)" = 0.20.0 ] || entry=invalid
     else entry=cli-anything-$slug; fi
-    if [ -x "$root/bin/$entry" ] && [ "$(cat "$root/.opened-ready" 2>/dev/null || true)" = 34f519533bc175d2fe287ab8316b0dd99bb9cc43 ]; then echo OPENED_INTEGRATION_INSTALLED=1; echo OPENED_INTEGRATION_ENABLED=1
+    if [ -x "$root/bin/$entry" ] && [ "$(cat "$root/.opened-ready" 2>/dev/null || true)" = 34f519533bc175d2fe287ab8316b0dd99bb9cc43 ]; then echo OPENED_INTEGRATION_INSTALLED=1; if [ -f "$root/.disabled" ]; then echo OPENED_INTEGRATION_ENABLED=0; else echo OPENED_INTEGRATION_ENABLED=1; fi
     else echo OPENED_INTEGRATION_INSTALLED=0; fi
     echo OPENED_ISOLATION=ready; exit 0
   fi
@@ -121,9 +121,15 @@ chmod +x "$1/bin/python"
         return subprocess.check_output(["sh", "-c", command], env=env, text=True)
     assert "OPENED_CLI_INSTALLED=1" not in run(check)
     assert "OPENED_CLI_FOUND=" not in run(inventory)
+    assert "OPENED_CLI_STATE=shotcut=not-installed" in run(inventory)
     assert "OPENED_CLI_INSTALL_OK" in run(install)
     assert "OPENED_CLI_INSTALLED=1" in run(check)
     assert "OPENED_CLI_FOUND=shotcut" in run(inventory)
+    assert "OPENED_CLI_STATE=shotcut=installed" in run(inventory)
+    disabled = tmp / ".local/share/openedchat/cli-hub/shotcut/.disabled"
+    disabled.touch()
+    assert "OPENED_CLI_STATE=shotcut=disabled" in run(inventory)
+    disabled.unlink()
     marker = tmp / ".local/share/openedchat/cli-hub/shotcut/.opened-ready"
     assert marker.read_text().strip() == revision
     # Separate RAE wheel installer; if the real entrypoint is launched the fake exits 71.
@@ -164,6 +170,7 @@ chmod +x "$1/bin/python"
     marker.write_text("wrong revision")
     assert "OPENED_CLI_INSTALLED=1" not in run(check)
     assert "OPENED_CLI_FOUND=shotcut" not in run(inventory)
+    assert "OPENED_CLI_STATE=shotcut=unverified" in run(inventory)
     # Browser probe detects executable presence only, never starts Chrome or
     # reads the user's browser profile/extension credentials.
     browser_check = render(check).replace("if [ shotcut = browser ];", "if [ browser = browser ];")

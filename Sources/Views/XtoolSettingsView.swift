@@ -70,47 +70,49 @@ struct XtoolSettingsView: View {
                 ManagedIntegrationToggle(activation: .reference("xtool", engine: activationEngine), api: activationAPI, directory: directory, parentBusy: busy)
             }
             Section {
-                if !sdkReady && !toolsReady {
+                if !importing && !sdkReady && !toolsReady {
                     Button { confirmation = .install } label: {
                         IntegrationCredentialActionLabel(title: CatalogLanguage.text("Установить", "Install", "Встановити"), busy: busy)
                             .frame(minHeight: 44)
                     }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob)
                 }
-                if !sdkReady && (toolsReady || importing) {
+                if importing || (!sdkReady && toolsReady) {
                     if !archiveAvailable || importing {
                         XtoolImportControl(host: host, disabled: working || checking || installing || lostJob || !availability, onImported: {
                             guard !sdkReady, !working, !installing, !checking else { return }
                             issue = nil; refreshRequested = true; watch = UUID()
                         })
                     }
-                    if !importing {
+                    if !importing && archiveAvailable {
                         Button { confirmation = .install } label: {
                             IntegrationCredentialActionLabel(title: CatalogLanguage.text("Продолжить", "Continue", "Продовжити"), busy: busy)
                                 .frame(minHeight: 44)
                         }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || !availability || lostJob || !archiveAvailable)
                     }
                 }
-                statusRow
-                if let issue {
-                    Text(verbatim: L10n.diagnostic(issue))
-                        .font(.footnote).foregroundStyle(.red).textSelection(.enabled)
-                }
-                Button { refreshRequested = true; watch = UUID() } label: {
-                    Label("Проверить состояние", systemImage: "arrow.clockwise")
-                }.disabled(working || importing || !availability)
-                if lostJob {
-                    Button(role: .destructive) { confirmation = .reset } label: {
-                        Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
+                if !importing {
+                    statusRow
+                    if let issue {
+                        Text(verbatim: L10n.diagnostic(issue))
+                            .font(.footnote).foregroundStyle(.red).textSelection(.enabled)
                     }
-                }
-                if legacyGateway && !sdkReady {
-                    Text(verbatim: CatalogLanguage.text("Обновите сервер, чтобы устанавливать инструменты и SDK отдельно.", "Update the server to install tools and SDK separately.", "Оновіть сервер, щоб встановлювати інструменти й SDK окремо.")).font(.caption).foregroundStyle(.secondary)
-                }
-                if !availability {
-                    Text(verbatim: CatalogLanguage.text("Обновите сервер или проверьте подключение.",
-                                                        "Update the server or check the connection.",
-                                                        "Оновіть сервер або перевірте підключення."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Button { refreshRequested = true; watch = UUID() } label: {
+                        Label("Проверить состояние", systemImage: "arrow.clockwise")
+                    }.disabled(working || importing || !availability)
+                    if lostJob {
+                        Button(role: .destructive) { confirmation = .reset } label: {
+                            Label(CatalogLanguage.text("Сбросить локальный статус", "Reset local status", "Скинути локальний стан"), systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                    if legacyGateway && !sdkReady {
+                        Text(verbatim: CatalogLanguage.text("Обновите сервер, чтобы устанавливать инструменты и SDK отдельно.", "Update the server to install tools and SDK separately.", "Оновіть сервер, щоб встановлювати інструменти й SDK окремо.")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !availability {
+                        Text(verbatim: CatalogLanguage.text("Обновите сервер или проверьте подключение.",
+                                                            "Update the server or check the connection.",
+                                                            "Оновіть сервер або перевірте підключення."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             } header: { Text(verbatim: CatalogLanguage.text("На сервере", "On server", "На сервері")) }
             if !output.isEmpty {
@@ -136,6 +138,13 @@ struct XtoolSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watch) {
             await observe()
+        }
+        .onChange(of: importing) { active in
+            // Import owns this card while its journal is live; do not leave
+            // an obsolete setup spinner running underneath the transfer.
+            if active { checking = false }
+            else { refreshRequested = true }
+            watch = UUID()
         }
         .onChange(of: scope) { _ in
             issue = nil; output = ""; toolsReady = false; sdkReady = false; sdkMissing = false; archiveAvailable = false

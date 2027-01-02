@@ -31,16 +31,20 @@ enum OpenedMenuEvidence {
             guard project != nil else { return Result(state: .unverified) }
             guard codemagic.isProjectConnected(project) else { return Result(state: .notConfigured) }
             return Result(state: codemagic.isAvailable ? .configured : .disabled)
-        case "openai-voice": return voice(store.openAIVoiceKeyPresent, .openAI, .openAI)
-        case "groq": return voice(store.groqKeyPresent, .groq, .groq)
-        case "speechmatics": return voice(store.speechmaticsKeyPresent, .speechmatics, .speechmatics)
-        case "deepgram": return voice(store.deepgramKeyPresent, .deepgram, .deepgram)
+        case "openai-voice": return voice(store.openAIVoiceKeyPresent, .openAI, nil)
+        case "groq": return voice(store.groqKeyPresent, .groq, nil)
+        case "speechmatics": return voice(store.speechmaticsKeyPresent, .speechmatics, nil)
+        case "deepgram": return voice(store.deepgramKeyPresent, .deepgram, nil)
         case "tinyasr": return Result(state: TinyASRVoiceSettings.modelsAvailable ? .enabled : .notConfigured)
         case "apple-voice": return voice(true, .system, nil)
         case "elevenlabs": return voice(store.elevenLabsKeyPresent, .elevenLabs, nil)
         case "supertonic": return voice(SupertonicVoiceClient.isInstalled, .supertonic, nil)
         case "azure-speech": return voice(store.azureSpeechKeyPresent, .azureSpeech, nil)
-        case "assemblyai": return voice(AssemblyAIClient.hasKey, nil, .assemblyAI)
+        case "assemblyai": return Result(state: .unsupported)
+        case "voicestudio":
+            guard let snapshot = VoiceStudioPreferences.snapshot else { return Result(state: .notConfigured) }
+            let enabled = snapshot.ttsReady && snapshot.ttsAuthorized && store.effectiveAgentVoiceProvider == .voiceStudio
+            return Result(state: enabled ? .enabled : snapshot.ttsReady ? .configured : .unverified)
         case "cloudflare" where api == nil:
             return local(store.cloudflareConnected, store.cloudflareIntegrationEnabled)
         case "juice" where api == nil:

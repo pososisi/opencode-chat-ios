@@ -1,93 +1,78 @@
-import AVFoundation
-import Speech
+import Combine
 import SwiftUI
 
+/// Compatibility controller for older dictation views. It shares the exact
+/// TinyASR microphone owner and capture path used by voice messages; there is
+/// no Apple Speech or remote recognizer fallback.
 @MainActor
 final class CodexDictation: ObservableObject {
-    @Published var recording = false
+    @Published private(set) var recording = false
     @Published var problem: String?
-    private let engine = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private var installed = false
+    @Published private(set) var failedVoiceDraft: VoiceMessageDraft?
+    private let recorder = VoiceMessageRecorder()
+    private var work: Task<Void, Never>?
+    private var observation: AnyCancellable?
     private var ticket = UUID()
+    private var updateText: ((String) -> Void)?
 
     func start(_ update: @escaping (String) -> Void) {
+        guard !recording, !VoiceMessageRecorder.microphoneInUse else { return }
+        work?.cancel()
+        recorder.cancel()
+        observation?.cancel()
         problem = nil
-        let token = UUID()
-        ticket = token
+        failedVoiceDraft = nil
+        updateText = update
+        ticket = UUID()
+        let token = ticket
         recording = true
-        SFSpeechRecognizer.requestAuthorization { status in
-            DispatchQueue.main.async {
-                guard self.ticket == token else { return }
-                guard status == .authorized else {
-                    self.problem = L10n.text("Разрешите распознавание речи в настройках iPhone")
-                    self.stop()
-                    return
-                }
-                AVAudioSession.sharedInstance().requestRecordPermission { allowed in
-                    DispatchQueue.main.async {
-                        guard self.ticket == token else { return }
-                        guard allowed else {
-                            self.problem = L10n.text("Разрешите доступ к микрофону")
-                            self.stop()
-                            return
-                        }
-                        self.begin(token, update)
-                    }
-                }
+        observation = recorder.$transcript.sink { [weak self] text in
+            // The recorder publishes on the main actor. Drop stale updates
+            // after a stop/restart, even if the Combine sink was already queued.
+            Task { @MainActor in
+                guard let self, self.ticket == token, self.recording else { return }
+                self.updateText?(text)
             }
         }
-    }
-
-    private func begin(_ token: UUID, _ update: @escaping (String) -> Void) {
-        guard let recognizer = SFSpeechRecognizer(locale: L10n.locale),
-              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            problem = L10n.text("Локальная диктовка недоступна для выбранного языка. Используйте микрофон клавиатуры.")
-            stop()
-            return
-        }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement)
-            try session.setActive(true)
-            let node = engine.inputNode
-            let format = node.outputFormat(forBus: 0)
-            guard format.channelCount > 0 && format.sampleRate > 0 else { throw GatewayError(L10n.text("Микрофон недоступен")) }
-            let stream = SFSpeechAudioBufferRecognitionRequest()
-            stream.requiresOnDeviceRecognition = true
-            stream.shouldReportPartialResults = true
-            request = stream
-            node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                stream.append(buffer)
+        work = Task { @MainActor in
+            await recorder.begin()
+            guard !Task.isCancelled, ticket == token else { return }
+            guard recorder.isRecording else {
+                problem = recorder.problem
+                observation?.cancel()
+                observation = nil
+                recording = false
+                updateText = nil
+                return
             }
-            installed = true
-            task = recognizer.recognitionTask(with: stream) { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, self.ticket == token else { return }
-                    if let result { update(result.bestTranscription.formattedString) }
-                    if let error { self.problem = error.localizedDescription }
-                    if error != nil || result?.isFinal == true { self.stop() }
-                }
-            }
-            engine.prepare()
-            try engine.start()
-        } catch {
-            problem = error.localizedDescription
-            stop()
         }
     }
 
     func stop() {
         guard recording else { return }
-        ticket = UUID()
-        engine.stop()
-        if installed { engine.inputNode.removeTap(onBus: 0); installed = false }
-        request?.endAudio()
-        task?.cancel()
-        request = nil
-        task = nil
         recording = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        observation?.cancel()
+        observation = nil
+        ticket = UUID()
+        let token = ticket
+        work?.cancel()
+        let update = updateText
+        updateText = nil
+        guard recorder.isRecording else {
+            recorder.cancel()
+            return
+        }
+        work = Task { @MainActor in
+            let draft = await recorder.finish()
+            guard !Task.isCancelled, ticket == token else { return }
+            guard let draft else { problem = recorder.problem; return }
+            let text = draft.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                failedVoiceDraft = draft
+                problem = recorder.problem
+                return
+            }
+            update?(text)
+        }
     }
 }

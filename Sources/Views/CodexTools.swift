@@ -87,6 +87,28 @@ struct CodexFiles: View {
         accessError = nil
     }
 
+    private var folderMenu: some View {
+        let server = api.nativeAuthScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.item("files.projects", L10n.text("Папка проектов"), symbol: "folder", checked: root == permittedRoot,
+                  enabled: !permittedRoot.isEmpty && !checkingAccess) {
+            guard !checkingAccess, !permittedRoot.isEmpty else { return }
+            resetAccess(); chosenRoot = permittedRoot
+        }
+        tree.item("files.root", L10n.text("Корень сервера"), symbol: "server.rack", checked: root == "/", enabled: !checkingAccess) {
+            guard !checkingAccess else { return }; choosePath("/")
+        }
+        tree.item("files.absolute", L10n.text("Абсолютный путь"), symbol: "folder.badge.questionmark", enabled: !checkingAccess) {
+            guard !checkingAccess else { return }; directoryInput = root; askDirectory = true
+        }
+        return PersistentNativeMenu(scope: server + "|files", tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && api.nativeAuthScope == server
+        }, accessibilityTitle: L10n.text("Выбрать папку")) {
+            Image(systemName: "folder.badge.gearshape").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
+    }
+
     var body: some View {
         let importScope = api.nativeAuthScope
         let importRoot = root
@@ -171,18 +193,7 @@ struct CodexFiles: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                Menu {
-                    Button { resetAccess(); chosenRoot = permittedRoot } label: {
-                        Label("Папка проектов", systemImage: root == permittedRoot ? "checkmark" : "folder")
-                    }.disabled(permittedRoot.isEmpty || checkingAccess)
-                    Button { choosePath("/") } label: {
-                        Label("Корень сервера", systemImage: root == "/" ? "checkmark" : "server.rack")
-                    }.disabled(checkingAccess)
-                    Button { directoryInput = root; askDirectory = true } label: {
-                        Label("Абсолютный путь", systemImage: "folder.badge.questionmark")
-                    }.disabled(checkingAccess)
-                } label: { Image(systemName: "folder.badge.gearshape").accentActionForeground() }
-                .accessibilityLabel("Выбрать папку")
+                folderMenu
             }
         }
     }

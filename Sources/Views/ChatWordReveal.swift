@@ -64,8 +64,7 @@ struct ChatWordReveal<Content: View>: View {
     }
 
     private var immediateSnapshot: Bool {
-        scope?.isEnsembleSnapshot == true &&
-            (text.utf8.count >= 1200 || text.contains("```") || text.contains("~~~"))
+        scope?.isEnsembleSnapshot == true && !EnsembleWordRevealPolicy.shouldAnimate(text)
     }
 
     private var display: String {
@@ -102,6 +101,26 @@ struct ChatWordReveal<Content: View>: View {
         shown = previous
         guard previous != text else { return }
 
+        if scope.isEnsembleSnapshot {
+            // A delivered snapshot gets a brief, bounded word reveal. This
+            // is animation only; lifecycle is driven by server observations.
+            guard let plan = EnsembleWordRevealPolicy.plan(text: text, previous: previous) else {
+                shown = text
+                scope.ledger.set(text, for: key)
+                return
+            }
+            for (index, value) in plan.frames.enumerated() {
+                guard !Task.isCancelled else { return }
+                shown = value
+                scope.ledger.set(value, for: key)
+                if index + 1 < plan.frames.count {
+                    do { try await Task.sleep(nanoseconds: plan.delayNanoseconds) }
+                    catch { return }
+                }
+            }
+            return
+        }
+
         var index = text.index(text.startIndex, offsetBy: previous.count)
         var boundaries: [String.Index] = []
         // Preserve newlines, Markdown syntax and Unicode word boundaries.
@@ -112,8 +131,8 @@ struct ChatWordReveal<Content: View>: View {
         }
         if boundaries.isEmpty { boundaries.append(text.endIndex) }
         // At most ~12 updates for an arbitrarily large server snapshot.
-        let frames = scope.isEnsembleSnapshot ? 4 : 12
-        let delay: UInt64 = scope.isEnsembleSnapshot ? 16_000_000 : 24_000_000
+        let frames = 12
+        let delay: UInt64 = 24_000_000
         let stride = max(1, (boundaries.count + frames - 1) / frames)
         var count = 0
         while count < boundaries.count {

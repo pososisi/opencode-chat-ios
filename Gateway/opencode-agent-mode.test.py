@@ -40,7 +40,7 @@ assert "checked: value" in access and "planByDefault = !value" in access
 assert "agent: session.agent.flatMap" in view
 assert "let pendingSession = currentSession" in view
 assert "agent: pending.agent.flatMap" not in view
-assert "send(forcePrompt: true)" in view
+assert "performSend(text: text, files: [], forcePrompt: true)" in view
 assert "switchOpenCodeAgent(sessionID: expected, to: mode)" in view
 assert "&& !switchingAccess" in view
 print("OpenCode native agent mode: profile default, confirmed new and existing sessions, no permission-policy rewrites, idle-only switching")

@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import UniformTypeIdentifiers
 import PhotosUI
 import CryptoKit
@@ -134,12 +135,14 @@ private struct DeskVoiceReference: Equatable {
 }
 
 private struct DeskMessage: Identifiable, Equatable {
-    enum Kind: Equatable { case user, assistant, tool, command, error, browser }
+    enum Kind: Equatable { case user, assistant, tool, command, error, browser, pluginAttachment }
     let id: String
     let kind: Kind
     let text: String
     var modelLabel: String? = nil
+    var ensembleSender: EnsembleMemberPresentation? = nil
     var complete = true
+    var allowsProjectAttachment = false
     var toolSymbol: String? = nil
     var toolStatus: ChatIntegrationStatus? = nil
     var browser: SteelBrowserActivity? = nil
@@ -147,10 +150,16 @@ private struct DeskMessage: Identifiable, Equatable {
     var moviePoster: Data? = nil
     var voice: DeskVoiceReference? = nil
     var voiceData: Data? = nil
+    var voiceNote: VoiceNoteRecord? = nil
+    // Private semantic input from an exact managed receipt; never rendered.
+    var voiceTranscript: String? = nil
+    var voiceReceiptTurnID: String? = nil
+    var pluginAttachment: NativePluginAttachment? = nil
 }
 private final class DeskFinalReplyCache {
     private var outputs: [String: [CodexJSON]] = [:]
     private var order: [String] = []
+    private var terminalTurns = Set<String>()
     private var scope = ""
     func reconciled(_ turns: [CodexJSON], scope key: String) -> [CodexJSON] {
         guard key == scope else { return turns }
@@ -169,22 +178,29 @@ private final class DeskFinalReplyCache {
                 } else { items.append(reply) }
             }
             merged["items"] = items
-            if ["inProgress", "running", "pending", "queued", "stopping"].contains(turn["status"] as? String ?? "") {
+            if terminalTurns.contains(id),
+               ["inProgress", "running", "pending", "queued", "stopping"].contains(turn["status"] as? String ?? "") {
                 merged["status"] = "completed"
             }
             return merged
         }
     }
-    func remember(_ turns: [CodexJSON], scope key: String) {
-        if scope != key { scope = key; outputs.removeAll(); order.removeAll() }
-        for turn in turns where ["completed", "finished", "success"].contains(turn["status"] as? String ?? "") {
-            guard let id = turn["id"] as? String else { continue }
+    func remember(_ turns: [CodexJSON], scope key: String, retainRunning: Bool = false) {
+        if scope != key { scope = key; outputs.removeAll(); order.removeAll(); terminalTurns.removeAll() }
+        for turn in turns {
+            let terminal = ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")
+            guard (terminal || retainRunning), let id = turn["id"] as? String else { continue }
             let replies = (turn["items"] as? [CodexJSON] ?? []).filter(Self.visible)
             guard !replies.isEmpty else { continue }
             if outputs[id] == nil { order.append(id) }
             outputs[id] = replies
+            if terminal { terminalTurns.insert(id) }
         }
-        while order.count > 12 { outputs.removeValue(forKey: order.removeFirst()) }
+        while order.count > 12 {
+            let oldest = order.removeFirst()
+            outputs.removeValue(forKey: oldest)
+            terminalTurns.remove(oldest)
+        }
     }
     private static func visible(_ item: CodexJSON) -> Bool {
         item["type"] as? String == "agentMessage" &&
@@ -206,6 +222,7 @@ private final class DeskReadInternals {
 }
 
 struct CodexDesk: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ipaJob = ""
@@ -215,6 +232,11 @@ struct CodexDesk: View {
     @ObservedObject private var engines = EngineRegistry.shared
     @ObservedObject private var integrationMenuState = ProjectIntegrationMenuState.shared
     @StateObject private var voiceNotes = VoiceMessageRecorder()
+    @State private var voiceNoteRevision = 0
+    @ObservedObject private var agentVoiceReplies = AgentVoiceReplies.shared
+    @State private var agentVoiceObservedScope = ""
+    @State private var agentVoiceObservedConversation = ""
+    @State private var agentVoiceFinalMessageIDs: Set<String> = []
     @EnvironmentObject private var store: AppStore
     @State private var submittedModelSnapshots: [String: String] = [:]
     @State private var library = DeskLibrary()
@@ -277,6 +299,9 @@ struct CodexDesk: View {
     }
     @State private var confirmNativeTurn = false
     @State private var sendIssue: String?
+    @State private var pendingVoice: VoiceNoteRecord?
+    @State private var pendingVoiceScope = ""
+    @State private var confirmedVoiceHistory = false
     @State private var id = ""
     @State private var threadTitle = ""
     @State private var restoredCanChooseProvider = false
@@ -305,6 +330,9 @@ struct CodexDesk: View {
     @State private var retry = false
     @State private var poll = UUID()
     @State private var readInternals = DeskReadInternals()
+    @State private var ensembleTraceWorker = DeskLatestSnapshotWorker<[CodexJSON], [SessionProgress]>()
+    @State private var ensembleStage: EnsembleClientStage = .submitting
+    @State private var ensemblePrimary = false
     private var readReceipt: UUID {
         get { readInternals.receipt }
         nonmutating set { readInternals.receipt = newValue }
@@ -455,22 +483,33 @@ struct CodexDesk: View {
                 }
             }
             .sheet(isPresented: $creating) {
-                NewProjectView(loadRoot: { home }, createFolder: { root, name in
-                    let result = try await api.call("project/create", ["name": name])
-                    guard let path = result["path"] as? String else { throw WorkspaceError.invalidPath }
-                    return path
-                }, onPick: { path in
-                    folders = ProjectLayout.ordered(folders + [path], root: home)
-                    folder = path
+                NewProjectView(loadRoot: { home }, currentScope: { api.nativeAuthScope }, createFolder: { root, name, scope in
+                    do {
+                        return try await api.createFreshProject(root: root, name: name, expectedScope: scope)
+                    } catch {
+                        // The server may have created a directory before book
+                        // setup failed. Refresh read-only; never retry CREATE.
+                        if api.nativeAuthScope == scope, !Task.isCancelled { await refresh() }
+                        throw error
+                    }
+                }, onPick: { created, scope in
+                    guard api.nativeAuthScope == scope else { return }
+                    folders = ProjectLayout.ordered(folders + [created.path], root: home)
+                    folder = created.path
                     creating = false
-                    Task { await refresh() }
+                    if created.book == .legacyServer {
+                        api.error = CatalogLanguage.text("Проект создан, но старый сервер не подтвердил создание книги. Обновите сервер и при необходимости подключите Obsidian из меню чата.", "Project created, but the older server did not confirm its book. Update the server and, if needed, connect Obsidian from the chat menu.", "Проєкт створено, але старий сервер не підтвердив створення книги. Оновіть сервер і за потреби підключіть Obsidian з меню чату.")
+                    }
+                    Task { if api.nativeAuthScope == scope { await refresh() } }
                 })
             }
         }
         .onChange(of: showingThread) { visible in
             returnRefreshTask?.cancel()
             returnRefreshTask = nil
+            if visible && !api.busy { restorePendingVoice() }
             if !visible {
+                cancelAgentVoiceReplies()
                 focus = false
                 voiceNotes.cancel()
                 returnRefreshTask = Task {
@@ -481,6 +520,12 @@ struct CodexDesk: View {
                 }
             }
         }
+        .onChange(of: api.nativeAuthScope) { _ in
+            if showingThread && !api.busy { restorePendingVoice() } else { pendingVoice = nil; pendingVoiceScope = "" }
+            observeAgentVoiceReplies()
+        }
+        .onChange(of: agentVoiceReplies.revision) { _ in observeAgentVoiceReplies() }
+        .onChange(of: api.busy) { busy in if !busy { observeAgentVoiceReplies() } }
         .onChange(of: api.providerID) { _ in
             guard !api.multiProviderSupported else { return }
             listRefreshID = UUID()
@@ -518,7 +563,9 @@ struct CodexDesk: View {
                     if active.isEmpty { Task { await reload(); poll = UUID() } }
                 }
             }
+            if next != .active { cancelAgentVoiceReplies() }
             if next == .background { voiceNotes.cancel() }
+            if next == .active { observeAgentVoiceReplies() }
         }
         .sheet(isPresented: $showFile) {
             DocumentPicker { urls in
@@ -527,16 +574,21 @@ struct CodexDesk: View {
             }.ignoresSafeArea()
         }
         .modifier(TelegramSessionWarningModifier(warning: $showTelegramSessionWarning, api: api, directory: currentFolder))
+        .onReceive(NotificationCenter.default.publisher(for: .openedVoiceNoteChanged)) { _ in voiceNoteRevision &+= 1 }
         .onChange(of: voiceNotes.busy) { recording in
             if recording {
+                cancelAgentVoiceReplies()
                 NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
                 focus = false; showAttachmentPopup = false
-            }
+            } else { observeAgentVoiceReplies() }
         }
         .onChange(of: active) { turn in
             if !turn.isEmpty { voiceNotes.cancel() }
+            else { observeAgentVoiceReplies() }
         }
         .onDisappear {
+            cancelAgentVoiceReplies()
+            ensembleTraceWorker.reset()
             returnRefreshTask?.cancel()
             voiceNotes.cancel()
         }
@@ -556,19 +608,39 @@ struct CodexDesk: View {
             let expected = id
             let server = api.serverAddress
             let opening = selection
-            let archived = await ProcessHistory.loadQueued(backend: "codex", server: server, sessionID: store.storageKey(expected))
-            guard !Task.isCancelled, selection == opening, id == expected,
-                  api.serverAddress == server, !resumed else { return }
-            processHistory = archived
-            await reload()
+            let storageID = store.storageKey(expected)
+            let scope = readScope
+            if api.engineID == "ensemble" {
+                // A disk backlog is not a reason to postpone authoritative
+                // history or an already-running team.
+                async let archived = ProcessHistory.loadQueued(backend: "codex", server: server, sessionID: storageID)
+                await reload()
+                let older = await archived
+                guard !Task.isCancelled, selection == opening, id == expected,
+                      api.serverAddress == server, readScope == scope else { return }
+                let merged = ProcessHistory.merge(old: older, fresh: processHistory)
+                if processHistory != merged { processHistory = merged }
+            } else {
+                let archived = await ProcessHistory.loadQueued(backend: "codex", server: server, sessionID: storageID)
+                guard !Task.isCancelled, selection == opening, id == expected,
+                      api.serverAddress == server, readScope == scope, !resumed else { return }
+                processHistory = archived
+                await reload()
+            }
         }
         .onChange(of: active) { _ in poll = UUID() }
         .task(id: poll) {
             guard !active.isEmpty else { return }
             var failures = 0
+            var immediate = api.engineID == "ensemble"
             while !Task.isCancelled && !active.isEmpty {
-                let delay: UInt64 = (awaitingFinalResponse || api.engineID == "ensemble") ? 700_000_000 : 2_000_000_000
-                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                if !immediate {
+                    let delay: UInt64 = api.engineID == "ensemble" && failures > 0
+                        ? UInt64(min(5, failures + 1)) * 1_000_000_000
+                        : (awaitingFinalResponse || api.engineID == "ensemble") ? 700_000_000 : 2_000_000_000
+                    do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                }
+                immediate = false
                 guard !Task.isCancelled, !active.isEmpty else { return }
                 await reload(quiet: true)
                 guard !Task.isCancelled else { return }
@@ -583,28 +655,38 @@ struct CodexDesk: View {
     }
 
     private var mainMenu: some View {
-        StableMenuContent(snapshot: MenuContentSnapshot(
-            integrationMenuState.snapshot.menuContent(for: selectedIntegrationProject).values,
-            chatSort.rawValue, pinnedOnly, AppLanguage.current.code
-        )) {
-        Menu {
-            WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly)
-            Divider()
+        let server = api.nativeAuthScope
+        let projectID = selectedIntegrationProject?.scopedID
+        let projectPath = selectedIntegrationProject?.scopedCanonical
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly).append(to: &tree)
+        tree.section { section in
             ProjectIntegrationMenu(project: selectedIntegrationProject, bindRepo: { repo in
                 guard let project = selectedIntegrationProject else { return }
                 GitHubStore.shared.bind(project: project, repo: repo)
-            }, present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot)
-        } label: {
+            }, present: { projectIntegration = $0 }, snapshot: integrationMenuState.snapshot).append(to: &section)
+        }
+        let guarded = tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && api.nativeAuthScope == server && selectedIntegrationProject?.scopedID == projectID && selectedIntegrationProject?.scopedCanonical == projectPath
+        }
+        return PersistentNativeMenu(scope: server + "|chat-list|" + (projectID ?? "") + "|" + (projectPath ?? ""), tree: guarded, accessibilityTitle: L10n.text("Ещё")) {
             Image(systemName: "ellipsis").accentActionForeground().font(.system(size: 18, weight: .semibold))
-        }.accessibilityLabel("Ещё")
-        }.equatable()
+                .frame(minWidth: 32, minHeight: 32)
+        }
     }
 
     private var projectSelector: some View {
-        ProjectPickerAnchor(expanded: $projectsExpanded, onDismiss: {
+        let server = api.nativeAuthScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        func isCurrent() -> Bool {
+            EngineRegistry.shared.activeProfile?.id == profile && api.nativeAuthScope == server
+        }
+        return ProjectPickerAnchor(expanded: $projectsExpanded, scope: server + "|" + (profile?.uuidString ?? ""), onDismiss: {
             guard pendingProjectCreation else { return }
+            guard isCurrent() else { pendingProjectCreation = false; return }
             pendingProjectCreation = false
-            DispatchQueue.main.async { creating = true }
+            DispatchQueue.main.async { if isCurrent() { creating = true } }
         }) {
                 HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up.fill")
@@ -625,11 +707,13 @@ struct CodexDesk: View {
         } content: {
             let paths = projects
             ProjectPickerPanel(canCreate: api.projectsEnabled, rowCount: paths.count, create: {
+                    guard isCurrent(), api.projectsEnabled else { return }
                     pendingProjectCreation = true
                     projectsExpanded = false
                 }) {
                     ForEach(paths, id: \.self) { path in
                         Button {
+                            guard isCurrent(), projects.contains(path) else { projectsExpanded = false; return }
                             folder = path
                             projectsExpanded = false
                         } label: {
@@ -642,6 +726,40 @@ struct CodexDesk: View {
 
     private func projectName(_ path: String) -> String {
         ProjectLayout.title(path)
+    }
+
+    private func chatContextRow(_ entry: DeskEntry) -> some View {
+        let server = api.nativeAuthScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let project = currentFolder
+        func current() -> DeskEntry? {
+            guard api.nativeAuthScope == server, EngineRegistry.shared.activeProfile?.id == profile, currentFolder == project else { return nil }
+            return entries.first { $0.id == entry.id && $0.folder == entry.folder }
+        }
+        return StableMenuContent(snapshot: MenuContentSnapshot(server, profile, project, entry.id, entry.title,
+            entry.created ?? entry.updated, library.pins.contains(entry.id), removeChatTitle, AppLanguage.current.code, paletteRevision)) {
+            Button {
+                if let fresh = current() { open(fresh, at: fresh.folder) }
+            } label: {
+                WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
+                                 updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
+            }.buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    guard current() != nil else { return }
+                    if library.pins.contains(entry.id) { library.pins.removeAll { $0 == entry.id } }
+                    else { library.pins.append(entry.id) }
+                    persist()
+                } label: {
+                    Label(library.pins.contains(entry.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
+                          systemImage: library.pins.contains(entry.id) ? "pin.slash" : "pin")
+                }
+                Button("Скопировать название") { if let fresh = current() { UIPasteboard.general.string = fresh.title } }
+                Button(role: .destructive) { if let fresh = current() { requestListRemoval(fresh) } } label: {
+                    Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
+                }
+            }
+        }.equatable()
     }
 
     private var chatsList: some View {
@@ -685,24 +803,7 @@ struct CodexDesk: View {
                     }
                 } else {
                     ForEach(filtered) { entry in
-                        Button { open(entry, at: entry.folder) } label: {
-                            WorkspaceChatRow(title: entry.title, reference: "cod_" + String(entry.id.suffix(4)),
-                                             updated: entry.created ?? entry.updated, pinned: library.pins.contains(entry.id))
-                        }.buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                if library.pins.contains(entry.id) { library.pins.removeAll { $0 == entry.id } }
-                                else { library.pins.append(entry.id) }
-                                persist()
-                            } label: {
-                                Label(library.pins.contains(entry.id) ? CatalogLanguage.text("Открепить", "Unpin", "Відкріпити") : CatalogLanguage.text("Закрепить", "Pin", "Закріпити"),
-                                      systemImage: library.pins.contains(entry.id) ? "pin.slash" : "pin")
-                            }
-                            Button("Скопировать название") { UIPasteboard.general.string = entry.title }
-                            Button(role: .destructive) { requestListRemoval(entry) } label: {
-                                Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
-                            }
-                        }
+                        chatContextRow(entry)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) { requestListRemoval(entry) } label: {
                                 Label(removeChatTitle, systemImage: api.engineID == "codex" ? "trash" : "archivebox")
@@ -747,12 +848,14 @@ struct CodexDesk: View {
         guard !api.busy, api.supportsThreadManagement, !(entry.id == id && !active.isEmpty),
               recent.contains(where: { $0.id == entry.id && $0.provider == entry.provider }) else { return }
         let server = api.serverAddress, profile = api.profileScope
+        let voiceStorageScope = api.nativeAuthScope
         let provider = entry.provider ?? api.providerID
         let method = api.engineID == "codex" ? "thread/delete" : "thread/archive"
         var params: CodexJSON = ["threadId": entry.id]
         if api.multiProviderSupported { params["openedProvider"] = provider }
         api.run {
             _ = try await api.call(method, params)
+            if method == "thread/delete" { VoiceNoteStore.removeConversation(scope: voiceStorageScope, conversationID: entry.id) }
             guard server == api.serverAddress, profile == api.profileScope else { return }
             listRefreshID = UUID()
             listLoading = false
@@ -808,6 +911,7 @@ struct CodexDesk: View {
         guard selectedProcessID == active, !active.isEmpty, !awaitingFinalResponse else { return nil }
         return {
             guard !active.isEmpty, !awaitingFinalResponse else { return }
+            cancelAgentVoiceReplies()
             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
         }
     }
@@ -829,6 +933,7 @@ struct CodexDesk: View {
                            readOnly: $readOnly, nativeMode: nativeModeBinding,
                            accessLocked: loading || retry || confirmNativeTurn || voiceNotes.busy,
                            chatScope: id + "|" + currentFolder,
+                           bookProject: projects.contains(currentFolder) && ProjectLayout.isDirectChild(currentFolder, root: home) ? currentFolder : nil,
                            actionScopeIsCurrent: {
                                id == menuChat && selection == menuOpening && currentFolder == menuFolder && api.nativeAuthScope == menuServer
                            },
@@ -876,9 +981,11 @@ struct CodexDesk: View {
     private func removeCurrentChat() {
         guard checkChatManagement() else { return }
         let target = id, opening = selection, provider = api.providerID, scope = api.menuReceiptScope
+        let voiceStorageScope = api.nativeAuthScope
         let method = api.engineID == "codex" ? "thread/delete" : "thread/archive"
         api.run {
             _ = try await api.call(method, ["threadId":target])
+            if method == "thread/delete" { VoiceNoteStore.removeConversation(scope: voiceStorageScope, conversationID: target) }
             guard id == target, selection == opening, provider == api.providerID, scope == api.menuReceiptScope else { return }
             listRefreshID = UUID()
             listLoading = false
@@ -906,7 +1013,7 @@ struct CodexDesk: View {
                             }
                         } else if retry {
                             Button("Загрузить ещё раз") { Task { await reload(); poll = UUID() } }.disabled(api.busy)
-                        } else if messages.isEmpty && active.isEmpty && !finalResponseMissing {
+                        } else if messages.isEmpty && pendingVoice == nil && active.isEmpty && !finalResponseMissing {
                             ChatEmptyState(title: threadTitle.isEmpty ? L10n.text("Новый чат") : threadTitle, model: api.modelTitle(api.model),
                                            provider: api.providerName)
                         }
@@ -915,6 +1022,7 @@ struct CodexDesk: View {
                             transcriptRow(item)
                                 .environment(\.chatWordScope, wordScope(for: item))
                         }
+                        pendingVoiceRow
                         if finalResponseMissing && active.isEmpty && !retry {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(verbatim: CatalogLanguage.text("Ответ завершён, но текст от сервера пока не получен.", "The turn completed, but the response text has not arrived yet.", "Відповідь завершено, але текст із сервера ще не отримано.")).font(.footnote).foregroundStyle(.secondary)
@@ -933,7 +1041,8 @@ struct CodexDesk: View {
                             } label: {
                                 HStack(spacing: 7) {
                                     ThinkingGlyph(size: 15)
-                                    Text(verbatim: awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text("Думаю…"))
+                                    Text(verbatim: api.engineID == "ensemble" ? ensembleStageTitle
+                                        : awaitingFinalResponse ? CatalogLanguage.text("Получаем ответ…", "Receiving response…", "Отримуємо відповідь…") : L10n.text("Думаю…"))
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(AppTheme.working)
                                     Image(systemName: "chevron.right").font(.caption2)
@@ -945,7 +1054,7 @@ struct CodexDesk: View {
                         } else if api.engineID == "ensemble" && api.busy && messages.last?.id.hasPrefix("pending:") == true {
                             HStack(spacing: 7) {
                                 ThinkingGlyph(size: 15)
-                                Text(verbatim: CatalogLanguage.text("Запускаем команду…", "Starting team…", "Запускаємо команду…"))
+                                Text(verbatim: ensembleStageTitle)
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(AppTheme.working)
                             }
@@ -995,6 +1104,7 @@ struct CodexDesk: View {
             }
             .simultaneousGesture(TapGesture().onEnded { focus = false })
             .onChange(of: messages.count) { _ in followIfNeeded(proxy) }
+            .onChange(of: pendingVoice?.id) { _ in followIfNeeded(proxy) }
             .onChange(of: active) { _ in followIfNeeded(proxy) }
             .onChange(of: focus) { _ in followIfNeeded(proxy) }
             .onChange(of: ipaPath) { _ in followIfNeeded(proxy) }
@@ -1027,24 +1137,35 @@ struct CodexDesk: View {
 
     @ViewBuilder
     private func transcriptRow(_ item: DeskMessage) -> some View {
+        let _ = voiceNoteRevision
         switch item.kind {
         case .user:
             VStack(alignment: .trailing, spacing: 6) {
                 if item.movie != nil || item.moviePoster != nil {
                     DeskSentMovieTile(project: currentFolder, reference: item.movie, initialPoster: item.moviePoster)
                 }
-                if item.voice != nil || item.voiceData != nil {
+                if let note = item.voiceNote {
+                    deskStoredVoiceTile(note, isUser: true)
+                } else if item.voice != nil || item.voiceData != nil {
                     deskVoiceTile(item).disabled(voiceNotes.busy)
+                } else if !item.text.isEmpty {
+                    MessageBubble(isUser: true, text: item.text)
                 }
-                if !item.text.isEmpty { MessageBubble(isUser: true, text: item.text) }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
-            let visibleText = ChatContextTitle.stripping(from: item.text)
+            let voice = agentVoiceReplies.record(scope: api.nativeAuthScope, conversationID: id, messageID: item.id)
+            let rawVisible = ChatContextTitle.stripping(from: item.text)
+            let voiceReference = isFinalVoiceReferenceRow(item) ? VoiceStudioReferenceRequest.extract(rawVisible) : (text: rawVisible, request: nil as VoiceStudioReferenceRequest?)
+            let visibleText = voiceReference.text
             let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
             let memory = item.complete ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
             let videos = item.complete ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
-            let rawText = XtoolChatRequest.stripping(from: videos.text)
+            let attachments = item.allowsProjectAttachment ? ProjectAttachmentRequest.extract(videos.text) : (text: videos.text, requests: [])
+            let attachmentScope = voiceScope
+            let attachmentProject = currentFolder
+            let attachmentProfile = EngineRegistry.shared.activeProfile?.id
+            let rawText = XtoolChatRequest.stripping(from: attachments.text)
             let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(rawText) : rawText
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = processHistory.last(where: { $0.assistantMessageID == item.id }), !summary.isRunning {
@@ -1054,10 +1175,52 @@ struct CodexDesk: View {
                         showProcess = true
                     }
                 }
-                if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let sender = item.ensembleSender,
+                   voice != nil || !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // User-facing role/nickname is separate from engine/model
+                    // attribution. Text(verbatim:) cannot interpret Markdown.
+                    Text(verbatim: sender.name(localize: CatalogLanguage.text))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .lineLimit(1)
+                        .padding(.leading, 2)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if voiceReference.request == nil, let voice {
+                    ModelAttributionCaption(label: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil))
+                    deskStoredVoiceTile(voice, isUser: false)
+                } else if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     MessageBubble(isUser: false, modelLabel: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil), text: content)
                 } else if !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ModelAttributionCaption(label: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil))
+                }
+                if let request = voiceReference.request {
+                    let capturedScope = api.nativeAuthScope
+                    let capturedConversation = id
+                    let capturedCandidate = voiceReferenceCandidate(before: item)
+                    VoiceStudioReferenceCard(request: request, candidate: capturedCandidate,
+                        scope: capturedScope, conversationID: capturedConversation, messageID: item.id,
+                        isCurrentScope: { voiceScope == attachmentScope && agentVoiceIsCurrent(scope: capturedScope, conversationID: capturedConversation) &&
+                            isFinalVoiceReferenceRow(item) && voiceReferenceCandidate(before: item) == capturedCandidate })
+                        .id(attachmentScope + ":" + item.id)
+                        .environmentObject(store)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+                if voiceReference.request == nil, voice == nil, let offer = agentVoiceReplies.offer(scope: api.nativeAuthScope, conversationID: id),
+                   offer.messageID == item.id {
+                    AgentVoiceSetupCard(offer: offer)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+                if voiceReference.request == nil, voice == nil, agentVoiceReplies.failed(scope: api.nativeAuthScope, conversationID: id, messageID: item.id) {
+                    let scope = api.nativeAuthScope
+                    let conversation = id
+                    let viewScope = voiceScope
+                    AgentVoiceRetryCard {
+                        agentVoiceReplies.retry(scope: scope, conversationID: conversation,
+                            candidate: AgentVoiceReplyCandidate(messageID: item.id, text: content, isFinal: true),
+                            store: store, isCurrent: { voiceScope == viewScope })
+                    }
+                    .frame(maxWidth: 320, alignment: .leading)
                 }
                 if item.complete, api.confirmedIntegrations, let request = ConfirmedToolRequest.parse(visibleText) {
                     ConfirmedIntegrationCard(request: request, folder: currentFolder, threadID: id, messageID: item.id) { result in
@@ -1067,7 +1230,13 @@ struct CodexDesk: View {
                     .frame(maxWidth: 320, alignment: .leading)
                 }
                 ForEach(memory.requests) { request in
-                    AgentMemoryCard(request: request, api: api, messageID: id + ":" + item.id) { receipt in
+                    AgentMemoryCard(request: request, api: api, messageID: id + ":" + item.id,
+                        projectDirectory: projects.contains(attachmentProject) && ProjectLayout.isDirectChild(attachmentProject, root: home) ? attachmentProject : nil,
+                        projectSessionID: id, projectIsCurrent: { attachmentProfile != nil
+                            && EngineRegistry.shared.activeProfile?.id == attachmentProfile && voiceScope == attachmentScope
+                            && currentFolder == attachmentProject && projects.contains(attachmentProject)
+                            && (!api.nativeAccessRequired ? !readOnly : nativeMode == .confirm && nativeLaunchAllowed)
+                            && !api.busy && active.isEmpty }) { receipt in
                         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !api.busy && active.isEmpty {
                             draft = receipt
                             send()
@@ -1090,6 +1259,16 @@ struct CodexDesk: View {
                     ProjectVideoCard(request: request, directory: currentFolder, api: api)
                         .frame(maxWidth: 320, alignment: .leading)
                 }
+                if projects.contains(attachmentProject), ProjectLayout.isDirectChild(attachmentProject, root: home) {
+                    ForEach(attachments.requests, id: \.self) { request in
+                        ProjectAttachmentCard(request: request, directory: attachmentProject, api: api,
+                            scope: attachmentScope + "|" + attachmentProject + "|" + (attachmentProfile?.uuidString ?? ""),
+                            isCurrent: { attachmentProfile != nil && EngineRegistry.shared.activeProfile?.id == attachmentProfile
+                                && voiceScope == attachmentScope && currentFolder == attachmentProject
+                                && projects.contains(attachmentProject) })
+                            .frame(maxWidth: 320, alignment: .leading)
+                    }
+                }
                 if item.complete, let request = XtoolChatRequest.in(text: visibleText) {
                     XtoolChatCard(host: .codex(api), directory: currentFolder, request: request, messageID: id + ":" + item.id)
                         .environmentObject(store)
@@ -1099,6 +1278,21 @@ struct CodexDesk: View {
         case .browser:
             if let browser = item.browser {
                 SteelBrowserCard(activity: browser, api: api, threadID: id)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
+        case .pluginAttachment:
+            if let attachment = item.pluginAttachment {
+                let attachmentScope = voiceScope
+                let profile = EngineRegistry.shared.activeProfile?.id
+                let selectedFolder = currentFolder
+                let attachmentProject = projects.contains(selectedFolder) && ProjectLayout.isDirectChild(selectedFolder, root: home)
+                    ? selectedFolder : nil
+                NativePluginAttachmentCard(attachment: attachment,
+                    scope: attachmentScope + "|" + selectedFolder + "|" + (profile?.uuidString ?? ""),
+                    isCurrent: { profile != nil && EngineRegistry.shared.activeProfile?.id == profile
+                        && voiceScope == attachmentScope && currentFolder == selectedFolder
+                        && (attachmentProject == nil || (projects.contains(selectedFolder) && ProjectLayout.isDirectChild(selectedFolder, root: home))) },
+                    api: api, projectDirectory: attachmentProject)
                     .frame(maxWidth: 320, alignment: .leading)
             }
         case .tool:
@@ -1120,20 +1314,96 @@ struct CodexDesk: View {
         }
     }
 
+    @ViewBuilder
+    private func deskStoredVoiceTile(_ note: VoiceNoteRecord, isUser: Bool) -> some View {
+        let scope = voiceScope
+        let auth = api.nativeAuthScope
+        let conversation = voiceConversationID
+        if note.belongsTo(scope: auth, conversationID: conversation) {
+            ScopedVoiceNoteBubble(record: note, isUser: isUser, isCurrentScope: {
+                voiceScope == scope && api.nativeAuthScope == auth && voiceConversationID == conversation
+                    && note.belongsTo(scope: auth, conversationID: conversation)
+            })
+            .disabled(voiceNotes.busy)
+        }
+    }
+
+    @ViewBuilder
     private func deskVoiceTile(_ item: DeskMessage) -> some View {
+        if let note = item.voiceNote {
+            deskStoredVoiceTile(note, isUser: true)
+        } else {
+        let viewScope = voiceScope
         let opening = selection
         let directory = currentFolder
         let scope = api.nativeAuthScope
-        return SentVoiceMessageTile(name: item.voice.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "voice.m4a", data: item.voiceData, loadData: {
-            guard let reference = item.voice, opening == selection, scope == api.nativeAuthScope,
+        DeskLegacyVoiceBubble(name: item.voice.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "voice.m4a",
+                                    data: item.voiceData, caption: item.text,
+                                    scope: scope, conversationID: id, messageID: item.id,
+                                    isCurrentScope: { voiceScope == viewScope }, loadData: {
+            guard let reference = item.voice, viewScope == voiceScope, opening == selection, scope == api.nativeAuthScope,
                   ProjectLayout.isDirectChild(directory, root: home), directory == currentFolder else {
                 throw CancellationError()
             }
             let result = try await api.readVoiceAttachment(path: directory + "/" + reference.path, expectedScope: scope)
-            guard !Task.isCancelled, opening == selection, scope == api.nativeAuthScope,
+            guard !Task.isCancelled, viewScope == voiceScope, opening == selection, scope == api.nativeAuthScope,
                   directory == currentFolder else { throw CancellationError() }
             return try reference.validated(result)
         })
+        }
+    }
+
+    /// Find the latest preceding user voice card, not a generic file or any
+    /// later user turn. Only a native managed receipt whose actual server
+    /// transcript matches the persisted hash can become a reference candidate.
+    private func isFinalVoiceReferenceRow(_ item: DeskMessage) -> Bool {
+        item.kind == .assistant && item.complete && agentVoiceFinalMessageIDs.contains(item.id) &&
+            messages.contains(item)
+    }
+
+    private func voiceReferenceCandidate(before item: DeskMessage) -> VoiceStudioReferenceCandidate? {
+        guard isFinalVoiceReferenceRow(item), let index = messages.firstIndex(where: { $0.id == item.id && $0.kind == .assistant }),
+              let previous = messages[..<index].last(where: { $0.kind == .user && $0.voiceNote != nil }),
+              let note = previous.voiceNote, note.accepted, !note.isPending,
+              note.belongsTo(scope: api.nativeAuthScope, conversationID: id),
+              let transcript = previous.voiceTranscript, note.matchesTranscript(transcript) else { return nil }
+        return VoiceStudioReferenceCandidate(record: note, transcript: transcript)
+    }
+
+    private func cancelAgentVoiceReplies() {
+        agentVoiceReplies.cancel(scope: agentVoiceObservedScope, conversationID: agentVoiceObservedConversation)
+    }
+
+    private func agentVoiceIsCurrent(scope: String, conversationID: String) -> Bool {
+        showingThread && phase == .active && !api.busy && !loading && active.isEmpty &&
+            api.isNetworkActive && scope == api.nativeAuthScope && conversationID == id && !id.isEmpty && !voiceNotes.busy
+    }
+
+    private func observeAgentVoiceReplies() {
+        let scope = api.nativeAuthScope, conversation = id
+        if scope != agentVoiceObservedScope || conversation != agentVoiceObservedConversation {
+            cancelAgentVoiceReplies()
+            agentVoiceObservedScope = scope
+            agentVoiceObservedConversation = conversation
+        }
+        guard agentVoiceIsCurrent(scope: scope, conversationID: conversation),
+              agentVoiceReplies.enabled(scope: scope, conversationID: conversation) else { return }
+        let candidates = messages.compactMap { item -> AgentVoiceReplyCandidate? in
+            guard item.kind == .assistant, item.complete, agentVoiceFinalMessageIDs.contains(item.id) else { return nil }
+            let reference = VoiceStudioReferenceRequest.extract(ChatContextTitle.stripping(from: item.text))
+            guard reference.request == nil else { return nil }
+            let visible = reference.text
+            if !AgentActionMarker.speakRequests(in: visible).isEmpty { return nil }
+            let menu = OpenedMenuRequest.extract(visible)
+            let memory = AgentMemoryRequest.extract(menu.text)
+            let videos = ProjectVideoRequest.extract(memory.text)
+            let attachments = ProjectAttachmentRequest.extract(videos.text)
+            let raw = XtoolChatRequest.stripping(from: attachments.text)
+            let content = api.confirmedIntegrations ? ConfirmedToolRequest.stripping(raw) : raw
+            return AgentVoiceReplyCandidate(messageID: item.id, text: content, isFinal: true)
+        }
+        agentVoiceReplies.observe(scope: scope, conversationID: conversation, candidates: candidates, store: store,
+            isCurrent: { agentVoiceIsCurrent(scope: scope, conversationID: conversation) })
     }
 
     private var voiceScope: String { readScope + "|" + selection.uuidString + "|" + id }
@@ -1144,6 +1414,37 @@ struct CodexDesk: View {
             scopeID: scope, isCurrentScope: { voiceScope == scope },
             onSendText: sendVoiceText, onSendAudio: sendVoiceAudio,
             normalContent: { normalComposer })
+    }
+
+    /// Unsent or delivery-uncertain recordings remain playable in the chat,
+    /// not as a file attached to the text composer. Do not render the same
+    /// local receipt both here and in an optimistic or authoritative row.
+    @ViewBuilder
+    private var pendingVoiceRow: some View {
+        if let note = pendingVoice, pendingVoiceScope == api.nativeAuthScope,
+           note.belongsTo(scope: api.nativeAuthScope, conversationID: voiceConversationID),
+           !messages.contains(where: { $0.voiceNote?.id == note.id }) {
+            VStack(alignment: .trailing, spacing: 5) {
+                deskStoredVoiceTile(note, isUser: true)
+                if note.accepted || note.deliveryUncertain {
+                    Text(note.accepted
+                         ? CatalogLanguage.text("Сервер принял сообщение, но ID не подтверждён.", "Server accepted the message but did not confirm its ID.", "Сервер прийняв повідомлення, але ID не підтверджено.")
+                         : CatalogLanguage.text("Не удалось подтвердить доставку. Запись сохранена; проверьте историю.", "Delivery could not be confirmed. Recording kept; check the history.", "Не вдалося підтвердити доставку. Запис збережено; перевірте історію."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if !note.accepted && !note.deliveryUncertain {
+                        Button(CatalogLanguage.text("Отправить", "Send", "Надіслати")) { send() }
+                            .disabled(!voiceSendAllowed || api.busy)
+                    }
+                    Button(CatalogLanguage.text("Удалить", "Delete", "Видалити"), role: .destructive) {
+                        guard pendingVoiceScope == api.nativeAuthScope, pendingVoice?.id == note.id else { return }
+                        VoiceNoteStore.remove(note)
+                        restorePendingVoice()
+                    }.disabled(api.busy)
+                }.font(.caption.weight(.semibold))
+            }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 
     private var normalComposer: some View {
@@ -1236,11 +1537,12 @@ struct CodexDesk: View {
 
                 HStack(alignment: .bottom, spacing: 9) {
                     ComposerAttachmentButton(presented: $showAttachmentPopup)
-                        .disabled(api.busy || loadingPhotoAttachment)
+                        .disabled(api.busy || loadingPhotoAttachment || pendingVoice != nil)
 
                     TextField(L10n.text(active.isEmpty ? "Сообщение…" : "Можно печатать…"), text: $draft, axis: .vertical)
                         .font(.body).textFieldStyle(.plain)
                         .lineLimit(1...6).focused($focus)
+                        .disabled(pendingVoice != nil)
                         .padding(.vertical, 9).frame(minHeight: 40, alignment: .center)
 
                     if voiceShortcut {
@@ -1248,6 +1550,7 @@ struct CodexDesk: View {
                     } else {
                     Button {
                         if !active.isEmpty && !awaitingFinalResponse {
+                            cancelAgentVoiceReplies()
                             api.run { _ = try await api.call("turn/interrupt", ["threadId": id, "turnId": active]) }
                         } else if canSend {
                             send()
@@ -1258,11 +1561,11 @@ struct CodexDesk: View {
                                 .frame(width: 40, height: 40)
                                 .shadow(color: canSend ? AppTheme.accent.opacity(0.42) : .clear, radius: 9, x: 0, y: 3)
                             if api.busy || awaitingFinalResponse {
-                                ProgressView().controlSize(.small)
+                                ProgressView().controlSize(.small).tint(.white)
                             } else {
                                 Image(systemName: !active.isEmpty ? "stop.fill" : "arrow.up")
                                     .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(canSend ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34))
+                                    .foregroundStyle(canSend ? .white : Color.white.opacity(0.34))
                             }
                         }
                     }.buttonStyle(.plain).disabled(awaitingFinalResponse || !canSend)
@@ -1323,6 +1626,8 @@ struct CodexDesk: View {
         return [
             ComposerAttachmentAction(id: "mention", title: L10n.text("@ — файл проекта"), symbol: "at", enabled: ready) { focus = false; composerTool = .file },
             ComposerAttachmentAction(id: "commands", title: L10n.text("/ — команды"), symbol: "terminal", enabled: ready) { focus = false; composerTool = .commands },
+            ComposerAttachmentAction(id: "workflows", title: CatalogLanguage.text("Сценарии", "Workflows", "Сценарії"), symbol: "arrow.triangle.branch",
+                enabled: ready && api.isNetworkActive) { focus = false; composerTool = .workflows },
             ComposerAttachmentAction(id: "shell", title: L10n.text("! — терминал проекта"), symbol: "chevron.left.forwardslash.chevron.right", enabled: ready) { focus = false; composerTool = .terminal }
         ]
     }
@@ -1342,6 +1647,15 @@ struct CodexDesk: View {
                 guard opened == selection, scope == api.profileScope, directory == currentFolder else { return }
                 appendComposerText(CatalogLanguage.text("Выполни сохранённую команду агента «\(name)».", "Run the saved agent command ‘\(name)’.", "Виконай збережену команду агента «\(name)»."))
             }
+        case .workflows:
+            ToolWorkflowPicker(api: api, project: directory, current: {
+                opened == selection && scope == api.profileScope && directory == currentFolder
+                    && api.isNetworkActive && !api.busy && active.isEmpty && projects.contains(directory)
+            }, onDraft: { prompt in
+                guard opened == selection, scope == api.profileScope, directory == currentFolder,
+                      api.isNetworkActive, !api.busy, active.isEmpty, projects.contains(directory) else { return }
+                draft = prompt + (draft.isEmpty ? "" : "\n\n" + draft)
+            }).environmentObject(store)
         case .terminal:
             NavigationStack {
                 TerminalTabView(codex: api, projectDirectory: directory, embedsNavigation: false)
@@ -1368,31 +1682,39 @@ struct CodexDesk: View {
         return true
     }
 
+    private var voiceConversationID: String {
+        id.isEmpty ? "new." + currentFolder : id
+    }
+
+    private func restorePendingVoice() {
+        let scope = api.nativeAuthScope
+        pendingVoice = VoiceNoteStore.pendingRecords(scope: scope, conversationID: voiceConversationID).first { !$0.hasAcceptedIdentity }
+        pendingVoiceScope = scope
+    }
+
     private func sendVoiceAudio(_ recording: VoiceMessageDraft) -> Bool {
-        guard voiceSendAllowed, !recording.data.isEmpty else { return false }
-        let item = PromptAttachment(name: recording.filename, mimeType: recording.mimeType, data: recording.data)
-        guard !TelegramSessionAttachment.looksLikeSession(name: item.name, data: item.data) else {
-            showTelegramSessionWarning = true
-            return false
-        }
-        guard remainingAttachmentSlots > 0, attachmentBytes + item.byteCount <= 20 * 1024 * 1024 else {
-            sendIssue = CatalogLanguage.text("Достигнут лимит вложений 20 МБ.", "The 20 MB attachment limit has been reached.", "Досягнуто ліміт вкладень 20 МБ.")
-            return false
-        }
-        documentAttachments.append(item)
-        let label = CatalogLanguage.text("Голосовое сообщение", "Voice message", "Голосове повідомлення")
+        let scope = api.nativeAuthScope
         let transcript = recording.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = transcript.isEmpty
-            ? label + "\n" + CatalogLanguage.text("Расшифровка недоступна; модель может не поддерживать аудио.", "Transcript unavailable; the model may not support audio.", "Розшифрування недоступне; модель може не підтримувати аудіо.")
-            : label + "\n" + CatalogLanguage.text("Расшифровка:", "Transcript:", "Розшифрування:") + " " + transcript
-        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        if canSend { send() }
-        return true
+        guard voiceSendAllowed, pendingVoice == nil, !scope.isEmpty, !recording.data.isEmpty, !transcript.isEmpty,
+              prepared.isEmpty, image == nil, movie == nil, filename.isEmpty, documentAttachments.isEmpty else { return false }
+        do {
+            let decoder = try AVAudioPlayer(data: recording.data)
+            guard decoder.duration.isFinite, decoder.duration > 0, recording.duration.isFinite, recording.duration > 0 else {
+                throw VoiceNoteStorageError.invalid
+            }
+            pendingVoice = try VoiceNoteStore.saveDraft(recording, scope: scope, conversationID: voiceConversationID)
+            pendingVoiceScope = scope
+            if canSend { send() }
+            return true
+        } catch {
+            sendIssue = L10n.error(error)
+            return false
+        }
     }
 
     private var voiceShortcut: Bool {
         nativeLaunchAllowed && !api.busy && !loading && !loadingPhotoAttachment && !retry
-            && !awaitingFinalResponse && !confirmNativeTurn && active.isEmpty && prepared.isEmpty
+            && !awaitingFinalResponse && !confirmNativeTurn && active.isEmpty && pendingVoice == nil && prepared.isEmpty
             && image == nil && movie == nil && filename.isEmpty && documentAttachments.isEmpty
     }
 
@@ -1400,7 +1722,7 @@ struct CodexDesk: View {
         [draft.trimmingCharacters(in: .whitespacesAndNewlines), fileText].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     private var canSend: Bool {
-        !api.busy && !loading && !awaitingFinalResponse && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil || !documentAttachments.isEmpty)))
+        !api.busy && !loading && !awaitingFinalResponse && (!active.isEmpty || (nativeLaunchAllowed && !loadingPhotoAttachment && !api.model.isEmpty && !retry && (!prepared.isEmpty || image != nil || movie != nil || !documentAttachments.isEmpty || (pendingVoice != nil && pendingVoice?.accepted == false && pendingVoice?.deliveryUncertain == false))))
     }
 
     private func clearAttachment() {
@@ -1586,6 +1908,11 @@ struct CodexDesk: View {
     }
 
     private func resetThread(at path: String, entry: DeskEntry? = nil) {
+        cancelAgentVoiceReplies()
+        ensembleTraceWorker.reset()
+        ensemblePrimary = false
+        ensembleStage = .submitting
+        agentVoiceFinalMessageIDs = []
         voiceNotes.cancel()
         showAttachmentPopup = false
         isDropTargeted = false; isTranscriptDropTargeted = false
@@ -1607,6 +1934,8 @@ struct CodexDesk: View {
         api.activateThread(id, provider: entry?.provider)
         selection = UUID()
         draft = (unsent[id.isEmpty ? "new." + currentFolder : id] ?? "")
+        confirmedVoiceHistory = false
+        restorePendingVoice()
         clearAttachment()
         documentAttachments = []; documentReceipts = [:]
         ipaJob = ""
@@ -1748,11 +2077,12 @@ struct CodexDesk: View {
         readReceipt = receipt
         func current() -> Bool { !Task.isCancelled && key == id && opening == selection && scope == readScope && receipt == readReceipt }
         do {
-            try await read()
+            try await read(quiet: quiet)
             if current(), retry { retry = false }
         } catch {
             if current() {
                 if !retry { retry = true }
+                if api.engineID == "ensemble", !active.isEmpty { ensembleStage = .connectionInterrupted }
                 if !quiet { api.error = L10n.error(error) }
             }
         }
@@ -1761,6 +2091,13 @@ struct CodexDesk: View {
 
     private func send(confirmedNative: Bool = false) {
         sendIssue = nil
+        let pickedNote = pendingVoice
+        if let pickedNote {
+            guard !pickedNote.accepted, !pickedNote.deliveryUncertain, pendingVoiceScope == api.nativeAuthScope, !api.nativeAuthScope.isEmpty,
+                  pickedNote.belongsTo(scope: api.nativeAuthScope, conversationID: voiceConversationID),
+                  pickedNote.transcript?.isEmpty == false, prepared.isEmpty, image == nil, movie == nil,
+                  filename.isEmpty, documentAttachments.isEmpty else { return }
+        }
         guard nativeLaunchAllowed else {
             sendIssue = CatalogLanguage.text("Проверьте режим доступа в «…».", "Check agent access in ….", "Перевірте режим доступу в «…».")
             return
@@ -1785,7 +2122,7 @@ struct CodexDesk: View {
                 legacyDocuments.append("Файл " + item.name + "\n" + text)
             }
         }
-        let text = prepared
+        let text = pickedNote?.transcript ?? prepared
         let original = draft
         let wasNew = id.isEmpty
         guard image == nil || api.supportsImages else {
@@ -1816,6 +2153,8 @@ struct CodexDesk: View {
         guard !api.busy, !loadingPhotoAttachment, active.isEmpty else { return }
         let opening = selection
         let roleAuthScope = api.nativeAuthScope
+        let voiceFirst = pickedNote != nil && (wasNew || (confirmedVoiceHistory && messages.isEmpty))
+        let voiceBaseline = Set(messages.filter { $0.kind == .assistant }.map(\.id))
         // Freeze the selected models with the rest of the composer snapshot.
         let selectedEnsembleRoles = api.engineID == "ensemble"
             ? api.ensembleRoleSelections(chat: wasNew ? opening.uuidString : id, team: model) : [:]
@@ -1830,13 +2169,18 @@ struct CodexDesk: View {
             }
         }
         readReceipt = UUID(); settlingTurn = nil; settlingReads = 0; settlingStarted = nil; settlingAnswerSignature = nil; settlingAnswerHits = 0; finalResponseMissing = false
+        if api.engineID == "ensemble" {
+            ensemblePrimary = false
+            ensembleStage = !resumed ? .openingChat : .submitting
+        }
         let pickedVoice = pickedDocuments.first(where: DeskVoiceReference.isVoice)
-        let optimisticText = ([text] + pickedDocuments.filter { $0.id != pickedVoice?.id }.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
+        let optimisticText = ([(pickedNote == nil ? text : "")] + pickedDocuments.filter { $0.id != pickedVoice?.id }.map { "📎 " + $0.name }).filter { !$0.isEmpty }.joined(separator: "\n") + (jpg == nil ? "" : "\n📷 " + L10n.text("Фото"))
         let optimisticID = "pending:" + UUID().uuidString
         let draftKey = wasNew ? "new." + directory : id
         // Commit the composer locally before any thread or upload request.
         // The request owns its snapshot, not the live text field.
         draft = ""
+        if pickedNote != nil { pendingVoice = nil }
         unsent.removeValue(forKey: draftKey)
         focus = false
         wordLedger = ChatWordLedger()
@@ -1845,17 +2189,22 @@ struct CodexDesk: View {
         // The user's first message must be visible immediately, even while
         // the gateway creates the thread or waits for turn/start.
         messages.append(DeskMessage(id: optimisticID, kind: .user, text: optimisticText,
-                                    moviePoster: pickedMovie == nil ? nil : frames.first, voiceData: pickedVoice?.data))
+                                    moviePoster: pickedMovie == nil ? nil : frames.first, voiceData: pickedVoice?.data, voiceNote: pickedNote))
         api.run {
             var submitted = false
+            var localNote = pickedNote
             var recoveryKey = draftKey
             defer {
                 if opening == selection { mediaUploadProgress = nil }
-                if !submitted {
+                if !submitted && api.nativeAuthScope == roleAuthScope {
                     // Never erase new typing or leak a failed draft into
                     // another chat if the user navigates away during send.
                     if opening == selection {
                         messages.removeAll { $0.id == optimisticID }
+                        if let localNote, api.nativeAuthScope == roleAuthScope {
+                            pendingVoice = localNote
+                            pendingVoiceScope = roleAuthScope
+                        }
                         draft = [original, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
                     } else if !original.isEmpty {
                         unsent[recoveryKey] = [original, unsent[recoveryKey] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -1880,6 +2229,14 @@ struct CodexDesk: View {
                     recoveryKey = key
                     if wasNew { markNewTitle(key) }
                     api.bindThread(key)
+                    if let note = localNote {
+                        guard api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
+                        localNote = try VoiceNoteStore.relocate(note, scope: roleAuthScope, conversationID: key)
+                        if let index = messages.firstIndex(where: { $0.id == optimisticID }) { messages[index].voiceNote = localNote }
+                    }
+                }
+                if api.engineID == "ensemble", pickedMovie != nil || !pickedDocuments.isEmpty {
+                    ensembleStage = .uploadingAttachments
                 }
                 var reference: DeskMovieReference?
                 if let pickedMovie {
@@ -1900,7 +2257,7 @@ struct CodexDesk: View {
                 }
                 var documentInstructions = legacyDocuments
                 var voiceReference: DeskVoiceReference?
-                if api.supportsFileAttachments {
+                if api.supportsFileAttachments && pickedNote == nil {
                     let total = max(1, pickedDocuments.reduce(0) { $0 + $1.byteCount })
                     var prior = 0
                     for file in pickedDocuments {
@@ -1932,13 +2289,21 @@ struct CodexDesk: View {
                 }
                 let prompt = ([text, reference?.instruction ?? ""] + documentInstructions).filter { !$0.isEmpty }.joined(separator: "\n\n")
                 var input: [CodexJSON] = []
-                if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
-                if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
+                if let pickedNote {
+                    guard let note = localNote, note.id == pickedNote.id,
+                          note.belongsTo(scope: roleAuthScope, conversationID: id),
+                          note.matchesTranscript(text) else { throw VoiceNoteStorageError.conflict }
+                    input = try VoiceNoteWire.managedTextInput(for: note)
+                } else {
+                    if !prompt.isEmpty { input.append(["type":"text","text":prompt,"text_elements":[String]()]) }
+                    if let jpg { input.append(["type":"image","url":"data:image/jpeg;base64," + jpg.base64EncodedString()]) }
+                }
                 var params: CodexJSON = ["threadId":id,"model":model,"input":input,
                                           "cwd":directory,"sandboxPolicy":["type":policy]]
                 if !selectedEnsembleRoles.isEmpty {
                     // The selected models are exact, not advisory. Recheck the
                     // current signed gateway before the turn can reach an old adapter.
+                    ensembleStage = .checkingRoleModels
                     try await api.confirmEnsembleRoleLaunch(team: model, selections: selectedEnsembleRoles, expectedScope: roleAuthScope)
                     guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
                     params["openedRoleModels"] = selectedEnsembleRoles
@@ -1948,12 +2313,51 @@ struct CodexDesk: View {
                 guard try JSONSerialization.data(withJSONObject: params).count < 255000 else {
                     throw GatewayError("Сократите сообщение или уменьшите вложение")
                 }
-                let result = try await api.call("turn/start", params)
-                guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String
-                else { throw GatewayError("Нет идентификатора ответа") }
-                submitted = true
-                guard opening == selection else { return }
+                let confirmedThread = id
+                guard opening == selection, api.nativeAuthScope == roleAuthScope else { throw CancellationError() }
+                // On the old managed gateway there is no caller-defined
+                // idempotency token. Persist uncertainty BEFORE dispatch;
+                // never silently repeat a mutation after a lost response.
+                if let note = localNote {
+                    guard note.belongsTo(scope: roleAuthScope, conversationID: confirmedThread) else { throw VoiceNoteStorageError.conflict }
+                    try await Task.detached(priority: .utility) {
+                        _ = try VoiceNoteStore.audioData(for: note)
+                    }.value
+                    guard opening == selection, api.nativeAuthScope == roleAuthScope, id == confirmedThread else { throw CancellationError() }
+                    localNote = try VoiceNoteStore.markSubmitting(note)
+                }
+                if api.engineID == "ensemble" { ensembleStage = .submitting }
+                let result = try await api.call("turn/start", params, allowWakeRetry: false)
+                submitted = true // request accepted; never automatically replay it on a missing receipt
+                guard let turn = result["turn"] as? CodexJSON, let key = turn["id"] as? String, !key.isEmpty
+                else {
+                    if let note = localNote {
+                        localNote = VoiceNoteStore.markAccepted(note)
+                    }
+                    if let localNote, opening == selection, api.nativeAuthScope == roleAuthScope {
+                        messages.removeAll { $0.id == optimisticID }
+                        pendingVoice = localNote
+                        pendingVoiceScope = roleAuthScope
+                    }
+                    throw GatewayError("Нет идентификатора ответа")
+                }
+                var committedVoice: VoiceNoteRecord?
+                if let note = localNote {
+                    localNote = VoiceNoteStore.markAccepted(note, messageID: key)
+                    if let accepted = localNote {
+                        committedVoice = try? VoiceNoteStore.relocate(accepted, scope: roleAuthScope,
+                                                                   conversationID: confirmedThread, messageID: key)
+                    }
+                    if voiceFirst && api.nativeAuthScope == roleAuthScope {
+                        AgentVoiceReplies.shared.activate(scope: roleAuthScope, conversationID: confirmedThread, baselineAssistantIDs: voiceBaseline)
+                    }
+                }
+                guard opening == selection, api.nativeAuthScope == roleAuthScope else { return }
                 restoredCanChooseProvider = false
+                if api.engineID == "ensemble" {
+                    ensemblePrimary = EnsembleClientObservation.primaryMember(turn) != nil
+                    ensembleStage = turn["openedFormationPending"] as? Bool == true ? .forming : .waitingForReply
+                }
                 active = key
                 submittedModelSnapshots[id + ":" + key] = model
                 let pending = ProcessHistory.codex(sessionID: id, turns: [["id": key, "status": "inProgress"]])
@@ -1963,7 +2367,8 @@ struct CodexDesk: View {
                 if let index = messages.firstIndex(where: { $0.id == optimisticID }) {
                     messages[index] = DeskMessage(id: key + ":optimistic", kind: .user, text: optimisticText,
                                                   movie: reference, moviePoster: pickedMovie == nil ? nil : frames.first,
-                                                  voice: voiceReference, voiceData: pickedVoice?.data)
+                                                  voice: voiceReference, voiceData: pickedVoice?.data, voiceNote: committedVoice ?? localNote,
+                                                  voiceReceiptTurnID: localNote == nil ? nil : key)
                 }
                 clearAttachment()
                 documentAttachments = []; documentReceipts = [:]
@@ -1976,18 +2381,87 @@ struct CodexDesk: View {
         }
     }
 
-    private func read() async throws {
+    private var ensembleStageTitle: String {
+        switch ensembleStage {
+        case .openingChat: return CatalogLanguage.text("Открываем чат…", "Opening chat…", "Відкриваємо чат…")
+        case .checkingRoleModels: return CatalogLanguage.text("Проверяем выбранные модели…", "Checking selected models…", "Перевіряємо вибрані моделі…")
+        case .uploadingAttachments: return CatalogLanguage.text("Загружаем вложения…", "Uploading attachments…", "Завантажуємо вкладення…")
+        case .submitting: return CatalogLanguage.text("Отправляем запрос…", "Submitting request…", "Надсилаємо запит…")
+        case .forming:
+            return ensemblePrimary
+                ? CatalogLanguage.text("Запускаем агента…", "Starting agent…", "Запускаємо агента…")
+                : CatalogLanguage.text("Запускаем команду…", "Starting team…", "Запускаємо команду…")
+        case .sendingPrompt: return CatalogLanguage.text("Доставляем запрос…", "Delivering request…", "Доставляємо запит…")
+        case .waitingForReply:
+            return ensemblePrimary
+                ? CatalogLanguage.text("Ждём ответ…", "Waiting for reply…", "Чекаємо відповідь…")
+                : CatalogLanguage.text("Ждём первый ответ…", "Waiting for the first reply…", "Чекаємо першу відповідь…")
+        case .waitingForOtherWork:
+            return ensemblePrimary
+                ? CatalogLanguage.text("Агент продолжает работу…", "Agent is still working…", "Агент продовжує роботу…")
+                : CatalogLanguage.text("Команда продолжает работу…", "Team is still working…", "Команда продовжує роботу…")
+        case .waitingForFinal: return CatalogLanguage.text("Получаем итоговый ответ…", "Retrieving final reply…", "Отримуємо остаточну відповідь…")
+        case .connectionInterrupted: return CatalogLanguage.text("Не удалось обновить ответ", "Could not refresh replies", "Не вдалося оновити відповідь")
+        }
+    }
+
+    private func applyProcessHistory(_ fresh: [SessionProgress], server: String, storageID: String) {
+        let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
+        if merged != processHistory {
+            processHistory = merged
+            ProcessHistory.saveQueued(merged, backend: "codex", server: server, sessionID: storageID)
+        }
+    }
+
+    private func scheduleEnsembleTrace(turns: [CodexJSON], thread: String, opening: UUID, scope: String) {
+        let server = api.serverAddress
+        let storageID = store.storageKey(thread)
+        ensembleTraceWorker.submit(turns, operation: { snapshot in
+            await ProcessHistory.codexLiveQueued(sessionID: thread, turns: snapshot)
+        }, publish: { fresh in
+            guard opening == selection, id == thread, scope == readScope, server == api.serverAddress else { return }
+            applyProcessHistory(fresh, server: server, storageID: storageID)
+        })
+    }
+
+    private func read(quiet: Bool = false) async throws {
         let expected = id
         let opening = selection
         let receipt = readReceipt
         let scope = readScope
         let sentActive = active
-        let result = try await api.call("thread/read", ["threadId": id, "includeTurns": true])
+        let boundedPoll = quiet && api.engineID == "ensemble" && !sentActive.isEmpty
+        let result = try await api.call("thread/read", ["threadId": id, "includeTurns": true],
+                                        allowWakeRetry: !boundedPoll, activeEnsemblePoll: boundedPoll)
         try Task.checkCancellation()
         guard expected == id, opening == selection, scope == readScope, receipt == readReceipt, sentActive == active else { return }
         guard let thread = result["thread"] as? CodexJSON, let rawTurns = thread["turns"] as? [CodexJSON]
         else { throw GatewayError("История недоступна") }
         if !sentActive.isEmpty && rawTurns.last?["id"] as? String != sentActive { return }
+        // Voice synthesis is based on terminal, authoritative user-facing
+        // replies only. The last genuine agent item must be final, never an
+        // older planning/progress snapshot. Ensemble legacy feeds have no
+        // recipient proof: speak only their actual summary.
+        var confirmedVoiceIDs = Set<String>()
+        for turn in rawTurns {
+            guard ["completed", "finished", "success"].contains(turn["status"] as? String ?? ""),
+                  turn["openedFinalPending"] as? Bool != true, turn["error"] == nil || turn["error"] is NSNull,
+                  let turnKey = turn["id"] as? String,
+                  let items = turn["items"] as? [CodexJSON] else { continue }
+            let eligible = items.filter { item in
+                guard item["type"] as? String == "agentMessage", let messageID = item["id"] as? String,
+                      (item["phase"] == nil || item["phase"] is NSNull || ["final_answer", "final", "answer"].contains(item["phase"] as? String ?? "")),
+                      let text = item["text"] as? String, !ChatContextTitle.stripping(from: text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                if api.engineID != "ensemble" { return true }
+                if messageID == turnKey + "-summary" { return true }
+                return items.contains { event in
+                    event["id"] as? String == messageID + "-event" &&
+                    event["type"] as? String == "ensembleAgentEvent" && event["openedPhase"] as? String == "reply"
+                }
+            }
+            if let messageID = eligible.last?["id"] as? String { confirmedVoiceIDs.insert(messageID) }
+        }
+        if agentVoiceFinalMessageIDs != confirmedVoiceIDs { agentVoiceFinalMessageIDs = confirmedVoiceIDs }
         let cacheScope = scope + "|" + expected
         func cleanEnsembleFeed(_ turns: [CodexJSON]) -> [CodexJSON] {
             guard api.engineID == "ensemble" else { return turns }
@@ -2006,7 +2480,7 @@ struct CodexDesk: View {
         let turns = cleanEnsembleFeed(finalReplyCache.reconciled(cleanEnsembleFeed(rawTurns), scope: cacheScope))
         let restoredCanChoose = thread["openedRestored"] as? Bool == true && thread["openedContinuationStarted"] as? Bool != true
         if restoredCanChooseProvider != restoredCanChoose { restoredCanChooseProvider = restoredCanChoose }
-        updateContextualTitle(for: expected, turns: turns, thread: thread)
+        if api.engineID != "ensemble" { updateContextualTitle(for: expected, turns: turns, thread: thread) }
         var history: [DeskMessage] = []
         let browsers = (result["openedBrowsers"] as? [CodexJSON] ?? []).compactMap { SteelBrowserSession($0) }
         func turnStart(_ turn: CodexJSON) -> Double? {
@@ -2085,6 +2559,8 @@ struct CodexDesk: View {
             if let index { recordsByTurn[index, default: []].append(browser) }
         }
         var shownGroups = Set<String>()
+        var shownVoiceReceipts = Set<UUID>()
+        var shownUserIDs = Set<String>()
         func appendBrowser(reference: String?, turnKey: String, status: ChatIntegrationStatus,
                            pendingOperation: String? = nil) {
             let groupID = grouping.group(for: turnKey, session: reference, pendingOperation: pendingOperation)
@@ -2102,10 +2578,46 @@ struct CodexDesk: View {
                 $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt
             }
             let knownInTurn = browserItems.contains { evidence($0).0 != nil } || !records.isEmpty
-            // Some gateways expose assistant output before the user item is
-            // returned by thread/read. Retain the echo above the answer.
-            if !items.contains(where: { $0["type"] as? String == "userMessage" }),
-               let echo = messages.first(where: { $0.id == turnKey + ":optimistic" }) {
+            let authScope = api.nativeAuthScope
+            let localVoice = (turn["id"] as? String).flatMap { turnID -> VoiceNoteRecord? in
+                guard !turnID.isEmpty else { return nil }
+                if let persisted = VoiceNoteStore.record(scope: authScope, conversationID: expected, messageID: turnID) { return persisted }
+                // A local disk error between admission and receipt publication
+                // can leave a still-playable pending note. Only our exact
+                // in-memory accepted turn echo is eligible for another local
+                // write; never retry server admission or guess by transcript.
+                guard let echo = messages.first(where: { $0.kind == .user && ($0.id == turnID + ":optimistic" || $0.voiceReceiptTurnID == turnID) }),
+                      let note = echo.voiceNote, note.isPending,
+                      note.belongsTo(scope: authScope, conversationID: expected) else { return nil }
+                let accepted = VoiceNoteStore.markAccepted(note, messageID: turnID)
+                if accepted.accepted && accepted.hasAcceptedIdentity {
+                    return (try? VoiceNoteStore.relocate(accepted, scope: authScope, conversationID: expected, messageID: turnID)) ?? accepted
+                }
+                // Receipt exists in this exact in-memory echo, even if
+                // local metadata was not yet writable. Keep its playable card.
+                return note
+            }
+            func rawUserText(_ item: CodexJSON) -> String {
+                let content = item["content"] as? [CodexJSON] ?? []
+                return content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")
+            }
+            let userRows = items.enumerated().compactMap { index, item -> ManagedVoiceTurnPresentation.UserRow? in
+                guard item["type"] as? String == "userMessage" else { return nil }
+                let content = item["content"] as? [CodexJSON] ?? []
+                let plain = !content.isEmpty && content.allSatisfy { $0["type"] as? String == "text" && $0["text"] is String }
+                return .init(index: index, id: item["id"] as? String ?? "", plainText: plain,
+                             matchesTranscript: plain && localVoice?.matchesTranscript(rawUserText(item)) == true)
+            }
+            let voicePlan = ManagedVoiceTurnPresentation.plan(rows: userRows, hasReceipt: localVoice != nil,
+                                                               hasTranscriptDigest: localVoice?.transcriptSHA256 != nil)
+            if let localVoice, voicePlan.syntheticVoice, shownVoiceReceipts.insert(localVoice.id).inserted {
+                // Keep the exact persisted receipt visible across restart even
+                // if the native gateway temporarily omits its user item.
+                history.append(DeskMessage(id: localVoice.id.uuidString, kind: .user, text: "", voiceNote: localVoice, voiceReceiptTurnID: turnKey))
+            } else if localVoice == nil, userRows.isEmpty,
+                      let echo = messages.first(where: { $0.id == turnKey + ":optimistic" }) {
+                // Some gateways expose assistant output before the user item.
+                // Keep an uncommitted echo only for this exact turn identity.
                 history.append(echo)
             }
             for (itemIndex, item) in items.enumerated() {
@@ -2126,8 +2638,19 @@ struct CodexDesk: View {
                 }
                 switch item["type"] as? String {
                 case "userMessage":
-                    let content = item["content"] as? [CodexJSON] ?? []
-                    let raw = content.compactMap { ($0["text"] as? String) ?? ($0["type"] as? String == "image" ? "📷 " + L10n.text("Фото") : nil) }.joined(separator: "\n")
+                    guard !voicePlan.duplicateIndices.contains(itemIndex),
+                          shownUserIDs.insert(turnKey + "|" + messageKey).inserted else { continue }
+                    let raw = rawUserText(item)
+                    if let note = localVoice, voicePlan.voiceIndex == itemIndex {
+                        if shownVoiceReceipts.insert(note.id).inserted {
+                            // Internal transcript exists only when the exact
+                            // stored digest verifies this semantic user row.
+                            history.append(DeskMessage(id: note.id.uuidString, kind: .user, text: "",
+                                                       voiceNote: note, voiceTranscript: note.matchesTranscript(raw) ? raw : nil,
+                                                       voiceReceiptTurnID: turnKey))
+                        }
+                        continue
+                    }
                     let parsed = DeskMovieReference.extract(raw)
                     let voice = DeskVoiceReference.extract(parsed.text)
                     let poster = parsed.movie.flatMap { reference in messages.first(where: { $0.movie?.id == reference.id })?.moviePoster }
@@ -2140,7 +2663,21 @@ struct CodexDesk: View {
                     history.append(DeskMessage(id: messageKey, kind: .assistant, text: ChatContextTitle.stripping(from: item["text"] as? String ?? ""),
                         modelLabel: MessageModelLabel.desk(engineID: api.engineID, engine: api.engineName, turn: turn, item: item,
                             requested: submittedModelSnapshots[expected + ":" + turnKey]),
-                        complete: ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")))
+                        ensembleSender: api.engineID == "ensemble" ? EnsembleMemberPresentation.resolve(item: item, turn: turn) : nil,
+                        complete: ["completed", "finished", "success"].contains(turn["status"] as? String ?? ""),
+                        allowsProjectAttachment: ["completed", "finished", "success"].contains(turn["status"] as? String ?? "")
+                            && (turn["error"] == nil || turn["error"] is NSNull)
+                            && (item["phase"] == nil || item["phase"] is NSNull || ["final_answer", "final", "answer"].contains(item["phase"] as? String ?? ""))))
+                case "mcpToolCall":
+                    // Actual binary content from a completed native MCP call.
+                    // Native resource links retain only verified thread/turn/item/index identity.
+                    // Never infer a file from prose, a URL or an opaque resource ID.
+                    if api.engineID == "codex" {
+                        for attachment in NativePluginAttachment.extract(from: item, threadID: expected, turnID: turn["id"] as? String) {
+                            history.append(DeskMessage(id: turnKey + ":" + messageKey + ":plugin:" + String(describing: attachment.id),
+                                                       kind: .pluginAttachment, text: "", pluginAttachment: attachment))
+                        }
+                    }
                 case "commandExecution":
                     history.append(DeskMessage(id: messageKey, kind: .command, text: item["command"] as? String ?? ""))
                 case "dynamicToolCall":
@@ -2183,26 +2720,27 @@ struct CodexDesk: View {
             }
         }
         if !active.isEmpty && turns.last?["id"] as? String != active { return }
-        // Ensemble publishes complete snapshots; display them independently
-        // of the serial archive/trace queue. Other engines keep existing pacing.
+        // Ensemble snapshots are real, complete messages, not token
+        // streams. Publish them and advance lifecycle before any archive work.
         if api.engineID == "ensemble" {
+            guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
+                  receipt == readReceipt, sentActive == active else { return }
+            // Running snapshots may temporarily regress on an older server;
+            // keep already observed replies by exact ID without inventing a
+            // completed turn until there is terminal evidence.
+            finalReplyCache.remember(turns, scope: cacheScope, retainRunning: true)
+            if retry { retry = false }
+            if loading { loading = false }
+            if messages != history { messages = history }
+            scheduleEnsembleTrace(turns: turns, thread: expected, opening: opening, scope: scope)
+        } else {
+            let fresh = await ProcessHistory.codexQueued(sessionID: expected, turns: turns)
             guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
                   receipt == readReceipt, sentActive == active else { return }
             finalReplyCache.remember(turns, scope: cacheScope)
             if retry { retry = false }
             if loading { loading = false }
-            if messages != history { messages = history }
-        }
-        let fresh = await ProcessHistory.codexQueued(sessionID: expected, turns: turns)
-        guard !Task.isCancelled, expected == id, opening == selection, scope == readScope,
-              receipt == readReceipt, sentActive == active else { return }
-        finalReplyCache.remember(turns, scope: cacheScope)
-        if retry { retry = false }
-        if loading { loading = false }
-        let merged = ProcessHistory.merge(old: processHistory, fresh: fresh)
-        if merged != processHistory {
-            processHistory = merged
-            ProcessHistory.saveQueued(merged, backend: "codex", server: api.serverAddress, sessionID: store.storageKey(expected))
+            applyProcessHistory(fresh, server: api.serverAddress, storageID: store.storageKey(expected))
         }
         let ipa = result["openedIPA"] as? CodexJSON
         let nextJob = ipa?["id"] as? String ?? ""
@@ -2210,19 +2748,42 @@ struct CodexDesk: View {
         if ipaJob != nextJob { ipaJob = nextJob }
         if ipaPath != nextPath { ipaPath = nextPath }
         if messages != history { messages = history }
+        if api.engineID == "ensemble" { updateContextualTitle(for: expected, turns: turns, thread: thread) }
+        observeAgentVoiceReplies()
         let wasRunning = !active.isEmpty
+        confirmedVoiceHistory = true
         let latest = turns.last
         let latestID = latest?["id"] as? String ?? ""
         let latestStatus = latest?["status"] as? String ?? ""
-        let rawLatest = rawTurns.last
+        let rawLatest = cleanEnsembleFeed(rawTurns).last
         let latestItems = rawLatest?["items"] as? [CodexJSON] ?? []
         let rawTerminal = ["completed", "finished", "success"].contains(rawLatest?["status"] as? String ?? "")
         let success = ["completed", "finished", "success"].contains(latestStatus)
         let finalPending = latest?["openedFinalPending"] as? Bool == true
         let running = ["inProgress", "running", "pending", "queued", "stopping"].contains(latestStatus)
-        let visibleAnswer = latestItems.last(where: { item in
+        let visibleReplies = latestItems.filter { item in
             item["type"] as? String == "agentMessage" && !ChatContextTitle.stripping(from: item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        })?["text"] as? String ?? ""
+        }
+        let visibleAnswer = visibleReplies.last?["text"] as? String ?? ""
+        let definitiveEnsemble = api.engineID == "ensemble"
+            && rawLatest.map { EnsembleClientObservation.terminalHasDefinitiveReply($0,
+                visibleReplyIDs: Set(visibleReplies.compactMap { $0["id"] as? String })) } == true
+        if api.engineID == "ensemble", let rawLatest {
+            let primary = EnsembleClientObservation.primaryMember(rawLatest) != nil
+            if ensemblePrimary != primary { ensemblePrimary = primary }
+            let deliveryPending = latestItems.contains {
+                $0["type"] as? String == "ensembleAgentEvent" && $0["openedPhase"] as? String == "delivery"
+                    && $0["openedDelivery"] as? String == "pending"
+            }
+            let alreadyObservedReply = (latest?["items"] as? [CodexJSON] ?? []).contains {
+                $0["type"] as? String == "agentMessage"
+                    && !ChatContextTitle.stripping(from: $0["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let nextStage = EnsembleClientStage.observed(hasReply: !visibleReplies.isEmpty || alreadyObservedReply,
+                terminal: rawTerminal, deliveryPending: deliveryPending,
+                formationPending: rawLatest["openedFormationPending"] as? Bool == true)
+            if nextStage != ensembleStage { ensembleStage = nextStage }
+        }
         let mergedAnswer = (latest?["items"] as? [CodexJSON])?.last(where: { item in
             item["type"] as? String == "agentMessage" && !(item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         })?["text"] as? String ?? ""
@@ -2239,7 +2800,7 @@ struct CodexDesk: View {
         // Do not stop polling just because terminal status arrived ahead of
         // the visible assistant result. Confirm two more snapshots if present;
         // allow delayed output a bounded window without replaying the prompt.
-        if success, !latestID.isEmpty, (wasRunning || finalPending || (answer.isEmpty && hasUser && !finalResponseMissing)) {
+        if !definitiveEnsemble, success, !latestID.isEmpty, (wasRunning || finalPending || (answer.isEmpty && hasUser && !finalResponseMissing)) {
             if settlingTurn != latestID {
                 settlingTurn = latestID; settlingReads = 0; settlingStarted = Date()
                 settlingAnswerSignature = nil; settlingAnswerHits = 0
@@ -2268,6 +2829,74 @@ struct CodexDesk: View {
         if wasRunning && active.isEmpty {
             Task { await api.loadLimits(force: true) }
 
+        }
+    }
+}
+
+
+/// A legacy textual transport marker alone is not proof that the author sent
+/// a voice note. Exact generated filename plus standalone recorder caption
+/// is required before hiding legacy transcription; verified hash and decoding
+/// are still required for playback. Mixed messages retain their typed text.
+@MainActor
+private struct DeskLegacyVoiceBubble: View {
+    let name: String
+    let data: Data?
+    let caption: String
+    let scope: String
+    let conversationID: String
+    let messageID: String
+    let isCurrentScope: () -> Bool
+    let loadData: () async throws -> Data
+    @State private var saved: VoiceNoteRecord?
+    @State private var waveform: [Float] = []
+
+    private var eligible: Bool {
+        LegacyVoiceNoteDisplay.recorderFilename(name) && LegacyVoiceNoteDisplay.isStandaloneCaption(caption)
+            && !messageID.isEmpty && !messageID.hasPrefix("pending:") && !messageID.hasSuffix(":optimistic")
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            SentVoiceMessageTile(name: name, data: data, duration: saved?.duration ?? 0, waveform: waveform,
+                                 isCurrentScope: isCurrentScope, onValidated: persist, loadData: {
+                if let saved {
+                    guard isCurrentScope() else { throw CancellationError() }
+                    let bytes = try await Task.detached(priority: .utility) { try VoiceNoteStore.audioData(for: saved) }.value
+                    guard isCurrentScope(), !Task.isCancelled else { throw CancellationError() }
+                    return bytes
+                }
+                return try await loadData()
+            })
+            if !caption.isEmpty && !eligible {
+                MessageBubble(isUser: true, text: caption)
+            }
+        }
+        .task(id: messageID) {
+            guard eligible, isCurrentScope(),
+                  let note = VoiceNoteStore.record(scope: scope, conversationID: conversationID, messageID: "legacy:" + messageID) else { return }
+            saved = note
+            let samples = await VoiceWaveformCache.shared.samples(for: note)
+            guard !Task.isCancelled, isCurrentScope() else { return }
+            waveform = samples
+        }
+    }
+
+    private func persist(_ bytes: Data, _ duration: TimeInterval) {
+        guard eligible, isCurrentScope() else { return }
+        guard saved == nil else { return }
+        let key = "legacy:" + messageID
+        // Scoped remote loader has already verified size and SHA-256; player
+        // validates the actual audio format before calling this closure.
+        Task { @MainActor in
+            guard isCurrentScope() else { return }
+            let filename = name, ownerScope = scope, ownerConversation = conversationID
+            let note = try? await Task.detached(priority: .utility) {
+                try VoiceNoteStore.save(data: bytes, filename: filename, duration: duration,
+                                        scope: ownerScope, conversationID: ownerConversation, messageID: key)
+            }.value
+            guard isCurrentScope() else { return }
+            saved = note
         }
     }
 }

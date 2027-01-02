@@ -1,10 +1,11 @@
 """Offline native-profile and signed bootstrap tests; no production mutations."""
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
-from unittest import TestCase, main
+from unittest import TestCase, main, skipUnless
 from unittest.mock import patch
 import subprocess
 
@@ -100,6 +101,71 @@ class HostTests(TestCase):
             self.assertEqual(profile.node_runtime("context","codex",p),(node,npm,npx))
             with self.assertRaises((profile.HostError,KeyError)):
                 profile.node_runtime("context","codex",p,"/tmp/node")
+    def test_node_probe_uses_distinct_private_configs_and_clean_cwd(self):
+        # Execute a real process, not a mocked npm version: catch environment
+        # collisions without requiring any downloaded Node runtime in CI.
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            (home/".npmrc").write_text("unsafe project configuration")
+            code = r"""
+import json, os, stat
+from pathlib import Path
+u = Path(os.environ["NPM_CONFIG_USERCONFIG"])
+g = Path(os.environ["NPM_CONFIG_GLOBALCONFIG"])
+assert u != g and u.read_bytes() == g.read_bytes() == b""
+assert u.parent == g.parent == Path.cwd()
+assert u.stat().st_mode & 0o077 == g.stat().st_mode & 0o077 == 0
+assert Path.cwd().stat().st_mode & 0o077 == 0
+assert (Path.cwd()/"package.json").read_text() == "{}\n"
+assert not (Path.cwd()/".npmrc").exists()
+assert "NODE_OPTIONS" not in os.environ and "NPM_TOKEN" not in os.environ
+assert os.environ["HOME"] != str(Path.cwd())
+print(json.dumps([str(u),str(g),str(Path.cwd())]))
+"""
+            with patch.dict(os.environ,{"NODE_OPTIONS":"--require=/bad","NPM_TOKEN":"bad-token","NPM_CONFIG_REGISTRY":"https://bad.invalid/"}):
+                import json
+                paths=json.loads(profile.run_probe(Path(sys.executable), ["-I","-c",code], home))
+            self.assertTrue(all(not Path(item).exists() for item in paths))
+    @skipUnless(os.environ.get("OPENED_TEST_NODE_RUNTIME"), "set OPENED_TEST_NODE_RUNTIME to an existing Node >=24.15 tree for real npm regression")
+    def test_real_managed_node_npm_npx_after_publish(self):
+        # Reproduce the final probe on an owner-private installation using
+        # an already-present runtime. No downloads, global installs or server
+        # mutations. Exact expected Node/npm/npx locations are verified.
+        runtime=Path(os.environ["OPENED_TEST_NODE_RUNTIME"]).resolve(strict=True)
+        if os.getuid() == 0:
+            self.skipTest("requires non-root Linux account")
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            stage=home/".opened-chat/stage"
+            target=stage.parent/"node-v24.24.0"
+            bin_dir=stage/"bin"; bin_dir.mkdir(mode=0o700, parents=True)
+            shutil.copy2(runtime/"bin/node", bin_dir/"node")
+            npm_root=runtime/"lib/node_modules/npm"
+            shutil.copytree(npm_root, stage/"lib/node_modules/npm", symlinks=True)
+            for tool in ("npm","npx"):
+                (bin_dir/tool).symlink_to("../lib/node_modules/npm/bin/"+tool+"-cli.js")
+            # Install a staged tree using a private mode and atomic rename.
+            for parent, dirs, names in os.walk(stage.parent):
+                Path(parent).chmod(0o700)
+                for name in names:
+                    path=Path(parent)/name
+                    if not path.is_symlink():
+                        path.chmod(path.stat().st_mode & 0o700)
+            version=subprocess.check_output([str(bin_dir/"node"),"--version"],text=True).strip()
+            self.assertTrue(version.startswith("v24."), version)
+            before=subprocess.check_output([str(bin_dir/"node"),str(bin_dir/"npm"),"--version"],text=True).strip()
+            self.assertRegex(before,r"^11\.")
+            stage.rename(target)
+            arch=profile.normalized_arch(os.uname().machine)
+            p=make(arch=arch,pkgarch=profile.NATIVE_ARCH[arch])
+            with patch.dict(os.environ,{"HOME":str(home),"NODE_OPTIONS":"--require=/bad","NPM_TOKEN":"bad-token","NPM_CONFIG_REGISTRY":"https://bad.invalid/"}):
+                for engine in ("opencode","opencode-free","codex","claude","hermes","ensemble"):
+                    node,npm,npx=profile.node_runtime("context",engine,p,selected=str(target/"bin/node"))
+                    self.assertEqual(node,target/"bin/node")
+                    self.assertEqual(npm,target/"lib/node_modules/npm/bin/npm-cli.js")
+                    self.assertEqual(npx,target/"lib/node_modules/npm/bin/npx-cli.js")
+                    self.assertEqual(profile.run_probe(node,[str(npm),"--version"],home),before)
+                    self.assertEqual(profile.run_probe(node,[str(npx),"--version"],home),before)
     def test_signed_private_extract(self):
         for wrong in [False,True]:
             with tempfile.TemporaryDirectory() as tmp:

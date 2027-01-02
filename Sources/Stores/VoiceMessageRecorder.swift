@@ -12,9 +12,7 @@ enum VoiceMessageLanguage: String, CaseIterable {
     static let storageKey = "opened.voiceMessage.language"
     case automatic = "auto", ru, uk, en
 
-    var code: String {
-        self == .automatic ? AppLanguage.current.code : rawValue
-    }
+    var code: String { rawValue }
 
     static var current: Self {
         Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .automatic
@@ -42,6 +40,7 @@ final class VoiceMessageRecorder: ObservableObject {
     @Published private(set) var transcriptPartial = ""
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var meter: CGFloat = 0
+    @Published private(set) var waveformSamples: [CGFloat] = []
     @Published private(set) var problem: String?
 
     var busy: Bool { isStarting || isRecording || isFinishing }
@@ -115,6 +114,7 @@ final class VoiceMessageRecorder: ObservableObject {
         problem = nil
         elapsed = 0
         meter = 0
+        waveformSamples = []
         clearTranscript()
         isPaused = false
         reachedLimit = false
@@ -165,6 +165,11 @@ final class VoiceMessageRecorder: ObservableObject {
                     Task { @MainActor in
                         guard let self, self.token == current, self.isRecording, !self.isPaused else { return }
                         self.meter = CGFloat(level)
+                        // One peak per quarter-second of captured time. Retain
+                        // the full clip, not just a recent decorative equalizer.
+                        let index = min(1200, max(0, Int(self.elapsed * 4)))
+                        while self.waveformSamples.count <= index { self.waveformSamples.append(0) }
+                        self.waveformSamples[index] = max(self.waveformSamples[index], CGFloat(level))
                     }
                 }, onASRProblem: { [weak self] in
                     Task { @MainActor in
@@ -301,6 +306,7 @@ final class VoiceMessageRecorder: ObservableObject {
         reachedLimit = false
         meter = 0
         elapsed = 0
+        waveformSamples = []
         clearTranscript()
         problem = nil
         if Self.microphoneOwner === self { Self.microphoneOwner = nil }
@@ -563,10 +569,27 @@ private final class VoiceTinyASRCache: @unchecked Sendable {
     static let shared = VoiceTinyASRCache()
     private let lock = NSLock()
     private var model: TinyASR.Model?
+    private var languageDetector: TinyASRLocalLanguageDetector?
 
     func purge() {
         lock.lock(); defer { lock.unlock() }
         model = nil
+        languageDetector = nil
+    }
+
+    func loadedLanguageDetector() throws -> TinyASRLocalLanguageDetector {
+        lock.lock(); defer { lock.unlock() }
+        if let languageDetector { return languageDetector }
+        func resource(_ name: String, _ ext: String) -> URL? {
+            Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "TinyASRModels")
+            ?? Bundle.main.url(forResource: name, withExtension: ext)
+        }
+        guard let lid = resource("tinylid", "bin"), let vad = resource("silero_vad", "onnx") else {
+            throw VoiceNoteError.modelMissing
+        }
+        let loaded = try TinyASRLocalLanguageDetector(modelURL: lid, vadURL: vad)
+        self.languageDetector = loaded
+        return loaded
     }
 
     func loadedModel() throws -> TinyASR.Model {
@@ -598,6 +621,10 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
     #if canImport(TinyASR)
     private var model: TinyASR.Model?
     private var recognizer: TinyASR.StreamingRecognizer?
+    private var languageDetector: TinyASRLocalLanguageDetector?
+    private var languageRouter = TinyASRAutomaticLanguage()
+    private var recognizedLanguage: String?
+    private var priorCommitted: [TinyASR.Word] = []
     private var committed: [TinyASR.Word] = []
     private var partial: [TinyASR.Word] = []
     #endif
@@ -618,7 +645,12 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
                 let model = try VoiceTinyASRCache.shared.loadedModel()
                 guard !isCancelled else { return }
                 self.model = model
-                recognizer = try model.makeStreamingRecognizer(language: language)
+                if language == VoiceMessageLanguage.automatic.rawValue {
+                    languageDetector = try VoiceTinyASRCache.shared.loadedLanguageDetector()
+                } else {
+                    recognizer = try model.makeStreamingRecognizer(language: language)
+                    recognizedLanguage = language
+                }
             } catch {
                 failed = true
                 reportProblem()
@@ -657,8 +689,14 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
             guard !failed, !isCancelled, !didOverflow else { return }
             #if canImport(TinyASR)
             do {
-                guard let recognizer else { return }
-                consume(try recognizer.push(samples))
+                if language == VoiceMessageLanguage.automatic.rawValue {
+                    guard let languageDetector else { throw VoiceNoteError.modelMissing }
+                    let segments = try languageRouter.append(samples, detect: languageDetector.detect)
+                    try feedAutomatic(segments)
+                } else {
+                    guard let recognizer else { return }
+                    consume(try recognizer.push(samples))
+                }
             } catch {
                 failed = true
                 reportProblem()
@@ -669,6 +707,23 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
     }
 
     #if canImport(TinyASR)
+    private func feedAutomatic(_ segments: [TinyASRAutomaticLanguage.Segment]) throws {
+        guard let model else { throw VoiceNoteError.modelMissing }
+        for segment in segments {
+            guard !isCancelled else { return }
+            if recognizedLanguage != segment.language {
+                if let recognizer {
+                    consume(try recognizer.finish())
+                    priorCommitted += committed
+                    committed = []; partial = []
+                }
+                recognizer = try model.makeStreamingRecognizer(language: segment.language)
+                recognizedLanguage = segment.language
+            }
+            if let recognizer { consume(try recognizer.push(segment.samples)) }
+        }
+    }
+
     private func consume(_ events: [TinyASR.RecognitionEvent], final: Bool = false) {
         for event in events {
             switch event.type {
@@ -683,8 +738,8 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
             default: break
             }
         }
-        let stable = TinyASR.Word.render(committed)
-        let text = TinyASR.Word.render(committed + (final ? [] : partial))
+        let stable = TinyASR.Word.render(priorCommitted + committed)
+        let text = TinyASR.Word.render(priorCommitted + committed + (final ? [] : partial))
         let now = ProcessInfo.processInfo.systemUptime
         if (text != lastPublish || stable != lastCommitted) &&
             (final || now - lastPublishTime >= 0.12) && !isCancelled {
@@ -702,9 +757,14 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
             var final = ""
             #if canImport(TinyASR)
             do {
-                if !failed, !didOverflow, let recognizer {
-                    consume(try recognizer.finish(), final: true)
-                    final = TinyASR.Word.render(committed)
+                if !failed, !didOverflow {
+                    if language == VoiceMessageLanguage.automatic.rawValue {
+                        guard let languageDetector else { throw VoiceNoteError.modelMissing }
+                        let segments = try languageRouter.finish(detect: languageDetector.detect)
+                        try feedAutomatic(segments)
+                    }
+                    if let recognizer { consume(try recognizer.finish(), final: true) }
+                    final = TinyASR.Word.render(priorCommitted + committed)
                 } else if let model, !isCancelled {
                     // Live inference can fall behind on slow devices; recover a
                     // complete transcript from the local file, not a partial guess.
@@ -718,6 +778,10 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
             }
             recognizer = nil
             model = nil
+            languageDetector = nil
+            languageRouter = TinyASRAutomaticLanguage()
+            recognizedLanguage = nil
+            priorCommitted = []
             committed = []
             partial = []
             #endif
@@ -737,8 +801,23 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else {
             throw VoiceNoteError.capture
         }
-        let recognizer = try model.makeFileRecognizer(language: language)
+        let automatic = language == VoiceMessageLanguage.automatic.rawValue
+        let detector = automatic ? try VoiceTinyASRCache.shared.loadedLanguageDetector() : nil
+        var router = TinyASRAutomaticLanguage()
+        var currentLanguage: String? = automatic ? nil : language
+        var fileRecognizer = automatic ? nil : try model.makeFileRecognizer(language: language)
         var words: [TinyASR.Word] = []
+        func feed(_ segments: [TinyASRAutomaticLanguage.Segment]) throws {
+            for segment in segments {
+                guard !isCancelled else { return }
+                if currentLanguage != segment.language {
+                    if let fileRecognizer { words += try fileRecognizer.finish() }
+                    fileRecognizer = try model.makeFileRecognizer(language: segment.language)
+                    currentLanguage = segment.language
+                }
+                if let fileRecognizer { words += try fileRecognizer.push(segment.samples) }
+            }
+        }
         while file.framePosition < file.length {
             guard !isCancelled else { return "" }
             buffer.frameLength = 0
@@ -747,10 +826,16 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
             let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)).map {
                 $0.isFinite ? max(-1, min(1, $0)) : 0
             }
-            words += try recognizer.push(samples)
+            if let detector {
+                try feed(router.append(samples, detect: detector.detect))
+            } else if let fileRecognizer {
+                words += try fileRecognizer.push(samples)
+            }
         }
         guard !isCancelled else { return "" }
-        words += try recognizer.finish()
+        if let detector { try feed(router.finish(detect: detector.detect)) }
+        guard !isCancelled else { return "" }
+        if let fileRecognizer { words += try fileRecognizer.finish() }
         return TinyASR.Word.render(words)
     }
     #endif
@@ -768,6 +853,10 @@ private final class VoiceNoteRecognition: @unchecked Sendable {
         queue.async { [self] in
             recognizer = nil
             model = nil
+            languageDetector = nil
+            languageRouter = TinyASRAutomaticLanguage()
+            recognizedLanguage = nil
+            priorCommitted = []
             committed = []
             partial = []
         }

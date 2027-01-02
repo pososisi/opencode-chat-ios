@@ -26,6 +26,19 @@ test('live lookup removes optional disabled commands but bundled references rema
     await writeFile(join(root,'integration-state/codex','cli-hub:blender.disabled'),'openedchat-disabled-v1\n')
     const marked=(await openedMenuCatalogLive('codex',{service:'cli-hub'})).tools.find(x=>x.slug==='blender')
     assert.equal(marked.status,'disabled');assert.equal(marked.entry,undefined)
+    for(const engine of ['opencode','opencode-free','codex','claude','hermes','ensemble']){
+      const one=await openedMenuCatalogLive(engine==='opencode-free'?'opencode':engine,{service:'cli-hub',tool:'shotcut'},{},engine)
+      assert.deepEqual(one.tools.map(x=>x.slug),['shotcut'])
+      assert.notEqual(one.tools[0].status,'ready')
+    }
+    const exact=await openedMenuCatalogLive('codex',{service:'cli-hub',tool:'blender'})
+    assert.equal(exact.tools[0].status,'disabled')
+    const list=(await openedMenuCatalogLive('codex',{service:'cli-hub'})).tools
+    assert.equal(list.find(x=>x.slug==='shotcut').status,'unverified')
+    for(const value of ['../shotcut','safari','unknown',null,{}]){
+      await assert.rejects(()=>openedMenuCatalogLive('codex',{service:'cli-hub',tool:value}))
+    }
+    await assert.rejects(()=>openedMenuCatalogLive('codex',{service:'exa',tool:'shotcut'}))
     const markers=join(root,'integration-state/codex');await mkdir(markers,{recursive:true})
     await writeFile(join(markers,'obsidian.disabled'),'openedchat-disabled-v1\n')
     assert.equal(obsidianSkillsLookup({skill:'obsidian-markdown'},'codex').id,'obsidian-markdown')

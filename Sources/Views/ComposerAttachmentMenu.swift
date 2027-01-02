@@ -1,11 +1,37 @@
 import SwiftUI
 
 /// A local, anchored menu: no full-screen material or dimming layer.
+private struct ComposerAttachmentAnchorValue {
+    let bounds: Anchor<CGRect>
+    let enabled: Bool
+}
+
 private struct ComposerAttachmentAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+    static var defaultValue: ComposerAttachmentAnchorValue? { nil }
+    static func reduce(value: inout ComposerAttachmentAnchorValue?, nextValue: () -> ComposerAttachmentAnchorValue?) {
         value = nextValue() ?? value
     }
+}
+
+/// Only the owning popup replaces the original button with its glass source.
+/// Leave standalone attachment buttons and accessibility fallbacks intact.
+private struct ComposerAttachmentGlassAnchorKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var composerAttachmentGlassAnchor: Bool {
+        get { self[ComposerAttachmentGlassAnchorKey.self] }
+        set { self[ComposerAttachmentGlassAnchorKey.self] = newValue }
+    }
+}
+
+private func attachmentMenuAnimation(reduceMotion: Bool) -> Animation? {
+    reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)
+}
+
+private var attachmentMenuAccessibilityLabel: String {
+    CatalogLanguage.text("Прикрепить файл или команду", "Add attachment or command", "Прикріпити файл або команду")
 }
 
 struct ComposerAttachmentAction: Identifiable {
@@ -19,16 +45,31 @@ struct ComposerAttachmentAction: Identifiable {
 struct ComposerAttachmentButton: View {
     @Binding var presented: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.composerAttachmentGlassAnchor) private var glassAnchor
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { presented.toggle() }
-        } label: {
-            ChatComposerGlyph(symbol: "plus")
+        Group {
+            if glassAnchor {
+                // Reserve the original 40pt button geometry. The real,
+                // accessible button is in the same GlassEffectContainer as
+                // the popup, not nested inside the composer's own glass pill.
+                Color.clear.frame(width: 40, height: 40)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else {
+                Button {
+                    withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented.toggle() }
+                } label: {
+                    ChatComposerGlyph(symbol: "plus")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: CatalogLanguage.text("Прикрепить файл или команду", "Add attachment or command", "Прикріпити файл або команду")))
-        .anchorPreference(key: ComposerAttachmentAnchor.self, value: .bounds) { $0 }
+        .anchorPreference(key: ComposerAttachmentAnchor.self, value: .bounds) {
+            ComposerAttachmentAnchorValue(bounds: $0, enabled: enabled)
+        }
     }
 }
 
@@ -75,19 +116,6 @@ private struct ComposerAttachmentCard: View {
             if commandsExpanded { ForEach(commands) { row($0) } }
         }
         .padding(.vertical, 5)
-        .background {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(AppTheme.chatBackground)
-                .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).fill(AppTheme.cardBackground) }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(AppTheme.glassStroke, lineWidth: 0.8)
-        }
-        // The vignette follows the actual bounds, not the chat screen.
-        .shadow(color: .black.opacity(0.48), radius: 16, x: 0, y: 5)
-        .shadow(color: .black.opacity(0.23), radius: 32, x: 0, y: 0)
     }
 }
 
@@ -104,36 +132,140 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
     let attachments: [ComposerAttachmentAction]
     let commands: [ComposerAttachmentAction]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Namespace private var glassNamespace
     @State private var commandsExpanded = false
 
+    private var usesGlassAnchor: Bool {
+        if #available(iOS 26.0, *) { return !reduceTransparency }
+        return false
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+    }
+
     func body(content: Content) -> some View {
-        content.overlayPreferenceValue(ComposerAttachmentAnchor.self) { anchor in
-            GeometryReader { geometry in
-                if presented, let anchor {
-                    let bounds = geometry[anchor]
-                    let width = min(268, max(1, geometry.size.width - 24))
-                    let x = max(12, min(bounds.minX, geometry.size.width - width - 12))
-                    let height = max(1, bounds.minY - 8)
-                    ZStack(alignment: .topLeading) {
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture { dismiss() }.accessibilityHidden(true)
-                        VStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            ViewThatFits(in: .vertical) {
-                                card.fixedSize(horizontal: false, vertical: true)
-                                ScrollView { card }.scrollIndicators(.hidden)
+        content
+            .environment(\.composerAttachmentGlassAnchor, usesGlassAnchor)
+            .overlayPreferenceValue(ComposerAttachmentAnchor.self) { anchor in
+                GeometryReader { geometry in
+                    if let anchor {
+                        let bounds = geometry[anchor.bounds]
+                        let width = min(268, max(1, geometry.size.width - 24))
+                        let x = max(12, min(bounds.minX, geometry.size.width - width - 12))
+                        let height = max(1, bounds.minY - 8)
+                        if #available(iOS 26.0, *), usesGlassAnchor {
+                            nativeOverlay(bounds: bounds, enabled: anchor.enabled,
+                                          width: width, x: x, height: height)
+                        } else {
+                            ZStack(alignment: .topLeading) {
+                                if presented {
+                                    dismissSurface
+                                    popupPlacement(width: width, x: x, height: height) {
+                                        legacyMenu
+                                    }
+                                    .transition(reduceMotion ? .identity :
+                                        .scale(scale: 0.08, anchor: .bottomLeading).combined(with: .opacity))
+                                }
                             }
                         }
-                        .frame(width: width, height: height, alignment: .bottom)
-                        .offset(x: x, y: 0)
-                        .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
                     }
                 }
+                // A closed native overlay has only the actual attachment
+                // button as a hit target. No invisible screen-wide overlay.
+                .allowsHitTesting(anchor != nil && (usesGlassAnchor || presented))
+                .animation(attachmentMenuAnimation(reduceMotion: reduceMotion), value: presented)
             }
-            .allowsHitTesting(presented && anchor != nil)
+            .onChange(of: presented) { value in if value { commandsExpanded = false } }
+            .onDisappear { presented = false; commandsExpanded = false }
+    }
+
+    @available(iOS 26.0, *)
+    private func nativeOverlay(bounds: CGRect, enabled: Bool,
+                               width: CGFloat, x: CGFloat, height: CGFloat) -> some View {
+        // The two nearby shapes live in their own container; other glass
+        // controls and the composer's pill stay outside it. The 8pt gap is
+        // below the container's spacing, so the new shape grows from the
+        // actual attachment button and returns to it when dismissed.
+        GlassEffectContainer(spacing: 12) {
+            ZStack(alignment: .topLeading) {
+                if presented {
+                    dismissSurface
+                    popupPlacement(width: width, x: x, height: height) {
+                        nativeMenu
+                    }
+                }
+                Button {
+                    if !presented { commandsExpanded = false }
+                    withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented.toggle() }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .accentActionForeground()
+                        .frame(width: bounds.width, height: bounds.height)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID("attachment-button", in: glassNamespace)
+                        .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled && !presented)
+                .accessibilityLabel(Text(verbatim: attachmentMenuAccessibilityLabel))
+                .position(x: bounds.midX, y: bounds.midY)
+            }
         }
-        .onChange(of: presented) { value in if !value { commandsExpanded = false } }
-        .onDisappear { presented = false; commandsExpanded = false }
+    }
+
+    private var dismissSurface: some View {
+        Color.clear.contentShape(Rectangle())
+            .onTapGesture { dismiss() }.accessibilityHidden(true)
+    }
+
+    private func popupPlacement<Menu: View>(width: CGFloat, x: CGFloat, height: CGFloat,
+                                             @ViewBuilder menu: () -> Menu) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            menu()
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .offset(x: x, y: 0)
+    }
+
+    // The glass wraps the visible, bounded scroll viewport rather than the
+    // whole list, keeping the material and its corners stationary on scroll.
+    private var menuContent: some View {
+        ViewThatFits(in: .vertical) {
+            card.fixedSize(horizontal: false, vertical: true)
+            ScrollView { card }.scrollIndicators(.hidden)
+        }
+        .clipShape(shape)
+    }
+
+    @available(iOS 26.0, *)
+    private var nativeMenu: some View {
+        menuContent
+            .glassEffect(.regular, in: shape)
+            .glassEffectID("attachment-menu", in: glassNamespace)
+            .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
+            // The vignette follows the actual bounds, not the chat screen.
+            .shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 5)
+            .shadow(color: .black.opacity(0.16), radius: 32, x: 0, y: 0)
+    }
+
+    private var legacyMenu: some View {
+        menuContent
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color(uiColor: .secondarySystemBackground))
+                } else {
+                    shape.fill(.regularMaterial)
+                        .overlay { shape.fill(AppTheme.glassTint) }
+                }
+            }
+            .overlay { shape.strokeBorder(AppTheme.glassStroke, lineWidth: 0.8) }
+            .shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 5)
+            .shadow(color: .black.opacity(0.16), radius: 32, x: 0, y: 0)
     }
 
     private var card: some View {
@@ -145,6 +277,6 @@ private struct ComposerAttachmentPopupModifier: ViewModifier {
     }
 
     private func dismiss() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { presented = false }
+        withAnimation(attachmentMenuAnimation(reduceMotion: reduceMotion)) { presented = false }
     }
 }

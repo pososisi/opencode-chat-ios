@@ -78,9 +78,9 @@ private enum IntegrationCategory: String, CaseIterable, Identifiable {
         case .search: return "Exa · Brave · Tavily · Perplexity · Firecrawl · Steel"
         case .images: return "OpenAI · Cloudflare · Stability AI · Recraft · Gemini · OpenRouter"
         case .design: return "Juice · Open UI"
-        case .development: return "Context Mode · Graphify · Agent Skills · Context7"
+        case .development: return "Context Mode · Graphify · Obsidian · Agent Skills · Context7"
         case .builds: return "GitHub · Codemagic · xtool"
-        case .mcp: return tr("MCP · команды агента · API-ключи", "MCP · agent commands · API keys", "MCP · команди агента · API-ключі")
+        case .mcp: return tr("Единый каталог · нативные и сохранённые MCP", "Unified catalog · native and saved MCP", "Єдиний каталог · нативні й збережені MCP")
         case .cli: return "Blender · Shotcut · LibreOffice · Reverse API Engineer"
         case .plugins: return "GPT"
         }
@@ -168,7 +168,7 @@ private struct IntegrationCatalogView: View {
         let categories = IntegrationCategory.allCases.filter {
             (api?.engineID == "codex" || $0 != .plugins)
                 && query.matches([title($0), detail($0), $0.title, $0.rawValue] +
-                    ($0 == .mcp ? ["Память агента", "Agent memory", "Пам’ять агента", "custom"] : []))
+                    ($0 == .mcp ? ["Память агента", "Agent memory", "Пам’ять агента", "custom", "MCP Hub", "API"] : []))
         }
         let showOmniRoute = api == nil && store.isOpenCodeFree && query.matches(["OmniRoute", "OpenCode FREE", "routing", "маршрутизация", "модели"])
         List {
@@ -286,7 +286,7 @@ private struct IntegrationCategoryView: View {
                     NavigationLink {
                         ObsidianSettings(api: api, directory: directory)
                     } label: {
-                        IntegrationCatalogRow(title: "Obsidian", detail: tr("Заметки и знания агентов в папке проекта.", "Agent notes and knowledge in the project folder.", "Нотатки й знання агентів у теці проєкту."), symbol: "note.text", metadata: .service("obsidian"))
+                        IntegrationCatalogRow(title: "Obsidian", detail: tr("Встроен · проект как книга с оглавлением.", "Built in · project as a book with an index.", "Вбудований · проєкт як книга зі змістом."), symbol: "note.text", metadata: .service("obsidian"))
                     }
                     NavigationLink {
                         AgentSkillsSettings(api: api, directory: directory)
@@ -317,9 +317,16 @@ private struct IntegrationCategoryView: View {
                     }
                 }
             }
-            if loading { ProgressView().frame(maxWidth: .infinity) }
         }
         .integrationSurface().navigationTitle(category.title).navigationBarTitleDisplayMode(.inline)
+        // A sheet dismissal reloads activation state. Keep the List's row
+        // geometry unchanged: a trailing ProgressView becomes a gray card
+        // under the floating native tab bar on iOS 26.
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if loading { ProgressView().controlSize(.small) }
+            }
+        }
         .integrationDependencyCard(dependency)
         .task { await reload() }
         .refreshable { await reload() }
@@ -436,10 +443,7 @@ private struct ResearchSettings: View {
             }
             Section {
                 IntegrationCredentialStatus(configured: connected)
-                IntegrationCredentialField(text: $key, saved: connected)
-                if !connected, let saved = SharedIntegrationCredentials.key(provider.id) {
-                    Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
-                }
+                IntegrationCredentialField(text: $key, saved: connected, keychainService: provider.id)
                 Button {
                     let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
                     if api == nil {
@@ -539,20 +543,25 @@ enum OpenedNamedOpenCodePluginLookup {
         let activations: [String: IntegrationActivation]
     }
 
-    fileprivate static func isCatalogIntegration(_ name: String) -> Bool {
+    static func isCatalogIntegration(_ name: String) -> Bool {
         let value = name.lowercased()
         return value == "opened_agent_memory" || value == "openedchat-exa" || value == "exa" || value == "opened_images" ||
             value.hasPrefix("opened_image_") || value.hasPrefix("opened_search_")
     }
 
-    static func load(store: AppStore, requireConfig: Bool) async throws -> Catalog {
+    static func load(store: AppStore, requireConfig: Bool, includeManaged: Bool = false) async throws -> Catalog {
+        func shown(_ name: String) -> Bool {
+            // The internal catalog/approval broker is not a user-toggleable integration.
+            // Installed first-party integrations can be shown read-only in the hub.
+            name.lowercased() != "opened_agent_memory" && (includeManaged || !isCatalogIntegration(name))
+        }
         var entries = try await store.openCodeMCPEntries().filter {
-            !isCatalogIntegration($0.name) && !($0.integrationID.map(isCatalogIntegration) ?? false)
+            shown($0.name) && ($0.integrationID.map(shown) ?? true)
         }
         let activations: [String: IntegrationActivation]
         if requireConfig { activations = try await store.catalogMCPActivations() }
         else { activations = (try? await store.catalogMCPActivations()) ?? [:] }
-        for (name, state) in activations where state.configured && !isCatalogIntegration(name)
+        for (name, state) in activations where state.configured && shown(name)
             && !entries.contains(where: { $0.name == name }) {
             entries.append(MCPServerInfo(name: name,
                 status: MCPServerStatus(status: state.enabled ? "disconnected" : "disabled", error: nil),
@@ -768,7 +777,8 @@ struct OpenedMenuDestination: View {
         case "elevenlabs": ElevenLabsVoiceSettings()
         case "supertonic": SupertonicVoiceSettings()
         case "azure-speech": AzureSpeechVoiceSettings()
-        case "assemblyai": AssemblyAIVoiceSettings()
+        case "assemblyai": TinyASRVoiceSettings() // Legacy menu card; transcription is now TinyASR only.
+        case "voicestudio": VoiceStudioSettings()
         case "models":
             if let api { CodexModelsView().environmentObject(api) }
             else if store.isOpenCodeFree { OmniRouteProviderListView() }

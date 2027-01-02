@@ -1,23 +1,12 @@
 import Foundation
-import Speech
 
 enum OpenAIVoiceClient {
     static let keyName = "opened.voice.openai.apiKey"
     static var hasKey: Bool { !(KeychainStore.read(keyName) ?? "").isEmpty }
-    static let voices = ["marin", "cedar", "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
-    private static let endpoint = URL(string: "https://api.openai.com/v1")!
-    static func transcribe(fileURL: URL) async throws -> String {
-        guard let key = KeychainStore.read(keyName), !key.isEmpty else { throw VoiceAudioError.recordingFailed }
-        do {
-            return try await GroqClient(baseURL: endpoint).transcribe(key: key, model: "gpt-transcribe", fileURL: fileURL)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw GatewayError("OpenAI: не удалось распознать речь. Проверьте ключ и доступ к Audio API.")
-        }
-    }
+    static let voices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
     static func speak(text: String, voice: String) async throws -> Data {
         guard let key = KeychainStore.read(keyName), !key.isEmpty else { throw VoiceAudioError.speechFailed }
+        guard voices.contains(voice) else { throw GatewayError("OpenAI: выберите поддерживаемый голос Realtime в настройках.") }
         do {
             return try await speakRealtime(text: text, voice: voice, key: key)
         } catch {
@@ -100,45 +89,4 @@ enum OpenAIVoiceClient {
         return data
     }
 
-}
-
-enum LocalFileSpeech {
-    static func recognize(_ url: URL) async throws -> String {
-        let granted: Bool = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
-        }
-        guard granted else { throw GatewayError("Разрешите распознавание речи в настройках iPhone") }
-        let recognizer = SFSpeechRecognizer(locale: L10n.locale)
-        guard let recognizer, recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            throw GatewayError("Локальное распознавание недоступно. Подключите ключ или используйте диктовку клавиатуры.")
-        }
-        let request = SFSpeechURLRecognitionRequest(url: url)
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = false
-        return try await withCheckedThrowingContinuation { continuation in
-            let result = RecognitionResult(continuation)
-            result.task = recognizer.recognitionTask(with: request) { response, error in
-                if let error { result.complete(.failure(error)) }
-                else if let response, response.isFinal { result.complete(.success(response.bestTranscription.formattedString)) }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
-                result.complete(.failure(GatewayError("Распознавание речи не завершилось")))
-            }
-        }
-    }
-
-    private final class RecognitionResult: @unchecked Sendable {
-        let lock = NSLock()
-        var continuation: CheckedContinuation<String, Error>?
-        var task: SFSpeechRecognitionTask?
-        init(_ continuation: CheckedContinuation<String, Error>) { self.continuation = continuation }
-        func complete(_ result: Result<String, Error>) {
-            lock.lock()
-            let pending = continuation
-            continuation = nil
-            lock.unlock()
-            pending?.resume(with: result)
-            task?.cancel()
-        }
-    }
 }

@@ -16,7 +16,7 @@ assert "newThreadFolder(params.cwd)!==params.cwd" in gateway
 assert 'egm-review.mjs' in read('setup.sh') and 'egm-review.mjs' in read('Gateway/install.sh') and 'egm-review.mjs' in read('project.yml')
 assert '"egm-review"' in read('Sources/Models/OpenedMenuRequest.swift') and 'case "egm-review":' in read('Sources/Views/CodexIntegrations.swift')
 assert 'case "egm-review": return Result(state: .unverified)' in read('Sources/Views/OpenedMenuEvidence.swift')
-assert 'OPENED_CATALOG_REVISION"] = "16"' in read('Sources/Stores/AppStore.swift')
+assert 'OPENED_CATALOG_REVISION"] = "19"' in read('Sources/Stores/AppStore.swift')
 menu=read('Sources/Views/CodexModelsView.swift')
 desk=read('Sources/Views/CodexDesk.swift')
 assert 'modelChoices(&menu, reviewer: true)' in menu and 'modelChoices(&menu)' in menu

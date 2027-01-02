@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum EnsembleMemberConnectionMode: String {
-    case providers, customAPI, account, manage
+    case providers, customAPI, account, manage, oauth
 }
 
 struct EnsembleMemberConnectionTarget: Identifiable {
@@ -131,7 +131,11 @@ struct EnsembleMemberConnectionView: View {
     }
 
     var body: some View {
-        if target.program == "claude" && mode == .account {
+        if mode == .oauth {
+            ProviderOAuthCatalogView(api: api, member: target.program, ensembleTarget: target,
+                                     scope: target.id, currentScope: { sameMemberScope ? target.id : "" },
+                                     onAccount: { if current { pageMode = .account } })
+        } else if target.program == "claude" && mode == .account {
             if sameMemberScope {
                 ClaudeAccountLoginView(api: api, route: .ensemble) {
                     guard sameMemberScope && current else { throw CancellationError() }
@@ -264,6 +268,7 @@ struct EnsembleMemberConnectionView: View {
                 if capability?.customProvider == true {
                     connectionRow("Custom Key", subtitle: codexCustomConfigured ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
                 }
+                connectionRow("OAuth", symbol: "person.crop.circle.badge.checkmark") { pageMode = .oauth }
             }.listRowBackground(AppTheme.cardBackground)
         } else {
             fallbackContent
@@ -360,6 +365,7 @@ struct EnsembleMemberConnectionView: View {
                 if capability?.apiKey == true {
                     connectionRow("Anthropic API", subtitle: claudeConfigured == true ? t("Настроен", "Configured", "Налаштовано") : nil, symbol: "key.horizontal") { pageMode = .customAPI }
                 }
+                connectionRow("OAuth", symbol: "person.crop.circle.badge.checkmark") { pageMode = .oauth }
             }.listRowBackground(AppTheme.cardBackground)
         } else if mode == .customAPI && capability?.apiKey == true {
             CustomKeyFormSection {

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 import QuartzCore
+import ImageIO
 
 // Keep only a short-lived arbitration ID so closing a chat or restarting the
 // app does not strand owner control. No Steel credentials or page data are saved.
@@ -33,16 +34,95 @@ enum SteelOwnerLeaseRegistry {
     }
 }
 
+/// Only this detached receive loop owns the JSON object after parsing. It is
+/// immutable Foundation JSON, sent to the main actor once for CDP control.
+private struct SteelControlEnvelope: @unchecked Sendable {
+    let value: CodexJSON
+}
+
+private struct SteelFramePacket: Sendable {
+    let target: String
+    let cast: Int
+    let base64: String?
+    let metaViewport: CGSize?
+}
+
+private enum SteelIncoming: Sendable {
+    case frame(SteelFramePacket)
+    case control(SteelControlEnvelope)
+
+    static func parse(_ wire: URLSessionWebSocketTask.Message) -> SteelIncoming? {
+        let bytes: Data
+        switch wire {
+        case .data(let data): bytes = data
+        case .string(let text): bytes = Data(text.utf8)
+        @unknown default: return nil
+        }
+        guard bytes.count <= 8 * 1024 * 1024,
+              let message = try? JSONSerialization.jsonObject(with: bytes) as? CodexJSON else { return nil }
+        if message["method"] as? String == "Page.screencastFrame",
+           let params = message["params"] as? CodexJSON,
+           let cast = params["sessionId"] as? Int, let target = message["sessionId"] as? String {
+            var size: CGSize?
+            if let meta = params["metadata"] as? CodexJSON,
+               let w = meta["deviceWidth"] as? Double, let h = meta["deviceHeight"] as? Double,
+               let scale = meta["pageScaleFactor"] as? Double, scale.isFinite, scale > 0 {
+                let candidate = CGSize(width: w / scale, height: h / scale)
+                if SteelGestureGeometry.validSize(candidate) { size = candidate }
+            }
+            let encoded = params["data"] as? String
+            // Ack even a malformed/obsolete frame; only bounded images decode.
+            return .frame(.init(target: target, cast: cast,
+                                base64: encoded.flatMap { $0.utf8.count <= 8 * 1024 * 1024 ? $0 : nil },
+                                metaViewport: size))
+        }
+        return .control(.init(value: message))
+    }
+}
+
+/// CoreGraphics images are immutable. ImageIO eagerly decompresses on this
+/// actor, not on the SwiftUI/UIKit main thread. The actor serializes decoder
+/// work even if a session switch cancels an earlier decode.
+private struct SteelDecodedFrame: @unchecked Sendable {
+    let pixels: CGImage
+}
+private actor SteelFrameDecoder {
+    func decode(_ text: String) -> SteelDecodedFrame? {
+        guard !Task.isCancelled, text.utf8.count <= 8 * 1024 * 1024,
+              let data = Data(base64Encoded: text), !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData,
+                    [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source), type == "public.jpeg" as CFString,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              w > 0, h > 0, w <= 8192, h <= 8192, w * h <= 20_000_000 else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600, kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: false]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return SteelDecodedFrame(pixels: image)
+    }
+}
+
 // A session-scoped owner connection, separate from the read-only Steel player.
 // No organization key, clipboard data, or input events pass through agent tools.
 @MainActor
 final class SteelManualBrowser: ObservableObject {
-    struct Tab: Identifiable, Equatable {
-        let id: String
-        var title: String
-        var url: String
-    }
+    typealias Tab = SteelPageTarget
+    // Published image is the geometry/availability anchor, not a video
+    // stream. The native surface subscribes to frames directly so an entire
+    // chat/card/toolbar doesn't re-render at display cadence.
     @Published private(set) var image: UIImage?
+    private(set) var currentFrame: UIImage?
+    let framePublisher = PassthroughSubject<UIImage, Never>()
+    private let decoder = SteelFrameDecoder()
+    private var frameBuffer = SteelLatestFrameBuffer<SteelFramePacket>()
+    private var frameWorker: Task<Void, Never>?
+    private var frameSeedTask: Task<Void, Never>?
+    private var geometryRevision: UInt64 = 0
+    private var frameEpoch = UUID()
+    private var lastPresentation: TimeInterval?
     @Published private(set) var viewport = CGSize.zero
     @Published private(set) var tabs: [Tab] = []
     @Published private(set) var activeTab: String?
@@ -59,9 +139,13 @@ final class SteelManualBrowser: ObservableObject {
     private var sequence = 0
     private var pending: [Int: CheckedContinuation<CodexJSON, Error>] = [:]
     private var pendingTargets: [Int: String] = [:]
+    private var clickPending: [Int: (Bool) -> Void] = [:]
     private var timeouts: [Int: Task<Void, Never>] = [:]
     private var pageSession: String?
     private var generation = UUID()
+    private var rememberedTarget: String?
+    private var rememberedURL = ""
+    private var rememberedSession: String?
     private var inputBuffer = SteelInputBuffer()
     private var inputWorker: Task<Void, Never>?
     private var dragQueued = false
@@ -85,11 +169,20 @@ final class SteelManualBrowser: ObservableObject {
     }
 
     var activeURL: String { tabs.first { $0.id == activeTab }?.url ?? "" }
+    var controlTargetHint: String? { activeTab ?? rememberedTarget }
+    var controlPageHint: String { activeURL.isEmpty ? rememberedURL : activeURL }
     var inputReady: Bool {
-        connected && !failed && (image.map { SteelGestureGeometry.sameAspect(viewport,$0.size) } ?? false)
+        connected && !failed && (currentFrame.map { SteelGestureGeometry.sameAspect(viewport,$0.size) } ?? false)
     }
 
-    func connect(to url: URL, preferredURL: String) async {
+    func clearSelection() {
+        rememberedTarget = nil
+        rememberedURL = ""
+        rememberedSession = nil
+    }
+
+    func connect(to url: URL, sessionID: String, preferredTargetID: String? = nil, preferredURL: String) async {
+        if rememberedSession != sessionID { clearSelection(); rememberedSession = sessionID }
         if let finishTask { _ = await finishTask.value }
         else if socket != nil { _ = await finish() }
         disconnect()
@@ -104,15 +197,21 @@ final class SteelManualBrowser: ObservableObject {
         ws.maximumMessageSize = 8 * 1024 * 1024
         socket = ws
         ws.resume()
-        receiver = Task { [weak self] in
+        receiver = Task.detached(priority: .userInitiated) { [weak self] in
             while !Task.isCancelled {
                 do {
-                    let frame = try await ws.receive()
-                    guard let self, self.generation == stamp else { return }
-                    self.receive(frame)
+                    let wire = try await ws.receive()
+                    guard let self, !Task.isCancelled else { return }
+                    guard let incoming = SteelIncoming.parse(wire) else { continue }
+                    // One ACK write per frame, awaited in wire order. There
+                    // are no orphan unbounded ACK tasks and decoding is not
+                    // part of the receive loop or CDP response path.
+                    if let ack = await self.receive(incoming, stamp: stamp) {
+                        try await ws.send(ack)
+                    }
                 } catch {
-                    guard let self, self.generation == stamp else { return }
-                    self.failConnection()
+                    guard let self, !Task.isCancelled else { return }
+                    await self.receiverFailed(stamp)
                     return
                 }
             }
@@ -128,8 +227,10 @@ final class SteelManualBrowser: ObservableObject {
                 // The actual target was closed, so its held pointer no longer exists.
                 clearHeldMouse()
             }
-            guard let target = held ?? tabs.first(where: { !$0.url.isEmpty && $0.url == preferredURL }) ?? tabs.last else {
-                throw GatewayError("Browser has no page")
+            guard let target = SteelPageSelection.select(tabs, heldID: held?.id,
+                preferredID: tabs.contains(where: { $0.id == rememberedTarget }) ? rememberedTarget : preferredTargetID,
+                preferredURL: preferredURL) else {
+                throw GatewayError("Browser active page could not be identified")
             }
             try await attach(target.id, activate: false)
             guard generation == stamp else { return }
@@ -149,13 +250,15 @@ final class SteelManualBrowser: ObservableObject {
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
         transport?.invalidateAndCancel(); transport = nil
         let old = pending; pending.removeAll(); pendingTargets.removeAll()
+        let oldClicks = clickPending; clickPending.removeAll()
         for timer in timeouts.values { timer.cancel() }
         timeouts.removeAll()
         for waiter in old.values { waiter.resume(throwing: CancellationError()) }
+        for completion in oldClicks.values { completion(false) }
         pageSession = nil
         connected = false
         changingTab = false; finishing = false
-        image = nil
+        resetFrames()
         viewport = .zero
         tabs = []
         activeTab = nil
@@ -202,15 +305,35 @@ final class SteelManualBrowser: ObservableObject {
         return Tab(id: id, title: info["title"] as? String ?? "", url: info["url"] as? String ?? "")
     }
 
-    private func receive(_ frame: URLSessionWebSocketTask.Message) {
-        let bytes: Data
-        switch frame {
-        case .data(let data): bytes = data
-        case .string(let text): bytes = Data(text.utf8)
-        @unknown default: return
+    private func receiverFailed(_ stamp: UUID) {
+        if generation == stamp { failConnection() }
+    }
+
+    private func receive(_ incoming: SteelIncoming, stamp: UUID) -> URLSessionWebSocketTask.Message? {
+        guard generation == stamp, socket != nil else { return nil }
+        switch incoming {
+        case .frame(let packet):
+            // Chromium's integer cast ID is distinct from the flattened CDP
+            // target ID. Always acknowledge the cast, even if its page changed.
+            sequence += 1
+            let ack: CodexJSON = ["id": sequence, "method": "Page.screencastFrameAck",
+                                  "params": ["sessionId": packet.cast], "sessionId": packet.target]
+            guard let bytes = try? JSONSerialization.data(withJSONObject: ack) else { return nil }
+            if packet.target == pageSession, !finishing, packet.base64 != nil { enqueueFrame(packet) }
+            return .string(String(decoding: bytes, as: UTF8.self))
+        case .control(let envelope):
+            receiveControl(envelope.value)
+            return nil
         }
-        guard bytes.count <= 8 * 1024 * 1024,
-              let message = try? JSONSerialization.jsonObject(with: bytes) as? CodexJSON else { return }
+    }
+
+    private func receiveControl(_ message: CodexJSON) {
+        if let id = message["id"] as? Int, let completion = clickPending.removeValue(forKey: id) {
+            pendingTargets.removeValue(forKey:id)
+            timeouts.removeValue(forKey:id)?.cancel()
+            completion(message["error"] == nil)
+            return
+        }
         if let id = message["id"] as? Int, let waiter = pending.removeValue(forKey: id) {
             pendingTargets.removeValue(forKey:id)
             timeouts.removeValue(forKey:id)?.cancel()
@@ -222,11 +345,13 @@ final class SteelManualBrowser: ObservableObject {
         let params = message["params"] as? CodexJSON ?? [:]
         if method == "Target.targetCreated" || method == "Target.targetInfoChanged" {
             if let info = params["targetInfo"] as? CodexJSON, let tab = Self.tab(info) {
-                if let index = tabs.firstIndex(where: { $0.id == tab.id }) { tabs[index] = tab }
+                if let index = tabs.firstIndex(where: { $0.id == tab.id }) { if tabs[index] != tab { tabs[index] = tab } }
                 else { tabs.append(tab) }
+                if tab.id == rememberedTarget { rememberedURL = tab.url }
             }
         } else if method == "Target.targetDestroyed", let id = params["targetId"] as? String {
             tabs.removeAll { $0.id == id }
+            if rememberedTarget == id { rememberedTarget = nil; rememberedURL = "" }
             if heldTarget == id { clearHeldMouse() }
             if activeTab == id {
                 if let old = pageSession {
@@ -234,9 +359,9 @@ final class SteelManualBrowser: ObservableObject {
                     cancelPending(target:old)
                 }
                 inputBuffer.removeAll(); dragQueued = false
-                image = nil; viewport = .zero; connected = false
+                resetFrames(); viewport = .zero; connected = false
                 if !changingTab && !finishing {
-                    if let next = tabs.last { Task { await self.switchTab(next.id) } }
+                    if let next = SteelPageSelection.select(tabs) { Task { await self.switchTab(next.id) } }
                     else {
                         // A website can close the final page. No fake blank
                         // tab: show retry/return control instead of spinning.
@@ -250,44 +375,73 @@ final class SteelManualBrowser: ObservableObject {
             // An unexpected CDP detach invalidates the manual connection,
             // not the server's explicit owner lease.
             failConnection()
-        } else if method == "Page.screencastFrame", let cast = params["sessionId"] as? Int,
-                  let target = message["sessionId"] as? String {
-            // Chromium uses an integer frame sessionId, not the CDP target ID.
-            fire("Page.screencastFrameAck", ["sessionId": cast], session: target)
-            guard target == pageSession,
-                  let data = params["data"] as? String, let jpeg = Data(base64Encoded: data),
-                  let frame = UIImage(data: jpeg) else { return }
-            image = frame
-            // Frame dimensions are encoded pixels, not guaranteed CSS
-            // coordinates. Only confirmed Page.getLayoutMetrics may update
-            // the pointer mapping; a changed aspect disables input until
-            // fresh matching metrics arrive.
-            if !SteelGestureGeometry.sameAspect(viewport, frame.size) {
-                viewport = .zero
-                refreshViewport(session: target)
-            } else if let meta = params["metadata"] as? CodexJSON,
-                      let w = meta["deviceWidth"] as? Double, let h = meta["deviceHeight"] as? Double,
-                      let scale = meta["pageScaleFactor"] as? Double, scale.isFinite, scale > 0 {
-                let candidate = CGSize(width: w / scale, height: h / scale)
-                if SteelGestureGeometry.sameAspect(candidate, frame.size) {
-                    // Physical monitor metadata can differ consistently
-                    // from the CSS viewport. Recheck on a change in metadata,
-                    // not repeatedly on a stable device-to-CSS scale.
-                    let changed = lastMetaViewport.map { abs(candidate.width / $0.width - 1) > 0.03
-                        || abs(candidate.height / $0.height - 1) > 0.03 } ?? true
-                    lastMetaViewport = candidate
-                    if changed && (abs(candidate.width / viewport.width - 1) > 0.08
-                        || abs(candidate.height / viewport.height - 1) > 0.08) {
-                        viewport = .zero
-                        refreshViewport(session: target)
-                    }
-                }
-            }
         } else if method == "Page.javascriptDialogOpening", message["sessionId"] as? String == pageSession {
             dialog = (params["message"] as? String ?? "Browser dialog")
         } else if method == "Page.javascriptDialogClosed", message["sessionId"] as? String == pageSession {
             dialog = nil
         }
+    }
+
+    private func resetFrames() {
+        frameEpoch = UUID()
+        frameWorker?.cancel(); frameWorker = nil
+        frameSeedTask?.cancel(); frameSeedTask = nil
+        geometryRevision &+= 1
+        frameBuffer.clear(); lastPresentation = nil
+        currentFrame = nil
+        if image != nil { image = nil }
+    }
+
+    private func enqueueFrame(_ packet: SteelFramePacket) {
+        frameBuffer.offer(packet)
+        guard frameWorker == nil else { return }
+        let stamp = generation, epoch = frameEpoch
+        frameWorker = Task {
+            defer { if frameEpoch == epoch { frameWorker = nil } }
+            while !Task.isCancelled, generation == stamp, frameEpoch == epoch, frameBuffer.hasFrame {
+                let delay = SteelFramePacing.delay(lastPresentation: lastPresentation, now: CACurrentMediaTime())
+                if delay > 0 {
+                    do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    catch { return }
+                }
+                // Select the NEWEST frame after the throttle, not the one
+                // that originally woke the consumer.
+                guard generation == stamp, frameEpoch == epoch, !Task.isCancelled,
+                      let newest = frameBuffer.take(), let encoded = newest.base64 else { return }
+                guard let decoded = await decoder.decode(encoded) else { continue }
+                guard generation == stamp, frameEpoch == epoch, !Task.isCancelled,
+                      newest.target == pageSession, !finishing else { return }
+                publishFrame(UIImage(cgImage: decoded.pixels), metadata: newest.metaViewport, target: newest.target)
+            }
+        }
+    }
+
+    private func publishFrame(_ frame: UIImage, metadata candidate: CGSize?, target: String) {
+        let previous = currentFrame?.size
+        let metadataChanged: Bool
+        if let candidate, SteelGestureGeometry.sameAspect(candidate, frame.size) {
+            metadataChanged = lastMetaViewport.map { abs(candidate.width / $0.width - 1) > 0.03
+                || abs(candidate.height / $0.height - 1) > 0.03 } ?? true
+            lastMetaViewport = candidate
+        } else { metadataChanged = false }
+        if metadataChanged || previous.map({ !SteelGestureGeometry.sameAspect($0, frame.size) }) == true {
+            geometryRevision &+= 1
+        }
+        // Invalidate pointer geometry before the native surface gets a frame.
+        // No duplicate viewport=zero publication on every incoming video frame.
+        if !SteelGestureGeometry.sameAspect(viewport, frame.size) {
+            if viewport != .zero { viewport = .zero }
+            refreshViewport(session: target)
+        } else if metadataChanged, let candidate,
+                  (abs(candidate.width / viewport.width - 1) > 0.08
+                   || abs(candidate.height / viewport.height - 1) > 0.08) {
+            if viewport != .zero { viewport = .zero }
+            refreshViewport(session: target)
+        }
+        currentFrame = frame
+        lastPresentation = CACurrentMediaTime()
+        if image == nil || previous != frame.size { image = frame }
+        framePublisher.send(frame)
     }
 
     private func cancelPending(target: String) {
@@ -296,6 +450,7 @@ final class SteelManualBrowser: ObservableObject {
             pendingTargets.removeValue(forKey:id)
             timeouts.removeValue(forKey:id)?.cancel()
             pending.removeValue(forKey:id)?.resume(throwing:CancellationError())
+            clickPending.removeValue(forKey:id)?(false)
         }
     }
 
@@ -334,18 +489,6 @@ final class SteelManualBrowser: ObservableObject {
         }
     }
 
-    private func fire(_ method: String, _ params: CodexJSON, session: String) {
-        guard let socket else { return }
-        sequence += 1
-        let value: CodexJSON = ["id":sequence, "method":method, "params":params, "sessionId":session]
-        guard let data = try? JSONSerialization.data(withJSONObject: value) else { return }
-        let stamp = generation
-        Task {
-            do { try await socket.send(.string(String(decoding: data, as: UTF8.self))) }
-            catch { if generation == stamp { failConnection() } }
-        }
-    }
-
     private static func cssViewport(_ metrics: CodexJSON) -> CGSize? {
         guard let visual = metrics["cssVisualViewport"] as? CodexJSON,
               let width = visual["clientWidth"] as? Double, let height = visual["clientHeight"] as? Double,
@@ -358,21 +501,34 @@ final class SteelManualBrowser: ObservableObject {
         let stamp = generation, refresh = UUID()
         viewportRefreshID = refresh
         viewportTask = Task {
-            defer { if viewportRefreshID == refresh { viewportTask = nil } }
+            var checkedRevision: UInt64?
+            defer {
+                if viewportRefreshID == refresh {
+                    viewportTask = nil
+                    // A resize during the HTTP/CDP round trip invalidates
+                    // the old metric. Schedule one fresh query, even if the
+                    // website is now static and sends no further frames.
+                    if generation == stamp, pageSession == target, viewport == .zero,
+                       let checkedRevision, checkedRevision != geometryRevision, !Task.isCancelled {
+                        refreshViewport(session: target)
+                    }
+                }
+            }
             // Schedule, rather than discard, a throttled refresh if the
             // final repaint arrives just after another resize.
-            let delay = max(0, 0.7 - (CACurrentMediaTime() - lastViewportCheck))
+            let delay = max(0, 0.3 - (CACurrentMediaTime() - lastViewportCheck))
             if delay > 0 {
                 do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
                 catch { return }
             }
             guard generation == stamp, viewportRefreshID == refresh, !Task.isCancelled, pageSession == target else { return }
             lastViewportCheck = CACurrentMediaTime()
+            checkedRevision = geometryRevision
             guard let metrics = try? await request("Page.getLayoutMetrics", session: target),
                   generation == stamp, viewportRefreshID == refresh, !Task.isCancelled, pageSession == target,
-                  let size = Self.cssViewport(metrics), let frame = image?.size,
+                  checkedRevision == geometryRevision, let size = Self.cssViewport(metrics), let frame = currentFrame?.size,
                   SteelGestureGeometry.sameAspect(size, frame) else { return }
-            viewport = size
+            if viewport != size { viewport = size }
         }
     }
 
@@ -391,7 +547,7 @@ final class SteelManualBrowser: ObservableObject {
             _ = try? await request("Target.detachFromTarget", ["sessionId":old])
             try checkAttachment()
         }
-        pageSession = nil; image = nil; viewport = .zero
+        pageSession = nil; resetFrames(); viewport = .zero
         if activate {
             _ = try await request("Target.activateTarget", ["targetId":id])
             try checkAttachment()
@@ -399,66 +555,55 @@ final class SteelManualBrowser: ObservableObject {
         let response = try await request("Target.attachToTarget", ["targetId":id, "flatten":true])
         try checkAttachment()
         guard let target = response["sessionId"] as? String else { throw GatewayError("Browser page unavailable") }
-        pageSession = target; activeTab = id
+        pageSession = target; activeTab = id; rememberedTarget = id
+        rememberedURL = tabs.first(where: { $0.id == id })?.url ?? ""
         _ = try await request("Page.enable", session: target)
         try checkAttachment()
-        var metrics = try await request("Page.getLayoutMetrics", session: target)
+        // Attaching is observation only. Resizing an existing browser can
+        // trigger responsive reloads or discard in-progress website state.
+        // New sessions already request portrait bounds from Steel.
+        let metrics = try await request("Page.getLayoutMetrics", session: target)
         try checkAttachment()
-        // New Steel sessions request a 900×1600 desktop display. For a
-        // legacy landscape session, resize the *same* Chrome window first.
-        // If the host's window manager cannot expand it, change the actual
-        // page CSS viewport (not the screenshot) via standard CDP emulation;
-        // desktop UA, mouse input and page/tab identity stay unchanged.
-        if let size = Self.cssViewport(metrics), size.width >= size.height {
-            if let window = try? await request("Browser.getWindowForTarget", ["targetId":id]),
-               let windowID = window["windowId"] as? Int {
-                try checkAttachment()
-                if let bounds = window["bounds"] as? CodexJSON, bounds["windowState"] as? String != "normal" {
-                    _ = try? await request("Browser.setWindowBounds", ["windowId":windowID,"bounds":["windowState":"normal"]])
-                    try checkAttachment()
-                }
-                _ = try? await request("Browser.setWindowBounds", ["windowId":windowID,"bounds":["width":900,"height":1600]])
-                try checkAttachment()
-                if let resized = try? await request("Page.getLayoutMetrics", session:target) { metrics = resized }
-                try checkAttachment()
-            }
-            // Standard Chrome desktop emulation alters window.innerWidth/
-            // innerHeight and media queries. It is not a crop/rotation.
-            if let resized = Self.cssViewport(metrics), resized.width >= resized.height {
-                _ = try? await request("Emulation.setDeviceMetricsOverride", [
-                    "width":900,"height":1600,"deviceScaleFactor":1,"mobile":false,
-                    "screenWidth":900,"screenHeight":1600,
-                    "screenOrientation":["type":"portraitPrimary","angle":0]
-                ], session:target)
-                try checkAttachment()
-                if let emulated = try? await request("Page.getLayoutMetrics", session:target) { metrics = emulated }
-                try checkAttachment()
-            }
-        }
         if let size = Self.cssViewport(metrics) { viewport = size }
         if mouseHeld && heldTarget == id {
             guard await releaseHeldMouse(page:target) else { throw GatewayError("Browser button release not confirmed") }
             try checkAttachment()
         }
-        _ = try await request("Page.startScreencast", ["format":"jpeg", "quality":80, "maxWidth":1440, "maxHeight":1800, "everyNthFrame":1], session: target)
+        _ = try await request("Page.startScreencast", ["format":"jpeg", "quality":68, "maxWidth":1080, "maxHeight":1600, "everyNthFrame":1], session: target)
         try checkAttachment()
         // A static document may produce no further screencast repaint. Seed
         // the first image from the page viewport if the stream has not yet
         // provided one (never substitute the browser's full desktop image).
-        if image == nil,
-           let result = try? await request("Page.captureScreenshot", ["format":"jpeg","quality":80,"fromSurface":true,"captureBeyondViewport":false], session:target),
-           let encoded = result["data"] as? String, encoded.utf8.count <= 8 * 1024 * 1024,
-           let bytes = Data(base64Encoded:encoded), let screenshot = UIImage(data:bytes) {
+        if currentFrame == nil {
+            // Let the normal stream provide its first frame before spending
+            // another round trip on a screenshot.
+            try await Task.sleep(nanoseconds: 180_000_000)
             try checkAttachment()
-            if image == nil { image = screenshot }
+        }
+        if currentFrame == nil {
+            let epoch = frameEpoch
+            frameSeedTask = Task {
+                defer { if frameEpoch == epoch { frameSeedTask = nil } }
+                guard let result = try? await request("Page.captureScreenshot",
+                          ["format":"jpeg","quality":68,"fromSurface":true,"captureBeyondViewport":false], session:target),
+                      generation == stamp, frameEpoch == epoch, pageSession == target, !Task.isCancelled,
+                      currentFrame == nil, let encoded = result["data"] as? String,
+                      let screenshot = await decoder.decode(encoded),
+                      generation == stamp, frameEpoch == epoch, pageSession == target, !Task.isCancelled,
+                      currentFrame == nil else { return }
+                publishFrame(UIImage(cgImage: screenshot.pixels), metadata: nil, target: target)
+            }
+            // Don't tie first-frame readiness to the potentially slow
+            // screenshot response. A normal screencast frame wins immediately.
+            for _ in 0..<60 {
+                if currentFrame != nil { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+                try checkAttachment()
+            }
+            guard currentFrame != nil else { throw GatewayError("Browser frame unavailable") }
         }
         try checkAttachment()
-        if image == nil {
-            try await Task.sleep(nanoseconds:1_500_000_000)
-            try checkAttachment()
-            guard image != nil else { throw GatewayError("Browser frame unavailable") }
-        }
-        if let frame = image?.size, !SteelGestureGeometry.sameAspect(viewport, frame) {
+        if let frame = currentFrame?.size, !SteelGestureGeometry.sameAspect(viewport, frame) {
             let updated = try await request("Page.getLayoutMetrics", session: target)
             try checkAttachment()
             guard let size = Self.cssViewport(updated), SteelGestureGeometry.sameAspect(size, frame)
@@ -529,6 +674,75 @@ final class SteelManualBrowser: ObservableObject {
         _ = enqueue(.action(operation))
     }
 
+    /// Press/release form one ordered write pair instead of two RTTs. Each
+    /// CDP reply is still individually correlated, and unknown/failed release
+    /// leaves the held pointer available for the normal recovery release.
+    private func clickPair(_ point: CGPoint, button: String, page: String) async throws {
+        guard pageSession == page, SteelGestureGeometry.validPoint(point, viewport: viewport),
+              let activeTab, let socket else { throw GatewayError("Browser viewport unavailable") }
+        if mouseHeld, !(await releaseHeldMouse(page: page)) { throw GatewayError("Browser button release not confirmed") }
+        let stamp = generation
+        guard pageSession == page, self.socket === socket else { throw CancellationError() }
+        let down: CodexJSON = ["type": "mousePressed", "x": Double(point.x), "y": Double(point.y),
+                               "button": button, "buttons": button == "right" ? 2 : 1, "clickCount": 1]
+        let up: CodexJSON = ["type": "mouseReleased", "x": Double(point.x), "y": Double(point.y),
+                             "button": button, "buttons": 0, "clickCount": 1]
+        // Construct both requests before recording a possibly held remote
+        // pointer. No separate asynchronous send tasks may reorder down/up.
+        sequence += 1; let downID = sequence
+        sequence += 1; let upID = sequence
+        func wire(_ id: Int, _ arguments: CodexJSON) throws -> URLSessionWebSocketTask.Message {
+            let value: CodexJSON = ["id": id, "method": "Input.dispatchMouseEvent", "params": arguments, "sessionId": page]
+            return .string(String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self))
+        }
+        let downWire = try wire(downID, down), upWire = try wire(upID, up)
+        lastMouse = point; mouseHeld = true; heldButton = button; heldTarget = activeTab
+        let result: (Bool, Bool) = await withCheckedContinuation { continuation in
+            var replies: [Int: Bool] = [:]
+            func finish(_ id: Int, _ success: Bool) {
+                guard replies[id] == nil else { return }
+                replies[id] = success
+                if let pressed = replies[downID], let released = replies[upID] {
+                    continuation.resume(returning: (pressed, released))
+                }
+            }
+            for id in [downID, upID] {
+                clickPending[id] = { finish(id, $0) }
+                pendingTargets[id] = page
+                timeouts[id] = Task {
+                    do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+                    if generation == stamp { completeClick(id, success: false) }
+                }
+            }
+            Task {
+                do {
+                    guard generation == stamp, pageSession == page else { throw CancellationError() }
+                    try await SteelOrderedInput.writePair(downWire, upWire) { message in
+                        guard generation == stamp, pageSession == page,
+                              clickPending[upID] != nil else { throw CancellationError() }
+                        try await socket.send(message)
+                    }
+                } catch {
+                    if generation == stamp {
+                        completeClick(downID, success: false)
+                        completeClick(upID, success: false)
+                    }
+                }
+            }
+        }
+        guard generation == stamp, pageSession == page else { throw CancellationError() }
+        // Even a missing press acknowledgment doesn't strand the pointer
+        // when Chromium explicitly confirms its release.
+        if result.1 { clearHeldMouse() }
+        guard result.0 && result.1 else { throw GatewayError("Browser click not confirmed") }
+    }
+
+    private func completeClick(_ id: Int, success: Bool) {
+        pendingTargets.removeValue(forKey: id)
+        timeouts.removeValue(forKey: id)?.cancel()
+        clickPending.removeValue(forKey: id)?(success)
+    }
+
     private func clearHeldMouse() {
         mouseHeld = false; lastMouse = nil; heldTarget = nil; heldButton = "left"
     }
@@ -540,7 +754,7 @@ final class SteelManualBrowser: ObservableObject {
         // Mark before transmission. A lost acknowledgement may still mean
         // Chromium received the press, so release even on timeout.
         lastMouse = point; mouseHeld = true; heldButton = button; heldTarget = activeTab
-        _ = try await request("Input.dispatchMouseEvent", ["type":"mousePressed","x":point.x,"y":point.y,
+        _ = try await request("Input.dispatchMouseEvent", ["type":"mousePressed","x":Double(point.x),"y":Double(point.y),
             "button":button,"buttons":button == "right" ? 2 : 1,"clickCount":1], session:page)
     }
 
@@ -552,7 +766,7 @@ final class SteelManualBrowser: ObservableObject {
         guard let release = SteelGestureGeometry.clamp(point, viewport:viewport) ?? lastMouse else {
             throw GatewayError("Browser button release unavailable")
         }
-        _ = try await request("Input.dispatchMouseEvent", ["type":"mouseReleased","x":release.x,"y":release.y,
+        _ = try await request("Input.dispatchMouseEvent", ["type":"mouseReleased","x":Double(release.x),"y":Double(release.y),
             "button":heldButton,"buttons":0,"clickCount":1], session:page)
         guard generation == stamp, pageSession == page else { throw CancellationError() }
         clearHeldMouse()
@@ -576,7 +790,7 @@ final class SteelManualBrowser: ObservableObject {
             guard mouseHeld, heldButton == "left", heldTarget == activeTab,
                   SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
             lastMouse = point
-            _ = try await request("Input.dispatchMouseEvent", ["type":"mouseMoved","x":point.x,"y":point.y,
+            _ = try await request("Input.dispatchMouseEvent", ["type":"mouseMoved","x":Double(point.x),"y":Double(point.y),
                 "button":"left","buttons":1,"clickCount":1], session:page)
         case .dragEnd(let point):
             try await mouseUp(point, page:page)
@@ -584,13 +798,12 @@ final class SteelManualBrowser: ObservableObject {
             guard SteelGestureGeometry.validPoint(point, viewport:viewport),
                   delta.x.isFinite, delta.y.isFinite else { return }
             if mouseHeld, !(await releaseHeldMouse(page:page)) { throw GatewayError("Browser button release not confirmed") }
-            var x = max(-4500,min(4500,delta.x)), y = max(-4500,min(4500,delta.y))
-            for _ in 0..<3 where abs(x) + abs(y) > 0.01 {
-                let dx = max(-1500,min(1500,x)), dy = max(-1500,min(1500,y))
-                _ = try await request("Input.dispatchMouseEvent", ["type":"mouseWheel","x":point.x,"y":point.y,
-                    "deltaX":dx,"deltaY":dy], session:page)
-                x -= dx; y -= dy
-                if finishing || changingTab { break }
+            // CDP supports a single bounded two-axis delta. Sending three
+            // sequential wheel requests added as many unnecessary RTTs.
+            let dx = max(-4500,min(4500,delta.x)), dy = max(-4500,min(4500,delta.y))
+            if abs(dx) + abs(dy) > 0.01 {
+                _ = try await request("Input.dispatchMouseEvent", ["type":"mouseWheel","x":Double(point.x),"y":Double(point.y),
+                    "deltaX":Double(dx),"deltaY":Double(dy)], session:page)
             }
         }
     }
@@ -598,8 +811,7 @@ final class SteelManualBrowser: ObservableObject {
     func click(_ point: CGPoint, right: Bool = false) {
         guard SteelGestureGeometry.validPoint(point, viewport:viewport) else { return }
         enqueue { page in
-            try await self.mouseDown(point, button:right ? "right" : "left", page:page)
-            try await self.mouseUp(point, page:page)
+            try await self.clickPair(point, button: right ? "right" : "left", page: page)
         }
     }
     func wheel(at point: CGPoint, dx: CGFloat, dy: CGFloat) {
@@ -646,21 +858,6 @@ final class SteelManualBrowser: ObservableObject {
             _ = try await self.request("Input.dispatchKeyEvent", ["type":"keyUp","key":key,"code":key,"windowsVirtualKeyCode":code], session: page)
         }
     }
-    func copySelection() {
-        enqueue { page in
-            // Read the owner's explicit selection, never an entire input or a password.
-            let js = """
-            (()=>{const e=document.activeElement;if(e&&e.tagName==='INPUT'&&e.type==='password')return '';
-              if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA')&&typeof e.selectionStart==='number')
-                return e.value.slice(e.selectionStart,e.selectionEnd).slice(0,65536);
-              return String(window.getSelection()||'').slice(0,65536)})()
-            """
-            let result = try await self.request("Runtime.evaluate", ["expression":js,"returnByValue":true], session: page)
-            if let object = result["result"] as? CodexJSON, let value = object["value"] as? String, !value.isEmpty {
-                UIPasteboard.general.string = value
-            }
-        }
-    }
     func paste() {
         if let value = UIPasteboard.general.string { text(value) }
     }
@@ -695,15 +892,52 @@ struct SteelManualSurface: UIViewRepresentable {
     let image: UIImage
     let viewport: CGSize
     let browser: SteelManualBrowser
-    func makeUIView(context: Context) -> SteelTouchSurface { SteelTouchSurface() }
+    let visibleFrameSource: SteelVisibleFrameSource
+    @MainActor final class Coordinator {
+        private weak var browser: SteelManualBrowser?
+        private var frames: AnyCancellable?
+        private var geometry: AnyCancellable?
+        func attach(_ browser: SteelManualBrowser, to view: SteelTouchSurface) {
+            guard self.browser !== browser || frames == nil else { return }
+            self.browser = browser
+            frames?.cancel(); geometry?.cancel()
+            // framePublisher is sent by the main-actor browser. Avoid a
+            // SwiftUI body update per frame; deliver to UIImageView directly.
+            frames = browser.framePublisher.sink { [weak view, weak browser] frame in
+                guard let view, let browser else { return }
+                // Direct frames and pointer coordinates must be from the
+                // same viewport even before SwiftUI reconciles its body.
+                view.viewport = browser.viewport
+                view.updateImage(frame)
+            }
+            geometry = browser.$viewport.sink { [weak view] size in view?.viewport = size }
+        }
+        func cancel() {
+            frames?.cancel(); frames = nil
+            geometry?.cancel(); geometry = nil
+            browser = nil
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> SteelTouchSurface {
+        let view = SteelTouchSurface()
+        visibleFrameSource.surface = view
+        context.coordinator.attach(browser, to: view)
+        view.updateImage(browser.currentFrame ?? image)
+        return view
+    }
     func updateUIView(_ view: SteelTouchSurface, context: Context) {
+        visibleFrameSource.surface = view
+        context.coordinator.attach(browser, to: view)
         view.viewport = viewport
         view.onClick = { browser.click($0, right: $1) }
         view.onWheel = { browser.wheel(at: $0, dx: $1, dy: $2) }
         view.onDrag = { browser.drag($0, phase: $1) }
-        view.updateImage(image)
+        view.updateImage(browser.currentFrame ?? image)
     }
-    static func dismantleUIView(_ uiView: SteelTouchSurface, coordinator: ()) { uiView.cancelInput() }
+    static func dismantleUIView(_ uiView: SteelTouchSurface, coordinator: Coordinator) {
+        coordinator.cancel(); uiView.cancelInput()
+    }
 }
 
 // Native gestures are defined on the image itself. Coordinates are transformed
@@ -734,7 +968,7 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
     private lazy var drag = UIPanGestureRecognizer(target:self,action:#selector(dragRemote(_:)))
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .black; clipsToBounds = true
+        backgroundColor = .clear; clipsToBounds = true
         pixels.contentMode = .scaleToFill
         addSubview(pixels)
         let tap = UITapGestureRecognizer(target:self,action:#selector(left(_:)))
@@ -747,7 +981,22 @@ final class SteelTouchSurface: UIView, UIGestureRecognizerDelegate {
     }
     required init?(coder: NSCoder) { return nil }
 
+    /// Draw only the pixels currently visible in the manual viewport, including
+    /// the current pinch/scroll crop. The frame and gesture geometry stay intact.
+    func snapshotVisiblePage() -> UIImage? {
+        guard window != nil, let image = pixels.image else { return nil }
+        layoutIfNeeded()
+        let visible = pixels.frame.intersection(bounds)
+        guard !visible.isNull, !visible.isEmpty, visible.width.isFinite, visible.height.isFinite else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, min(3, contentScaleFactor))
+        return UIGraphicsImageRenderer(size: visible.size, format: format).image { _ in
+            image.draw(in: pixels.frame.offsetBy(dx: -visible.minX, dy: -visible.minY))
+        }
+    }
+
     func updateImage(_ image: UIImage) {
+        guard pixels.image !== image else { return }
         if let old = pixels.image?.size, !SteelGestureGeometry.sameAspect(old,image.size) {
             cancelInput(); zoom = 1; offset = .zero
         }
@@ -860,18 +1109,31 @@ struct SteelRemoteKeyboard: UIViewRepresentable {
     let browser: SteelManualBrowser
     func makeUIView(context: Context) -> SteelKeyInput { SteelKeyInput() }
     func updateUIView(_ view: SteelKeyInput, context: Context) {
-        view.onText = { browser.text($0) }; view.onKey = { browser.key($0) }
-        DispatchQueue.main.async {
-            if visible && !view.isFirstResponder { view.becomeFirstResponder() }
-            if !visible && view.isFirstResponder { view.resignFirstResponder() }
-        }
+        view.onText = visible ? { browser.text($0) } : nil
+        view.onKey = visible ? { browser.key($0) } : nil
+        view.setKeyboardVisible(visible)
     }
-    static func dismantleUIView(_ view: SteelKeyInput, coordinator: ()) { view.resignFirstResponder() }
+    static func dismantleUIView(_ view: SteelKeyInput, coordinator: ()) { view.resetKeyboard() }
 }
 final class SteelKeyInput: UIView, UIKeyInput {
+    private var requestedVisibility: Bool?
     var onText: ((String) -> Void)?
     var onKey: ((String) -> Void)?
     override var canBecomeFirstResponder: Bool { true }
+    func setKeyboardVisible(_ visible: Bool) {
+        guard requestedVisibility != visible else { return }
+        requestedVisibility = visible
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.requestedVisibility == visible else { return }
+            if visible && !self.isFirstResponder { self.becomeFirstResponder() }
+            if !visible && self.isFirstResponder { self.resignFirstResponder() }
+        }
+    }
+    func resetKeyboard() {
+        requestedVisibility = false
+        onText = nil; onKey = nil
+        resignFirstResponder()
+    }
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none

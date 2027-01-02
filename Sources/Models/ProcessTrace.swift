@@ -123,7 +123,12 @@ enum ProcessTrace {
             return text(parts.joined(separator: "\n"), limit: 1600)
         }
         if let map = value as? [String: Any] {
-            let hidden = ["key", "token", "password", "secret", "api_key", "apikey", "authorization", "cookie", "headers", "access_token", "refresh_token", "data", "base64", "reasoning", "thinking", "signature", "system"]
+            // Embedded MCP media is delivered in a separate owner-controlled
+            // card. Never put its binary payload or resource URI in a trace.
+            if let type = map["type"] as? String, ["audio", "image", "resource", "resource_link", "resourceLink"].contains(type) {
+                return type + " attachment"
+            }
+            let hidden = ["key", "token", "password", "secret", "api_key", "apikey", "authorization", "cookie", "headers", "access_token", "refresh_token", "data", "base64", "database64", "blob", "uri", "_meta", "structuredcontent", "reasoning", "thinking", "signature", "system"]
             let parts = map.keys.sorted().prefix(16).compactMap { key -> String? in
                 if hidden.contains(key.lowercased()) { return nil }
                 guard let v = display(map[key], depth: depth + 1) else { return nil }

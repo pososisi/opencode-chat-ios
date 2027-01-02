@@ -66,7 +66,7 @@ assert "api.hiddenIDs(for: group.card.id)" in codex
 assert "group.models.map { [$0.id, $0.title] }" in codex
 
 for file in ("ModelsView.swift", "ProviderAPIsView.swift", "OmniRouteProviderListView.swift",
-             "ProjectDetailView.swift", "ChatsView.swift", "CodexDesk.swift"):
+             "ProjectDetailView.swift", "ChatsView.swift", "CodexDesk.swift", "WorkspaceFileEditor.swift"):
     s = view(file)
     assert "StableMenuContent(snapshot:" in s, file
     assert "}.equatable()" in s, file
@@ -93,12 +93,48 @@ assert "if model != value.model" in choice and "if effort != value.effort" in ch
 assert "if !NSArray(array: models).isEqual(NSArray(array: fetched))" in gateway
 
 main_integration = view("BuildCenter.swift")
-project_menu = main_integration.split("struct ProjectIntegrationMenu: View", 1)[1].split("struct ProjectIntegrationSheet", 1)[0]
+project_menu = main_integration.split("struct ProjectIntegrationMenu {", 1)[1].split("struct ProjectIntegrationSheet", 1)[0]
 assert "let snapshot: ProjectIntegrationMenuState.Snapshot" in project_menu
 assert "@ObservedObject" not in project_menu
 assert "if next != self.snapshot { self.snapshot = next }" in main_integration
-assert "menuContent(for: selectedProject)" in view("ChatsView.swift")
-assert "menuContent(for: selectedIntegrationProject)" in desk
+assert "ProjectIntegrationMenu(project: selectedProject" in view("ChatsView.swift")
+assert "ProjectIntegrationMenu(project: selectedIntegrationProject" in desk
+assert "func append(to tree: inout NativeMenuTree)" in project_menu
+assert "tree.submenu(githubTitle" in project_menu and "section.submenu(codemagicTitle" in project_menu
+assert "section.item" in view("ChatsView.swift") and "WorkspaceChatSortMenu(sort: $chatSort, pinnedOnly: $pinnedOnly).append(to:" in desk
+
+# All visible tap-to-open menus share the UIKit anchor/semantic revision; only
+# standard long-press context interactions remain SwiftUI, isolated by row.
+import re
+for path in (root / "Sources/Views").glob("*.swift"):
+    contents = re.sub(r"(?m)^\s*//.*$", "", path.read_text())
+    assert not re.search(r"\bMenu\s*[({]|\.pickerStyle\(\.menu\)", contents), path.name
+for file in ("ChatsView.swift", "CodexDesk.swift", "ProjectDetailView.swift", "WorkspaceFileEditor.swift"):
+    s = view(file)
+    assert ".contextMenu {" in s and "StableMenuContent(snapshot: MenuContentSnapshot(" in s
+    assert "EngineRegistry.shared.activeProfile?.id == profile" in s
+for file in ("FilesTabView.swift", "CodexTools.swift", "TerminalTabView.swift", "WorkspaceFileEditor.swift",
+             "GitHubSettingsView.swift", "AgentActionCards.swift", "VoiceView.swift", "SteelBrowserCard.swift",
+             "IntegrationCredentialControls.swift", "BuildCenter.swift", "AgentMemoryCards.swift"):
+    s = view(file)
+    assert "PersistentNativeMenu(" in s, file
+assert "currentScope() == scope" in stable and "persistentChoiceMenu<Item: Identifiable" in stable
+assert "persistentValuePicker<Value: Hashable>" in stable
+for file in ("VoiceSettingsView.swift", "OpenAIVoiceSettings.swift", "SupertonicVoiceSettings.swift", "AzureSpeechVoiceSettings.swift",
+             "ElevenLabsVoiceSettings.swift", "AppleVoiceSettings.swift", "DiagnosticsView.swift", "BuildCenter.swift"):
+    assert "persistentValuePicker(scope:" in view(file), file
+# Remain only inline/segmented pickers, never implicit menu-style List pickers.
+for path in (root / "Sources/Views").glob("*.swift"):
+    contents = re.sub(r"(?m)^\s*//.*$", "", path.read_text())
+    assert len(re.findall(r"\bPicker\(", contents)) == len(re.findall(r"\.pickerStyle\(\.(?:inline|segmented)\)", contents)), path.name
+for file in ("GroqSettingsView.swift", "DeepgramSettingsView.swift", "SpeechmaticsSettingsView.swift", "CustomProviderView.swift"):
+    assert "persistentChoiceMenu(scope:" in view(file), file
+picker_panel = view("ProjectPickerPanel.swift")
+assert "presentedContent = content" in picker_panel and ".frame(width: presentedWidth)" in picker_panel
+assert ".onChange(of: scope) { _ in expanded = false }" in picker_panel
+assert "guard isCurrent(), visibleProjects.contains" in view("ChatsView.swift")
+assert "guard isCurrent(), projects.contains(path)" in desk
+
 picker = view("ModelPickerView.swift")
 assert "menuNameOrder($0.name, $0.uniqueKey" in picker
 assert "menuNameOrder($0.title, $0.id" in picker

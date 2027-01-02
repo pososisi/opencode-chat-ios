@@ -106,20 +106,7 @@ struct TerminalTabView: View {
                 // shared Files / Terminal principal picker centered when
                 // switching sections, including before the first command.
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Menu {
-                        Section("Недавние команды") {
-                            ForEach(history.prefix(20), id: \.self) { command in
-                                Button(command) {
-                                    input = command
-                                    inputFocused = true
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath").accentActionForeground()
-                    }
-                    .disabled(history.isEmpty)
-                    .accessibilityLabel("История команд")
+                    historyMenu
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -195,67 +182,81 @@ struct TerminalTabView: View {
         lastProjectDirectory = desiredProject
     }
 
-    private var directoryBar: some View {
-        HStack(spacing: 10) {
-            Menu {
-                if let codex {
-                    Button {
-                        changeDirectory(to: projectDirectory.isEmpty ? codex.cwd : projectDirectory, command: "cd")
-                    } label: {
-                        menuLabel(L10n.text("Проект"), systemImage: "folder")
-                    }
-                    if !codex.cwd.isEmpty, codex.cwd != projectDirectory {
-                        Button {
-                            changeDirectory(to: codex.cwd, command: "cd " + codex.cwd)
-                        } label: {
-                            menuLabel(L10n.text("Рабочая папка"), systemImage: "externaldrive")
-                        }
-                    }
-                    Button { directoryInput = directory; askDirectory = true } label: {
-                        menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
-                    }
-                    Button { changeDirectory(to: "/", command: "cd /") } label: {
-                        menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
-                    }
-                    if codex.terminalToolsSupported {
-                        Divider()
-                        if codex.engineID == "codex" {
-                            Button {
-                                direct = false
-                                if !isWithinWorkspace(directory, api: codex) {
-                                    codexDirectory = projectDirectory.isEmpty ? codex.cwd : projectDirectory
-                                }
-                            } label: {
-                                menuLabel(L10n.text("Изолированный проект"), systemImage: direct ? "shield" : "checkmark")
+    private var terminalMenuScope: String { codex?.nativeAuthScope ?? store.menuReceiptScope }
+
+    private var historyMenu: some View {
+        let server = terminalMenuScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.section(L10n.text("Недавние команды")) { section in
+            for command in history.prefix(20) {
+                section.item("history." + command, command) {
+                    guard history.contains(command) else { return }
+                    input = command; inputFocused = true
+                }
+            }
+        }
+        return PersistentNativeMenu(scope: server + "|terminal-history", tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && terminalMenuScope == server
+        }, accessibilityTitle: L10n.text("История команд"), enabled: !history.isEmpty) {
+            Image(systemName: "clock.arrow.circlepath").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
+    }
+
+    private var directoryMenuTree: NativeMenuTree {
+        var tree = NativeMenuTree()
+        if let codex {
+            tree.item("terminal.project", L10n.text("Проект"), symbol: "folder") {
+                changeDirectory(to: projectDirectory.isEmpty ? codex.cwd : projectDirectory, command: "cd")
+            }
+            if !codex.cwd.isEmpty, codex.cwd != projectDirectory {
+                tree.item("terminal.workdir", L10n.text("Рабочая папка"), symbol: "externaldrive") {
+                    changeDirectory(to: codex.cwd, command: "cd " + codex.cwd)
+                }
+            }
+            tree.item("terminal.absolute", L10n.text("Абсолютный путь"), symbol: "folder.badge.questionmark") { directoryInput = directory; askDirectory = true }
+            tree.item("terminal.root", L10n.text("Корень сервера"), symbol: "externaldrive") { changeDirectory(to: "/", command: "cd /") }
+            if codex.terminalToolsSupported {
+                tree.section { section in
+                    if codex.engineID == "codex" {
+                        section.item("terminal.sandbox", L10n.text("Изолированный проект"), symbol: "shield", checked: !direct) {
+                            direct = false
+                            if !isWithinWorkspace(directory, api: codex) {
+                                codexDirectory = projectDirectory.isEmpty ? codex.cwd : projectDirectory
                             }
                         }
-                        Button { pendingDirectory = nil; confirmDirect = true } label: {
-                            menuLabel(L10n.text("Прямая оболочка сервера"), systemImage: direct ? "checkmark" : "terminal")
-                        }
                     }
-                } else {
-                    Button { directoryInput = directory; askDirectory = true } label: {
-                        menuLabel(L10n.text("Абсолютный путь"), systemImage: "folder.badge.questionmark")
-                    }
-                    Button { select("/") } label: {
-                        menuLabel(L10n.text("Корень сервера"), systemImage: "externaldrive")
-                    }
-                    if direct {
-                        Button {
-                            direct = false
-                            storedDirectory = desiredProject
-                        } label: {
-                            menuLabel(L10n.text("Проект"), systemImage: "shield")
-                        }
-                    }
-                    if !store.projects.isEmpty { Divider() }
-                    ForEach(store.projects) { project in
-                        Button { select(project.canonical) } label: {
-                            menuLabel(project.displayName, systemImage: project.canonical == directory ? "checkmark" : "folder")
-                        }
+                    section.item("terminal.direct", L10n.text("Прямая оболочка сервера"), symbol: "terminal", checked: direct) {
+                        pendingDirectory = nil; confirmDirect = true
                     }
                 }
-            } label: {
+            }
+        } else {
+            tree.item("terminal.absolute", L10n.text("Абсолютный путь"), symbol: "folder.badge.questionmark") { directoryInput = directory; askDirectory = true }
+            tree.item("terminal.root", L10n.text("Корень сервера"), symbol: "externaldrive") { select("/") }
+            if direct {
+                tree.item("terminal.project", L10n.text("Проект"), symbol: "shield") { direct = false; storedDirectory = desiredProject }
+            }
+            tree.section { section in
+                for project in store.projects {
+                    section.item("terminal.project." + project.id, project.displayName, symbol: "folder", checked: project.canonical == directory) {
+                        guard store.projects.contains(where: { $0.id == project.id && $0.canonical == project.canonical }) else { return }
+                        select(project.canonical)
+                    }
+                }
+            }
+        }
+        return tree
+    }
+
+    private var directoryBar: some View {
+        let server = terminalMenuScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let project = desiredProject
+        return HStack(spacing: 10) {
+            PersistentNativeMenu(scope: server + "|terminal-directory|" + project, tree: directoryMenuTree.guarding {
+                EngineRegistry.shared.activeProfile?.id == profile && terminalMenuScope == server && desiredProject == project && !isRunning && !isChangingDirectory
+            }, accessibilityTitle: L10n.text("Рабочая папка"), enabled: !isRunning && !isChangingDirectory) {
                 HStack(spacing: 8) {
                     Image(systemName: "folder.fill")
                         .font(.system(size: 15, weight: .semibold))
@@ -288,15 +289,9 @@ struct TerminalTabView: View {
                 .background(JuiceCardBackground(cornerRadius: 18))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(isRunning || isChangingDirectory)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-    }
-
-    private func menuLabel(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
     }
 
     private var log: some View {
@@ -473,8 +468,11 @@ struct TerminalTabView: View {
 
             if isRunning && codex?.terminalToolsSupported == true {
                 Button(action: sendInput) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.title2).foregroundStyle(AppTheme.accent)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 29, height: 29)
+                        .background(Circle().fill(AppTheme.accent))
                 }
                 .disabled(input.isEmpty || sendingInput || activeShellID == nil)
                 .accessibilityLabel("Ввод в процесс")

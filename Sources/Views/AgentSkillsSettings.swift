@@ -40,10 +40,10 @@ struct AgentSkillsSettings: View {
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: "Agent Skills", detail: tr("29 навыков и методик. Агент видит краткий каталог и запрашивает полный текст только нужного навыка.", "29 skills and reference workflows. The agent sees a short catalog and reads only the selected skill.", "29 навичок і методик. Агент бачить короткий каталог і запитує повний текст лише потрібної навички."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"))
+                IntegrationDetailHeader(title: "Agent Skills", detail: tr("29 навыков и методик. Агент видит краткий каталог и запрашивает полный текст только нужного навыка.", "29 skills and reference workflows. The agent sees a short catalog and reads only the selected skill.", "29 навичок і методик. Агент бачить короткий каталог і запитує повний текст лише потрібної навички."), symbol: "list.bullet.rectangle", metadata: .service("agent-skills"), embeddedInSection: true)
                 Text(verbatim: tr("Без API-ключей, глобальных хуков и автоматических пушей. Доступно после обновления сервера или каталога OpenCode.", "No API keys, global hooks or automatic pushes. Available after updating the server or OpenCode catalog.", "Без API-ключів, глобальних хуків та автоматичних пушів. Доступно після оновлення сервера або каталогу OpenCode."))
                     .font(.footnote).foregroundStyle(.secondary)
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             ForEach(groups.indices, id: \.self) { index in
                 DisclosureGroup {
                     ForEach(groups[index].1, id: \.self) { skill in

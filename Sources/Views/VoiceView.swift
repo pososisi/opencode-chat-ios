@@ -12,6 +12,10 @@ struct VoiceView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var audio = VoiceAudioEngine()
+    @StateObject private var recorder = VoiceMessageRecorder()
+    @State private var captureTask: Task<Void, Never>?
+    @State private var captureTicket = UUID()
+    @State private var failedVoiceDraft: VoiceMessageDraft?
 
     @State private var phase: VoicePhase = .preparing
     @State private var lastUserText = ""
@@ -114,7 +118,14 @@ struct VoiceView: View {
             VStack(spacing: 0) {
                 topBar
                 answerBanner.padding(.top, 14)
-                VoiceOrb(mode: orbMode, level: phase == .speaking ? audio.agentLevel : audio.userLevel)
+                VoiceOrb(mode: orbMode, level: phase == .speaking ? audio.agentLevel : recorder.meter)
+                if let failedVoiceDraft {
+                    Button(CatalogLanguage.text("Прослушать запись", "Play recording", "Прослухати запис")) {
+                        guard !VoiceMessageRecorder.microphoneInUse else { return }
+                        do { audio.configureSession(); try audio.play(data: failedVoiceDraft.data) { } }
+                        catch { fail(VoiceAudioError.playbackFailed.localizedDescription) }
+                    }
+                }
                 controls
             }
             .padding(.horizontal, 20)
@@ -148,7 +159,6 @@ struct VoiceView: View {
             Text(verbatim: L10n.diagnostic(exportError ?? ""))
         }
         .sheet(isPresented: $showVoiceSettings, onDismiss: {
-            guard store.voiceProviderConfigured else { return }
             Task { await startAfterSetup() }
         }) {
             NavigationStack {
@@ -164,7 +174,7 @@ struct VoiceView: View {
                 let shouldResume = autoLoop && (phase == .listening || phase == .speaking || phase == .preparing)
                 resumeAfterBackground = shouldResume
                 stopTurn()
-                audio.stopAll()
+                audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
             } else if next == .active, resumeAfterBackground {
                 resumeAfterBackground = false
                 if autoLoop, phase == .paused { startListening() }
@@ -240,18 +250,29 @@ struct VoiceView: View {
             // Preserve transcript and explicit export access without putting
             // transcript cards back into the central voice surface.
             if !lastUserText.isEmpty || !lastAgentText.isEmpty {
-                Menu {
-                    if !lastUserText.isEmpty {
-                        Button { openTranscript(lastUserText, isUser: true) } label: { Label("Ваша речь", systemImage: "mic") }
-                    }
-                    if !lastAgentText.isEmpty {
-                        Button { openTranscript(lastAgentText, isUser: false) } label: { Label("Ответ агента", systemImage: "bubble.left") }
-                    }
-                } label: {
-                    Image(systemName: "text.bubble").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.accent)
-                }
-                .accessibilityLabel(Text(verbatim: CatalogLanguage.text("История диалога", "Conversation history", "Історія розмови")))
+                transcriptMenu
             }
+        }
+    }
+
+    private var transcriptMenu: some View {
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let server = store.menuReceiptScope
+        var tree = NativeMenuTree()
+        if !lastUserText.isEmpty {
+            tree.item("voice.user", L10n.text("Ваша речь"), symbol: "mic") {
+                if !lastUserText.isEmpty { openTranscript(lastUserText, isUser: true) }
+            }
+        }
+        if !lastAgentText.isEmpty {
+            tree.item("voice.agent", L10n.text("Ответ агента"), symbol: "bubble.left") {
+                if !lastAgentText.isEmpty { openTranscript(lastAgentText, isUser: false) }
+            }
+        }
+        return PersistentNativeMenu(scope: server + "|voice|" + sessionID, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && store.menuReceiptScope == server
+        }, accessibilityTitle: CatalogLanguage.text("История диалога", "Conversation history", "Історія розмови")) {
+            Image(systemName: "text.bubble").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.accent)
         }
     }
 
@@ -274,12 +295,14 @@ struct VoiceView: View {
 
         isExportingSpeech = true
         exportError = nil
+        let selectedProvider = store.speechProvider
+        let voiceStudioSelection = store.voiceStudioSpeechSelection()
 
         Task { @MainActor in
             do {
                 let url = try await ChatSpeechPlayer.shared.exportAudio(
                     text: trimmed,
-                    store: store
+                    store: store, selectedProvider: selectedProvider, voiceStudioSelection: voiceStudioSelection
                 )
                 isExportingSpeech = false
                 audioExport = VoiceShareFile(url: url)
@@ -447,16 +470,8 @@ struct VoiceView: View {
 
     private func startAfterSetup() async {
         guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
-        guard store.voiceProviderConfigured else {
-            phase = .needsSetup
-            return
-        }
 
         phase = .preparing
-        if !store.isOpenCodeFree, store.speechProvider == .groq, store.groqKeyPresent {
-            await store.refreshGroqModels()
-            await ensureGroqModel()
-        }
 
         guard !didTeardown, !Task.isCancelled, scenePhase != .background else { return }
         await store.setVoiceMode(true, sessionID: sessionID)
@@ -469,7 +484,6 @@ struct VoiceView: View {
             return
         }
 
-        audio.configureSession()
         startListening()
     }
 
@@ -491,24 +505,33 @@ struct VoiceView: View {
 
     private func startListening() {
         guard !didTeardown, scenePhase != .background else { return }
-        guard store.voiceProviderConfigured else {
-            phase = .needsSetup
-            return
-        }
 
         vadTask?.cancel()
+        cancelCapture()
         hasSpeechInTurn = false
-        audio.configureSession()
-
-        do {
-            try audio.startRecording()
-        } catch {
-            fail(error.localizedDescription)
-            return
+        failedVoiceDraft = nil
+        phase = .preparing
+        let ticket = captureTicket
+        captureTask = Task { @MainActor in
+            audio.stopPlayback()
+            await recorder.begin()
+            guard !didTeardown, !Task.isCancelled, captureTicket == ticket,
+                  scenePhase != .background else { return }
+            guard recorder.isRecording else {
+                fail(recorder.problem ?? "Не удалось начать запись TinyASR.")
+                return
+            }
+            phase = .listening
+            captureTask = nil
+            startVoiceDetection()
         }
+    }
 
-        phase = .listening
-        startVoiceDetection()
+    private func cancelCapture() {
+        captureTicket = UUID()
+        captureTask?.cancel()
+        captureTask = nil
+        recorder.cancel()
     }
 
     private func startVoiceDetection() {
@@ -519,11 +542,11 @@ struct VoiceView: View {
                 do { try await Task.sleep(nanoseconds: VoiceTurnDetector.intervalNanoseconds) }
                 catch { break }
                 guard !Task.isCancelled, !didTeardown, phase == .listening else { break }
-                guard audio.isRecording else {
+                guard recorder.isRecording else {
                     fail("Запись прервана. Нажмите, чтобы продолжить.")
                     break
                 }
-                let action = detector.sample(level: Double(audio.userLevel), automatic: autoLoop)
+                let action = detector.sample(level: Double(recorder.meter), automatic: autoLoop)
                 if hasSpeechInTurn != detector.heardSpeech { hasSpeechInTurn = detector.heardSpeech }
                 switch action {
                 case .keepListening: continue
@@ -531,7 +554,7 @@ struct VoiceView: View {
                     finishListening()
                 case .recycleSilence:
                     // Keep waiting without network calls or growing temp files.
-                    audio.discardRecording()
+                    recorder.cancel()
                     startListening()
                 case .manualLimit:
                     fail("Достигнут лимит записи. Начните новый разговор.")
@@ -551,34 +574,26 @@ struct VoiceView: View {
 
         vadTask?.cancel()
         vadTask = nil
-        // No physical haptic on automatic endpoint or silent renewal.
-        guard let url = audio.stopRecording() else {
-            fail("Запись прервана. Нажмите, чтобы продолжить.")
-            return
-        }
-
+        // Finalize the same TinyASR capture: no cloud/audio-upload path.
         phase = .transcribing
         turnTask?.cancel()
+        let ticket = captureTicket
         turnTask = Task { @MainActor in
-            do {
-                let text = try await store.voiceTranscribe(fileURL: url)
-                try? FileManager.default.removeItem(at: url)
-
-                guard !Task.isCancelled else { return }
-
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
-                    if autoLoop { startListening() } else { audio.stopAll(); phase = .paused }
-                    return
-                }
-
-                lastUserText = trimmed
-                await sendToAgent(trimmed)
-            } catch {
-                try? FileManager.default.removeItem(at: url)
-                guard !Task.isCancelled else { return }
-                fail(error.localizedDescription)
+            let draft = await recorder.finish()
+            guard !Task.isCancelled, !didTeardown, captureTicket == ticket else { return }
+            guard let draft else {
+                fail(recorder.problem ?? "Запись не сохранена.")
+                return
             }
+            let trimmed = draft.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                failedVoiceDraft = draft
+                fail(recorder.problem ?? "TinyASR не распознал речь. Запись сохранена.")
+                return
+            }
+            failedVoiceDraft = nil
+            lastUserText = trimmed
+            await sendToAgent(trimmed)
         }
     }
 
@@ -588,7 +603,8 @@ struct VoiceView: View {
         vadTask?.cancel()
         vadTask = nil
         hasSpeechInTurn = false
-        audio.stopAll()
+        cancelCapture()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         phase = .paused
     }
 
@@ -686,9 +702,15 @@ struct VoiceView: View {
         }
 
         phase = .speaking
+        audio.configureSession()
 
-        let engine = speechEngine(for: text) ?? .system
-        await speakChunks(VoiceSpeechText.chunks(text), index: 0, engine: engine, ticket: ticket)
+        let voiceStudioSelection = store.voiceStudioSpeechSelection()
+        if store.speechProvider == .voiceStudio, voiceStudioSelection == nil {
+            fail(CatalogLanguage.text("Настройте VoiceStudio.", "Configure VoiceStudio.", "Налаштуйте VoiceStudio."))
+            return
+        }
+        let engine: SpeechEngine = store.speechProvider == .voiceStudio ? .voiceStudio : (speechEngine(for: text) ?? .system)
+        await speakChunks(VoiceSpeechText.chunks(text), index: 0, engine: engine, ticket: ticket, voiceStudioSelection: voiceStudioSelection)
     }
 
     private enum SpeechEngine: Equatable {
@@ -700,6 +722,7 @@ struct VoiceView: View {
         case elevenLabs
         case azureSpeech
         case supertonic
+        case voiceStudio
     }
 
     private func speechEngine(for text: String) -> SpeechEngine? {
@@ -713,9 +736,10 @@ struct VoiceView: View {
         case .azureSpeech: return store.voiceUsesProviderTTS(for: text) ? .azureSpeech : nil
         case .supertonic: return store.voiceUsesProviderTTS(for: text) ? .supertonic : nil
         case .openAI: return .openAI
-        case .groq: return .groq
-        case .speechmatics: return .speechmatics
+        case .groq: return store.voiceUsesProviderTTS(for: text) ? .groq : nil
+        case .speechmatics: return store.voiceUsesProviderTTS(for: text) ? .speechmatics : nil
         case .deepgram: return .deepgram
+        case .voiceStudio: return .voiceStudio
         }
     }
 
@@ -725,36 +749,44 @@ struct VoiceView: View {
         }
     }
 
-    private func speakChunks(_ chunks: [String], index: Int, engine: SpeechEngine, ticket: UUID) async {
+    private func speakChunks(_ chunks: [String], index: Int, engine: SpeechEngine, ticket: UUID, voiceStudioSelection: VoiceStudioSpeechSelection?) async {
         guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
+        guard store.speechProvider != .voiceStudio || engine == .voiceStudio else {
+            fail(CatalogLanguage.text("Настройки голоса изменились.", "Voice settings changed.", "Налаштування голосу змінилися."))
+            return
+        }
         guard index < chunks.count else {
             finishSpeaking()
             return
         }
 
-        if engine != .system {
+        if engine != .system && engine != .voiceStudio {
             prefetchChunk(index, chunks: chunks, engine: engine)
             prefetchChunk(index + 1, chunks: chunks, engine: engine)
         }
 
         do {
-            let data = try await speechPipeline.data(
-                for: index,
-                text: chunks[index],
-                synthesize: { text in
-                    try await self.synthesizeSpeech(text, engine: engine)
-                }
-            )
+            let data: Data
+            if engine == .voiceStudio {
+                guard let voiceStudioSelection else { throw VoiceAudioError.speechFailed }
+                data = try await store.voiceStudioSpeech(text: chunks[index], selection: voiceStudioSelection)
+            } else {
+                data = try await speechPipeline.data(
+                    for: index, text: chunks[index],
+                    synthesize: { text in try await self.synthesizeSpeech(text, engine: engine) }
+                )
+            }
             guard !didTeardown, !Task.isCancelled, speechTicket == ticket, phase == .speaking else { return }
 
-            if engine != .system {
+            if engine == .voiceStudio, voiceStudioSelection != store.voiceStudioSpeechSelection() { throw CancellationError() }
+            if engine != .system && engine != .voiceStudio {
                 prefetchChunk(index + 1, chunks: chunks, engine: engine)
             }
 
             try audio.play(data: data) {
                 guard speechTicket == ticket, phase == .speaking else { return }
                 playbackTask = Task { @MainActor in
-                    await speakChunks(chunks, index: index + 1, engine: engine, ticket: ticket)
+                    await speakChunks(chunks, index: index + 1, engine: engine, ticket: ticket, voiceStudioSelection: voiceStudioSelection)
                 }
             }
         } catch {
@@ -762,8 +794,8 @@ struct VoiceView: View {
             speechPipeline.cancelAll()
             // Fall back only for the remaining chunks. System synthesis is
             // serialized, avoiding multiple AVSpeechSynthesizer writers.
-            if engine != .system {
-                await speakChunks(chunks, index: index, engine: .system, ticket: ticket)
+            if engine != .system && engine != .voiceStudio {
+                await speakChunks(chunks, index: index, engine: .system, ticket: ticket, voiceStudioSelection: nil)
             } else {
                 fail(error.localizedDescription)
             }
@@ -781,7 +813,9 @@ struct VoiceView: View {
     private func synthesizeSpeech(_ text: String, engine: SpeechEngine) async throws -> Data {
         switch engine {
         case .system: return try await audio.synthesizeSystemSpeech(text: text)
-        case .openAI: return try await store.voiceSpeech(text: text)
+        case .openAI:
+            guard store.speechProvider == .openAI else { throw CancellationError() }
+            return try await OpenAIVoiceClient.speak(text: text, voice: store.openAIVoice)
         case .groq:
             return try await store.groqSpeech(text: text)
         case .speechmatics:
@@ -794,6 +828,9 @@ struct VoiceView: View {
             return try await store.azureSpeech(text: text)
         case .supertonic:
             return try await SupertonicVoiceClient.synthesize(text: text, language: AgentSynthesisLanguage.detect(text))
+        case .voiceStudio:
+            // Only the captured, non-prefetched VoiceStudio path may send.
+            throw VoiceAudioError.speechFailed
         }
     }
 
@@ -803,7 +840,7 @@ struct VoiceView: View {
 
         if let nextPhase = phaseAfterSpeech {
             phaseAfterSpeech = nil
-            audio.stopAll()
+            audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
             phase = nextPhase
             return
         }
@@ -814,10 +851,10 @@ struct VoiceView: View {
             turnTask = Task { @MainActor in
                 do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
                 guard !didTeardown, !Task.isCancelled, phase == .preparing else { return }
-                if autoLoop { startListening() } else { audio.stopAll(); phase = .paused }
+                if autoLoop { startListening() } else { audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse); phase = .paused }
             }
         } else {
-            audio.stopAll()
+            audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
             phase = .paused
         }
     }
@@ -831,7 +868,7 @@ struct VoiceView: View {
         playbackTask?.cancel()
         playbackTask = nil
         speechPipeline.cancelAll()
-        audio.stopAll()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         if let next = phaseAfterSpeech {
             phaseAfterSpeech = nil
             phase = next
@@ -843,6 +880,7 @@ struct VoiceView: View {
     }
 
     private func stopTurn() {
+        cancelCapture()
         let wasThinking = phase == .thinking
         vadTask?.cancel()
         vadTask = nil
@@ -854,7 +892,7 @@ struct VoiceView: View {
         playbackTask = nil
         phaseAfterSpeech = nil
         speechPipeline.cancelAll()
-        audio.stopAll()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
 
         if wasThinking {
             Task { @MainActor in await store.interrupt(sessionID: sessionID) }
@@ -864,10 +902,11 @@ struct VoiceView: View {
     }
 
     private func fail(_ message: String) {
+        cancelCapture()
         vadTask?.cancel()
         vadTask = nil
         speechPipeline.cancelAll()
-        audio.stopAll()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         lastAgentText = ""
         phase = .error(message)
     }
@@ -884,6 +923,7 @@ struct VoiceView: View {
     private func teardown() {
         guard !didTeardown else { return }
         didTeardown = true
+        cancelCapture()
         resumeAfterBackground = false
 
         prepared = false
@@ -897,7 +937,7 @@ struct VoiceView: View {
         playbackTask = nil
         phaseAfterSpeech = nil
         speechPipeline.cancelAll()
-        audio.stopAll()
+        audio.stopAll(releaseAudioSession: !VoiceMessageRecorder.microphoneInUse)
         UIApplication.shared.isIdleTimerDisabled = false
 
         let sessionID = self.sessionID

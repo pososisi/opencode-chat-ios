@@ -68,25 +68,16 @@ struct AppleVoiceSettings: View {
                     metadata: .service("apple-voice"))
             }
             Section {
-                Picker(selection: $language) {
-                    Text("Русский").tag("ru-RU")
-                    Text("Українська").tag("uk-UA")
-                    Text("English").tag("en-US")
-                } label: {
-                    Text(verbatim: t("Язык", "Language", "Мова"))
-                }
-                Picker(selection: Binding(get: { selectedVoice }, set: { voice in
-                    guard voice.isEmpty || voices.contains(where: { $0.identifier == voice }) else { return }
-                    selectedVoice = voice
-                    UserDefaults.standard.set(voice, forKey: SystemVoicePreferences.voiceKey(language))
-                })) {
-                    Text(verbatim: t("Системный", "System default", "Системний")).tag("")
-                    ForEach(voices, id: \.identifier) { voice in
-                        Text(verbatim: voice.name + " · " + voice.language).tag(voice.identifier)
-                    }
-                } label: {
-                    Text(verbatim: t("Голос", "Voice", "Голос"))
-                }
+                persistentValuePicker(scope: "apple.language", currentScope: { "apple.language" }, title: t("Язык", "Language", "Мова"),
+                    choices: [("ru-RU", "Русский"), ("uk-UA", "Українська"), ("en-US", "English")], selection: $language)
+                persistentValuePicker(scope: "apple.voice|" + language, currentScope: { "apple.voice|" + language },
+                    title: t("Голос", "Voice", "Голос"),
+                    choices: [("", t("Системный", "System default", "Системний"))] + voices.map { ($0.identifier, $0.name + " · " + $0.language) },
+                    selection: Binding(get: { selectedVoice }, set: { voice in
+                        guard voice.isEmpty || voices.contains(where: { $0.identifier == voice }) else { return }
+                        selectedVoice = voice
+                        UserDefaults.standard.set(voice, forKey: SystemVoicePreferences.voiceKey(language))
+                    }))
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: t("Скорость речи", "Speech rate", "Швидкість мовлення"))
                     Slider(value: $rate, in: 0.35...0.65, step: 0.025)

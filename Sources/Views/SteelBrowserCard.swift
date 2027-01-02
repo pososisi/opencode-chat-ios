@@ -8,6 +8,7 @@ struct SteelBrowserSession: Equatable, Identifiable {
     let createdAt: Double
     let controller: String
     let handoffReason: String
+    let buttonLabel: String
 
     init?(_ data: CodexJSON) {
         guard let id = data["sessionId"] as? String, UUID(uuidString: id) != nil,
@@ -20,6 +21,13 @@ struct SteelBrowserSession: Equatable, Identifiable {
         self.createdAt = created.isFinite ? created : expiresAt - 300000
         self.controller = data["controller"] as? String ?? "agent"
         self.handoffReason = data["handoffReason"] as? String ?? ""
+        self.buttonLabel = Self.cleanButtonLabel(data["buttonLabel"] as? String)
+    }
+
+    static func cleanButtonLabel(_ value: String?) -> String {
+        guard let value else { return "" }
+        let cleaned = value.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+        return String(cleaned.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
     }
 
     static func parse(_ value: JSONValue?, depth: Int = 0) -> Self? {
@@ -34,7 +42,8 @@ struct SteelBrowserSession: Equatable, Identifiable {
                let session = Self(["sessionId": id, "status": status, "expiresAt": time,
                                    "createdAt": fields["createdAt"]?.stringValue.flatMap(Double.init) ?? time - 300000,
                                    "controller": fields["controller"]?.stringValue ?? "agent",
-                                   "handoffReason": fields["handoffReason"]?.stringValue ?? ""]) {
+                                   "handoffReason": fields["handoffReason"]?.stringValue ?? "",
+                                   "buttonLabel": fields["buttonLabel"]?.stringValue ?? ""]) {
                 return session
             }
             for key in ["content", "contentItems", "text", "output", "result", "structuredContent"] {
@@ -100,7 +109,12 @@ struct SteelBrowserCard: View {
     let api: CodexGateway?
     let threadID: String
     @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var viewer: URL?
+    @State private var previewURL: URL?
+    @State private var buttonLabel = ""
+    @State private var previewFailed = false
     @State private var viewerRevision = UUID()
     @State private var loading = false
     @State private var stopped = false
@@ -122,6 +136,8 @@ struct SteelBrowserCard: View {
     @State private var addressPrompt = false
     @State private var addressDraft = ""
     @StateObject private var manual = SteelManualBrowser()
+    @StateObject private var visibleFrameSource = SteelVisibleFrameSource()
+    @State private var frozenPage: SteelFrozenPage?
 
     private var session: SteelBrowserSession? { activity.session }
     private var live: Bool { session?.live == true && !stopped && !expired }
@@ -132,81 +148,87 @@ struct SteelBrowserCard: View {
     private var title: String { CatalogLanguage.text("Браузер Steel", "Steel browser", "Браузер Steel") }
     private var expiryKey: String { (session?.id ?? "") + ":" + String(session?.expiresAt ?? 0) }
 
-    var body: some View {
+    private func openBrowser() {
+        guard live, !expanded, !loading else { return }
+        Task { await show(fullScreen: true) }
+    }
+
+    private var cardContents: some View {
         VStack(alignment: .leading, spacing: 10) {
             ChatIntegrationHeader(title: title, symbol: "safari", status: status)
             if live {
                 if controller == "requested" {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Label(CatalogLanguage.text("Агент просит вмешаться", "Agent requests your help", "Агент просить втрутитися"), systemImage: "hand.raised.fill")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.accent)
-                        if !handoffReason.isEmpty { Text(verbatim: handoffReason).font(.footnote).foregroundStyle(.secondary) }
-                        Button {
-                            Task { expanded = true; await show(fullScreen: true); await takeControl() }
-                        } label: {
-                            Text(verbatim: CatalogLanguage.text("Взять управление на себя", "Take control", "Взяти керування на себе"))
-                        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(loading || controlBusy)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Label(CatalogLanguage.text("Агент просит вмешаться", "Agent requests your help", "Агент просить втрутитися"), systemImage: "hand.raised.fill")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.accent)
+                    if !handoffReason.isEmpty {
+                        Text(verbatim: handoffReason).font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else if controller == "owner" {
                     Text(verbatim: CatalogLanguage.text("Управление у пользователя", "User has control", "Керує користувач"))
                         .font(.footnote.weight(.semibold)).foregroundStyle(AppTheme.accent)
                 }
-                if let viewer, let session, !expanded {
-                    Button {
-                        expanded = true
-                    } label: {
-                        SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
-                            guard self.viewerRevision == viewerRevision else { return }
-                            viewFailure = reason; unavailable = true
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.045))
+                    if let previewURL, let session, !expanded, scenePhase == .active, !previewFailed {
+                        // The existing read-only viewer, on this card only.
+                        // No new browser, controller lease or screenshot upload.
+                        SteelLiveView(url: previewURL, id: session.id, onFailure: { _ in
+                            guard self.previewURL == previewURL else { return }
+                            previewFailed = true
                         })
-                            .id(viewerRevision)
-                            .frame(height: 340)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .allowsHitTesting(false)
-                            .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.caption.weight(.semibold)).accentActionForeground().padding(9)
-                                    .background(.ultraThinMaterial, in: Circle()).padding(8)
-                            }
+                        .id(previewURL)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "safari").font(.largeTitle.weight(.light))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(CatalogLanguage.text("На весь экран", "Full screen", "На весь екран"))
-                    HStack {
-                        Button { self.viewer = nil } label: {
-                            Label(CatalogLanguage.text("Свернуть", "Collapse", "Згорнути"), systemImage: "chevron.up")
-                        }
-                        Spacer()
-                        Button { expanded = true } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        }
-                        .accessibilityLabel(CatalogLanguage.text("На весь экран", "Full screen", "На весь екран"))
-                    }.buttonStyle(.plain).accentActionForeground(minimumContrast: 4.5)
-                } else if !expanded {
-                    Button {
-                        Task { await show(fullScreen: true) }
-                    } label: {
-                        Label(CatalogLanguage.text("Смотреть браузер", "Watch browser", "Дивитися браузер"), systemImage: "play.rectangle")
-                    }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(loading)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold)).accentActionForeground().padding(9)
+                        .background(.ultraThinMaterial, in: Circle()).padding(8)
                 }
-                if api != nil {
-                    Button(role: .destructive) { Task { await stop() } } label: {
-                        Label(CatalogLanguage.text("Остановить браузер", "Stop browser", "Зупинити браузер"), systemImage: "stop.circle")
-                    }.buttonStyle(.bordered).disabled(loading)
-                }
+                .frame(height: 156)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .accessibilityHidden(true)
                 if loading { ProgressView().controlSize(.small) }
             }
-            if unavailable && live {
-                Text(verbatim: viewFailure ?? CatalogLanguage.text("Прямой просмотр недоступен. Попробуйте ещё раз.", "Live view unavailable. Try again.", "Прямий перегляд недоступний. Спробуйте ще раз."))
-                    .font(.caption).foregroundStyle(.secondary)
-                Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
-                    Task { await show(fullScreen: true) }
-                }.disabled(loading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if live {
+                Button(action: openBrowser) { cardContents }
+                    .buttonStyle(.plain)
+                    .disabled(loading)
+                    .accessibilityLabel(title)
+                    .accessibilityHint(CatalogLanguage.text("Открыть браузер", "Open browser", "Відкрити браузер"))
+                if !buttonLabel.isEmpty {
+                    // Agent-chosen text is plain text, never a command or link.
+                    // This is intentionally the exact same action as the card.
+                    Button(action: openBrowser) {
+                        Text(verbatim: buttonLabel)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(loading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+                    .accessibilityHint(CatalogLanguage.text("Открыть браузер", "Open browser", "Відкрити браузер"))
+                }
+            } else {
+                cardContents
             }
         }
-        .padding(14)
         .chatIntegrationSurface()
         .fullScreenCover(isPresented: $expanded, onDismiss: {
-            keyboardVisible = false
+            frozenPage = nil; keyboardVisible = false
             controlGeneration = UUID(); controlBusy = false
             // Closing the surface cancels unsent input and acknowledges a
             // held-button release before detaching. Keep the owner lease.
@@ -220,13 +242,16 @@ struct SteelBrowserCard: View {
         }) { fullScreenViewer }
         .task(id: expiryKey + ":control") {
             guard let session, live else { return }
-            controller = session.controller; handoffReason = session.handoffReason
+            controller = session.controller; handoffReason = session.handoffReason; buttonLabel = session.buttonLabel
             if let lease = SteelOwnerLeaseRegistry.lease(for:session.id) {
                 ownerLease = lease; attemptedTakeover = true
             }
             while !Task.isCancelled && live {
-                await refreshControl()
-                do { try await Task.sleep(nanoseconds: 1_700_000_000) } catch { return }
+                if scenePhase == .active { await refreshControl() }
+                // Passive cards need not make signed status calls as often as
+                // a requested handoff or a currently controlled browser.
+                let delay: UInt64 = (controller == "owner" || controller == "requested") ? 1_700_000_000 : 5_000_000_000
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
             }
         }
         .task(id: expiryKey) {
@@ -245,8 +270,9 @@ struct SteelBrowserCard: View {
             expired = false
             unavailable = false
             viewFailure = nil
-            viewer = nil; viewerRevision = UUID()
-            expanded = false
+            viewer = nil; viewerRevision = UUID(); previewURL = nil; previewFailed = false
+            buttonLabel = session?.buttonLabel ?? ""
+            frozenPage = nil; expanded = false
             manual.disconnect()
             controller = session?.controller ?? "agent"
             handoffReason = session?.handoffReason ?? ""
@@ -256,11 +282,15 @@ struct SteelBrowserCard: View {
         .onChange(of: session?.controller) { value in
             if let value, !controlBusy, !attemptedTakeover { controller = value; handoffReason = session?.handoffReason ?? "" }
         }
+        .onChange(of: session?.buttonLabel) { value in
+            if let value { buttonLabel = value }
+        }
         .onChange(of: session?.status) { value in
             if let value, value != "live" { terminateSession(value) }
         }
         .onDisappear {
             if !expanded {
+                frozenPage = nil
                 viewer = nil; viewerRevision = UUID(); requestGeneration = UUID(); controlGeneration = UUID(); loading = false; controlBusy = false
                 Task { _ = await manual.finish() }
             }
@@ -268,6 +298,18 @@ struct SteelBrowserCard: View {
     }
 
     private var ownerMode: Bool { controller == "owner" }
+    private var chromeAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
+
+    private func freezeVisiblePage() {
+        guard live, ownerMode, attemptedTakeover, manual.connected, manual.inputReady,
+              !manual.changingTab, !controlBusy, manual.dialog == nil,
+              let snapshot = visibleFrameSource.freeze() else { return }
+        keyboardVisible = false
+        // Freeze the frame already displayed on this phone. The capture is
+        // independent of the remote clipboard and never transmitted.
+        frozenPage = snapshot
+    }
+
     private var fullScreenViewer: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -283,17 +325,25 @@ struct SteelBrowserCard: View {
                         : CatalogLanguage.text("Сессия завершена", "Session ended", "Сесію завершено"))
                         .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .animation(chromeAnimation, value: controller)
                 Spacer(minLength: 0)
                 circleButton("chevron.down", label: CatalogLanguage.text("Свернуть", "Collapse", "Згорнути")) { expanded = false }
             }.padding(.horizontal, 14).padding(.vertical, 10)
-            if ownerMode && manual.connected {
-                manualChrome.disabled(controlBusy || manual.changingTab || manual.dialog != nil)
-            }
+            Group {
+                if ownerMode && manual.connected {
+                    manualChrome.disabled(controlBusy || manual.changingTab || manual.dialog != nil)
+                        .disabled(frozenPage != nil)
+                        .transition(.opacity)
+                }
+            }.animation(chromeAnimation, value: ownerMode && manual.connected)
             ZStack {
-                Color.black
+                // Let the adaptive app surface fill any unused viewport area.
+                // The website itself retains its exact aspect and touch frame.
+                Color.clear
                 if live, ownerMode, let image = manual.image, manual.connected {
-                    SteelManualSurface(image: image, viewport: manual.viewport, browser: manual)
-                        .allowsHitTesting(!controlBusy && manual.inputReady)
+                    SteelManualSurface(image: image, viewport: manual.viewport, browser: manual, visibleFrameSource: visibleFrameSource)
+                        .allowsHitTesting(!controlBusy && manual.inputReady && frozenPage == nil)
+                        .accessibilityHidden(frozenPage != nil)
                 } else if live, let viewer, let session {
                     SteelLiveView(url: viewer, id: session.id, onFailure: { [viewerRevision] reason in
                             guard self.viewerRevision == viewerRevision else { return }
@@ -301,49 +351,72 @@ struct SteelBrowserCard: View {
                         })
                         .id(viewerRevision).allowsHitTesting(false)
                 }
-                if live && ownerMode && attemptedTakeover && (!manual.connected || manual.image == nil) && !controlError && !manual.failed {
-                    VStack(spacing: 9) {
-                        ProgressView().tint(.white)
-                        Text(verbatim: CatalogLanguage.text("Подключаем управление…", "Connecting controls…", "Підключаємо керування…")).font(.footnote)
-                    }.foregroundStyle(.white).padding(15).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15))
-                } else if live && ownerMode && manual.connected && !manual.inputReady && !manual.failed {
-                    VStack(spacing: 9) {
-                        ProgressView().tint(.white)
-                        Text(verbatim: CatalogLanguage.text("Проверяем размер браузера…", "Checking browser viewport…", "Перевіряємо розмір браузера…")).font(.footnote)
-                    }.foregroundStyle(.white).padding(15).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15))
-                } else if loading || controlBusy {
-                    ProgressView().tint(.white).padding(18)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                } else if unavailable || !live || controlError || manual.failed {
-                    VStack(spacing: 10) {
-                        Image(systemName: live ? "wifi.exclamationmark" : "checkmark.circle").font(.largeTitle)
-                        Text(verbatim: live ? (controlError && api == nil && openCodeControlSupported == false
-                            ? CatalogLanguage.text("Для старой сессии доступен только просмотр. Обновите Steel в интеграциях и откройте новый браузер после завершения этой сессии.", "An older session supports viewing only. Update Steel in integrations and open a new browser after this session ends.", "Для старого сеансу доступний лише перегляд. Оновіть Steel в інтеграціях і відкрийте новий браузер після завершення цього сеансу.")
-                            : (viewFailure ?? CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне"))) :
-                             CatalogLanguage.text("Браузер завершил работу", "Browser finished", "Браузер завершив роботу"))
-                        if live {
-                            Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
-                                Task { if attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
-                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                        }
-                    }.foregroundStyle(.white).padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                Group {
+                    if live && ownerMode && attemptedTakeover && (!manual.connected || manual.image == nil) && !controlError && !manual.failed {
+                        VStack(spacing: 9) {
+                            ProgressView().tint(AppTheme.accent)
+                            Text(verbatim: CatalogLanguage.text("Подключаем управление…", "Connecting controls…", "Підключаємо керування…")).font(.footnote)
+                        }.foregroundStyle(AppTheme.primaryInk).padding(15).background(SteelPanelBackground(cornerRadius: 15))
+                            .transition(.opacity)
+                    } else if live && ownerMode && manual.connected && !manual.inputReady && !manual.failed {
+                        VStack(spacing: 9) {
+                            ProgressView().tint(AppTheme.accent)
+                            Text(verbatim: CatalogLanguage.text("Проверяем размер браузера…", "Checking browser viewport…", "Перевіряємо розмір браузера…")).font(.footnote)
+                        }.foregroundStyle(AppTheme.primaryInk).padding(15).background(SteelPanelBackground(cornerRadius: 15))
+                            .transition(.opacity)
+                    } else if loading || controlBusy {
+                        ProgressView().tint(AppTheme.accent).padding(18)
+                            .background(SteelPanelBackground(cornerRadius: 14))
+                            .transition(.opacity)
+                    } else if unavailable || !live || controlError || manual.failed {
+                        VStack(spacing: 10) {
+                            Image(systemName: live ? "wifi.exclamationmark" : "checkmark.circle").font(.largeTitle)
+                            Text(verbatim: live ? (controlError && api == nil && openCodeControlSupported == false
+                                ? CatalogLanguage.text("Для старой сессии доступен только просмотр. Обновите Steel в интеграциях и откройте новый браузер после завершения этой сессии.", "An older session supports viewing only. Update Steel in integrations and open a new browser after this session ends.", "Для старого сеансу доступний лише перегляд. Оновіть Steel в інтеграціях і відкрийте новий браузер після завершення цього сеансу.")
+                                : (viewFailure ?? CatalogLanguage.text("Подключение недоступно", "Connection unavailable", "Підключення недоступне"))) :
+                                 CatalogLanguage.text("Браузер завершил работу", "Browser finished", "Браузер завершив роботу"))
+                            if live {
+                                Button(CatalogLanguage.text("Повторить", "Retry", "Повторити")) {
+                                    Task { if attemptedTakeover { await takeControl() } else { await show(fullScreen: true) } }
+                                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                            }
+                        }.foregroundStyle(AppTheme.primaryInk).multilineTextAlignment(.center)
+                            .padding(24).background(SteelPanelBackground(cornerRadius: 18)).padding(16)
+                            .transition(.opacity)
+                    }
                 }
-                if ownerMode, let dialog = manual.dialog {
-                    VStack(spacing: 10) {
-                        Text(verbatim: dialog).font(.subheadline).lineLimit(8)
-                        HStack {
-                            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати")) { manual.answerDialog(accept:false) }
-                            Button("OK") { manual.answerDialog(accept:true) }
-                        }.buttonStyle(.borderedProminent).disabled(controlBusy)
-                    }.padding(18).background(.regularMaterial, in: RoundedRectangle(cornerRadius:16))
+                .animation(chromeAnimation, value: loading)
+                .animation(chromeAnimation, value: controlBusy)
+                .animation(chromeAnimation, value: manual.connected)
+                .animation(chromeAnimation, value: manual.inputReady)
+                .animation(chromeAnimation, value: unavailable || controlError || manual.failed || !live)
+                Group {
+                    if ownerMode, let dialog = manual.dialog {
+                        VStack(spacing: 10) {
+                            Text(verbatim: dialog).font(.subheadline).lineLimit(8)
+                            HStack {
+                                Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати")) { manual.answerDialog(accept:false) }
+                                Button("OK") { manual.answerDialog(accept:true) }
+                            }.buttonStyle(.borderedProminent).disabled(controlBusy)
+                        }.padding(18).background(SteelPanelBackground(cornerRadius: 16))
+                            .transition(.opacity)
+                    }
+                    if live && controller == "requested" && !handoffReason.isEmpty {
+                        VStack {
+                            Text(verbatim: handoffReason).font(.subheadline.weight(.medium))
+                                .padding(12).frame(maxWidth: .infinity)
+                                .background(SteelPanelBackground(cornerRadius: 14))
+                            Spacer()
+                        }.padding(12).transition(.opacity)
+                    }
                 }
-                if live && controller == "requested" && !handoffReason.isEmpty {
-                    VStack {
-                        Text(verbatim: handoffReason).font(.subheadline.weight(.medium))
-                            .padding(12).frame(maxWidth: .infinity)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-                        Spacer()
-                    }.padding(12)
+                .animation(chromeAnimation, value: manual.dialog)
+                .animation(chromeAnimation, value: controller)
+                if let frozenPage {
+                    SteelFrozenTextOverlay(page: frozenPage) { self.frozenPage = nil }
+                        .id(frozenPage.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .zIndex(1)
                 }
             }
             if live {
@@ -355,15 +428,28 @@ struct SteelBrowserCard: View {
                             Text(verbatim: CatalogLanguage.text("Вернуть управление", "Return control", "Повернути керування"))
                                 .font(.headline).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 50)
                         }.buttonStyle(SteelControlPillButtonStyle()).disabled(controlBusy || manual.changingTab || manual.dialog != nil)
-                        HStack(spacing: 14) {
-                            Button { keyboardVisible.toggle() } label: { Image(systemName: "keyboard").font(.title3.weight(.semibold)) }
+                        HStack(spacing: 2) {
+                            Button { keyboardVisible.toggle() } label: {
+                                Image(systemName: keyboardVisible ? "keyboard.chevron.compact.down" : "keyboard")
+                                    .font(.title3.weight(.semibold))
+                                    .scaleEffect(keyboardVisible && !reduceMotion ? 1.04 : 1)
+                                    .animation(chromeAnimation, value: keyboardVisible)
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
                                 .accessibilityLabel(CatalogLanguage.text("Клавиатура", "Keyboard", "Клавіатура"))
-                            Button { manual.copySelection() } label: { Image(systemName: "document.on.document").font(.title3.weight(.semibold)) }
-                                .accessibilityLabel(CatalogLanguage.text("Скопировать", "Copy", "Скопіювати"))
-                            Button { manual.paste() } label: { Image(systemName: "clipboard").font(.title3.weight(.semibold)) }
+                            Button { freezeVisiblePage() } label: {
+                                Image(systemName: "text.viewfinder").font(.title3.weight(.semibold))
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                                .disabled(!manual.inputReady || manual.changingTab || manual.dialog != nil)
+                                .accessibilityLabel(CatalogLanguage.text("Скопировать текст с экрана", "Copy text from screen", "Скопіювати текст з екрана"))
+                            Button { manual.paste() } label: {
+                                Image(systemName: "clipboard").font(.title3.weight(.semibold))
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
                                 .accessibilityLabel(CatalogLanguage.text("Вставить", "Paste", "Вставити"))
-                        }.buttonStyle(.plain).accentActionForeground().padding(.horizontal, 14).frame(minHeight:50)
-                            .background(.regularMaterial, in: Capsule()).disabled(!manual.connected || manual.image == nil || controlBusy)
+                        }.buttonStyle(.plain).accentActionForeground().padding(.horizontal, 6).frame(minHeight:50)
+                            .background(GlassPillBackground()).disabled(!manual.connected || manual.image == nil || controlBusy)
                     } else {
                         Button {
                             Task { await takeControl() }
@@ -374,11 +460,22 @@ struct SteelBrowserCard: View {
                             .disabled(controlBusy || loading)
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 8)
+                    .disabled(frozenPage != nil)
+                    .accessibilityHidden(frozenPage != nil)
+                    .animation(chromeAnimation, value: ownerMode && attemptedTakeover)
                 SteelRemoteKeyboard(visible: $keyboardVisible, browser: manual).frame(width: 1, height: 1)
             }
         }
-        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        .background { AppBackdrop().ignoresSafeArea() }
         .tint(AppTheme.accent)
+        .onChange(of: controller) { _ in frozenPage = nil }
+        .onChange(of: manual.activeTab) { _ in frozenPage = nil }
+        .onChange(of: manual.changingTab) { if $0 { frozenPage = nil } }
+        .onChange(of: manual.connected) { if !$0 { frozenPage = nil } }
+        .onChange(of: manual.dialog) { if $0 != nil { frozenPage = nil } }
+        .onChange(of: live) { if !$0 { frozenPage = nil } }
+        .onChange(of: scenePhase) { if $0 != .active { frozenPage = nil; keyboardVisible = false } }
+        .onDisappear { frozenPage = nil }
         .alert(CatalogLanguage.text("Адрес", "Address", "Адреса"), isPresented: $addressPrompt) {
             TextField("https://", text: $addressDraft).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button(CatalogLanguage.text("Перейти", "Go", "Перейти")) { manual.navigate(addressDraft) }
@@ -389,35 +486,49 @@ struct SteelBrowserCard: View {
 
     private func circleButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.headline).accentActionForeground().frame(width: 44, height: 44)
-            .background(.regularMaterial, in: Circle()) }
+            .modifier(InteractiveGlassPillSurface()) }
             .buttonStyle(.plain).accessibilityLabel(label)
     }
 
     private var manualChrome: some View {
-        HStack(spacing: 12) {
-            Button { manual.back() } label: { Image(systemName: "arrow.left").accentActionForeground() }
-            Button { manual.reload() } label: { Image(systemName: "arrow.clockwise").accentActionForeground() }
+        HStack(spacing: 8) {
+            circleButton("arrow.left", label: CatalogLanguage.text("Назад", "Back", "Назад")) { manual.back() }
+            circleButton("arrow.clockwise", label: CatalogLanguage.text("Обновить", "Reload", "Оновити")) { manual.reload() }
             Button {
                 keyboardVisible = false; addressDraft = manual.activeURL; addressPrompt = true
             } label: {
                 Text(verbatim: manual.activeURL.isEmpty ? "about:blank" : manual.activeURL)
                     .lineLimit(1).truncationMode(.middle).font(.caption)
-                    .frame(maxWidth:.infinity,alignment:.leading).padding(8)
-                    .background(.thinMaterial,in:Capsule())
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .modifier(InteractiveGlassPillSurface())
             }
-            Menu {
-                ForEach(manual.tabs) { tab in
-                    Button { Task { await manual.switchTab(tab.id) } } label: {
-                        if manual.activeTab == tab.id { Label(tab.title.isEmpty ? tab.url : tab.title, systemImage: "checkmark") }
-                        else { Text(verbatim: tab.title.isEmpty ? tab.url : tab.title) }
-                    }
-                }
-                Button { Task { await manual.newTab() } } label: {
-                    Label(CatalogLanguage.text("Новая вкладка", "New tab", "Нова вкладка"), systemImage: "plus")
-                }
-            } label: { Image(systemName: "square.on.square").accentActionForeground() }
+            browserTabMenu
         }.buttonStyle(.plain).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.thinMaterial)
+    }
+
+    private var browserTabMenu: some View {
+        let id = session?.id
+        let lease = ownerLease
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        for tab in manual.tabs {
+            tree.item("browser.tab." + tab.id, tab.title.isEmpty ? tab.url : tab.title, checked: manual.activeTab == tab.id) {
+                guard manual.tabs.contains(where: { $0.id == tab.id }) else { return }
+                Task { await manual.switchTab(tab.id) }
+            }
+        }
+        tree.item("browser.newtab", CatalogLanguage.text("Новая вкладка", "New tab", "Нова вкладка"), symbol: "plus") {
+            Task { await manual.newTab() }
+        }
+        return PersistentNativeMenu(scope: (id ?? "") + "|" + lease, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && session?.id == id && ownerLease == lease && live && ownerMode && manual.connected && !controlBusy
+        }, accessibilityTitle: CatalogLanguage.text("Вкладки", "Tabs", "Вкладки"), enabled: live && ownerMode && manual.connected && !controlBusy) {
+            Image(systemName: "square.on.square").accentActionForeground()
+                .frame(width: 44, height: 44)
+                .background(GlassPillBackground())
+        }
     }
 
     @MainActor private func terminateSession(_ status: String) {
@@ -426,15 +537,17 @@ struct SteelBrowserCard: View {
         requestGeneration = UUID(); controlGeneration = UUID(); viewerRevision = UUID()
         controlBusy = false; loading = false; keyboardVisible = false
         controlAvailable = false; attemptedTakeover = false
-        viewer = nil; manual.disconnect()
+        viewer = nil; previewURL = nil; previewFailed = false; buttonLabel = ""; manual.disconnect()
     }
 
     @MainActor private func applyControl(_ result: CodexJSON) {
-        if let mode = result["controller"] as? String { controller = mode }
-        if let reason = result["handoffReason"] as? String { handoffReason = reason }
-        if let available = result["canControl"] as? Bool { controlAvailable = available }
+        if let mode = result["controller"] as? String, controller != mode { controller = mode }
+        if let reason = result["handoffReason"] as? String, handoffReason != reason { handoffReason = reason }
+        if let label = result["buttonLabel"] as? String { buttonLabel = SteelBrowserSession.cleanButtonLabel(label) }
+        if let available = result["canControl"] as? Bool, controlAvailable != available { controlAvailable = available }
         if api == nil, result["status"] as? String == "live" {
-            openCodeControlSupported = result["controlProtocol"] as? Int == 1
+            let supported = result["controlProtocol"] as? Int == 1
+            if openCodeControlSupported != supported { openCodeControlSupported = supported }
         }
         if controller != "owner" && manual.connected { keyboardVisible = false; manual.disconnect() }
     }
@@ -455,6 +568,10 @@ struct SteelBrowserCard: View {
                 terminateSession(status); return
             }
             applyControl(result)
+            if let link = result["debugUrl"] as? String,
+               let checked = SteelBrowserSession.viewerURL(link, id: id), checked != previewURL {
+                previewURL = checked; previewFailed = false
+            }
             if api == nil, unavailable, !loading, !manual.connected, expanded, viewer == nil,
                       let link = result["debugUrl"] as? String, let recovered = SteelBrowserSession.viewerURL(link, id: id) {
                 // The existing browser can publish its viewer after the first preview failed.
@@ -494,7 +611,7 @@ struct SteelBrowserCard: View {
                 if result["busy"] as? Bool == true { try await Task.sleep(nanoseconds:500_000_000); continue }
                 guard controller == "owner", let link = result["controlURL"] as? String,
                       let url = SteelManualBrowser.controlURL(link, sessionID:id) else { throw GatewayError("Browser control unavailable") }
-                await manual.connect(to:url, preferredURL:result["pageURL"] as? String ?? "")
+                await manual.connect(to:url, sessionID:id, preferredTargetID:result["targetID"] as? String, preferredURL:result["pageURL"] as? String ?? "")
                 guard controlGeneration == stamp, expanded, live, self.session?.id == id, ownerLease == lease else { return }
                 if manual.connected {
                     controlError = false; unavailable = false; viewFailure = nil
@@ -520,6 +637,8 @@ struct SteelBrowserCard: View {
         controlBusy = true; keyboardVisible = false
         let stamp = UUID(); controlGeneration = stamp
         defer { if controlGeneration == stamp { controlBusy = false } }
+        let returnedTarget = manual.controlTargetHint
+        let returnedURL = manual.controlPageHint
         let released = await manual.finish()
         guard controlGeneration == stamp, live, self.session?.id == id, ownerLease == lease else { return }
         guard released else {
@@ -531,14 +650,17 @@ struct SteelBrowserCard: View {
             let result: CodexJSON
             if let api {
                 result = try await api.call("integration/browserControl", ["threadId":threadID,"sessionId":id,
-                    "action":"return","lease":lease,"confirmed":true], allowWakeRetry:false)
+                    "action":"return","lease":lease,"confirmed":true,
+                    "targetID":returnedTarget ?? "", "pageURL":returnedURL], allowWakeRetry:false)
             } else {
-                result = try await store.steelBrowserControl(sessionID:id, action:"return", ownerLease:lease)
+                result = try await store.steelBrowserControl(sessionID:id, action:"return", ownerLease:lease,
+                        targetID:returnedTarget, pageURL:returnedURL)
             }
             guard controlGeneration == stamp, live, self.session?.id == id, ownerLease == lease,
                   result["controller"] as? String == "agent" else { return }
             controller = "agent"; handoffReason = ""; attemptedTakeover = false; controlError = false
             SteelOwnerLeaseRegistry.clear(id)
+            manual.clearSelection()
             await show(fullScreen:true)
         } catch { if controlGeneration == stamp { controlError = true } }
     }
@@ -585,6 +707,7 @@ struct SteelBrowserCard: View {
             guard requestGeneration == generation, self.session?.id == session.id, live,
                   controlGeneration == controlStamp, !manual.connected else { return }
             viewer = url
+            previewURL = url; previewFailed = false
             viewerRevision = UUID()
         } catch {
             if requestGeneration == generation {
@@ -596,22 +719,22 @@ struct SteelBrowserCard: View {
         }
     }
 
-    @MainActor private func stop() async {
-        guard let api, let session, live, !loading else { return }
-        let generation = requestGeneration
-        loading = true
-        defer { if requestGeneration == generation { loading = false } }
-        do {
-            let result = try await api.call("integration/browserStop", ["threadId": threadID, "sessionId": session.id, "confirmed": true])
-            guard requestGeneration == generation, self.session?.id == session.id else { return }
-            guard result["status"] as? String == "ended" else { unavailable = true; return }
-            terminateSession("ended")
-        } catch { if requestGeneration == generation { unavailable = true } }
-    }
+
 }
 
 // Keep the existing browser material, contrast ink and size; animate the
 // entire pill only during a native Button press, not during keyboard/scroll.
+/// Status overlays can sit on a moving website frame; use a static adaptive
+/// surface instead of re-sampling the browser image with material every frame.
+private struct SteelPanelBackground: View {
+    let cornerRadius: CGFloat
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape.fill(Color(uiColor: .secondarySystemBackground))
+            .overlay(shape.strokeBorder(AppTheme.glassStroke, lineWidth: 0.6))
+    }
+}
+
 private struct SteelControlPillButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -626,9 +749,8 @@ private struct SteelControlPillButtonStyle: ButtonStyle {
             .contentShape(Capsule())
         if #available(iOS 26.0, *), enabled, !reduceMotion, !reduceTransparency {
             label.glassEffect(.regular.interactive(), in: Capsule())
-                .background(.regularMaterial, in: Capsule())
         } else {
-            label.background(.regularMaterial, in: Capsule())
+            label.background(GlassPillBackground())
                 .opacity(pressed ? 0.88 : 1)
                 .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
                 .animation(reduceMotion || !enabled ? nil : .spring(response: 0.24, dampingFraction: 0.82), value: configuration.isPressed)
@@ -651,6 +773,9 @@ private struct SteelLiveView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
+        web.underPageBackgroundColor = .clear
         web.scrollView.isScrollEnabled = false
         web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         return web

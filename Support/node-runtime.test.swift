@@ -35,6 +35,8 @@ import Foundation
         precondition(ensure.contains("$profile\" verify"))
         precondition(ensure.contains("$profile\" gnu-node"))
         precondition(ensure.contains("sha256sum -c -"))
+        precondition(ensure.contains("opened_node_path=$(opened_node diagnose)"))
+        precondition(IntegrationNodeRuntime.checkCommand().contains("2>/dev/null"))
         print("Node runtime version parsing and scoped command checks passed")
     }
 }

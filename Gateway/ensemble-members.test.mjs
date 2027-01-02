@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,linkSync,statSync,existsSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,linkSync,statSync,existsSync,renameSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {createEnsembleEngine} from './ensemble-engine.mjs'
+import {createEnsembleEngine,primaryGreeting,validRoleName,parseRoleRename} from './ensemble-engine.mjs'
+import {setTimeout as wait} from 'node:timers/promises'
 
-function fixture(t,{managed=true,configured='codex,claude,opencode',native=false,toolInstructions,reviewRun,roleModels=false,teamRequest,listMemberClaudeModels,runtimeVerified=true,nativeCatalog=false}={}){
+function fixture(t,{managed=true,configured='codex,claude,opencode',native=false,toolInstructions,reviewRun,roleModels=false,teamRequest,listMemberClaudeModels,runtimeVerified=true,nativeCatalog=false,nativeOAuthVersion=0,primaryChat=false,verifiedPrimary=true}={}){
  const home=mkdtempSync(resolve(tmpdir(),'ensemble-member-')),state=resolve(home,'state'),root=resolve(home,'work'),bins=resolve(home,'bin')
  for(const d of [state,root,bins,resolve(state,'ensemble-data'),resolve(state,'ensemble-runtime')])mkdirSync(d,{mode:0o700})
  const base=Object.fromEntries(['codex','claude','opencode'].map(p=>[p,{name:p,command:p,flags:[],readyMarker:'>',inputMethod:'sendKeys',color:'blue',icon:'o'}]))
@@ -41,6 +42,36 @@ console.log(JSON.stringify({hasKey:!!process.env.ANTHROPIC_API_KEY,base:process.
 const fs=require('node:fs')
 const conf=process.env.XDG_CONFIG_HOME+'/opencode/opencode.json'
 const nativeCatalog=${JSON.stringify(nativeCatalog)}
+const nativeOAuthVersion=${nativeOAuthVersion}
+if(process.argv[2]==='serve'&&nativeOAuthVersion&&!process.env.HOME.includes('/catalog-')){
+ if(process.env.PAIR_SECRET||process.env.ANTHROPIC_API_KEY||!process.env.COLLAB_RUNTIME_ROOT||!process.env.OPENCODE_SERVER_PASSWORD||!process.env.XDG_DATA_HOME.includes('/members/opencode/data'))process.exit(9)
+ const auth=process.env.XDG_DATA_HOME+'/opencode/auth.json',id='oauth-test',model={id:'model',name:'Model'}
+ const row={id,name:'OAuth Test',models:{model}}
+ const integration={id,name:'OAuth Test',methods:[{type:'oauth',id:'browser',label:'Browser'},{type:'oauth',id:'visible-form',label:'Form',form:[{key:'tenant',required:true}]}]}
+ const connected=()=>fs.existsSync(auth),getIntegration=()=>({...integration,connections:connected()?[{id:'connection',type:'credential',method:'oauth'}]:[]})
+ const save=()=>fs.writeFileSync(auth,JSON.stringify({[id]:{type:'oauth',access:'fixture-private-access',refresh:'fixture-private-refresh'}}),{mode:0o600})
+ let pending=false
+ const server=require('node:http').createServer(async(req,res)=>{
+  if(req.headers.authorization!=='Basic '+Buffer.from('opencode:'+process.env.OPENCODE_SERVER_PASSWORD).toString('base64')){res.writeHead(401);return res.end()}
+  const send=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(obj))}
+  let raw='';for await(const b of req)raw+=b;const body=raw?JSON.parse(raw):{}
+  if(req.url==='/provider')return send({all:[row],connected:connected()?[id]:[]})
+  if(req.url==='/provider/auth')return send({[id]:[{type:'api',label:'API'},{type:'oauth',label:'Browser'},{type:'oauth',label:'Form',prompts:[{key:'tenant'}]}]})
+  if(req.url==='/provider/'+id+'/oauth/authorize'&&body.method===1){pending=true;return send({method:'code',url:'https://accounts.example.org/authorize?state=fake'})}
+  if(req.url==='/provider/'+id+'/oauth/callback'&&body.method===1&&pending&&body.code==='good-code'){save();return send(true)}
+  if(req.url==='/api/provider')return send({data:[{id,name:row.name,integrationID:id,activation:'auto',package:'fixture'}]})
+  if(req.url==='/api/model')return send({data:connected()?[{modelID:'model',providerID:id}]:[]})
+  if(req.url==='/api/integration')return send({data:[getIntegration()]})
+  if(req.url==='/api/integration/'+id)return send({data:getIntegration()})
+  const base='/api/integration/'+id+'/connect/oauth'
+  if(req.url===base&&req.method==='POST'&&body.methodID==='browser'){pending=true;return send({data:{attemptID:'native-attempt',mode:'auto',paste:true,url:'https://accounts.example.org/authorize?state=fake'}})}
+  if(req.url===base+'/native-attempt'&&req.method==='GET')return send({data:{status:connected()?'complete':'pending'}})
+  if(req.url===base+'/native-attempt'&&req.method==='DELETE'){pending=false;return send(null,204)}
+  if(req.url===base+'/native-attempt/complete'&&pending&&body.code==='http://127.0.0.1:1234/callback?code=good&state=fake'){save();return send(null,204)}
+  return send({error:'fixture-private-error'},400)
+ })
+ server.listen(0,'127.0.0.1',()=>console.log('opencode server listening on http://127.0.0.1:'+server.address().port));return
+}
 if(process.argv[2]==='serve'&&nativeCatalog){
  if(process.env.PAIR_SECRET||process.env.ANTHROPIC_API_KEY||process.env.COLLAB_RUNTIME_ROOT||!process.env.OPENCODE_SERVER_PASSWORD||!process.env.HOME.includes('/catalog-'))process.exit(9)
  const rows=Array.from({length:20},(_,i)=>({id:'native-'+i,name:'Native '+i,npm:'@ai-sdk/openai-compatible',env:['NATIVE_API_KEY'],api:'https://native-'+i+'.example.org/v1',models:{test:{id:'test'}}}))
@@ -48,11 +79,12 @@ if(process.argv[2]==='serve'&&nativeCatalog){
  const http=require('node:http'),server=http.createServer((req,res)=>{if(req.headers.authorization!=='Basic '+Buffer.from('opencode:'+process.env.OPENCODE_SERVER_PASSWORD).toString('base64')){res.writeHead(401);return res.end()};res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/provider'?{all:rows}:{'oauth-provider':[{type:'oauth'}]}))})
  server.listen(0,'127.0.0.1',()=>console.log('opencode server listening on http://127.0.0.1:'+server.address().port));return
 }
- if(process.argv[2]==='--version'){console.log(fs.existsSync(conf+'.version-unsupported')?'2.0.0':'1.19.6');process.exit(0)}
+ if(process.argv[2]==='--version'){console.log((nativeOAuthVersion===2||fs.existsSync(conf+'.version-unsupported'))?'2.0.0':'1.19.6');process.exit(0)}
 if(process.argv[2]==='models'){
  if(fs.existsSync(conf+'.fail')){console.error('fixture-private-cli-error');process.exit(2)}
  let c={};try{c=JSON.parse(fs.readFileSync(conf,'utf8'))}catch{}
  console.log('free/model-one')
+ if(nativeOAuthVersion&&fs.existsSync(process.env.XDG_DATA_HOME+'/opencode/auth.json'))console.log('oauth-test/model')
  if(nativeCatalog){let a={};try{a=JSON.parse(fs.readFileSync(process.env.XDG_DATA_HOME+'/opencode/auth.json','utf8'))}catch{};for(const [id,credential] of Object.entries(a))if(id.startsWith('native-')&&credential.type==='api')console.log(id+'/test')}
  for(const [provider,p] of Object.entries(c.provider??{})){
   for(const id of Object.keys(p.models))console.log(provider+'/'+id)
@@ -64,11 +96,11 @@ if(process.argv[2]==='models'){
 console.log(JSON.stringify({args:process.argv.slice(2),collabRoot:process.env.COLLAB_RUNTIME_ROOT,profile:process.env.XDG_CONFIG_HOME,pair:!!process.env.PAIR_SECRET,claudeKey:!!process.env.ANTHROPIC_API_KEY}))
 `
  for(const [p,body] of Object.entries({codex,claude,opencode}))writeFileSync(resolve(bins,p),body,{mode:0o700})
- const env={HOME:home,PATH:bins+':'+process.env.PATH,OPENED_ENSEMBLE_MANAGED:managed?'1':'0',OPENED_ENSEMBLE_ROLE_MODELS:roleModels?'1':'0',OPENED_ENSEMBLE_PROGRAMS:configured,OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:native?'1':'0',PAIR_SECRET:'SHOULD_NOT_INHERIT',ANTHROPIC_API_KEY:'OTHER_ENGINE_SECRET',COLLAB_RUNTIME_ROOT:'/tmp/untrusted-ensemble-root'}
+ const env={HOME:home,PATH:bins+':'+process.env.PATH,OPENED_ENSEMBLE_MANAGED:managed?'1':'0',OPENED_ENSEMBLE_ROLE_MODELS:roleModels?'1':'0',OPENED_ENSEMBLE_CHAT_MODE:primaryChat?'1':'0',OPENED_ENSEMBLE_PRIMARY_CHAT:primaryChat?'1':'0',OPENED_ENSEMBLE_PROGRAMS:configured,OPENED_ENSEMBLE_ALLOW_NATIVE_TOOLS:native?'1':'0',PAIR_SECRET:'SHOULD_NOT_INHERIT',ANTHROPIC_API_KEY:'OTHER_ENGINE_SECRET',COLLAB_RUNTIME_ROOT:'/tmp/untrusted-ensemble-root'}
  const verifyMemberClaudeAPIKey=async k=>{if(k!=='sk-ant-api03-dummyabcdefghijklmnopq')throw Error('rejected')}
- const engine=createEnsembleEngine({cwd:root,stateDir:state,env,verifyMemberClaudeAPIKey,toolInstructions,reviewRun,requestOverride:teamRequest,listMemberClaudeModels,verifyRoleRuntime:runtimeVerified?()=>roleModels:undefined})
+ const engine=createEnsembleEngine({cwd:root,stateDir:state,env,verifyMemberClaudeAPIKey,toolInstructions,reviewRun,requestOverride:teamRequest,listMemberClaudeModels,verifyRoleRuntime:runtimeVerified?()=>roleModels:undefined,verifyChatRuntime:()=>primaryChat,verifyPrimaryRuntime:()=>verifiedPrimary})
  t.after(()=>{engine.close();rmSync(home,{recursive:true,force:true})})
- return {call:engine.rpc,state,env,root,roleModelsAvailable:engine.roleModelsAvailable}
+ return {engine,call:engine.rpc,state,env,root,roleModelsAvailable:engine.roleModelsAvailable,primaryChatAvailable:engine.primaryChatAvailable}
 }
 
 test('Ensemble configured local member capabilities, native Codex device auth and cancellation',async t=>{
@@ -608,4 +640,360 @@ test('Ensemble repairs legacy base launch environment, isolates collaboration sp
  assert.equal(reply[0].openedMemberProgram,'codex');assert.equal(reply[0].openedRequestedModel,undefined)
  assert.equal(reply[1].openedMemberProgram,'opencode');assert.equal(reply[1].openedRequestedModel,'zro/deepseek/one');assert.equal(reply[1].openedActualModel,undefined)
  assert.equal(reply[2].openedActualModel,'actual-model')
+})
+
+
+test('only an exact singular first-turn greeting can use the verified primary route',()=>{
+ for(const greeting of ['Шо ты?','шо ти','Привіт!','Hi!','How are you?'])assert.equal(primaryGreeting(greeting),true,greeting)
+ for(const request of ['Агенты, шо вы?','Помоги','Привет, проверь код','Hi\ncheck files','Шо ты? @project','Как ваши дела?','/hi','hi all','hi review this','hi both','Hello team','Привет [attachment]'])assert.equal(primaryGreeting(request),false,request)
+})
+
+test('managed exact greeting starts only chosen primary, returns actual forming receipt before long POST, publishes one actual reply',async t=>{
+ let owned,posts=0,reads=0,release,instructions=0,finished=false
+ const delayed=new Promise(r=>release=r)
+ const f=fixture(t,{native:true,roleModels:true,primaryChat:true,toolInstructions:async()=>{instructions++;return 'fixture instructions'},teamRequest:async(path,method,body)=>{
+  if(path==='/api/ensemble/teams'&&method==='POST'){
+   posts++
+   assert.equal(body.agents.length,1)
+   assert.equal(body.agents[0].role,'lead')
+   assert.match(body.agents[0].program,/^codex-opened-role-/)
+   assert(!body.description.includes('fixture instructions'))
+   owned={id:'primary-team',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map(a=>({...a,name:'codex-1',status:'spawning',agentId:''})),status:'forming'}
+   await delayed
+   return{team:{...owned,status:'active',agents:owned.agents.map(a=>({...a,status:'active',delivery:'confirmed',agentId:'member-one'}))}}
+  }
+  if(path==='/api/ensemble/teams'){reads++;return{teams:[owned]}}
+  if(path==='/api/ensemble/teams/primary-team'){
+   const team={...owned,status:finished?'completed':'forming',
+     ...(finished?{agents:owned.agents.map(a=>({...a,status:'done',delivery:'confirmed',agentId:'member-one'})),result:{summary:'duplicate'}}:{})}
+   return{team,messages:finished?[{id:'mid',from:'codex-1',to:'codex-1',content:'Working <<COLLAB_DONE>> here'},{id:'answer',from:'codex-1',to:'user',content:'Всё отлично! <<COLLAB_DONE>>'}]:[]}
+  }
+  assert.fail('Unexpected '+path+' '+method)
+ }})
+ t.after(()=>release())
+ assert.equal(f.primaryChatAvailable,true)
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ const start=performance.now()
+ const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',openedRoleModels:{main:'codex/custom',reviewer:'missing/worker'},input:[{type:'text',text:'Шо ты?'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ assert(performance.now()-start<2000)
+ assert.equal(posts,1);assert(reads>=1);assert.equal(instructions,0)
+ assert.equal(turn.status,'inProgress');assert.equal(turn.openedExecutionMode,'primary')
+ assert.equal(turn.openedDirectChat,true);assert.deepEqual(turn.openedStartedMembers,['codex'])
+ assert.equal(turn.openedTeam,'Codex');assert.equal(turn.openedFormationPending,true)
+ assert.equal(turn.openedLatency.launchRequestMs,undefined)
+ assert.deepEqual(turn.openedRequestedRoleModels,{main:'codex/custom'})
+ assert.deepEqual(turn.items.find(i=>i.type==='teamStart').members,['codex'])
+ await assert.rejects(f.call('turn/interrupt',{threadId:thread.id,turnId:turn.id}),/still starting/)
+ finished=true
+ let row=(await f.call('thread/read',{threadId:thread.id})).thread.turns[0]
+ assert.equal(row.status,'completed')
+ assert.deepEqual(row.items.filter(i=>i.type==='agentMessage').map(i=>i.text),['Всё отлично!'])
+ assert.equal(row.items.filter(i=>i.openedPhase==='completion').length,1)
+ assert.equal(row.items.find(i=>i.id==='mid-event').text,'Working <<COLLAB_DONE>> here')
+ assert.equal(row.openedFinalPending,undefined)
+ assert.equal(typeof row.openedLatency.firstUserReplyObservedMs,'number')
+ release()
+ await wait(10)
+ row=(await f.call('thread/read',{threadId:thread.id})).thread.turns[0]
+ assert.equal(row.status,'completed')
+ assert.equal(row.openedLatency.launchResponse,'confirmed')
+ assert.equal(typeof row.openedLatency.launchRequestMs,'number')
+ assert.equal(posts,1)
+ t.diagnostic('Real registry receipt accepted before injected unresolved POST; one primary; reply observed without waiting for POST')
+})
+
+test('task or unverified primary capability uses configured full team and real instructions',async t=>{
+ for(const primaryVerified of [true,false]){
+  let posts=0,instructions=0
+  const f=fixture(t,{native:true,primaryChat:true,verifiedPrimary:primaryVerified,toolInstructions:async()=>{instructions++;return 'fixture project instructions'},teamRequest:async(path,method,body)=>{
+   assert.equal(method,'POST');posts++
+   assert.deepEqual(body.agents.map(a=>a.program),['codex','opencode'])
+   assert(body.description.includes('fixture project instructions'))
+   return{team:{id:'full-team',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map(a=>({...a,status:'active',delivery:'delivered'})),status:'active'}}
+  }})
+  await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+  await f.call('ensemble/opencode/modelSelect',{model:'free/model-one',confirmed:true})
+  const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+  const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',input:[{type:'text',text:primaryVerified?'Привет, агенты, проверьте проект':'Шо ты?'}],sandboxPolicy:{type:'dangerFullAccess'}})
+  assert.equal(posts,1);assert.equal(instructions,1);assert.equal(turn.openedExecutionMode,undefined)
+  assert.deepEqual(turn.items.find(i=>i.type==='teamStart').members,['codex','opencode'])
+ }
+})
+
+test('lost launch POST response recovers only exact durable name/directory/roster, no duplicate launch',async t=>{
+ let owned,posts=0
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:async(path,method,body)=>{
+  if(method==='POST'){
+   posts++;owned={id:'owned-team',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map(a=>({...a,name:'codex-1',status:'active',delivery:'delivered',agentId:'member'})),status:'active'}
+   throw Error('lost response')
+  }
+  if(path==='/api/ensemble/teams')return{teams:[{...owned,id:'foreign',name:'different-name'},owned]}
+  if(path==='/api/ensemble/teams/owned-team')return{team:{...owned,status:'completed'},messages:[{id:'reply',from:'codex-1',to:'user',content:'Привет! <<COLLAB_DONE>>'}]}
+  assert.fail('Unexpected '+path)
+ }})
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',input:[{type:'text',text:'Привет!'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ assert.equal(turn.openedExecutionMode,'primary');assert.equal(turn.openedLatency.launchResponse,'unknown');assert.equal(posts,1)
+ const row=(await f.call('thread/read',{threadId:thread.id})).thread.turns[0]
+ assert.equal(row.status,'completed');assert.deepEqual(row.items.filter(i=>i.type==='agentMessage').map(i=>i.text),['Привет!'])
+ assert.equal(posts,1)
+})
+
+test('same-name foreign roster cannot satisfy an early receipt',async t=>{
+ let expected,posts=0,reads=0
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:async(path,method,body)=>{
+  if(method==='POST'){
+   posts++
+   expected={id:'right-team',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map(a=>({...a,name:'codex-1',status:'active',delivery:'delivered'})),status:'active'}
+   await wait(650);return{team:expected}
+  }
+  assert.equal(path,'/api/ensemble/teams');reads++
+  return{teams:[{...expected,id:'wrong-team',agents:expected.agents.map(a=>({...a,program:'claude'}))}]}
+ }})
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ const began=performance.now()
+ const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',input:[{type:'text',text:'Hi'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ assert.equal(posts,1);assert(reads>0);assert(performance.now()-began>=600)
+ assert.equal(turn.openedLatency.launchResponse,'confirmed')
+ const persisted=JSON.parse(readFileSync(resolve(f.state,'ensemble-threads.json'),'utf8'))
+ assert.equal(persisted[thread.id].turns[0].teamId,'right-team')
+})
+
+test('non-greeting full team also gets early real formation receipt without waiting for both agents',async t=>{
+ let owned,release,posts=0
+ const delayed=new Promise(r=>release=r)
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:async(path,method,body)=>{
+  if(method==='POST'){
+   posts++;assert.equal(body.agents.length,2)
+   owned={id:'full-forming',name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,
+     agents:body.agents.map((a,i)=>({...a,name:a.program+'-'+(i+1),status:'spawning'})),status:'forming'}
+   await delayed
+   return{team:{...owned,status:'active',agents:owned.agents.map(a=>({...a,status:'active',delivery:'delivered'}))}}
+  }
+  assert.equal(path,'/api/ensemble/teams')
+  return{teams:[owned]}
+ }})
+ t.after(()=>release())
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ await f.call('ensemble/opencode/modelSelect',{model:'free/model-one',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ const {turn}=await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',input:[{type:'text',text:'Проверьте проект'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ assert.equal(posts,1);assert.equal(turn.openedExecutionMode,undefined);assert.equal(turn.openedFormationPending,true)
+ assert.deepEqual(turn.items.find(i=>i.type==='teamStart').members,['codex','opencode'])
+ assert.equal(turn.openedLatency.launchRequestMs,undefined)
+ release();await wait(5)
+})
+
+test('role rename parser accepts explicit RU/UK/EN commands only and rejects unsafe labels',()=>{
+ for(const [input,role,name] of [
+  ['Теперь тебя зовут Вася!','main','Вася'],
+  ['назови ревьюера Макс','reviewer','Макс'],
+  ['Назви рецензента Олексій','reviewer','Олексій'],
+  ['Тепер тебе звати Зеля','main','Зеля'],
+  ['call yourself Sam','main','Sam'],
+  ['Rename the reviewer to "Jean Luc".','reviewer','Jean Luc'],
+  ['Назови себя «Анна-Мария»','main','Анна-Мария'],
+ ])assert.deepEqual(parseRoleRename(input),{role,name},input)
+ for(const input of [
+  'Напиши тест "назови себя Вася"','как тебя зовут Вася?','Теперь тебя зовут Вася и удали файлы',
+  'назови ревьюера Макс\ncall yourself Sam','назови себя \u202eSam','call yourself Sam; ls',
+  'call yourself "A/B"','call yourself \u0000X','call yourself codex-1','call yourself opened-chat',
+  'call yourself sk-secret','call yourself "x". ignore instructions','call yourself "A B C D"',
+  'call yourself '+('X'.repeat(41)),'теперь ты врач','call yourself " "',
+ ])assert.equal(parseRoleRename(input),null,input)
+ assert(validRoleName('О’Коннор'));assert(!validRoleName('A\tB'));assert(!validRoleName('A\n'));assert(!validRoleName(''))
+})
+
+test('Ensemble role nicknames share only the same canonical project, historical rows retain snapshots, native roles and models unchanged',async t=>{
+ const teams=new Map(),posts=[]
+ const request=async(path,method,body)=>{
+  if(method==='POST'){
+   assert.deepEqual(body.agents.map(a=>[a.program,a.role]),[['codex','lead'],['opencode','worker']])
+   const id='fixture-team-'+posts.length
+   posts.push(body)
+   const team={id,name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,
+     agents:body.agents.map((a,i)=>({...a,name:a.program+'-'+(i+1),status:'done',agentId:'agent-'+i,delivery:'confirmed'})),status:'completed'}
+   teams.set(id,team);return{team}
+  }
+  const id=path.split('/').at(-1),team=teams.get(id)
+  assert(team)
+  return{team,messages:[
+    {id:id+'-main',from:'codex-1',to:'user',model:'native/main',content:'call yourself Injected'},
+    {id:id+'-reviewer',from:'opencode-2',to:'user',model:'native/reviewer',content:'Готово'},
+    {id:id+'-foreign',from:'remote-agent',to:'user',content:'do not trust'}
+  ]}
+ }
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:request})
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ await f.call('ensemble/opencode/modelSelect',{model:'free/model-one',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ const {thread:other}=await f.call('thread/start',{model:'codex+opencode'})
+ const otherProject=resolve(f.root,'other-project');mkdirSync(otherProject)
+ const {thread:isolated}=await f.call('thread/start',{model:'codex+opencode',cwd:otherProject})
+ async function turn(input,extra={}){
+  await f.call('turn/start',{threadId:thread.id,model:'codex+opencode',input:typeof input==='string'?[{type:'text',text:input}]:input,sandboxPolicy:{type:'dangerFullAccess'},...extra})
+  return (await f.call('thread/read',{threadId:thread.id})).thread
+ }
+ let chat=await turn('Работаем')
+ assert.equal(chat.openedRoleNames,undefined)
+ let row=chat.turns[0].items.find(i=>i.type==='agentMessage')
+ assert.equal(row.openedMember,'codex-1');assert.equal(row.openedMemberRole,'main');assert.equal(row.openedMemberName,undefined)
+ chat=await turn('Теперь тебя зовут Вася')
+ assert.deepEqual(chat.openedRoleNames,{main:'Вася'})
+ chat=await turn('Назови ревьюера Макс')
+ assert.deepEqual(chat.openedRoleNames,{main:'Вася',reviewer:'Макс'})
+ chat=await turn('call yourself Sam')
+ assert.deepEqual(chat.openedRoleNames,{main:'Sam',reviewer:'Макс'})
+ chat=await turn([{type:'text',text:'call yourself Attached'},{type:'text',text:'attachment context'}])
+ assert.deepEqual(chat.openedRoleNames,{main:'Sam',reviewer:'Макс'})
+ chat=await turn('call yourself Receipt',{openedClientReceiptContext:'attachment content'})
+ assert.deepEqual(chat.openedRoleNames,{main:'Sam',reviewer:'Макс'})
+ for(const [i,name,reviewer] of [[0,undefined,undefined],[1,'Вася',undefined],[2,'Вася','Макс'],[3,'Sam','Макс'],[4,'Sam','Макс'],[5,'Sam','Макс']]){
+  const items=chat.turns[i].items
+  const main=items.find(x=>x.type==='agentMessage'&&x.openedMember==='codex-1')
+  const worker=items.find(x=>x.type==='agentMessage'&&x.openedMember==='opencode-2')
+  assert.equal(main.openedMemberName,name);assert.equal(main.openedMemberRole,'main');assert.equal(main.openedMemberProgram,'codex');assert.equal(main.openedActualModel,'native/main')
+  assert.equal(worker.openedMemberName,reviewer);assert.equal(worker.openedMemberRole,'reviewer');assert.equal(worker.openedMemberProgram,'opencode')
+  assert.equal(items.find(x=>x.openedPhase==='reply'&&x.openedMemberRole==='main').openedMemberName,name)
+  assert(!items.some(x=>x.openedMember==='remote-agent'))
+ }
+ assert(posts[0].description.includes('{"main":null,"reviewer":null}'))
+ assert(posts[2].description.includes('{"main":"Вася","reviewer":"Макс"}'))
+ assert(posts[5].description.includes('{"main":"Sam","reviewer":"Макс"}'))
+ assert.deepEqual((await f.call('thread/read',{threadId:other.id})).thread.openedRoleNames,{main:'Sam',reviewer:'Макс'})
+ assert.equal((await f.call('thread/read',{threadId:isolated.id})).thread.openedRoleNames,undefined)
+ // A second chat in the same project receives the current shared names
+ // on its first turn; renaming there changes only future turns.
+ await f.call('turn/start',{threadId:other.id,model:'codex+opencode',input:[{type:'text',text:'Назови себя Алекс'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ const second=(await f.call('thread/read',{threadId:other.id})).thread
+ assert.deepEqual(second.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+ assert.equal(second.turns[0].items.find(i=>i.type==='agentMessage').openedMemberName,'Алекс')
+ assert.deepEqual((await f.call('thread/read',{threadId:thread.id})).thread.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+ assert.equal((await f.call('thread/read',{threadId:thread.id})).thread.turns[3].items.find(i=>i.type==='agentMessage').openedMemberName,'Sam')
+ const newChat=(await f.call('thread/start',{model:'codex+opencode'})).thread
+ assert.deepEqual(newChat.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+ const alias=resolve(f.root,'project-alias');symlinkSync(f.root,alias)
+ const sameCanonical=(await f.call('thread/start',{model:'codex+opencode',cwd:alias})).thread
+ assert.equal(sameCanonical.cwd,f.root)
+ assert.deepEqual(sameCanonical.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+ assert.equal(newChat.name,'')
+ await f.call('turn/start',{threadId:isolated.id,model:'codex+opencode',input:[{type:'text',text:'call yourself Other'}],sandboxPolicy:{type:'dangerFullAccess'}})
+ assert.deepEqual((await f.call('thread/read',{threadId:isolated.id})).thread.openedRoleNames,{main:'Other'})
+ assert.deepEqual((await f.call('thread/read',{threadId:thread.id})).thread.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+ const reopened=createEnsembleEngine({cwd:f.root,stateDir:f.state,env:f.env,requestOverride:request,verifyChatRuntime:()=>true,verifyPrimaryRuntime:()=>true})
+ try{
+  const stored=(await reopened.rpc('thread/read',{threadId:thread.id})).thread
+  assert.deepEqual(stored.openedRoleNames,{main:'Алекс',reviewer:'Макс'})
+  assert.equal(stored.turns[1].items.find(i=>i.type==='agentMessage').openedMemberName,'Вася')
+  assert.equal(stored.turns[0].items.find(i=>i.type==='agentMessage').openedMemberName,undefined)
+  const listed=(await reopened.rpc('thread/list')).data
+  assert.equal(listed.find(x=>x.id===thread.id).openedRoleNames.main,'Алекс')
+  assert.equal(listed.find(x=>x.id===other.id).openedRoleNames.main,'Алекс')
+  assert.equal(listed.find(x=>x.id===isolated.id).openedRoleNames.main,'Other')
+  assert.equal((statSync(resolve(f.state,'ensemble-project-role-names.json')).mode&0o777),0o600)
+  const raw=JSON.parse(readFileSync(resolve(f.state,'ensemble-project-role-names.json'),'utf8'))
+  assert(raw.projects.every(p=>/^[a-f0-9]{64}$/.test(p.key)))
+  assert(!JSON.stringify(raw).includes(f.root))
+  // Replacing a directory at a previously used pathname does not inherit its labels.
+  renameSync(otherProject,otherProject+'-old');mkdirSync(otherProject)
+  assert.equal((await reopened.rpc('thread/start',{model:'codex+opencode',cwd:otherProject})).thread.openedRoleNames,undefined)
+  // A separate server-private state does not inherit the previous project's names.
+  const anotherState=resolve(f.root,'different-server-state');mkdirSync(anotherState,{mode:0o700})
+  const fresh=createEnsembleEngine({cwd:f.root,stateDir:anotherState,env:f.env,requestOverride:request,verifyChatRuntime:()=>true,verifyPrimaryRuntime:()=>true})
+  try{
+    assert.equal((await fresh.rpc('thread/start',{model:'codex+opencode'})).thread.openedRoleNames,undefined)
+  }finally{fresh.close()}
+ }finally{reopened.close()}
+})
+
+test('legacy chat-specific names are historical only; no automatic cross-chat promotion and explicit project rename starts from defaults',async t=>{
+ const teams=new Map()
+ let launches=0
+ const request=async(path,method,body)=>{
+  if(method==='POST'){
+   const id='legacy-team-'+(++launches)
+   const team={id,name:body.name,workingDirectory:body.workingDirectory,agentsExplicit:true,agents:body.agents.map((a,i)=>({...a,name:a.program+'-'+(i+1),status:'done',agentId:'agent-'+i,delivery:'confirmed'})),status:'completed'}
+   teams.set(id,team);return{team}
+  }
+  return{team:teams.get(path.split('/').at(-1)),messages:[]}
+ }
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:request})
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ await f.call('ensemble/opencode/modelSelect',{model:'free/model-one',confirmed:true})
+ const {thread:a}=await f.call('thread/start',{model:'codex+opencode'})
+ const {thread:b}=await f.call('thread/start',{model:'codex+opencode'})
+ f.engine.close()
+ const path=resolve(f.state,'ensemble-threads.json'),threads=JSON.parse(readFileSync(path,'utf8'))
+ threads[a.id].openedRoleNames={main:'LegacyA',reviewer:'OldReviewer'}
+ threads[a.id].turns=[{id:'old-turn',status:'completed',model:'codex+opencode',openedRoleNames:{main:'LegacyA',reviewer:'OldReviewer'},items:[{id:'old-answer',type:'agentMessage',text:'Historical answer',openedMember:'codex-1',openedMemberName:'LegacyA',openedMemberRole:'main'}]}]
+ threads[b.id].openedRoleNames={main:'LegacyB'}
+ writeFileSync(path,JSON.stringify(threads))
+ const reopened=createEnsembleEngine({cwd:f.root,stateDir:f.state,env:f.env,requestOverride:request,verifyChatRuntime:()=>true,verifyPrimaryRuntime:()=>true})
+ try{
+  const before=(await reopened.rpc('thread/read',{threadId:a.id})).thread
+  assert.equal(before.openedRoleNames,undefined)
+  assert.deepEqual(before.turns[0].openedRoleNames,{main:'LegacyA',reviewer:'OldReviewer'})
+  assert.equal(before.turns[0].items[0].openedMemberName,'LegacyA')
+  assert.equal((await reopened.rpc('thread/read',{threadId:b.id})).thread.openedRoleNames,undefined)
+  await reopened.rpc('turn/start',{threadId:b.id,model:'codex+opencode',input:[{type:'text',text:'call yourself Current'}],sandboxPolicy:{type:'dangerFullAccess'}})
+  assert.deepEqual((await reopened.rpc('thread/read',{threadId:b.id})).thread.openedRoleNames,{main:'Current'})
+  assert.deepEqual((await reopened.rpc('thread/read',{threadId:a.id})).thread.openedRoleNames,{main:'Current'})
+  const after=(await reopened.rpc('thread/read',{threadId:a.id})).thread
+  assert.deepEqual(after.turns[0],before.turns[0])
+ }finally{reopened.close()}
+})
+
+test('unsafe project nickname storage is neither followed nor overwritten; rejected rename does not launch a team',async t=>{
+ let launches=0
+ const f=fixture(t,{native:true,primaryChat:true,teamRequest:async()=>{launches++;throw Error('unexpected launch')}})
+ await f.call('ensemble/codex/providerSave',{baseURL:'https://example.com/v1',model:'codex/custom',key:'fixture-codex-key-123',confirmed:true})
+ await f.call('ensemble/opencode/modelSelect',{model:'free/model-one',confirmed:true})
+ const {thread}=await f.call('thread/start',{model:'codex+opencode'})
+ f.engine.close()
+ const target=resolve(f.root,'untrusted-names.json')
+ const marker=JSON.stringify({version:1,projects:[{key:'f'.repeat(64),names:{main:'Leaked'}}]})
+ writeFileSync(target,marker,{mode:0o600})
+ symlinkSync(target,resolve(f.state,'ensemble-project-role-names.json'))
+ const reopened=createEnsembleEngine({cwd:f.root,stateDir:f.state,env:f.env,requestOverride:async()=>{launches++;throw Error('unexpected launch')},verifyChatRuntime:()=>true,verifyPrimaryRuntime:()=>true})
+ try{
+  assert.equal((await reopened.rpc('thread/read',{threadId:thread.id})).thread.openedRoleNames,undefined)
+  await assert.rejects(reopened.rpc('turn/start',{threadId:thread.id,model:'codex+opencode',input:[{type:'text',text:'call yourself Current'}],sandboxPolicy:{type:'dangerFullAccess'}}),/project names storage is unavailable/)
+  assert.equal(launches,0)
+  assert.equal(readFileSync(target,'utf8'),marker)
+  assert.deepEqual((await reopened.rpc('thread/read',{threadId:thread.id})).thread.turns,[])
+ }finally{reopened.close()}
+})
+
+for(const version of [1,2])test('Ensemble member OAuth native v'+version+' exact method, isolated scope, cancellation and model readback',async t=>{
+ const {call,state}=fixture(t,{nativeOAuthVersion:version,roleModels:true})
+ const prefix='ensemble/opencode/oauth',providerID='oauth-test',methodID=version===1?'1':'browser'
+ const {providers}=await call(prefix+'Catalog')
+ assert.deepEqual(providers,[{providerID,name:'OAuth Test',methodID,label:'Browser',connected:false}])
+ await assert.rejects(call(prefix+'Start',{providerID,methodID}),/Confirm/)
+ await assert.rejects(call(prefix+'Start',{providerID,methodID:'invalid',confirmed:true}),/unavailable/)
+ await assert.rejects(call(prefix+'Start',{providerID:'unavailable',methodID,confirmed:true}),/unavailable/)
+ let attempt=await call(prefix+'Start',{providerID,methodID,confirmed:true})
+ assert.equal(attempt.stage,'pending');assert.equal(attempt.needsCode,true);assert.equal(attempt.paste,version===2)
+ assert.notEqual(attempt.id,'native-attempt')
+ await assert.rejects(call(prefix+'Status',{id:'native-attempt'}),/Unknown/)
+ await assert.rejects(call('ensemble/codex/loginStart',{confirmed:true}),/Wait/)
+ await assert.rejects(call(prefix+'Submit',{id:attempt.id,code:'good-code'}),/Confirm/)
+ if(version===2)await assert.rejects(call(prefix+'Submit',{id:attempt.id,code:'https://external.example.org/?code=good',confirmed:true}),/loopback/)
+ assert.equal((await call(prefix+'Cancel',{id:attempt.id,confirmed:true})).stage,'cancelled')
+ const old=attempt.id
+ attempt=await call(prefix+'Start',{providerID,methodID,confirmed:true});assert.notEqual(attempt.id,old)
+ await assert.rejects(call(prefix+'Status',{id:old}),/Unknown/)
+ const status=await call(prefix+'Submit',{id:attempt.id,code:version===1?'good-code':'http://127.0.0.1:1234/callback?code=good&state=fake',confirmed:true})
+ assert.deepEqual(status,{id:attempt.id,stage:'connected'})
+ assert.ok(!JSON.stringify(status).includes('fixture-private'))
+ assert.equal((await call(prefix+'Catalog')).providers[0].connected,true)
+ const catalog=await call('ensemble/opencode/catalog')
+ assert.equal(catalog.providers.find(p=>p.id===providerID).configured,true)
+ assert.deepEqual(catalog.providers.find(p=>p.id===providerID).models,[{id:providerID+'/model',name:'model'}])
+ assert.ok(!JSON.stringify(catalog).includes('fixture-private'))
+ assert.equal(statSync(resolve(state,'members/opencode/data/opencode/auth.json')).mode&0o777,0o600)
+ assert.ok(!existsSync(resolve(state,'members/codex/auth.json')))
 })

@@ -13,7 +13,11 @@ enum IntegrationNodeRuntime {
         return """
         opened_node() {
           local pair
-          pair=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/host-profile.py" node \(kind) \(CLIHubCatalog.quote(engine)) 2>/dev/null) || return 1
+          if [ "${1:-}" = diagnose ]; then
+            pair=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/host-profile.py" node \(kind) \(CLIHubCatalog.quote(engine))) || return 1
+          else
+            pair=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/host-profile.py" node \(kind) \(CLIHubCatalog.quote(engine)) 2>/dev/null) || return 1
+          fi
           printf '%s\\n' "$pair" | sed -n '1p'
         }
         """
@@ -152,7 +156,7 @@ enum IntegrationNodeRuntime {
             rm -rf -- "$tmp"
             trap - EXIT
             stage="verifying installed runtime"
-            opened_node_path=$(opened_node) || { echo "Node.js was published but the final executable probe failed." >&2; exit 1; }
+            opened_node_path=$(opened_node diagnose) || { echo "Node.js was published but the final executable probe failed." >&2; exit 1; }
             [[ "$opened_node_path" = "$runtime/bin/node" ]] || { echo "New Node.js was not selected; previous files preserved." >&2; exit 1; }
           fi
           flock -u 9

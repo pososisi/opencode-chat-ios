@@ -159,7 +159,7 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         }
     }
 
-    @MainActor func synthesizeSystemSpeech(text: String) async throws -> Data {
+    @MainActor func synthesizeSystemSpeech(text: String, voice: AVSpeechSynthesisVoice? = nil, rate: Float? = nil) async throws -> Data {
         try Task.checkCancellation()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("openedchat-tts-\(UUID().uuidString).caf")
@@ -167,8 +167,8 @@ final class VoiceAudioEngine: NSObject, ObservableObject {
         speechSynthesizer = synthesizer
 
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = SystemVoicePreferences.voice(language: SystemVoicePreferences.language(for: text))
-        utterance.rate = SystemVoicePreferences.rate
+        utterance.voice = voice ?? SystemVoicePreferences.voice(language: SystemVoicePreferences.language(for: text))
+        utterance.rate = rate ?? SystemVoicePreferences.rate
         utterance.preUtteranceDelay = 0
         utterance.postUtteranceDelay = 0
 

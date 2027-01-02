@@ -81,3 +81,23 @@ test('signed background XIP job scope, persist, resume, exact content, atomic pu
  const pending=await f.call('xtool/importBackgroundStart',{size,sha256:hash,confirmed:true,requestId:randomUUID()});const stream=f.partial(pending,archive.subarray(0,1024));await until(()=>f.raw(pending),r=>r.offset===1024)
  assert.equal((await f.raw(pending,'DELETE')).canceled,true);stream.destroy();await until(()=>f.raw(pending),r=>r.state==='canceled'&&r.offset===0);assert.deepEqual(readdirSync(join(f.home,'Downloads')),[])
 })
+
+test('switching upload transports retains the same job and confirmed prefix without cancellation RPC', {timeout:30000},async t=>{
+ const f=await fixture(t)
+ await f.call('xtool/setup',{phase:'tools'})
+ await until(()=>f.call('xtool/setupStatus'),r=>r.state==='missing'&&r.toolsReady)
+ const archive=Buffer.concat([Buffer.from('xar!'),Buffer.alloc(3*1024*1024,0x71)])
+ const job=await f.call('xtool/importBackgroundStart',{size:archive.length,sha256:sha(archive),confirmed:true,requestId:randomUUID()})
+ const prefix=710123
+ const active=f.partial(job,archive.subarray(0,prefix))
+ await until(()=>f.raw(job),r=>r.state==='receiving'&&r.offset===prefix)
+ // Like cancelling a URLSession task, close only the socket: never send
+ // DELETE / importBackgroundCancel. The job and ticket must remain valid.
+ active.destroy()
+ const paused=await until(()=>f.raw(job),r=>r.state==='paused')
+ assert.equal(paused.id,job.id);assert.equal(paused.offset,prefix)
+ assert.equal((await f.raw(job,'POST',archive.subarray(0,4),0)).status,409)
+ const complete=await f.raw(job,'POST',archive.subarray(paused.offset),paused.offset)
+ assert.equal(complete.imported,true)
+ assert.deepEqual(readFileSync(join(f.home,'Downloads','Xcode.xip')),archive)
+})

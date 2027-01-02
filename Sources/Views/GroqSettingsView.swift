@@ -26,11 +26,6 @@ struct GroqSettingsView: View {
         return live.isEmpty ? GroqCatalog.textModels : live
     }
 
-    private var transcriptionModels: [GroqModelInfo] {
-        let live = store.groqModels.filter(\.isTranscription)
-        return live.isEmpty ? GroqCatalog.transcriptionModels : live
-    }
-
     private var speechModels: [GroqModelInfo] {
         let live = store.groqModels.filter(\.isSpeech)
         return live.isEmpty ? GroqCatalog.speechModels : live
@@ -88,14 +83,16 @@ struct GroqSettingsView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Текстовые модели Groq, Whisper и Orpheus перестанут работать, пока вы не подключите ключ снова. Speechmatics, если он подключён, продолжит распознавать речь.")
+            Text(verbatim: CatalogLanguage.text("Текстовые модели Groq и Orpheus перестанут работать, пока вы не подключите ключ снова.",
+                            "Groq text models and Orpheus voice synthesis stop working until you reconnect a key.",
+                            "Текстові моделі Groq та Orpheus перестануть працювати, доки ви знову не підключите ключ."))
         }
     }
 
     @State private var showDeleteConfirm = false
 
     private var header: some View {
-        IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Текстовые модели, распознавание и озвучивание", "Text models, transcription and speech", "Текстові моделі, розпізнавання та озвучування"),
+        IntegrationDetailHeader(title: "Groq", detail: CatalogLanguage.text("Текстовые модели и озвучивание", "Text models and speech", "Текстові моделі й озвучування"),
                                 symbol: "bolt.fill", metadata: .service("groq"), confirmation: store.groqKeyPresent ? confirmation : nil)
     }
 
@@ -170,7 +167,6 @@ struct GroqSettingsView: View {
 
     private var dialogSection: some View {
         Section {
-            ClientVoiceServiceChoice(provider: .groq)
             if store.speechProvider == .groq && store.voiceTTSEnabled {
                 Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
@@ -185,25 +181,16 @@ struct GroqSettingsView: View {
         } header: {
             Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text(verbatim: CatalogLanguage.text("Groq может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Groq can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Groq може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
+            Text(verbatim: CatalogLanguage.text("Groq озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Groq speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Groq озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
         }
     }
 
     private var textModelSection: some View {
         Section {
-            Menu {
-                ForEach(textModels) { model in
-                    Button {
-                        store.groqTextModel = model.id
-                    } label: {
-                        if model.id == store.groqTextModel {
-                            Label(model.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(model.displayName)
-                        }
-                    }
-                }
-            } label: {
+            persistentChoiceMenu(scope: store.menuReceiptScope + "|groqTextModel",
+                currentScope: { store.menuReceiptScope + "|groqTextModel" }, title: L10n.text("Модель"),
+                options: textModels, optionTitle: { model in model.displayName },
+                isSelected: { model in model.id == store.groqTextModel }, select: { model in if textModels.contains(where: { $0.id == model.id }) { store.groqTextModel = model.id } }) {
                 choiceRow(
                     title: "Модель",
                     value: store.groqTextModel.isEmpty
@@ -220,25 +207,6 @@ struct GroqSettingsView: View {
 
     private var audioSection: some View {
         Section {
-            Menu {
-                ForEach(transcriptionModels) { model in
-                    Button {
-                        store.groqTranscriptionModel = model.id
-                    } label: {
-                        if model.id == store.groqTranscriptionModel {
-                            Label(model.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(model.displayName)
-                        }
-                    }
-                }
-            } label: {
-                choiceRow(
-                    title: "Распознавание",
-                    value: GroqModelInfo.displayName(for: store.groqTranscriptionModel)
-                )
-            }
-
             Picker("Озвучка", selection: $store.groqTTSMode) {
                 ForEach(GroqTTSMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -247,38 +215,20 @@ struct GroqSettingsView: View {
             .pickerStyle(.segmented)
 
             if store.groqTTSMode == .groq {
-                Menu {
-                    ForEach(speechModels) { model in
-                        Button {
-                            store.groqTTSModel = model.id
-                        } label: {
-                            if model.id == store.groqTTSModel {
-                                Label(model.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(model.displayName)
-                            }
-                        }
-                    }
-                } label: {
+                persistentChoiceMenu(scope: store.menuReceiptScope + "|groqTTSModel",
+                    currentScope: { store.menuReceiptScope + "|groqTTSModel" }, title: L10n.text("Модель озвучки"),
+                    options: speechModels, optionTitle: { model in model.displayName },
+                    isSelected: { model in model.id == store.groqTTSModel }, select: { model in if speechModels.contains(where: { $0.id == model.id }) { store.groqTTSModel = model.id } }) {
                     choiceRow(
                         title: "Модель озвучки",
                         value: GroqModelInfo.displayName(for: store.groqTTSModel)
                     )
                 }
 
-                Menu {
-                    ForEach(voices) { voice in
-                        Button {
-                            store.groqTTSVoice = voice.id
-                        } label: {
-                            if voice.id == selectedVoice?.id {
-                                Label("\(voice.title) · \(voice.language)", systemImage: "checkmark")
-                            } else {
-                                Text("\(voice.title) · \(voice.language)")
-                            }
-                        }
-                    }
-                } label: {
+                persistentChoiceMenu(scope: store.menuReceiptScope + "|groqTTSVoice",
+                    currentScope: { store.menuReceiptScope + "|groqTTSVoice" }, title: L10n.text("Голос"),
+                    options: voices, optionTitle: { voice in voice.title + " · " + voice.language },
+                    isSelected: { voice in voice.id == selectedVoice?.id }, select: { voice in if voices.contains(where: { $0.id == voice.id }) { store.groqTTSVoice = voice.id } }) {
                     choiceRow(
                         title: "Голос",
                         value: selectedVoice.map { "\($0.title) · \($0.language)" } ?? "Не выбран"
@@ -288,11 +238,11 @@ struct GroqSettingsView: View {
         } header: {
             Text("Аудио")
         } footer: {
-            Text(
-                store.groqTTSMode == .groq
-                    ? "Whisper распознаёт русскую речь. Orpheus озвучивает только английский и арабский, поэтому русские ответы автоматически читает системный голос. Для распознавания можно выбрать Speechmatics в разделе «Речь и голос»."
-                    : "Whisper распознаёт речь, а ответ агента читает системный голос iOS — он хорошо звучит по-русски. Для распознавания можно выбрать Speechmatics в разделе «Речь и голос»."
-            )
+            Text(verbatim: store.groqTTSMode == .groq
+                    ? CatalogLanguage.text("Orpheus озвучивает английские и арабские ответы. Для русских и украинских ответов используется системный голос iOS.",
+                        "Orpheus speaks English and Arabic replies. Russian and Ukrainian replies use the iOS system voice.",
+                        "Orpheus озвучує англійські й арабські відповіді. Для російських та українських відповідей використовується системний голос iOS.")
+                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
         }
     }
 
@@ -438,10 +388,10 @@ struct GroqSettingsView: View {
                 testStatus = message
             } else {
                 let textCount = store.groqModels.filter(\.isText).count
-                let audioCount = store.groqModels.filter {
-                    $0.isTranscription || $0.isSpeech
-                }.count
-                testStatus = "Ключ работает · текст: \(textCount), аудио: \(audioCount)"
+                let voiceCount = store.groqModels.filter(\.isSpeech).count
+                testStatus = CatalogLanguage.text("Ключ работает · текст: \(textCount), озвучивание: \(voiceCount)",
+                    "Key works · text: \(textCount), synthesis: \(voiceCount)",
+                    "Ключ працює · текст: \(textCount), озвучення: \(voiceCount)")
             }
         }
     }

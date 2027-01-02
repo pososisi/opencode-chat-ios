@@ -1008,13 +1008,14 @@ struct ComposerMediaTile: View {
 
 struct OpenCodeSentMediaTile: View {
     let file: MessageFile
+    let isCurrentScope: () -> Bool
     @State private var media: PromptAttachment?
 
     var body: some View {
         Group {
             if let media {
                 if media.mimeType.hasPrefix("audio/") {
-                    SentVoiceMessageTile(name: media.name, data: media.data)
+                    SentVoiceMessageTile(name: media.name, data: media.data, isCurrentScope: isCurrentScope)
                 } else {
                     ComposerMediaTile(data: media.data, identity: media.id, mimeType: media.mimeType,
                                       name: media.name, onRemove: {}, size: 112, showsRemove: false)
@@ -1029,13 +1030,10 @@ struct OpenCodeSentMediaTile: View {
             }
         }
         .task {
-            guard media == nil, let uri = file.inlineMediaURI,
-                  let comma = uri.firstIndex(of: ","), let semi = uri.firstIndex(of: ";"), semi < comma else { return }
-            let mime = String(uri[uri.index(uri.startIndex, offsetBy: 5)..<semi])
-            let encoded = String(uri[uri.index(after: comma)...])
-            guard let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= 20 * 1024 * 1024,
-                  !Task.isCancelled else { return }
-            media = PromptAttachment(name: file.displayName, mimeType: mime, data: data)
+            guard isCurrentScope(), media == nil else { return }
+            let decoded = await Task.detached(priority: .utility) { [file] in file.decodedInlineMedia() }.value
+            guard let decoded, !Task.isCancelled, isCurrentScope() else { return }
+            media = PromptAttachment(name: file.displayName, mimeType: decoded.mime, data: decoded.data)
         }
     }
 }

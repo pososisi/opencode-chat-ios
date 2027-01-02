@@ -29,12 +29,12 @@ struct BrowserDevelopmentCLISettings: View {
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: tool.title, detail: t("Инструменты разработки для отдельного тестового браузера.", "Development tools for a separate test browser.", "Інструменти розробки для окремого тестового браузера."), symbol: "terminal", metadata: .service(tool.rawValue))
+                IntegrationDetailHeader(title: tool.title, detail: t("Инструменты разработки для отдельного тестового браузера.", "Development tools for a separate test browser.", "Інструменти розробки для окремого тестового браузера."), symbol: "terminal", metadata: .service(tool.rawValue), embeddedInSection: true)
                 Text(verbatim: tool.package + "@" + tool.version + " · " + tool.license).font(.footnote.monospaced())
                 Text(verbatim: tool.nodeRequirement + " · npm · curl").font(.footnote).foregroundStyle(.secondary)
                 Text(verbatim: t("Устанавливается только закреплённый CLI и зависимости npm. Браузер не скачивается и не запускается. Нужны отдельное разрешение владельца, тестовый профиль и проверка совместимости браузера. Не подключайтесь к личным сессиям.", "Installs only the pinned CLI and npm dependencies. No browser is downloaded or launched. Browser use needs separate owner approval, a test profile and compatibility checks. Do not attach to personal sessions.", "Встановлюється лише закріплений CLI та залежності npm. Браузер не завантажується й не запускається. Для роботи потрібні окремий дозвіл власника, тестовий профіль і перевірка сумісності браузера. Не під’єднуйтесь до особистих сесій."))
                     .font(.footnote).foregroundStyle(.secondary)
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             if installed { ManagedIntegrationToggle(activation: .browser(tool), api: api, directory: directory, parentBusy: busy || jobID != nil) }
             Section {
                 if installed {

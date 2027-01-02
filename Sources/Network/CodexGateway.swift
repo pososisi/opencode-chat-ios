@@ -803,17 +803,21 @@ final class CodexGateway: ObservableObject {
         return try await task.value
     }
 
-    private func challenge() async throws -> CodexJSON {
-        do { return try await post("challenge", Data(), timeout: 12) }
+    private func challenge(activePoll: Bool = false) async throws -> CodexJSON {
+        do { return try await post("challenge", Data(), timeout: activePoll ? 8 : 12) }
         catch {
-            guard Self.transient(error) else { throw error }
+            guard !activePoll, Self.transient(error) else { throw error }
             try await wakeServer()
             return try await post("challenge", Data(), timeout: 12)
         }
     }
 
-    func call(_ method: String, _ params: CodexJSON = [:], allowWakeRetry: Bool = true) async throws -> CodexJSON {
+    func call(_ method: String, _ params: CodexJSON = [:], allowWakeRetry: Bool = true,
+              activeEnsemblePoll: Bool = false) async throws -> CodexJSON {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
+        guard !activeEnsemblePoll || (engineID == "ensemble" && method == "thread/read" && !allowWakeRetry) else {
+            throw CancellationError()
+        }
         var params = params
         if multiProviderSupported && ["thread/list", "thread/read", "thread/start", "thread/resume", "thread/name/set", "thread/delete", "thread/archive", "turn/start", "turn/interrupt", "model/list"].contains(method) {
             params["openedProvider"] = params["openedProvider"] ?? (method == "thread/list" ? "all" : providerID)
@@ -821,8 +825,17 @@ final class CodexGateway: ObservableObject {
         let context7Profile = profileScope
         let context7Scope = nativeAuthScope
         let xtoolScope = method.hasPrefix("xtool/") ? nativeAuthScope : nil
+        let integrationMutation = ["integration/save", "integration/delete"].contains(method)
+        let projectAttachment = ["workspace/attachmentInfo", "workspace/attachmentChunk", "integration/nativeAttachmentRead", "custom/projectCommand"].contains(method)
+        let oauthScoped = method.hasPrefix("oauth/") || method.hasPrefix("ensemble/opencode/oauth")
+        let providerCredentialMutation = ["provider/save", "hermes/provider/save", "ensemble/opencode/providerSave", "ensemble/codex/providerSave"].contains(method)
+        // Turn admission and chat creation/resume must also remain bound to
+        // the original paired engine through challenge and assertion awaits.
+        // A changed scope must never redirect a private voice transcript.
+        let chatAdmission = ["thread/start", "thread/resume", "turn/start"].contains(method)
+        let requestScope = (activeEnsemblePoll || integrationMutation || projectAttachment || oauthScoped || providerCredentialMutation || chatAdmission) ? nativeAuthScope : xtoolScope
         do {
-            let result = try await callOnce(method, params, requiredScope: xtoolScope)
+            let result = try await callOnce(method, params, requiredScope: requestScope, activeEnsemblePoll: activeEnsemblePoll)
             if method == "custom/context7/save", params["confirmed"] as? Bool == true, let key = params["key"] as? String {
                 guard context7Scope == nativeAuthScope, context7Profile == profileScope, !Task.isCancelled,
                       !context7Profile.isEmpty,
@@ -836,10 +849,12 @@ final class CodexGateway: ObservableObject {
             }
             if method == "integration/save", let name = params["name"] as? String,
                result[name] as? Bool == true, let key = params["key"] as? String {
-                SharedIntegrationCredentials.save(key, name: name, account: params["account"] as? String)
+                guard isNetworkActive, context7Scope == nativeAuthScope, context7Profile == profileScope, !Task.isCancelled else { throw CancellationError() }
+                try SharedIntegrationCredentials.saveConfirmed(key, name: name, scope: profileScope, account: params["account"] as? String)
                 SharedIntegrationCredentials.setSyncSuppressed(false, name: name, scope: profileScope)
             }
             if method == "integration/delete", let name = params["name"] as? String {
+                guard isNetworkActive, context7Scope == nativeAuthScope, context7Profile == profileScope, !Task.isCancelled else { throw CancellationError() }
                 SharedIntegrationCredentials.setSyncSuppressed(true, name: name, scope: profileScope)
             }
             if ["custom/key/save", "custom/key/delete"].contains(method), params["confirmed"] as? Bool == true,
@@ -870,8 +885,9 @@ final class CodexGateway: ObservableObject {
         }
     }
 
-    private func callOnce(_ method: String, _ params: CodexJSON, requiredScope: String? = nil) async throws -> CodexJSON {
-        let importReceiptScope = requiredScope ?? ((method.hasPrefix("workspace/import") || method == "workspace/obsidianVault") ? nativeAuthScope : nil)
+    private func callOnce(_ method: String, _ params: CodexJSON, requiredScope: String? = nil,
+                          activeEnsemblePoll: Bool = false) async throws -> CodexJSON {
+        let importReceiptScope = requiredScope ?? ((method.hasPrefix("workspace/import") || method == "project/create" || method == "workspace/obsidianVault") ? nativeAuthScope : nil)
         func verifyImportScope() throws {
             if let importReceiptScope {
                 try Task.checkCancellation()
@@ -890,7 +906,7 @@ final class CodexGateway: ObservableObject {
         // sign counter, so only that mode must serialize full requests.
         let serial = signingKey == nil
         if serial {
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(activeEnsemblePoll ? 3 : 15)
             while signing {
                 guard Date() < deadline else { throw GatewayError(L10n.text("Сервер занят другим запросом. Повторите позже.")) }
                 try await Task.sleep(nanoseconds: 50_000_000)
@@ -900,7 +916,7 @@ final class CodexGateway: ObservableObject {
         defer { if serial { signing = false } }
         let local = method.hasPrefix("workspace/") || method.hasPrefix("fs/") || method.hasPrefix("terminal/") || method == "plugin/catalog" || method == "plugin/actionStatus" || method == "integration/actionStatus"
         try verifyImportScope()
-        let nonce = try await challenge()
+        let nonce = try await challenge(activePoll: activeEnsemblePoll)
         try verifyImportScope()
         guard let challenge = nonce["challenge"] as? String else { throw GatewayError("Неверный ответ") }
         let data = try JSONSerialization.data(withJSONObject: [
@@ -916,7 +932,15 @@ final class CodexGateway: ObservableObject {
         let submittedScope = loadedModelScope
         let submittedConnection = connectionID
         let backupTransfer = method.hasPrefix("workspace/backup") || method.hasPrefix("backup/history") || method.hasPrefix("workspace/import")
-        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: method == "egm/pluginInstall" ? 240 : (backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60)), diagnosticMethod: method)
+        // Legacy Ensemble launch can spend its 60s upstream POST allowance
+        // after native model/preflight checks. A little more client headroom
+        // avoids a falsely failed mutation that may already have launched.
+        // Current gateways return the actual receipt early. Never retry it.
+        let timeout: TimeInterval = activeEnsemblePoll ? 15
+            : (engineID == "ensemble" && method == "turn/start") ? 100
+            : method == "egm/pluginInstall" ? 240
+            : backupTransfer ? (method.hasSuffix("Finish") ? 1800 : 150) : (local ? 25 : 60)
+        let result = try await post("rpc", data, signature: proof.base64EncodedString(), timeout: timeout, diagnosticMethod: method)
         try verifyImportScope()
         if submittedConnection == connectionID && ["egm/pluginInstall", "egm/pluginToggle"].contains(method) { egmPluginRevision += 1 }
         if submittedConnection == connectionID {
@@ -984,6 +1008,17 @@ final class CodexGateway: ObservableObject {
 
     /// Native Codex app-server schemas and the earliest Opened Chat gateways
     /// share these fs aliases. Never assume a new workspace/ route exists.
+    func createFreshProject(root: String, name: String, expectedScope: String) async throws -> ProjectCreationReceipt {
+        guard !Task.isCancelled, isNetworkActive, nativeAuthScope == expectedScope, !expectedScope.isEmpty,
+              cwd == root, ProjectLayout.path(root) == root, ProjectLayout.slug(name) == name else { throw CancellationError() }
+        let result = try await call("project/create", ["name": name], allowWakeRetry: false)
+        guard !Task.isCancelled, isNetworkActive, nativeAuthScope == expectedScope, cwd == root else { throw CancellationError() }
+        guard let receipt = ProjectCreationReceipt.parseManaged(root: root, name: name, response: result) else { throw WorkspaceError.unavailable }
+        // New gateway creates the book itself. Old gateway receipts never
+        // authorize a second enable call against an existing directory.
+        return receipt
+    }
+
     func projectDirectories() async throws -> [String] {
         let root = cwd
         let first = ProjectLayout.defaultPath(root: root)
@@ -1346,14 +1381,16 @@ final class CodexGateway: ObservableObject {
         applyHermesProviderStatus(result)
     }
 
-    func saveHermesProvider(id: String?, name: String, model: String, models: [String]? = nil, baseURL: String, key: String, apiMode: String, activate: Bool = true, refreshModels: Bool = true) async throws {
+    func saveHermesProvider(id: String?, name: String, model: String, models: [String]? = nil, baseURL: String, key: String, apiMode: String, activate: Bool = true, refreshModels: Bool = true, expectedScope: String? = nil) async throws {
+        if let expectedScope { guard isNetworkActive, nativeAuthScope == expectedScope, !Task.isCancelled else { throw CancellationError() } }
         guard hermesProvidersSupported else { throw GatewayError("Update the Hermes server.") }
         let requested = models ?? [model]
         guard requested.count <= 1 || hermesMultipleModelsSupported else { throw GatewayError("Update the Hermes server for multiple models.") }
         var parameters: CodexJSON = ["id": id ?? "new", "name": name, "model": model,
             "baseURL": baseURL, "key": key, "apiMode": apiMode, "activate": activate]
         if hermesMultipleModelsSupported { parameters["models"] = requested }
-        let result = try await call("hermes/provider/save", parameters)
+        let result = try await call("hermes/provider/save", parameters, allowWakeRetry: expectedScope == nil)
+        if let expectedScope { guard isNetworkActive, nativeAuthScope == expectedScope, !Task.isCancelled else { throw CancellationError() } }
         applyHermesProviderStatus(result)
         if let savedID = result["savedID"] as? String,
            let row = hermesProviders.first(where: { ($0["id"] as? String) == savedID }),
@@ -1412,10 +1449,12 @@ final class CodexGateway: ObservableObject {
             if providerID != active { providerID = active }
         }
     }
-    func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String, refreshModels: Bool = true) async throws {
+    func saveProvider(id: String? = nil, name: String, model: String, baseURL: String, key: String, refreshModels: Bool = true, expectedScope: String? = nil) async throws {
+        if let expectedScope { guard isNetworkActive, nativeAuthScope == expectedScope, multiProviderSupported, !Task.isCancelled else { throw CancellationError() } }
         var params: CodexJSON = ["name":name,"model":model,"baseURL":baseURL,"key":key]
         if multiProviderSupported { params["id"] = id ?? "new" }
-        let result = try await call("provider/save", params)
+        let result = try await call("provider/save", params, allowWakeRetry: expectedScope == nil)
+        if let expectedScope { guard isNetworkActive, nativeAuthScope == expectedScope, !Task.isCancelled else { throw CancellationError() } }
         applyProvider(result)
         if !key.isEmpty, let match = customProviders.first(where: {
             ($0["name"] as? String) == name && ($0["model"] as? String) == model &&

@@ -15,11 +15,17 @@ assert 'SteelBrowserCard(activity:' in chat and 'SteelBrowserCard(activity:' in 
 assert 'isSteelBrowserTool' in model and 'isSteelBrowserStart' not in model
 assert '.fullScreenCover(isPresented: $expanded, onDismiss:' in card
 assert 'SteelLiveView(url: viewer' in card and '.allowsHitTesting(false)' in card
-assert 'if let viewer, let session, !expanded' in card
+assert 'if let previewURL, let session, !expanded, scenePhase == .active, !previewFailed' in card
+assert 'SteelLiveView(url: previewURL' in card
+assert card.count('Button(action: openBrowser)') == 2
+assert 'if !buttonLabel.isEmpty' in card and 'Text(verbatim: buttonLabel)' in card
+assert 'Смотреть браузер' not in card
 assert 'Link(destination:' not in card and 'app.steel.dev' not in card and 'Открыть в Steel' not in card
 assert 'interactive", value: "false"' in card and '.nonPersistent()' in card
 assert 'requestGeneration == generation' in card and 'controlGeneration == controlStamp' in card
-assert 'integration/browserView' in card and 'integration/browserStop' in card
+assert 'integration/browserView' in card and 'integration/browserStop' not in card
+assert 'Остановить браузер' not in card
+assert 'Task { await stop() }' not in card
 manual=read('Sources/Views/SteelManualBrowser.swift')
 geometry=read('Sources/Models/SteelGestureGeometry.swift')
 gateway=read('Gateway/steel-browser.mjs')
@@ -28,7 +34,7 @@ mcp=read('Sources/Views/OpenCodeSteelTool.swift')
 store=read('Sources/Stores/AppStore.swift')
 assert 'Взять управление на себя' in card and 'Вернуть управление' in card
 assert 'Агент просит вмешаться' in card and 'SteelRemoteKeyboard' in card
-assert 'manual.copySelection()' in card and 'manual.paste()' in card
+assert 'freezeVisiblePage()' in card and 'manual.copySelection()' not in card and 'manual.paste()' in card
 assert 'SteelManualSurface(image:' in card
 assert 'right.numberOfTouchesRequired = 2' in manual
 assert 'wheel.minimumNumberOfTouches = 2' in manual and 'UIPinchGestureRecognizer' in manual
@@ -67,9 +73,11 @@ control=store.split('func steelBrowserControl(sessionID:',1)[1].split('func upda
 assert control.index('let endpoint = try await freshOpenCodeSteelControl') < control.index('finalOwner["lease"]')
 assert 'finalRecord["busy"]' in control and '["controlProtocol"] as? Int == 1' in control
 assert 'steelConfigurationSnapshot(folder:' in client
-assert 'Browser.setWindowBounds' in manual and 'Browser.getWindowForTarget' in manual
-assert 'Emulation.setDeviceMetricsOverride' in manual and '"mobile":false' in manual
-assert '"screenOrientation":["type":"portraitPrimary","angle":0]' in manual
+assert 'Browser.setWindowBounds' not in manual and 'Emulation.setDeviceMetricsOverride' not in manual
+assert 'SteelPageSelection.select(tabs' in manual and 'tabs.last' not in manual
+assert 'preferredTargetID:result["targetID"]' in card
+assert 'controlTargetHint' in card and 'controlPageHint' in card
+assert 'targetID:s.targetID' in gateway
 assert 'Page.getLayoutMetrics' in manual and 'SteelGestureGeometry.sameAspect' in manual
 assert 'Page.captureScreenshot' in manual
 assert 'if attemptedTakeover { await takeControl() }' in card
@@ -115,3 +123,15 @@ assert 'dismantleUIView(_ uiView: SteelTouchSurface' in manual
 assert 'dot.backgroundColor' not in manual
 assert 'SteelGestureGeometry.validPoint' in manual and 'SteelGestureGeometry.clamp' in manual
 print('Steel UUID identity, terminal monotonicity, bounded input and confirmed pointer release passed')
+
+# OpenCode gets its verified native MCP session record; managed engines get
+# the same viewer fields from the owner-authenticated gateway. Both drive
+# the exact shared card, not the model or a separate browser.
+assert 'api.call("integration/browserControlState"' in card
+assert 'store.steelBrowserControlState(sessionID:id)' in card
+assert 'let checked = SteelBrowserSession.viewerURL(link, id: id), checked != previewURL' in card
+assert "debugUrl:s.status==='live'?s.debugUrl:''" in gateway
+assert 'var result = raw' in store and 'result.removeValue(forKey: "controlURL")' in store
+assert 'timeout:300000,inactivityTimeout:120000' in gateway
+assert "args.action==='stop'" in gateway
+print("Steel preview parity: owner-authenticated gateway and native MCP, no visible stop button")

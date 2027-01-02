@@ -165,6 +165,38 @@ esac
         self.call("install","codex","--workspace-root",str(self.work))
         self.call("stage","codex","cli-hub:openrefine","--stage",str(self.project),"--","python3","-c","print(1)",ok=False)
 
+    def test_distinct_readonly_npm_configuration(self):
+        # Test the exact generated bwrap protocol even on CI systems that
+        # disable unprivileged user namespaces.
+        captured=[]
+        def run(command, **kw):
+            captured.extend(kw["pass_fds"])
+            settings={}
+            files={}
+            for i,arg in enumerate(command):
+                if arg=="--setenv":
+                    settings[command[i+1]]=command[i+2]
+                elif arg=="--ro-bind-data":
+                    fd=int(command[i+1])
+                    self.assertIn(fd,kw["pass_fds"])
+                    files[command[i+2]]=os.read(fd,1024)
+            u=settings["NPM_CONFIG_USERCONFIG"]
+            g=settings["NPM_CONFIG_GLOBALCONFIG"]
+            self.assertNotEqual(u,g)
+            self.assertEqual(files[u],b"")
+            self.assertEqual(files[g],b"")
+            self.assertEqual(kw["env"],{})
+            self.assertTrue(kw["close_fds"])
+            self.assertNotIn(str(self.home/"key-secret"),command)
+            return subprocess.CompletedProcess(command,0)
+        with patch.dict(os.environ,self.env,clear=True),patch.object(iso,"probe",return_value=True),patch.object(iso,"sandbox_base",return_value=["bwrap","--clearenv"]),patch.object(iso.subprocess,"run",side_effect=run):
+            broker=iso.Broker("codex")
+            self.assertEqual(broker.execute(iso.service_spec("cli-hub:openrefine"),[str(self.exe)],self.target,None,None,managed=[]),0)
+        self.assertEqual(len(captured),5)
+        for fd in captured:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
     def test_actual_network_shared_boundary(self):
         if not iso.probe(True):
             self.skipTest("Host blocks required namespace profile")
@@ -179,7 +211,7 @@ esac
         self.assertEqual(self.call(*args),"safe\n")
         # Stage install executes inside same filesystem/PID protection.
         out=self.call("stage","codex","cli-hub:openrefine","--stage",str(self.target),"--","python3","-c",
-                      "import os; from pathlib import Path; assert not Path("+repr(str(self.home/"key-secret"))+").exists(); assert 'OPENED_TEST_SECRET' not in os.environ; print('isolated install')")
+                      "import os; from pathlib import Path; assert not Path("+repr(str(self.home/"key-secret"))+").exists(); assert 'OPENED_TEST_SECRET' not in os.environ; u=Path(os.environ['NPM_CONFIG_USERCONFIG']); g=Path(os.environ['NPM_CONFIG_GLOBALCONFIG']); assert u!=g and u.read_bytes()==g.read_bytes()==b''; assert not os.access(u,os.W_OK) and not os.access(g,os.W_OK); print('isolated install')")
         self.assertEqual(out,"isolated install\n")
 
     def test_actual_offline_or_fail_closed(self):

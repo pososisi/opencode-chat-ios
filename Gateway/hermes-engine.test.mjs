@@ -306,3 +306,67 @@ test('Hermes native approval is surfaced, exact once or deny only, and completed
  assert.equal(current.openedApproval,undefined)
  assert.equal(current.items.find(x=>x.tool==='execute_code').status,'unknown')
 })
+
+test('Hermes native OAuth projects only verified supported device and PKCE, cancels bounded sessions, never exports secrets',async t=>{
+ const {writeFileSync}=await import('node:fs')
+ const {resolve}=await import('node:path')
+ const dir=mkdtempSync(tmpdir()+'/hermes-oauth-'),project=resolve(dir,'work'),source=resolve(dir,'source'),router=resolve(source,'hermes_cli','web_routers')
+ mkdirSync(project);mkdirSync(router,{recursive:true})
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ writeFileSync(resolve(source,'hermes_cli','web_server_oauth.py'),'import threading\n_oauth_sessions={}\n_oauth_sessions_lock=threading.Lock()\n')
+ writeFileSync(resolve(router,'oauth.py'),`
+from hermes_cli.web_server_oauth import _oauth_sessions
+from pathlib import Path
+from os import environ
+def connected():
+    return Path(environ["HOME"],"native-connected").exists()
+async def list_oauth_providers():
+    return {"providers":[{"id":p,"flow":f,"status":{"logged_in":connected() and p=="openrouter","token_preview":"secret-preview"}} for p,f in [("nous","device_code"),("openrouter","pkce"),("anthropic","external"),("unknown","pkce"),("xai-oauth","device_code")]]}
+async def _start_device_code_flow(provider_id,profile=None):
+    _oauth_sessions["native-session"]={"provider":provider_id,"status":"pending"}
+    return {"session_id":"native-session","verification_url":"https://auth.nousresearch.com/verify" if provider_id=="nous" else "https://evil.example/","user_code":"ABCD-1234","expires_in":30,"access_token":"secret-token"}
+async def poll_oauth_session(provider_id,session_id,profile=None,wait=0):
+    return {"status":_oauth_sessions[session_id]["status"],"account_email":"secret@example.invalid"}
+`)
+ writeFileSync(resolve(router,'oauth_pkce.py'),`
+from hermes_cli.web_server_oauth import _oauth_sessions
+from pathlib import Path
+from os import environ
+async def start(provider_id,profile):
+    _oauth_sessions["native-session"]={"provider":provider_id,"status":"pending"}
+    return {"session_id":"native-session","auth_url":"https://openrouter.ai/auth?state=synthetic","expires_in":30,"access_token":"secret-token"}
+async def submit(sess,code):
+    sess["status"]="approved"
+    if code=="provider-approved":Path(environ["HOME"],"native-connected").touch()
+def close(sess):
+    pass
+`)
+ const server=createServer((req,res)=>{
+   const body=req.url==='/v1/capabilities'?{platform:'hermes-agent',features:{run_submission:true,run_status:true,run_stop:true,run_events_sse:true}}:req.url==='/api/model/options'?{providers:[{slug:'openrouter',models:['native-model']}]}:{data:[]}
+   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(body))
+ })
+ await new Promise(ok=>server.listen(0,'127.0.0.1',ok));t.after(()=>server.close())
+ const engine=await createHermesEngine({cwd:project,stateDir:resolve(dir,'state'),env:{HOME:dir,OPENED_HERMES_SOURCE:source,OPENED_HERMES_PYTHON:'/usr/bin/python3',OPENED_HERMES_MANAGE_GATEWAY:'1',OPENED_HERMES_API_KEY:'test',OPENED_HERMES_API_URL:`http://127.0.0.1:${server.address().port}`}})
+ t.after(()=>engine.close())
+ const providers=await engine.rpc('oauth/providers')
+ assert.deepEqual(providers.providers.map(p=>p.providerID),['nous','openrouter','xai-oauth'])
+ assert.doesNotMatch(JSON.stringify(providers),/secret/)
+ await assert.rejects(engine.rpc('oauth/start',{providerID:'nous',methodID:'native'}),/Confirm/)
+ const start=p=>engine.rpc('oauth/start',{providerID:p,methodID:'native',confirmed:true})
+ const proof=await start('nous')
+ assert.equal(proof.stage,'pending');assert.equal(proof.userCode,'ABCD-1234');assert.equal(proof.needsCode,false)
+ assert.doesNotMatch(JSON.stringify(proof),/native-session|secret/)
+ assert.equal((await engine.rpc('oauth/status',{id:proof.id})).stage,'pending')
+ await assert.rejects(start('openrouter'),/idle/)
+ await assert.rejects(engine.rpc('oauth/cancel',{id:proof.id}),/Confirm/)
+ assert.equal((await engine.rpc('oauth/cancel',{id:proof.id,confirmed:true})).stage,'cancelled')
+ assert.equal((await engine.rpc('oauth/status',{id:proof.id})).stage,'cancelled')
+ assert.equal((await start('xai-oauth')).stage,'failed')
+ const bad=await start('openrouter')
+ assert.equal(bad.needsCode,true)
+ assert.equal((await engine.rpc('oauth/complete',{id:bad.id,code:'unverified',confirmed:true})).stage,'failed')
+ const good=await start('openrouter')
+ assert.equal((await engine.rpc('oauth/complete',{id:good.id,code:'provider-approved',confirmed:true})).stage,'connected')
+ assert.equal((await engine.rpc('oauth/providers')).providers.find(p=>p.providerID==='openrouter').connected,true)
+ await assert.rejects(engine.rpc('oauth/complete',{id:bad.id,code:'provider-approved',confirmed:true}),/not found/)
+})

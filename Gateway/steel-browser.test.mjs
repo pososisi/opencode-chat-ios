@@ -86,9 +86,11 @@ test('owner takeover is exclusive, handoff resumes same session, and scoped CDP 
   assert.equal(requests[0].body.debugConfig.systemCursor,false)
   assert.equal(requests[0].body.dimensions.height,1600)
   await b.run('chat','key',{action:'navigate',sessionId:id,url:'https://example.com'})
-  const waiting=b.run('chat','key',{action:'handoff',sessionId:id,reason:'Please log in yourself'})
+  const waiting=b.run('chat','key',{action:'handoff',sessionId:id,reason:'Please log in yourself',buttonLabel:'Open the login page'})
   assert.equal(b.ownerState('chat',id).controller,'requested')
   assert.match(b.ownerState('chat',id).handoffReason,/log in/)
+  assert.equal(b.ownerState('chat',id).buttonLabel,'Open the login page')
+  assert.equal(b.ownerState('chat',id).controller,'requested')
   await assert.rejects(b.run('chat','key',{action:'click',sessionId:id,target:'e1'}),/Owner controls/)
   await assert.rejects(b.ownerControl('other',id,'key','take',lease),/Unknown browser/)
   const owner=await b.ownerControl('chat',id,'key','take',lease)
@@ -325,4 +327,93 @@ test('live-details readiness metadata is not a terminal lifecycle status',async(
   await b.run('chat','key',{action:'start'})
   assert.equal((await b.ownerControl('chat',id,'key','take',lease)).controlURL,new URL(control).href)
   assert.equal(b.ownerState('chat',id).status,'live')
+})
+
+test('take and return preserve the live target hint, without any navigation, resize or new session', async()=>{
+  const requests=[]
+  let page={tab:'t1',url:'https://example.com/game',targetId:'TARGET_A'}
+  const b=new SteelBrowser({fetcher:async(url, options)=>{
+    requests.push({url,method:options.method,body:options.body&&JSON.parse(options.body)})
+    if(url.endsWith('/sessions')||url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:debug,wsUrl:control})
+    if(url.endsWith('/commands'))return Response.json({id:'x-1',state:'completed',next:'op1',page,results:[{ok:true}]})
+    throw Error('Unexpected endpoint')
+  }})
+  await b.run('chat','key',{action:'start'})
+  await b.run('chat','key',{action:'snapshot',sessionId:id})
+  const before=requests.length
+  const taken=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(taken.targetID,'TARGET_A')
+  assert.equal(taken.pageURL,'https://example.com/game')
+  await b.ownerControl('chat',id,'key','return',lease,{targetID:'TARGET_B',pageURL:'https://example.com/game/next'})
+  const again=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(again.targetID,'TARGET_B')
+  assert.equal(again.pageURL,'https://example.com/game/next')
+  assert.equal(requests.length-before,2)
+  assert(requests.slice(before).every(r=>r.url.endsWith('/'+id)&&r.method==='GET'))
+  await b.ownerControl('chat',id,'key','return',lease)
+  page={tab:'t2',url:'about:blank'}
+  await b.run('chat','key',{action:'snapshot',sessionId:id})
+  const last=await b.ownerControl('chat',id,'key','take',lease)
+  assert.equal(last.pageURL,'https://example.com/game/next','provisional blank cannot overwrite current page')
+})
+
+test('OpenCode shared return-state carries current target over a stale persisted record', async()=>{
+  let persisted, controlState
+  const fetcher=async(url)=>{
+    if(url.endsWith('/sessions')||url.endsWith('/'+id))return Response.json({id,status:'live',debugUrl:debug,wsUrl:control})
+    if(url.endsWith('/commands'))return Response.json({id:'x-1',state:'completed',next:'op1',page:{url:'https://example.com/old'},results:[{ok:true}]})
+    throw Error('Unexpected endpoint')
+  }
+  const hooks={
+    fetcher,readControl:()=>controlState,writeControl:(_,state)=>{controlState=state},
+    onRecord:(record,debugUrl,progress)=>{persisted={...record,debugUrl,...progress}},
+    restore:()=>persisted
+  }
+  const first=new SteelBrowser(hooks)
+  await first.run('chat','key',{action:'start'})
+  await first.run('chat','key',{action:'snapshot',sessionId:id})
+  // OpenCode iOS writes owner-state independently of running MCP process.
+  controlState={controller:'agent',version:'new-return',targetID:'LIVE_TARGET',pageURL:'https://example.com/current'}
+  const reopened=new SteelBrowser(hooks)
+  const taken=await reopened.ownerControl('chat',id,'key','take',lease)
+  assert.equal(taken.pageURL,'https://example.com/current')
+  assert.equal(taken.targetID,'LIVE_TARGET')
+})
+
+test('the agent can add, change or remove the duplicate browser card button without a browser operation',async()=>{
+  let requests=0
+  const records=new Map()
+  const fetcher=async(url)=>{
+    requests++
+    if(url.endsWith('/sessions'))return Response.json({id,status:'live',debugUrl:debug,websocketUrl:control})
+    if(url.endsWith('/release'))return Response.json({success:true})
+    throw Error('Unexpected request '+url)
+  }
+  const options={fetcher,onRecord:(record,debugUrl,progress)=>records.set(record.sessionId,{...record,debugUrl,...progress}),restore:id=>records.get(id)}
+  const first=new SteelBrowser(options)
+  const start=await first.run('chat','key',{action:'start'})
+  assert.equal(start.buttonLabel,'')
+  assert.equal(first.ownerState('chat',id).debugUrl,debug)
+  assert(!JSON.stringify(start).includes('private-token'))
+  assert(!JSON.stringify(first.records('chat')).includes('private-token'))
+  const added=await first.run('chat','key',{action:'card',sessionId:id,buttonLabel:'Открой сайт 🌐'})
+  assert.equal(added.buttonLabel,'Открой сайт 🌐')
+  assert.equal(added.controller,'agent')
+  assert.equal(requests,1)
+  assert(!JSON.stringify(added).includes('private-token'))
+  const resumed=new SteelBrowser(options)
+  assert.equal(resumed.ownerState('chat',id).buttonLabel,'Открой сайт 🌐')
+  await resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:'Новый текст'})
+  assert.equal(resumed.ownerState('chat',id).buttonLabel,'Новый текст')
+  await resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:''})
+  assert.equal(resumed.ownerState('chat',id).buttonLabel,'')
+  await assert.rejects(first.run('other','key',{action:'card',sessionId:id,buttonLabel:'wrong chat'}),/Unknown browser/)
+  await assert.rejects(resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:'x'.repeat(121)}),/short browser button label/)
+  await assert.rejects(resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:'open',url:'https://example.com'}),/Unsupported browser action/)
+  assert.equal(requests,1)
+  await resumed.run('chat','key',{action:'stop',sessionId:id})
+  assert.equal(resumed.ownerState('chat',id).buttonLabel,'')
+  assert.equal(resumed.ownerState('chat',id).debugUrl,'')
+  await assert.rejects(resumed.run('chat','key',{action:'card',sessionId:id,buttonLabel:'Reopen'}),/session has ended/)
+  assert.equal(requests,2)
 })

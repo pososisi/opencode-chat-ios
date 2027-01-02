@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum GatewayComposerTool: String, Identifiable {
-    case file, commands, terminal
+    case file, commands, terminal, workflows
     var id: String { rawValue }
 }
 

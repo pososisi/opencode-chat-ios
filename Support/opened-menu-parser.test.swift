@@ -38,6 +38,22 @@ import Foundation
         let cli = #"[[opened-menu: {"action":"connect","service":"cli-hub","plugin":"shotcut"}]]"#
         precondition(OpenedMenuRequest.parse(line: cli)?.plugin == "shotcut")
         precondition(CLIHubCatalog.tools.count == 80)
+        let installable = CLIHubCatalog.tools.filter(\.canInstall)
+        let rows = installable.map { tool in
+            "OPENED_CLI_STATE=" + tool.id + "=" + (tool.id == "shotcut" ? "disabled" : "not-installed")
+        }
+        let verified = (rows + ["OPENED_CLI_INVENTORY_OK"]).joined(separator: "\n")
+        let parsed = ManagedCLIHubInventory.parse(verified)
+        precondition(parsed?.count == installable.count && parsed?["shotcut"] == .disabled)
+        precondition(parsed?["blender"] == .notInstalled)
+        precondition(ManagedCLIHubInventory.parse(verified + "\n" + rows[0]) == nil)
+        precondition(ManagedCLIHubInventory.parse(verified + "\nOPENED_CLI_STATE=unknown=installed") == nil)
+        precondition(ManagedCLIHubInventory.parse(rows.dropFirst().joined(separator: "\n") + "\nOPENED_CLI_INVENTORY_OK") == nil)
+        precondition(ManagedCLIHubInventory.parse(rows.joined(separator: "\n")) == nil)
+        for engine in TelegramAccount.engines {
+            precondition(CLIHubCatalog.inventory(engine: engine).contains("status " + engine + " "))
+        }
+        precondition(CLIHubCatalog.inventory(engine: "codex; unsafe") == CLIHubCatalog.shell("exit 1"))
         let reverseAPI = CLIHubCatalog.tool("reverse-api-engineer")!
         precondition(reverseAPI.isReverseAPIEngineer && reverseAPI.canInstall && reverseAPI.executable == "reverse-api-engineer")
         let shotcut = CLIHubCatalog.tool("shotcut")!

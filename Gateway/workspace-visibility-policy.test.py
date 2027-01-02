@@ -26,7 +26,8 @@ assert 'static let disabledKey = "opened.workspace.disabled"' in visibility
 assert visibility.count('@AppStorage(WorkspaceVisibilityPreference.disabledKey) private var workspaceDisabled = false') == 2
 assert 'Toggle(isOn: $workspaceDisabled)' in visibility
 assert '"Отключить Workspace", "Disable Workspace", "Вимкнути Workspace"' in visibility
-assert '.navigationTitle(Text(verbatim: "Workspace"))' in visibility
+assert 'SettingsRow(title: CatalogLanguage.text("Интерфейс", "Interface", "Інтерфейс")' in visibility
+assert '.navigationTitle(Text(verbatim: CatalogLanguage.text("Интерфейс", "Interface", "Інтерфейс")))' in visibility
 assert '.settingsSurface()' in visibility and '.tint(AppTheme.accent)' in visibility
 
 # Modern API hides rather than destroys content; old iOS keeps native

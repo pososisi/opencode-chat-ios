@@ -61,6 +61,25 @@ struct FilesTabView: View {
         else { fileBody }
     }
 
+    private var folderMenu: some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.item("files.projects", L10n.text("Папка проектов"), symbol: "folder", checked: scope == .projects) {
+            scope = .projects
+            Task { await loadRoot() }
+        }
+        tree.item("files.absolute", L10n.text("Абсолютный путь"), symbol: "folder.badge.questionmark") {
+            directoryInput = root ?? "/"; askDirectory = true
+        }
+        tree.item("files.root", L10n.text("Корень сервера"), symbol: "server.rack", checked: scope == .server("/")) { openServerRoot() }
+        return PersistentNativeMenu(scope: server + "|files", tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && store.menuReceiptScope == server
+        }, accessibilityTitle: L10n.text("Выбрать папку")) {
+            Image(systemName: "folder").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
+    }
+
     private var fileBody: some View {
             let importScope = store.workspaceImportScope
             let importFullAccess = serverBrowsing
@@ -107,21 +126,7 @@ struct FilesTabView: View {
             .navigationTitle(Text("Файлы"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Menu {
-                        Button {
-                            scope = .projects
-                            Task { await loadRoot() }
-                        } label: {
-                            Label("Папка проектов", systemImage: scope == .projects ? "checkmark" : "folder")
-                        }
-                        Button { directoryInput = root ?? "/"; askDirectory = true } label: {
-                            Label("Абсолютный путь", systemImage: "folder.badge.questionmark")
-                        }
-                        Button { openServerRoot() } label: {
-                            Label("Корень сервера", systemImage: scope == .server("/") ? "checkmark" : "server.rack")
-                        }
-                    } label: { Image(systemName: "folder").accentActionForeground() }
-                    .accessibilityLabel("Выбрать папку")
+                    folderMenu
                 }
             }
             .alert("Полный доступ к файлам сервера?", isPresented: $showServerConfirmation) {

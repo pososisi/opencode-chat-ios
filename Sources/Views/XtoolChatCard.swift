@@ -83,7 +83,7 @@ struct XtoolChatCard: View {
             }
             ChatWordText(L10n.text("Swift, xtool и iOS SDK устанавливаются на сервере, IPA не подписывается."), field: "xtool.description")
                 .font(.caption).foregroundStyle(.secondary)
-            if !status.isEmpty {
+            if !importing && !status.isEmpty {
                 HStack {
                     if running { ProgressView().controlSize(.small) }
                     Text(verbatim: status).font(.subheadline)
@@ -120,16 +120,18 @@ struct XtoolChatCard: View {
                         .font(.caption.weight(.medium))
                 }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
             }
-            if request != .setup {
+            if !importing && request != .setup {
                 Button { confirmation = request } label: {
                     Label("Собрать IPA", systemImage: "hammer")
                         .frame(maxWidth: .infinity)
                 }.nativeStretchActionButton().disabled(busy || directory.isEmpty || sdkMissing)
             }
-            Button { confirmation = .setup } label: {
-                Label(sdkMissing ? CatalogLanguage.text("Продолжить", "Continue", "Продовжити") : CatalogLanguage.text("Установить", "Install", "Встановити"), systemImage: "arrow.down.circle")
-                    .frame(maxWidth: .infinity)
-            }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || directory.isEmpty || (sdkMissing && !archiveAvailable))
+            if !importing && (!sdkMissing || archiveAvailable) {
+                Button { confirmation = .setup } label: {
+                    Label(sdkMissing ? CatalogLanguage.text("Продолжить", "Continue", "Продовжити") : CatalogLanguage.text("Установить", "Install", "Встановити"), systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }.nativeStretchActionButton().tint(AppTheme.accent).disabled(busy || directory.isEmpty || (sdkMissing && !archiveAvailable))
+            }
             if sdkMissing && !importing {
                 Button(CatalogLanguage.text("Проверить состояние", "Check status", "Перевірити стан")) { Task { await refreshArchive() } }.font(.caption).disabled(busy)
             }

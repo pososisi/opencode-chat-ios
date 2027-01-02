@@ -16,7 +16,7 @@ struct WorkspaceSettingsRow: View {
         NavigationLink {
             WorkspaceVisibilitySettings()
         } label: {
-            SettingsRow(title: "Workspace", subtitle: "", symbol: "folder.badge.gearshape")
+            SettingsRow(title: CatalogLanguage.text("Интерфейс", "Interface", "Інтерфейс"), subtitle: "", symbol: "folder.badge.gearshape")
         }
     }
 }
@@ -34,7 +34,7 @@ struct WorkspaceVisibilitySettings: View {
             }.listRowBackground(AppTheme.cardBackground)
         }
         .settingsSurface()
-        .navigationTitle(Text(verbatim: "Workspace"))
+        .navigationTitle(Text(verbatim: CatalogLanguage.text("Интерфейс", "Interface", "Інтерфейс")))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

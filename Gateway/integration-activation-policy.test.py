@@ -9,10 +9,10 @@ assert "launcherScript" not in source and "referenceScript" not in source
 for file,kind in [("GraphifySettings.swift",".graphify"),("BrowserDevelopmentCLISettings.swift",".browser(tool)"),("CLIHubSettings.swift",".cli(tool)")]:
     view=read("Sources/Views/"+file)
     assert "ManagedIntegrationToggle(activation: "+kind in view and view.index("IntegrationDetailHeader")<view.index("ManagedIntegrationToggle")
-# Built-in reference catalog has no activation UI. Obsidian vault creation stays.
+# Built-in reference catalog has no activation UI. Obsidian creation lives in chat, not settings.
 assert 'ManagedIntegrationToggle' not in read("Sources/Views/AgentSkillsSettings.swift")
 obsidian=read("Sources/Views/ObsidianSettings.swift")
-assert 'ManagedIntegrationToggle' not in obsidian and 'Create Obsidian folder' in obsidian
+assert 'ManagedIntegrationToggle' not in obsidian and 'Create project book' not in obsidian and 'Check status' in obsidian
 assert 'name == "xtool"' in source
 assert 'api.egmNativeSupported && api.integrationIsolationSupported && canToggle' in read("Sources/Views/AgentSkillsSettings.swift")
 server=read("Gateway/server.mjs")

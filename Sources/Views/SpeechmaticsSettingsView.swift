@@ -31,7 +31,6 @@ struct SpeechmaticsSettingsView: View {
             if isConnected {
                 statusSection
                 dialogSection
-                recognitionSection
                 ttsSection
                 testSection
                 deleteSection
@@ -48,12 +47,13 @@ struct SpeechmaticsSettingsView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Распознавание речи через Speechmatics перестанет работать, пока вы не подключите ключ снова.")
+            Text(verbatim: CatalogLanguage.text("Озвучивание через Speechmatics перестанет работать, пока вы не подключите ключ снова.",
+                "Speechmatics synthesis stops until you reconnect a key.", "Озвучення через Speechmatics перестане працювати, доки ви знову не підключите ключ."))
         }
     }
 
     private var header: some View {
-        IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
+        IntegrationDetailHeader(title: "Speechmatics", detail: CatalogLanguage.text("Синтез речи", "Speech synthesis", "Синтез мовлення"),
                                 symbol: "waveform", metadata: .service("speechmatics"), confirmation: store.speechmaticsKeyPresent ? confirmation : nil)
     }
 
@@ -100,15 +100,13 @@ struct SpeechmaticsSettingsView: View {
                     .foregroundStyle(AppTheme.success)
             }
 
-            LabeledContent("Регион") {
-                Text(store.speechmaticsRegion.title)
-                    .foregroundStyle(.secondary)
+            persistentChoiceMenu(scope: store.menuReceiptScope + "|speechmaticsRegion",
+                currentScope: { store.menuReceiptScope + "|speechmaticsRegion" }, title: L10n.text("Регион"),
+                options: SpeechmaticsRegion.allCases, optionTitle: { region in region.title },
+                isSelected: { region in region == store.speechmaticsRegion }, select: { region in store.speechmaticsRegion = region }) {
+                choiceRow(title: "Регион", value: store.speechmaticsRegion.title)
             }
 
-            LabeledContent("Распознавание") {
-                Text(summary)
-                    .foregroundStyle(.secondary)
-            }
 
             if !showKeyForm {
                 Button {
@@ -124,16 +122,8 @@ struct SpeechmaticsSettingsView: View {
         }
     }
 
-    private var summary: String {
-        if store.speechmaticsLanguage.isMultilingual {
-            return "Авто · Melia 1"
-        }
-        return "\(store.speechmaticsLanguage.title) · \(store.speechmaticsModel.title)"
-    }
-
     private var dialogSection: some View {
         Section {
-            ClientVoiceServiceChoice(provider: .speechmatics)
             if store.speechProvider == .speechmatics && store.voiceTTSEnabled {
                 Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
@@ -148,7 +138,7 @@ struct SpeechmaticsSettingsView: View {
         } header: {
             Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text(verbatim: CatalogLanguage.text("Speechmatics может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Speechmatics can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Speechmatics може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
+            Text(verbatim: CatalogLanguage.text("Speechmatics озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Speechmatics speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Speechmatics озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
         }
     }
 
@@ -162,19 +152,10 @@ struct SpeechmaticsSettingsView: View {
             .pickerStyle(.segmented)
 
             if store.speechmaticsTTSMode == .speechmatics {
-                Menu {
-                    ForEach(SpeechmaticsVoice.allCases) { voice in
-                        Button {
-                            store.speechmaticsVoice = voice
-                        } label: {
-                            if voice == store.speechmaticsVoice {
-                                Label("\(voice.title) · \(voice.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Text("\(voice.title) · \(voice.subtitle)")
-                            }
-                        }
-                    }
-                } label: {
+                persistentChoiceMenu(scope: store.menuReceiptScope + "|speechmaticsVoice",
+                    currentScope: { store.menuReceiptScope + "|speechmaticsVoice" }, title: L10n.text("Голос"),
+                    options: SpeechmaticsVoice.allCases, optionTitle: { voice in voice.title + " · " + voice.subtitle },
+                    isSelected: { voice in voice == store.speechmaticsVoice }, select: { voice in store.speechmaticsVoice = voice }) {
                     choiceRow(
                         title: "Голос",
                         value: "\(store.speechmaticsVoice.title) · \(store.speechmaticsVoice.subtitle)"
@@ -184,81 +165,11 @@ struct SpeechmaticsSettingsView: View {
         } header: {
             Text("Озвучка")
         } footer: {
-            Text(
-                store.speechmaticsTTSMode == .speechmatics
-                    ? "Speechmatics озвучивает только английские ответы — голоса пока английские. Русский текст читает системный голос iOS, поэтому ответы всегда звучат. Распознавание при этом работает и по-русски."
-                    : "Ответ агента читает системный голос iOS — он хорошо звучит по-русски. Speechmatics по-прежнему расшифровывает речь."
-            )
-        }
-    }
-
-    private var recognitionSection: some View {
-        Section {
-            Menu {
-                ForEach(SpeechmaticsLanguage.allCases) { language in
-                    Button {
-                        store.speechmaticsLanguage = language
-                    } label: {
-                        if language == store.speechmaticsLanguage {
-                            Label(language.title, systemImage: "checkmark")
-                        } else {
-                            Text(language.title)
-                        }
-                    }
-                }
-            } label: {
-                choiceRow(title: "Язык", value: store.speechmaticsLanguage.title)
-            }
-
-            if !store.speechmaticsLanguage.isMultilingual {
-                Menu {
-                    ForEach(SpeechmaticsModel.allCases) { model in
-                        Button {
-                            store.speechmaticsModel = model
-                        } label: {
-                            if model == store.speechmaticsModel {
-                                Label("\(model.title) · \(model.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Text("\(model.title) · \(model.subtitle)")
-                            }
-                        }
-                    }
-                } label: {
-                    choiceRow(
-                        title: "Модель",
-                        value: "\(store.speechmaticsModel.title) · \(store.speechmaticsModel.subtitle)"
-                    )
-                }
-            } else {
-                LabeledContent("Модель") {
-                    Text("Melia 1")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Menu {
-                ForEach(SpeechmaticsRegion.allCases) { region in
-                    Button {
-                        store.speechmaticsRegion = region
-                    } label: {
-                        if region == store.speechmaticsRegion {
-                            Label(region.title, systemImage: "checkmark")
-                        } else {
-                            Text(region.title)
-                        }
-                    }
-                }
-            } label: {
-                choiceRow(title: "Регион", value: store.speechmaticsRegion.title)
-            }
-        } header: {
-            Text("Распознавание")
-        } footer: {
-            Text(
-                store.speechmaticsLanguage.isMultilingual
-                    ? "Melia 1 сам определяет язык и переключается между русским, английским и другими языками. Пакетное распознавание занимает на пару секунд дольше Whisper."
-                    : "Enhanced точнее, Standard быстрее. Аудио уходит на выбранный регион Speechmatics пакетным заданием; ответ обычно готов за 1–3 секунды."
-            )
+            Text(verbatim: store.speechmaticsTTSMode == .speechmatics
+                    ? CatalogLanguage.text("Speechmatics озвучивает только английские ответы. Русский и украинский текст читает системный голос iOS.",
+                        "Speechmatics speaks English only. Russian and Ukrainian text uses the iOS system voice.",
+                        "Speechmatics озвучує лише англійські відповіді. Російський та український текст читає системний голос iOS.")
+                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
         }
     }
 
@@ -286,7 +197,9 @@ struct SpeechmaticsSettingsView: View {
         } header: {
             Text("Проверка")
         } footer: {
-            Text("Проверка запрашивает список заданий Speechmatics и не тратит минуты распознавания.")
+            Text(verbatim: CatalogLanguage.text("Проверка ключа запрашивает список заданий Speechmatics без передачи аудио.",
+                "Key verification reads the Speechmatics job list without sending audio.",
+                "Перевірка ключа запитує список завдань Speechmatics без надсилання аудіо."))
         }
     }
 
@@ -340,7 +253,7 @@ struct SpeechmaticsSettingsView: View {
                 confirmation = .init(kind: .verified)
                 key = ""
                 showKeyForm = false
-                testStatus = "Ключ принят · \(store.speechmaticsLanguageTitle)"
+                testStatus = "Ключ принят · \(store.speechmaticsRegion.title)"
             }
         }
     }

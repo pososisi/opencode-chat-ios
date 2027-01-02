@@ -214,10 +214,14 @@ struct DirectoryPickerView: View {
 /// selected in the project picker, not in the creation sheet.
 struct NewProjectView: View {
     let loadRoot: () async throws -> String
-    let createFolder: (String, String) async throws -> String
-    let onPick: (String) -> Void
+    let currentScope: () -> String
+    let createFolder: (String, String, String) async throws -> ProjectCreationReceipt
+    let onPick: (ProjectCreationReceipt, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var root: String?
+    @State private var loadedScope: String?
+    @State private var creationTask: Task<Void, Never>?
+    @State private var creationID = UUID()
     @State private var name = ""
     @State private var error: String?
     @State private var busy = false
@@ -234,7 +238,9 @@ struct NewProjectView: View {
                         Button("Создать проект") { create(in: root) }
                             .disabled(busy || ProjectLayout.slug(name) == nil)
                         if busy { ProgressView().frame(maxWidth: .infinity) }
-                    } header: { Text("Папка проектов") }
+                    } header: { Text("Папка проектов") } footer: {
+                        Text(CatalogLanguage.text("На обновлённом сервере в новом проекте автоматически создаётся оглавление Obsidian.", "On an updated server, new projects automatically receive an Obsidian book index.", "На оновленому сервері в новому проєкті автоматично створюється зміст Obsidian."))
+                    }
                 } else if error == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -249,28 +255,42 @@ struct NewProjectView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Text("Отмена").accentActionForeground(minimumContrast: 4.5) }.disabled(busy) }
             }
-            .task {
+            .task(id: currentScope()) {
+                creationID = UUID()
+                creationTask?.cancel()
+                creationTask = nil
+                busy = false
+                root = nil; loadedScope = nil; error = nil
                 do {
+                    let scope = currentScope()
+                    guard !scope.isEmpty else { throw CancellationError() }
                     let path = try await loadRoot()
+                    guard !Task.isCancelled, currentScope() == scope else { throw CancellationError() }
                     guard !ProjectLayout.defaultPath(root: path).isEmpty else { throw WorkspaceError.invalidPath }
+                    loadedScope = scope
                     root = path
-                } catch { self.error = L10n.error(error) }
+                } catch is CancellationError {} catch { self.error = L10n.error(error) }
             }
+            .onDisappear { creationTask?.cancel() }
         }
     }
 
     private func create(in root: String) {
-        guard !busy, let slug = ProjectLayout.slug(name) else { return }
+        guard !busy, let slug = ProjectLayout.slug(name), let scope = loadedScope,
+              currentScope() == scope else { return }
         busy = true
         error = nil
-        Task { @MainActor in
-            defer { busy = false }
+        let attempt = UUID()
+        creationID = attempt
+        creationTask = Task { @MainActor in
+            defer { if creationID == attempt { busy = false; creationTask = nil } }
             do {
-                let path = try await createFolder(root, slug)
-                guard ProjectLayout.isDirectChild(path, root: root),
-                      (path as NSString).lastPathComponent == slug else { throw WorkspaceError.invalidPath }
-                onPick(path)
-            } catch { self.error = L10n.error(error) }
+                let created = try await createFolder(root, slug, scope)
+                guard !Task.isCancelled, creationID == attempt, currentScope() == scope else { throw CancellationError() }
+                guard ProjectLayout.isDirectChild(created.path, root: root),
+                      (created.path as NSString).lastPathComponent == slug else { throw WorkspaceError.invalidPath }
+                onPick(created, scope)
+            } catch is CancellationError {} catch { if creationID == attempt, currentScope() == scope { self.error = L10n.error(error) } }
         }
     }
 }

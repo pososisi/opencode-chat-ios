@@ -37,13 +37,16 @@ struct CustomProviderView: View {
                             .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                     CustomKeyField(CatalogLanguage.text("Протокол API", "API protocol", "Протокол API")) {
-                        Picker("Протокол API", selection: $runtime) {
-                            if existing?.runtime == .preserve {
-                                Text(verbatim: CustomProviderRuntime.preserve.title).tag(CustomProviderRuntime.preserve)
-                            }
-                            Text(CustomProviderRuntime.chatCompletions.title).tag(CustomProviderRuntime.chatCompletions)
-                            Text(CustomProviderRuntime.responses.title).tag(CustomProviderRuntime.responses)
-                        }.labelsHidden().pickerStyle(.menu).tint(AppTheme.accent)
+                        persistentChoiceMenu(scope: store.menuReceiptScope + "|provider-protocol",
+                            currentScope: { store.menuReceiptScope + "|provider-protocol" }, title: L10n.text("Протокол API"),
+                            options: existing?.runtime == .preserve ? [.preserve, .chatCompletions, .responses] : [.chatCompletions, .responses],
+                            optionTitle: { (option: CustomProviderRuntime) in option.title },
+                            isSelected: { runtime == $0 }, select: { runtime = $0 }) {
+                            HStack(spacing: 4) {
+                                Text(verbatim: runtime.title)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                            }.foregroundStyle(AppTheme.accent)
+                        }
                     }
                     CustomKeyField(CatalogLanguage.text("API-ключ", "API key", "API-ключ")) {
                         SecureField(existing == nil ? L10n.text("API-ключ") : L10n.text("Новый ключ (необязательно)"), text: $apiKey)

@@ -230,7 +230,7 @@ struct AccentColorView: View {
 
                 Image(systemName: "arrow.up")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(AppTheme.actionInk)
+                    .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(AppTheme.actionGradient))
                     .shadow(color: AppTheme.accent.opacity(0.36), radius: 6, y: 3)

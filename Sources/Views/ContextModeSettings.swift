@@ -36,7 +36,7 @@ struct ContextModeSettings: View {
         case "claude": return t("Claude Code поддерживает плагин, но его MCP ещё не проверен в ограниченном режиме Opened Chat.", "Claude Code supports the plugin, but its MCP has not been verified in Opened Chat's restricted mode.", "Claude Code підтримує плагін, але його MCP ще не перевірено в обмеженому режимі Opened Chat.")
         case "ensemble": return t("Context Mode настраивается отдельно у участников команды.", "Context Mode is configured separately for individual team members.", "Context Mode налаштовується окремо в учасників команди.")
         case "hermes": return t("Hermes Agent пока не поддерживается проектом.", "Hermes Agent is not currently supported upstream.", "Hermes Agent поки не підтримується проєктом.")
-        case "codex": return t("Для основного Codex. После установки проверьте и отдельно разрешите хуки в Codex; изолированные API-профили не изменяются.", "For primary Codex. Review and approve hooks separately in Codex after installation; isolated API profiles are unchanged.", "Для основного Codex. Після встановлення перевірте й окремо дозвольте хуки в Codex; ізольовані API-профілі не змінюються.")
+        case "codex": return t("Только для профиля Codex с аккаунтом ChatGPT. После установки отдельно разрешите автоматические действия плагина (хуки) в Codex. Другие API-профили не меняются.", "Only for the Codex profile signed in with ChatGPT. After installation, separately approve automatic plugin actions (hooks) in Codex. Other API profiles are unchanged.", "Лише для профілю Codex з акаунтом ChatGPT. Після встановлення окремо дозвольте автоматичні дії плагіна (хуки) в Codex. Інші API-профілі не змінюються.")
         default: return t("Для OpenCode 2. После установки перезапустите движок и проверьте доступность инструмента.", "For OpenCode 2. Restart the engine and check tool availability after installation.", "Для OpenCode 2. Після встановлення перезапустіть рушій і перевірте доступність інструмента.")
         }
     }
@@ -295,7 +295,7 @@ struct ContextModeSettings: View {
                     installedPreviously = true
                     UserDefaults.standard.set(true, forKey: original + ".installedBefore")
                 }
-                status = success ? t("Установлен · требуется перезапуск и проверка", "Installed · restart and check required", "Встановлено · потрібен перезапуск і перевірка") : t("Установка не завершена. См. журнал.", "Installation did not complete. See log.", "Встановлення не завершено. Див. журнал.")
+                status = success ? t("Установлен · требуется перезапуск и проверка", "Installed · restart and check required", "Встановлено · потрібен перезапуск і перевірка") : t("Установка не завершена.", "Installation did not complete.", "Встановлення не завершено.")
                 onObserved?(success ? .installed : .unverified)
                 if success { observation = UUID() }
                 return

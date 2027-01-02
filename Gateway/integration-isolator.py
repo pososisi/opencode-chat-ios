@@ -561,7 +561,8 @@ class Broker:
                 "--setenv","PATH",":".join([*([str(preferred_node.parent)] if preferred_node else []), *(str(p/"bin") for p in managed),
                                             str(package/"bin"), SYSTEM_PATH]),
                 "--setenv","PIP_CONFIG_FILE","/dev/null","--setenv","PYTHONNOUSERSITE","1",
-                "--setenv","NPM_CONFIG_USERCONFIG","/dev/null","--setenv","NPM_CONFIG_GLOBALCONFIG","/dev/null",
+                "--setenv","NPM_CONFIG_USERCONFIG","/etc/openedchat-npm-user.npmrc",
+                "--setenv","NPM_CONFIG_GLOBALCONFIG","/etc/openedchat-npm-global.npmrc",
                 "--setenv","GIT_CONFIG_NOSYSTEM","1","--setenv","GIT_CONFIG_GLOBAL","/dev/null"]
         account_runtime=account_masks is not None
         cmd += ["--bind" if install or account_runtime else "--ro-bind",str(package),str(package)]
@@ -578,19 +579,24 @@ class Broker:
         # /etc/group or login secrets. bwrap copies each memfd into its private
         # /etc, and consumes the descriptor before executing the integration.
         uid,gid=os.getuid(),os.getgid()
-        identity=(
-            ("/etc/passwd",f"agent:x:{uid}:{gid}:Opened Chat:/sandbox-home:/bin/sh\n"),
-            ("/etc/group",f"agent:x:{gid}:\n"),
-            ("/etc/nsswitch.conf","passwd: files\ngroup: files\nhosts: files dns\n"),
+        private_files=(
+            ("--file","/etc/passwd",f"agent:x:{uid}:{gid}:Opened Chat:/sandbox-home:/bin/sh\n"),
+            ("--file","/etc/group",f"agent:x:{gid}:\n"),
+            ("--file","/etc/nsswitch.conf","passwd: files\ngroup: files\nhosts: files dns\n"),
+            # npm 11 rejects using the same file for user and global settings.
+            # Mount distinct broker-generated empty read-only files; neither
+            # the host's npm credentials nor a writable shared mount is used.
+            ("--ro-bind-data","/etc/openedchat-npm-user.npmrc",""),
+            ("--ro-bind-data","/etc/openedchat-npm-global.npmrc",""),
         )
         fds=[]
         try:
-            for destination,contents in identity:
-                fd=os.memfd_create("openedchat-identity",os.MFD_CLOEXEC)
+            for action,destination,contents in private_files:
+                fd=os.memfd_create("openedchat-private-file",os.MFD_CLOEXEC)
                 fds.append(fd)
                 os.write(fd,contents.encode("ascii"))
                 os.lseek(fd,0,os.SEEK_SET)
-                cmd += ["--file",str(fd),destination]
+                cmd += [action,str(fd),destination]
             cmd += ["--",*argv]
             result = subprocess.run(cmd, env={}, close_fds=True, pass_fds=tuple(fds))
             return result.returncode if result.returncode >= 0 else 128-result.returncode

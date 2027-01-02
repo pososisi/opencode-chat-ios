@@ -78,10 +78,8 @@ struct CloudflareSettingsView: View {
     private var credentialsSection: some View {
         Section {
             IntegrationCredentialStatus(configured: isConnected)
-            IntegrationCredentialField(text: $token, token: true, saved: isConnected)
-            if let saved = SharedIntegrationCredentials.key("cloudflare"), !isConnected {
-                Button { token = saved; accountID = SharedIntegrationCredentials.account("cloudflare") ?? accountID } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
-            }
+            IntegrationCredentialField(text: $token, token: true, saved: isConnected, keychainService: "cloudflare",
+                                       onKeychainAccount: { accountID = $0 ?? "" })
 
             IntegrationCredentialTextField(title: "Account ID", symbol: "person.text.rectangle", text: $accountID)
 

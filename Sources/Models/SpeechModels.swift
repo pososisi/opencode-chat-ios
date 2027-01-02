@@ -9,6 +9,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
     case elevenLabs
     case azureSpeech
     case supertonic
+    case voiceStudio
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         case .elevenLabs: return "ElevenLabs"
         case .azureSpeech: return "Azure Speech"
         case .supertonic: return "Supertonic 3"
+        case .voiceStudio: return "VoiceStudio"
         case .openAI: return "OpenAI"
         case .groq: return "Groq"
         case .speechmatics: return "Speechmatics"
@@ -31,6 +33,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         case .elevenLabs: return "ElevenLabs Flash v2.5"
         case .azureSpeech: return "Azure Neural"
         case .supertonic: return "Supertonic 3"
+        case .voiceStudio: return "VoiceStudio"
         case .openAI: return "OpenAI Voice"
         case .groq: return "Groq Whisper"
         case .speechmatics: return "Speechmatics"
@@ -44,6 +47,7 @@ enum SpeechProvider: String, CaseIterable, Identifiable, Codable, Hashable {
         case .elevenLabs: return "waveform.circle.fill"
         case .azureSpeech: return "waveform"
         case .supertonic: return "speaker.wave.2.fill"
+        case .voiceStudio: return "waveform.badge.mic"
         case .openAI: return "waveform.circle"
         case .groq: return "bolt.fill"
         case .speechmatics: return "waveform"

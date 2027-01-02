@@ -6,6 +6,8 @@ struct IntegrationCredentialField: View {
     @Binding var text: String
     var token = false
     var saved = false
+    var keychainService: String? = nil
+    var onKeychainAccount: ((String?) -> Void)? = nil
     @State private var revealed = false
     @Environment(\.scenePhase) private var phase
 
@@ -19,6 +21,19 @@ struct IntegrationCredentialField: View {
     }
 
     var body: some View {
+        Group {
+            field
+            if let keychainService {
+                IntegrationCredentialKeychainPicker(service: keychainService) { selection in
+                    revealed = false
+                    text = selection.key
+                    onKeychainAccount?(selection.account)
+                }
+            }
+        }
+    }
+
+    private var field: some View {
         HStack(spacing: 12) {
             Image(systemName: "key")
                 .foregroundStyle(AppTheme.accent)
@@ -53,6 +68,52 @@ struct IntegrationCredentialField: View {
         .onChange(of: phase) { next in if next != .active { revealed = false } }
         .onDisappear { revealed = false }
     }
+}
+
+/// The picker displays only source names, not API keys. Choosing a source
+/// merely populates the masked field. The existing explicit Save/Connect
+/// action is the only way to write the selected credential to a server.
+private struct IntegrationCredentialKeychainPicker: View {
+    let service: String
+    let choose: (SharedIntegrationCredentials.Selection) -> Void
+    @ObservedObject private var engines = EngineRegistry.shared
+
+    var body: some View {
+        let activeID = engines.activeProfile?.id
+        let sources = engines.entries.profiles.filter {
+            SharedIntegrationCredentials.selectable(service, sourceScope: $0.storageScope) != nil
+        }
+        let hasShared = SharedIntegrationCredentials.selectable(service) != nil
+        if hasShared || !sources.isEmpty {
+            credentialMenu(activeID: activeID, sources: sources, hasShared: hasShared)
+
+        }
+    }
+    private func credentialMenu(activeID: UUID?, sources: [EngineProfile], hasShared: Bool) -> some View {
+        var tree = NativeMenuTree()
+        for profile in sources {
+            let title = profile.name == profile.kind.title ? profile.name : profile.name + " · " + profile.kind.title
+            tree.item("credential." + profile.id.uuidString, title, symbol: profile.kind.symbol) {
+                guard engines.activeProfile?.id == activeID,
+                      let current = engines.entries.profiles.first(where: { $0.id == profile.id }),
+                      current.storageScope == profile.storageScope,
+                      let selection = SharedIntegrationCredentials.selectable(service, sourceScope: current.storageScope) else { return }
+                choose(selection)
+            }
+        }
+        if hasShared {
+            tree.item("credential.shared", CatalogLanguage.text("Последний сохранённый ключ", "Last saved key", "Останній збережений ключ"), symbol: "key") {
+                guard engines.activeProfile?.id == activeID,
+                      let selection = SharedIntegrationCredentials.selectable(service) else { return }
+                choose(selection)
+            }
+        }
+        let title = CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain")
+        return PersistentNativeMenu(scope: (activeID?.uuidString ?? "") + "|" + service, tree: tree, accessibilityTitle: title) {
+            Label(title, systemImage: "key.icloud").foregroundStyle(AppTheme.accent)
+        }
+    }
+
 }
 
 struct IntegrationCredentialTextField: View {

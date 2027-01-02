@@ -25,11 +25,11 @@ struct Context7Settings: View {
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: "Context7", detail: t("Документация и примеры библиотек через удалённый MCP.", "Library documentation and examples via remote MCP.", "Документація та приклади бібліотек через віддалений MCP."), symbol: "books.vertical", metadata: .service("context7"))
+                IntegrationDetailHeader(title: "Context7", detail: t("Документация и примеры библиотек через удалённый MCP.", "Library documentation and examples via remote MCP.", "Документація та приклади бібліотек через віддалений MCP."), symbol: "books.vertical", metadata: .service("context7"), embeddedInSection: true)
                 Text(verbatim: url).font(.caption.monospaced()).textSelection(.enabled)
                 Text(verbatim: t("Подключение сохраняется только для выбранного профиля. Запросы документации могут расходовать квоту. Никогда не отправляйте исходники проекта, токены или секреты.", "Configuration applies only to the selected profile. Documentation requests may use quota. Never send project source or credentials.", "Налаштування зберігається лише для вибраного профілю. Запити документації можуть витрачати квоту. Ніколи не надсилайте код проєкту або секрети."))
                     .font(.footnote).foregroundStyle(.secondary)
-            }
+            }.listRowBackground(AppTheme.cardBackground)
             Section {
                 if busy { ProgressView() }
                 if loaded {

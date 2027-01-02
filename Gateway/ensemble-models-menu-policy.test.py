@@ -43,8 +43,9 @@ assert 'PersistentNativeMenu(scope: scope + "|" + group' in actions and 'ModelPr
 assert 'openEnsembleMemberConnection(program, expectedScope: scope, providerID: program == "opencode" ? group : nil)' in actions
 assert 'header: { Text(verbatim: ensembleRoleTitle) }' not in catalog
 add_menu = view.split('private var ensembleAddMenu:', 1)[1].split('private var catalogToolbar:', 1)[0]
-assert 'StableMenuContent(snapshot: MenuContentSnapshot(scope, program' in add_menu
-assert 'Menu {' in add_menu
+assert 'PersistentNativeMenu(scope: scope + "|add|" + program' in add_menu
+assert 'ensembleRoleScope == scope && ensembleSelectedMember == program' in add_menu
+assert 'tree.item("ensemble.custom"' in add_menu
 assert 'if program == "opencode"' in add_menu and 'mode: .providers)' in add_menu
 assert 'program == "codex" || program == "claude"' in add_menu and 'mode: .account)' in add_menu
 assert 'mode: .customAPI)' in add_menu and 'expectedScope: scope' in add_menu
@@ -138,7 +139,7 @@ assert 'selectedEnsembleRoles.allSatisfy' in desk and 'api.ensembleRoleModelVisi
 print('Ensemble visibility: preserved per profile/role/program, selected hidden model requires explicit recovery, no cross-role visibility mutation')
 
 # Old gateways can ignore unknown turn fields; verify current capability before sending.
-assert 'roleModelsAvailable,close()' in engine
+assert 'roleModelsAvailable,primaryChatAvailable,close()' in engine
 server=(root/'Gateway/server.mjs').read_text()
 assert "ensembleRoleModels:openedEngine==='ensemble'&&(await getAlternateEngine()).roleModelsAvailable===true" in server
 preflight=gate.split('func confirmEnsembleRoleLaunch(',1)[1].split('private func ensembleRolePreferenceKey',1)[0]

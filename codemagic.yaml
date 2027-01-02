@@ -37,28 +37,67 @@ workflows:
           build/cloud-backup-privacy-test
           xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Network/IntegrationNodeRuntime.swift Support/node-runtime.test.swift -o build/node-runtime-test
           build/node-runtime-test
+          xcrun swiftc Sources/Models/MessageFile.swift Support/message-file-inline-media.test.swift -o build/message-file-inline-media-test
+          build/message-file-inline-media-test
+          xcrun swiftc Sources/Models/LegacyVoiceNoteDisplay.swift Support/legacy-voice-note-display.test.swift -o build/legacy-voice-note-display-test
+          build/legacy-voice-note-display-test
           xcrun swiftc Sources/Network/OpenCodeConfigSnapshot.swift Support/opened-config.test.swift -o build/opened-config-test
           build/opened-config-test
           xcrun swiftc Sources/Stores/DiagnosticsStore.swift Support/diagnostics-safety.test.swift -o build/diagnostics-safety-test
           build/diagnostics-safety-test
           xcrun swiftc Sources/Models/EngineProfiles.swift Support/engine-profiles.test.swift -o build/engine-profiles-test
           build/engine-profiles-test
+          python3 Gateway/integration-keychain-selection.test.py
+          python3 Gateway/integration-card-layout.test.py
+          { echo 'import Foundation'; sed -n '/^enum SharedIntegrationCredentials {/,/^}/p' Sources/Network/KeychainStore.swift; } > build/shared-integration-credentials-fixture.swift
+          xcrun swiftc build/shared-integration-credentials-fixture.swift Support/integration-keychain-selection.test.swift -o build/integration-keychain-selection-test
+          build/integration-keychain-selection-test
           xcrun swiftc Sources/Models/OpenCodeTransportPolicy.swift Support/opencode-transport-policy.test.swift -o build/opencode-transport-policy-test
           build/opencode-transport-policy-test
           xcrun swiftc Sources/Models/ChatScrollPolicy.swift Support/chat-scroll-policy.test.swift -o build/chat-scroll-policy-test
           build/chat-scroll-policy-test
           xcrun swiftc Sources/Models/SteelBrowserGrouping.swift Support/steel-browser-grouping.test.swift -o build/steel-browser-grouping-test
           build/steel-browser-grouping-test
+          xcrun swiftc Sources/Models/SteelPageTarget.swift Support/steel-page-target.test.swift -o build/steel-page-target-test
+          build/steel-page-target-test
           xcrun swiftc Sources/Models/SteelGestureGeometry.swift Support/steel-gesture-geometry.test.swift -o build/steel-gesture-geometry-test
           build/steel-gesture-geometry-test
+          xcrun swiftc Sources/Models/SteelFrameBackpressure.swift Support/steel-frame-backpressure.test.swift -o build/steel-frame-backpressure-test
+          build/steel-frame-backpressure-test
+          xcrun swiftc Sources/Network/OpenCodeConfigSnapshot.swift Sources/Models/SteelVerifiedFolderLookup.swift Support/steel-verified-folder.test.swift -o build/steel-verified-folder-test
+          build/steel-verified-folder-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/steel-click-wire.test.py
           xcrun swiftc Sources/Models/ComposerMediaPolicy.swift Support/composer-media-policy.test.swift -o build/composer-media-policy-test
           build/composer-media-policy-test
           xcrun swiftc Sources/Models/ProcessActionKind.swift Support/process-action-kind.test.swift -o build/process-action-kind-test
           build/process-action-kind-test
+          xcrun swiftc Sources/Models/EnsembleClientObservation.swift Support/ensemble-client-observation.test.swift -o build/ensemble-client-observation-test
+          build/ensemble-client-observation-test
+          xcrun swiftc Sources/Models/EnsembleMemberPresentation.swift Support/ensemble-member-presentation.test.swift -o build/ensemble-member-presentation-test
+          build/ensemble-member-presentation-test
+          xcrun swiftc Sources/Models/ProjectBookReceipt.swift Support/project-book-receipt.test.swift -o build/project-book-receipt-test
+          build/project-book-receipt-test
+          xcrun swiftc Sources/Models/ProjectLayout.swift Sources/Models/ProjectBookReceipt.swift Sources/Models/ProjectCreationReceipt.swift Support/project-creation-receipt.test.swift -o build/project-creation-receipt-test
+          build/project-creation-receipt-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/chat-project-book-state.test.py
+          xcrun swiftc Sources/Models/EnsembleWordRevealPolicy.swift Support/ensemble-word-reveal.test.swift -o build/ensemble-word-reveal-test
+          build/ensemble-word-reveal-test
           xcrun swiftc Sources/Models/ProjectLayout.swift Support/project-layout.test.swift -o build/project-layout-test
           build/project-layout-test
           xcrun swiftc Sources/Models/VoiceTurnPolicy.swift Support/voice-turn-policy.test.swift -o build/voice-turn-policy-test
           build/voice-turn-policy-test
+          xcrun swiftc Sources/Models/VoiceComposerGeometry.swift Support/voice-composer-geometry.test.swift -o build/voice-composer-geometry-test
+          build/voice-composer-geometry-test
+          xcrun swiftc Sources/Models/AgentVoiceReplyPolicy.swift Support/agent-voice-reply.test.swift -o build/agent-voice-reply-test
+          build/agent-voice-reply-test
+          xcrun swiftc Sources/Stores/VoiceNoteStore.swift Support/voice-note-storage.test.swift -o build/voice-note-storage-test
+          python3 -c 'import wave,pathlib; p=pathlib.Path("build"); [(lambda w,n: (w.setnchannels(1),w.setsampwidth(2),w.setframerate(16000),w.writeframes(bytes(n*2)),w.close()))(wave.open(str(p/f"voice-fixture-{i}.wav"),"wb"),n) for i,n in enumerate((4000,5600))]'
+          afconvert -f m4af -d aac build/voice-fixture-0.wav build/voice-fixture-0.m4a
+          afconvert -f m4af -d aac build/voice-fixture-1.wav build/voice-fixture-1.m4a
+          build/voice-note-storage-test build/voice-fixture-0.m4a build/voice-fixture-1.m4a
+          xcrun swiftc Sources/Models/ManagedVoiceTurnPresentation.swift Support/managed-voice-turn-presentation.test.swift -o build/managed-voice-turn-presentation-test
+          build/managed-voice-turn-presentation-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/voice-note-wire.test.py
           xcrun swiftc Sources/Models/ChatContextTitle.swift Support/chat-title.test.swift -o build/chat-title-test
           build/chat-title-test
           xcrun swiftc Sources/Models/MarkdownTable.swift Support/markdown-table.test.swift -o build/markdown-table-test
@@ -69,8 +108,60 @@ workflows:
           build/provider-model-discovery-test
           xcrun swiftc Sources/Models/NativeMenuTree.swift Support/native-menu-tree.test.swift -o build/native-menu-tree-test
           build/native-menu-tree-test
+          xcrun swiftc Sources/Models/ProjectAttachmentRequest.swift Support/project-attachment.test.swift -o build/project-attachment-test
+          build/project-attachment-test
+          xcrun swiftc Sources/Models/ToolWorkflow.swift Support/tool-workflow.test.swift -o build/tool-workflow-test
+          build/tool-workflow-test
+          python3 Gateway/tool-workflow-policy.test.py
+          xcrun swiftc Sources/Models/NativePluginAttachment.swift Support/native-plugin-attachment.test.swift -o build/native-plugin-attachment-test
+          build/native-plugin-attachment-test
+          if [ "$(uname -s)" = Linux ]; then python3 Gateway/opencode-project-attachment.test.py; fi
+          python3 Gateway/menu-stability.test.py
+          python3 Gateway/native-menu-accent.test.py
+          python3 Gateway/attachment-popup-policy.test.py
           xcrun swiftc Sources/Network/GitHubDeviceOAuth.swift Support/github-device-oauth.test.swift -o build/github-device-oauth-test
           build/github-device-oauth-test
+          xcrun swiftc Sources/Models/ProviderOAuthCatalog.swift Sources/Models/OpenCodeProviderOAuth.swift Support/opencode-provider-oauth.test.swift -o build/opencode-provider-oauth-test
+          build/opencode-provider-oauth-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Support/opencode-provider-oauth-transport.test.py
+          xcrun swiftc Sources/Network/OpenRouterOAuth.swift Support/openrouter-oauth.test.swift -o build/openrouter-oauth-test
+          build/openrouter-oauth-test
+          xcrun swiftc Sources/Network/NanoGPTOAuth.swift Support/nanogpt-oauth.test.swift -o build/nanogpt-oauth-test
+          build/nanogpt-oauth-test
+          xcrun swiftc Sources/Network/PollinationsOAuth.swift Support/pollinations-oauth.test.swift -o build/pollinations-oauth-test
+          build/pollinations-oauth-test
+          xcrun swiftc Sources/Network/ThaiRouterOAuth.swift Support/thairouter-oauth.test.swift -o build/thairouter-oauth-test
+          build/thairouter-oauth-test
+          xcrun swiftc Sources/Network/AnyRouterOAuth.swift Support/anyrouter-oauth.test.swift -o build/anyrouter-oauth-test
+          build/anyrouter-oauth-test
+          xcrun swiftc Sources/Network/BazaarLinkOAuth.swift Support/bazaarlink-oauth.test.swift -o build/bazaarlink-oauth-test
+          build/bazaarlink-oauth-test
+          xcrun swiftc Sources/Network/OpenRouterOAuth.swift Sources/Network/NanoGPTOAuth.swift Sources/Network/PollinationsOAuth.swift Sources/Network/ThaiRouterOAuth.swift Sources/Network/AnyRouterOAuth.swift Sources/Network/BazaarLinkOAuth.swift Sources/Models/ProviderOAuthCatalog.swift Sources/Models/DirectOAuthProvider.swift Support/direct-oauth-ui-logic.test.swift -o build/direct-oauth-ui-logic-test
+          build/direct-oauth-ui-logic-test
+          xcrun swiftc Sources/Models/OmniRouteUpstream.swift Sources/Network/OpenRouterOAuth.swift Sources/Network/BazaarLinkOAuth.swift Sources/Network/OmniRouteOAuth.swift Support/omniroute-oauth.test.swift -o build/omniroute-oauth-test
+          build/omniroute-oauth-test
+          xcrun swiftc Sources/Models/VoiceStudioReference.swift Sources/Network/VoiceStudioClient.swift Support/voicestudio-client.test.swift -o build/voicestudio-client-test
+          build/voicestudio-client-test
+          xcrun swiftc Sources/Models/VoiceStudioReference.swift Sources/Network/VoiceStudioClient.swift Support/voicestudio-reference.test.swift -o build/voicestudio-reference-test
+          build/voicestudio-reference-test
+          xcrun swiftc Sources/Models/VoiceStudioReferenceRequest.swift Support/voicestudio-reference-request.test.swift -o build/voicestudio-reference-request-test
+          build/voicestudio-reference-request-test
+          xcrun swiftc Sources/Models/VoiceComposerGeometry.swift Sources/Models/VoiceWaveformPresentation.swift Support/voice-waveform-presentation.test.swift -o build/voice-waveform-presentation-test
+          build/voice-waveform-presentation-test
+          python3 Gateway/voice-message-presentation.test.py
+          xcrun swiftc Sources/Models/VoiceStudioReference.swift Sources/Network/VoiceStudioClient.swift Sources/Stores/VoiceStudioPreferences.swift Support/voicestudio-preferences.test.swift -o build/voicestudio-preferences-test
+          build/voicestudio-preferences-test
+          python3 Gateway/voicestudio-reference-command-policy.test.py
+          python3 Gateway/voicestudio-runtime-policy.test.py
+          python3 Gateway/voicestudio-integration-policy.test.py
+          python3 Gateway/tinyasr-only-ui.test.py
+          xcrun swiftc Sources/Models/TinyASRAutomaticLanguage.swift Support/tinyasr-automatic-language.test.swift -o build/tinyasr-automatic-language-test
+          build/tinyasr-automatic-language-test
+          SWIFTC="$(xcrun -f swiftc)" python3 Support/chat-voice-menu.test.py
+          python3 Gateway/chat-voice-menu-policy.test.py
+          xcrun swiftc Sources/Models/ProviderOAuthCatalog.swift Support/provider-oauth-catalog.test.swift -o build/provider-oauth-catalog-test
+          build/provider-oauth-catalog-test
+          python3 Support/provider-oauth-catalog-ui.test.py
 
       - name: Fetch and verify local TinyASR models
         script: |
@@ -129,12 +220,14 @@ workflows:
           test -s "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" || exit 1
           test -s "$APP/TinyASRModels/en-ru-uk.tzf" || exit 1
           test -s "$APP/TinyASRModels/silero_vad.onnx" || exit 1
+          test -s "$APP/TinyASRModels/tinylid.bin" || exit 1
           test -s "$APP/TinyASRNotices/TinyASR-native-LICENSE" || exit 1
           test -s "$APP/TinyASRNotices/Silero-VAD-LICENSE" || exit 1
           test -s "$APP/SupertonicNotices/Model-OpenRAIL-M-LICENSE" || exit 1
           test -s "$APP/SupertonicNotices/ONNX-ThirdPartyNotices.txt" || exit 1
           printf '%s  %s\n' 78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69 "$APP/TinyASRModels/en-ru-uk.tzf" | shasum -a 256 -c -
           printf '%s  %s\n' f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31 "$APP/TinyASRModels/silero_vad.onnx" | shasum -a 256 -c -
+          printf '%s  %s\n' fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc "$APP/TinyASRModels/tinylid.bin" | shasum -a 256 -c -
           /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP/Info.plist" | grep -q true
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APP/PlugIns/OpenedChatLiveWork.appex/Info.plist" | grep -q com.apple.widgetkit-extension
           bash -n "$APP/install.sh"

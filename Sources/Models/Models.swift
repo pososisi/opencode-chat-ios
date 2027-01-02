@@ -297,6 +297,13 @@ struct FileSearchResponse: Decodable {
 struct PromptReceipt {
     let id: String
     let createdAt: Date
+    let authoritative: Bool
+
+    init(id: String, createdAt: Date, authoritative: Bool = true) {
+        self.id = id
+        self.createdAt = createdAt
+        self.authoritative = authoritative
+    }
 }
 
 struct PromptReceiptResponse: Decodable {
@@ -306,6 +313,8 @@ struct PromptReceiptResponse: Decodable {
         }
 
         let id: String
+        let sessionID: String?
+        let type: String?
         let time: TimeInfo?
     }
 
@@ -492,38 +501,6 @@ struct MessageError: Decodable, Hashable {
     let status: Int?
     let retryAfterMs: Double?
     let response: ErrorResponse?
-}
-
-struct MessageFile: Decodable, Hashable {
-    struct Source: Decodable, Hashable {
-        let type: String?
-        let uri: String?
-    }
-
-    let name: String?
-    let mime: String?
-    let uri: String?
-    let source: Source?
-
-    var inlineMediaURI: String? {
-        for value in [uri, source?.uri].compactMap({ $0 }) {
-            guard value.utf8.count <= 28 * 1024 * 1024,
-                  (value.hasPrefix("data:image/") || value.hasPrefix("data:video/") || value.hasPrefix("data:audio/")),
-                  let comma = value.firstIndex(of: ","),
-                  value[..<comma].hasSuffix(";base64") else { continue }
-            return value
-        }
-        return nil
-    }
-
-    var displayName: String {
-        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmed.isEmpty { return trimmed }
-        if let uri, !uri.isEmpty, !uri.hasPrefix("data:") {
-            return URL(string: uri)?.lastPathComponent ?? uri
-        }
-        return "Файл"
-    }
 }
 
 enum JSONValue: Decodable, Hashable {

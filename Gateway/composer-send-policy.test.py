@@ -15,7 +15,7 @@ assert 'if draft == original' not in gateway
 assert 'draft = [original, draft]' in gateway
 assert 'unsent[recoveryKey] = [original, unsent[recoveryKey]' in gateway
 assert gateway.index("submitted = true") < gateway.rindex("guard opening == selection")
-assert 'try await api.call("turn/start", params)' in gateway
+assert 'try await api.call("turn/start", params, allowWakeRetry: false)' in gateway
 assert 'Task.sleep' not in gateway
 assert send.index("let text = draft") < send.index('draft = ""') < send.index("performSend(text: text")
 assert send.index("TelegramSessionAttachment.looksLikeSession") < send.index('draft = ""')

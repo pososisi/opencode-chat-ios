@@ -95,10 +95,7 @@ struct ExaSettingsView: View {
     private var keySection: some View {
         Section {
             IntegrationCredentialStatus(configured: isConnected)
-            IntegrationCredentialField(text: $key, saved: isConnected)
-            if !isConnected, let saved = SharedIntegrationCredentials.key("exa") {
-                Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
-            }
+            IntegrationCredentialField(text: $key, saved: isConnected, keychainService: "exa")
 
             Button {
                 connect()

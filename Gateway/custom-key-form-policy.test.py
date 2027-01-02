@@ -34,7 +34,10 @@ assert 'editing, settings["baseURL"] as? String != baseURL' in store
 assert 'key.isEmpty { return sameProviderEndpoint(originalProviderURL' in ensemble
 assert 'ProviderModelSuggestions(baseURL: baseURL' in oc and codex and ensemble
 assert 'anthropic_messages" ? .anthropic : .openAI' in codex
-assert 'CustomProviderRuntime.responses.title' in oc
+# The stable native choice menu replaced the per-option labels.
+assert 'options: existing?.runtime == .preserve ? [.preserve, .chatCompletions, .responses] : [.chatCompletions, .responses]' in oc
+assert 'optionTitle: { (option: CustomProviderRuntime) in option.title }' in oc
+assert 'isSelected: { runtime == $0 }, select: { runtime = $0 }' in oc
 assert 'selectionLimit: 1, codexRules: true' in ensemble
 assert 'selectionLimit: 32' in ensemble
 assert 'ClaudeCustomKeyView(api: api)' in codex and tabs

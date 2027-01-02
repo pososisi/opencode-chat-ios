@@ -7,7 +7,7 @@ struct OpenAIVoiceSettings: View {
     var body: some View {
         List {
             Section {
-                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Распознавание и синтез речи", "Transcription and speech synthesis", "Розпізнавання та синтез мовлення"),
+                IntegrationDetailHeader(title: "OpenAI", detail: CatalogLanguage.text("Синтез речи", "Speech synthesis", "Синтез мовлення"),
                                         symbol: "waveform", metadata: .service("openai-voice"))
             }
             Section {
@@ -24,18 +24,14 @@ struct OpenAIVoiceSettings: View {
                 }.nativeStretchActionButton().tint(AppTheme.accent)
                     .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if store.openAIVoiceKeyPresent {
-                    ClientVoiceServiceChoice(provider: .openAI)
                     Button("Удалить ключ", role: .destructive) {
                         KeychainStore.delete(OpenAIVoiceClient.keyName)
                         store.openAIVoiceKeyPresent = false
                         if store.speechProvider == .openAI { store.selectAgentVoice(.system) }
-                        if ClientVoiceProvider.current == .openAI {
-                            UserDefaults.standard.set(ClientVoiceProvider.tinyASR.rawValue, forKey: ClientVoiceProvider.storageKey)
-                        }
                     }
-                    Picker("Голос", selection: $store.openAIVoice) {
-                        ForEach(OpenAIVoiceClient.voices, id: \.self) { Text($0.capitalized).tag($0) }
-                    }
+                    persistentValuePicker(scope: store.menuReceiptScope + "|openai-voice",
+                        currentScope: { store.menuReceiptScope + "|openai-voice" }, title: L10n.text("Голос"),
+                        choices: OpenAIVoiceClient.voices.map { ($0, $0.capitalized) }, selection: $store.openAIVoice)
                 }
                 Button {
                     store.selectAgentVoice(.openAI)
@@ -46,7 +42,7 @@ struct OpenAIVoiceSettings: View {
             } header: {
                 Text(verbatim: CatalogLanguage.text("Подключение", "Connection", "Підключення"))
             } footer: {
-                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("С ключом аудио идёт напрямую OpenAI и может быть платным. Без ключа работает системный голос iOS. Голос синтезируется ИИ.", "With a key, audio goes directly to OpenAI and may be billed. Without a key, iOS system voice is used. Voice is AI synthesized.", "З ключем аудіо йде напряму OpenAI і може бути платним. Без ключа працює системний голос iOS. Голос синтезує ШІ."))
+                IntegrationCredentialHint(storage: .device, note: CatalogLanguage.text("Текст ответов отправляется в OpenAI для синтеза речи и может расходовать лимит API. Расшифровка голосовых всегда остаётся на iPhone.", "Reply text goes directly to OpenAI for speech synthesis and may use API credits. Voice transcription always stays on iPhone.", "Текст відповідей надсилається до OpenAI для синтезу мовлення й може витрачати ліміт API. Розшифрування голосових завжди лишається на iPhone."))
             }
             Section {
                 IntegrationDocumentationLink(title: CatalogLanguage.text("Документация и ключи", "Documentation and keys", "Документація та ключі"), destination: URL(string: "https://platform.openai.com/docs")!)

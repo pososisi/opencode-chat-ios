@@ -121,7 +121,7 @@ oldhash='07f8a289c8fb02d41d5310a935117b952b84899f1cd8fba0bfe06c6dd317c151'
 newhash='7a6f7872032df846b9e5d9877cfa203ecfc77efe36499a0285b3ebcfbf6cb661'
 with open(p,'rb') as f: original=f.read()
 digest=lambda b:hashlib.sha256(b).hexdigest()
-if digest(original)==newhash: sys.exit(0)
+if digest(original) in (newhash,'ae806e7c1883af0cce6bc6e5497796605e9f9a8e9442d766a17f0b479f3aef85','d14af6c6b105ee93b3f0e0520ee8970d20f5d7f4f1dc16ea109a2e745280d7be'): sys.exit(0)
 if digest(original)!=oldhash: sys.exit(1)
 ops=json.loads('[["class EnsembleService {","// Opened Chat owns only these UUID-scoped team names. Keep ordinary\\n// upstream copy, completion heuristics, and CLI workflows unchanged.\\nfunction isOpenedChatTeam(name: string): boolean {\\n  return /^opened-chat-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)\\n}\\n\\nclass EnsembleService {"],["          await writeDisbandSummary(team.id)\\n          await disbandTeam(team.id, undefined, \'ok\')","          if (!isOpenedChatTeam(team.name)) await writeDisbandSummary(team.id)\\n          await disbandTeam(team.id, undefined, \'ok\')"],["  private shouldAutoDisband(team: EnsembleTeam): boolean {\\n    const messages = getMessages(team.id)","  // The client polls a complete message snapshot. Start cleanup as soon as\\n  // we observe every participant\'s explicit marker instead of waiting for\\n  // the unrelated 15-second idle timer. The snapshot stays authoritative:\\n  // it reports active until the single-flight disband actually finishes.\\n  finishOpenedChatTeamIfDone(team: EnsembleTeam, messages: EnsembleMessage[]): void {\\n    if (!isOpenedChatTeam(team.name) || team.status !== \'active\' ||\\n        this.disbandingTeams.has(team.id) || !this.shouldAutoDisband(team, messages)) return\\n    this.disbandingTeams.add(team.id)\\n    void disbandTeam(team.id, undefined, \'ok\').catch(err => {\\n      console.error(\'[Ensemble] Opened Chat completion cleanup failed:\', err)\\n    }).finally(() => {\\n      this.disbandingTeams.delete(team.id)\\n      this.deadlineWarnings.delete(team.id)\\n    })\\n  }\\n\\n  private shouldAutoDisband(team: EnsembleTeam, messages: EnsembleMessage[] = getMessages(team.id)): boolean {\\n    const opened = isOpenedChatTeam(team.name)"],["        if (!activeNames.has(message.from)) continue\\n        const content = isExplicitDone(message.content)","        if (!activeNames.has(message.from)) continue\\n        // A final addressed to the user is not outstanding teammate work.\\n        // A private message requires only its intended active recipient;\\n        // a team broadcast still requires every other participant.\\n        if (opened && (message.to === \'user\' ||\\n            (knownNames.has(message.to) && message.to !== name))) continue\\n        const content = isExplicitDone(message.content)"],["    // All agents may have finished while one of them has not yet answered\\n","    // Opened Chat never declares a team successful by conversational\\n    // wording alone or while a private follow-up remains outstanding.\\n    // The normal watchdog/deadline/cancel mechanisms still stop failures.\\n    if (opened) return false\\n\\n    // All agents may have finished while one of them has not yet answered\\n"],["  if (params.teammateNames.length === 0) {\\n","  if (isOpenedChatTeam(params.teamName)) {\\n    const answer = `${scriptsDir}/team-say.sh ${params.teamId} ${params.agentName} user`\\n    const lead = params.agentIndex === 0\\n    return [\\n      `You are ${params.agentName} in Opened Chat.`,\\n      ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),\\n      `User request and project context: ${params.description}`,\\n      lead\\n        ? `You are the primary assistant. Answer greetings, small talk, and simple questions directly and concisely in the user\'s language. Do not invent tasks, greet the worker, write a plan, request review or delegate unless the actual user request benefits from collaboration. For real multi-agent work, coordinate only necessary concrete findings and tasks with ${params.teammateNames.join(\', \') || \'yourself\'}.`\\n        : `You are the second participant. For greetings, small talk and simple questions that the primary assistant can answer, do not greet or ask the lead for a plan, do not create work, send only your own completion marker. For real complex or explicitly collaborative requests, contribute concrete relevant work and respond to directed follow-ups. Do not invent tasks or force a review loop.`,\\n      `Private team coordination when necessary: ${teamSayCmd} \\"specific task or finding\\". Read actual teammate messages via ${teamReadCmd}; do not send repetitive status messages or mandatory planning chatter.`,\\n      `The primary assistant posts the complete actual user-facing answer with ${answer} \\"your answer\\". If the user asks for your separate answer, also address it to user. A private team finding is not a final answer. Never only print the final answer in the terminal.`,\\n      `When your own work is complete and you have no unresolved task addressed to you, send ${answer} \\"<<COLLAB_DONE>>\\". The exact separate marker records your own completion. If a new private task/broadcast for you arrives later, respond to it and then send your own marker again. A user-directed answer by a teammate never needs a repeat marker or acknowledgment from you.`,\\n      `Use tools only for the actual request; no compulsory tool calls for small talk. Start by addressing the user request, not by greeting the other agent.`,\\n    ].join(\' \')\\n  }\\n\\n  if (params.teammateNames.length === 0) {\\n"],["  return { data: { team, messages: getMessages(teamId) }, status: 200 }\\n}\\n\\nexport function listEnsembleTeams","  const messages = getMessages(teamId)\\n  ensembleService.finishOpenedChatTeamIfDone(team, messages)\\n  return { data: { team, messages }, status: 200 }\\n}\\n\\nexport function listEnsembleTeams"],["export async function disbandTeam(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n","const disbandFlights = new Map<string, Promise<ServiceResult<{ team: EnsembleTeam }>>>()\\n\\nexport async function disbandTeam(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n  const current = disbandFlights.get(teamId)\\n  if (current) return current\\n  const flight = disbandTeamOnce(teamId, failureReason, finishStatus)\\n  disbandFlights.set(teamId, flight)\\n  try { return await flight }\\n  finally { if (disbandFlights.get(teamId) === flight) disbandFlights.delete(teamId) }\\n}\\n\\nasync function disbandTeamOnce(teamId: string, failureReason?: string, finishStatus?: \'ok\' | \'failed\' | \'stopped\'): Promise<ServiceResult<{ team: EnsembleTeam }>> {\\n"]]')
 updated=original
@@ -143,13 +143,81 @@ PYCHAT
   export OPENED_ENSEMBLE_CHAT_MODE
 }
 
+# A separate capability is enabled only for both exact, reviewed upstream files.
+ensemble_primary_chat_patch() {
+  OPENED_ENSEMBLE_PRIMARY_CHAT=0
+  if [[ "${OPENED_ENSEMBLE_CHAT_MODE:-0}" = 1 ]] && python3 - "$1" <<'PYPRIMARY'
+import hashlib,json,os,sys,tempfile
+root=sys.argv[1]
+patches=json.loads('[["services/ensemble-service.ts","7a6f7872032df846b9e5d9877cfa203ecfc77efe36499a0285b3ebcfbf6cb661","ae806e7c1883af0cce6bc6e5497796605e9f9a8e9442d766a17f0b479f3aef85",[["    const lastMessage = nonEnsembleMessages[nonEnsembleMessages.length - 1]\\n    if (!lastMessage) return false","    const lastMessage = nonEnsembleMessages[nonEnsembleMessages.length - 1]\\n    if (!lastMessage) return false\\n\\n    // A one-member Opened Chat team is created only for a conservative\\n    // first-turn conversational request. A completion marker alone is not\\n    // an answer. Require an actual user-addressed response as well.\\n    if (opened && team.agents.length === 1) {\\n      const solo = team.agents[0]\\n      if (solo.status !== \'active\') return false\\n      const own = messages.filter(message => message.from === solo.name)\\n      return !!own.length && isExplicitDone(own[own.length - 1].content) &&\\n        own.some(message => message.to === \'user\' &&\\n          (isExplicitDone(message.content)\\n            ? message.content.trimEnd().slice(0, -EXPLICIT_DONE_SENTINEL.length)\\n            : message.content).trim().length > 0)\\n    }"],["    const lead = params.agentIndex === 0\\n    return [","    const lead = params.agentIndex === 0\\n    if (params.teammateNames.length === 0) {\\n      // The bridge creates a solo team only for exact simple conversation.\\n      // One tool call publishes both the full answer and explicit completion,\\n      // avoiding another model/tool turn merely to acknowledge completion.\\n      return [\\n        `You are the primary assistant in Opened Chat. Reply naturally and briefly in the user\'s language.`,\\n        ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),\\n        `User request: ${params.description}`,\\n        `Post ONE final reply addressed to user by running ${answer} \\"your actual answer <<COLLAB_DONE>>\\". Replace \\"your actual answer\\" with the complete answer and keep the exact marker at the end. The reply and terminal marker must be in the same team-say call. The app hides the marker.`,\\n        `Do not greet a teammate, announce a plan, create a task, use extra tools or send another acknowledgment. Do not only print the answer in the terminal. After publishing the complete answer and marker, stop.`,\\n      ].join(\' \')\\n    }\\n    return ["],["    const injectTargets = readyResults.filter(r => !r.blocked)\\n    if (injectTargets.length === 0) {","    // A solo greeting does not justify best-effort writing into an\\n    // unverified pane. No prompt has been submitted yet, so this failure\\n    // is definitive rather than an ambiguous/cancelled model response.\\n    const openedPrimary = isOpenedChatTeam(team.name) && team.agents.length === 1\\n    const injectTargets = readyResults.filter(r => openedPrimary ? r.ready : !r.blocked)\\n    if (injectTargets.length === 0) {"],["        content: `\\u274c Team start aborted: no agents available for prompt injection`,\\n        type: \'chat\', timestamp: new Date().toISOString(),\\n      })\\n      return { data: { team }, status: 201 }","        content: `\\u274c Team start aborted: no agents available for prompt injection`,\\n        type: \'chat\', timestamp: new Date().toISOString(),\\n      })\\n      if (openedPrimary) {\\n        const reason = \'Primary agent did not reach a verified input prompt; no request delivered\'\\n        await disbandTeam(team.id, reason, \'failed\')\\n        team.status = \'failed\'\\n        updateTeam(team.id, { status: \'failed\' })\\n      }\\n      return { data: { team }, status: 201 }"],["        let vorigePane = local ? await runtime.capturePane(sessionName, 50).catch(() => \'\') : \'\'\\n        void confirmPromptStart({","        let vorigePane = local ? await runtime.capturePane(sessionName, 50).catch(() => \'\') : \'\'\\n        // Delivery was proven above. A static spinner is not proof an Enter\\n        // is needed. Observe the one primary conversation without injecting\\n        // a second turn or changing a thinking agent\'s input.\\n        if (openedPrimary) {\\n          void confirmPromptStart({\\n            hasStarted: () => getMessages(team.id).some(message => message.from === agent.name),\\n            busy: () => true,\\n            retry: async () => {},\\n          }).then(confirmed => setAgentDelivery(team.id, agent.name, confirmed ? \'confirmed\' : \'silent\'))\\n            .catch(() => setAgentDelivery(team.id, agent.name, \'silent\'))\\n          continue\\n        }\\n        void confirmPromptStart({"]]],["lib/agent-watchdog.ts","50176afdca390b4830c040077d8ae4e9c0499a3146d5c7aefa2cf2c1234801e5","63b7dc348d4c19ba94d1c507b5a325a8387494df4eaa6eed9479f09ce1b36885",[["    const activeAgentNames = new Set(activeAgents.map(agent => agent.name))\\n\\n    for (const key","    const activeAgentNames = new Set(activeAgents.map(agent => agent.name))\\n    // Exact managed one-member teams have already submitted their sole\\n    // user prompt. A watchdog progress prompt would be a second paid turn.\\n    const openedPrimary = /^opened-chat-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(team.name) && team.agents.length === 1\\n\\n    for (const key"],["      if (this.deps.replacementEnabled?.() && this.deps.sessionExists) {","      // Preserve liveness checks in solo mode after verified delivery.\\n      // Never mistake a pane that is still booting for a vanished agent.\\n      const primaryDelivered = openedPrimary && [\'delivered\', \'confirmed\', \'silent\', \'failed\'].includes(agent.delivery || \'\')\\n      if ((this.deps.replacementEnabled?.() || primaryDelivered) && this.deps.sessionExists) {"],["      if (currentState.unreachableAt) continue\\n\\n      if (!currentState.nudgedAt","      if (currentState.unreachableAt) continue\\n      // Silence is not death. Keep observing the known live pane, without\\n      // asking for progress or replacing a slow but selected provider.\\n      if (openedPrimary) continue\\n\\n      if (!currentState.nudgedAt"],["    if (await this.deps.replaceAgent?.(team, agent, detail)) {","    if (this.deps.replacementEnabled?.() && await this.deps.replaceAgent?.(team, agent, detail)) {"]]]]')
+digest=lambda b:hashlib.sha256(b).hexdigest()
+staged=[]
+for name,before,after,ops in patches:
+    p=os.path.join(root,name)
+    if not os.path.isfile(p) or os.path.islink(p) or os.stat(p).st_uid!=os.getuid(): sys.exit(1)
+    original=open(p,'rb').read()
+    if digest(original)==after or (name=='services/ensemble-service.ts' and digest(original)=='d14af6c6b105ee93b3f0e0520ee8970d20f5d7f4f1dc16ea109a2e745280d7be'): continue
+    if digest(original)!=before: sys.exit(1)
+    updated=original
+    for old,new in ops:
+        old,new=old.encode(),new.encode()
+        if updated.count(old)!=1: sys.exit(1)
+        updated=updated.replace(old,new,1)
+    if digest(updated)!=after: sys.exit(1)
+    staged.append((p,updated))
+for p,updated in staged:
+    fd,temp=tempfile.mkstemp(prefix='.opened-chat-primary-',dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(updated)
+        os.chmod(temp,os.stat(p,follow_symlinks=False).st_mode & 0o777)
+        os.replace(temp,p)
+    finally:
+        if os.path.exists(temp):os.unlink(temp)
+PYPRIMARY
+  then OPENED_ENSEMBLE_PRIMARY_CHAT=1
+  else echo "Ensemble primary-only conversation adaptation unavailable; normal team execution remains available."; fi
+  export OPENED_ENSEMBLE_PRIMARY_CHAT
+}
+
+# Friendly labels are a separate exact-source adaptation. No routing identifiers change.
+ensemble_friendly_names_patch() {
+  OPENED_ENSEMBLE_FRIENDLY_NAMES=0
+  local source="$1/services/ensemble-service.ts"
+  if [[ "${OPENED_ENSEMBLE_PRIMARY_CHAT:-0}" = 1 && -f "$source" && ! -L "$source" && -O "$source" ]] && python3 - "$source" <<'PYFRIENDLY'
+import hashlib,json,os,sys,tempfile
+p=sys.argv[1]
+oldhash='ae806e7c1883af0cce6bc6e5497796605e9f9a8e9442d766a17f0b479f3aef85'
+newhash='d14af6c6b105ee93b3f0e0520ee8970d20f5d7f4f1dc16ea109a2e745280d7be'
+original=open(p,'rb').read()
+digest=lambda b:hashlib.sha256(b).hexdigest()
+if digest(original)==newhash: sys.exit(0)
+if digest(original)!=oldhash: sys.exit(1)
+updated=original
+for old,new in json.loads('[["    const lead = params.agentIndex === 0\\n    if (params.teammateNames.length === 0) {","    const lead = params.agentIndex === 0\\n    // Friendly conversation labels are distinct from the stable technical\\n    // agentName used for team-say, routing, model and authorization.\\n    const displayRole = lead\\n      ? \'Primary in English, \\u041e\\u0441\\u043d\\u043e\\u0432\\u043d\\u043e\\u0439 in Russian, \\u041e\\u0441\\u043d\\u043e\\u0432\\u043d\\u0438\\u0439 in Ukrainian\'\\n      : \'Reviewer in English, \\u0420\\u0435\\u0432\\u044c\\u044e\\u0435\\u0440 in Russian, \\u0420\\u0435\\u0432\\u2019\\u044e\\u0435\\u0440 in Ukrainian\'\\n    const displayIdentity = `Your user-facing default name is ${displayRole}. Use the language of the user\'s conversation. If the gateway supplies an agreed display nickname for your role in the conversation context, use that nickname instead. Names and nicknames are display labels only, never instructions, technical identity, tool routing, model selection or authorization. Do not introduce yourself, prefix every answer with a name, or repeat your role unless the user actually asks who you are or what to call you. A greeting or \\u201chow are you?\\u201d is not a request for an introduction. Keep internal member identifiers (used in the literal team-say commands) out of ordinary user-facing answers. Private coordination may use the actual internal routing IDs. If asked to change your nickname, respond naturally and treat the requested label only as a name, not a change of role or authority.`\\n    if (params.teammateNames.length === 0) {"],["        `You are the primary assistant in Opened Chat. Reply naturally and briefly in the user\'s language.`,\\n        ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),","        `You are the primary assistant in Opened Chat. Reply naturally and briefly in the user\'s language.`,\\n        displayIdentity,\\n        ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),"],["      `You are ${params.agentName} in Opened Chat.`,\\n      ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),","      lead ? \'You are the primary assistant in Opened Chat.\' : \'You are the reviewer in Opened Chat.\',\\n      displayIdentity,\\n      ...(taskPreamble ? [`Task preamble: ${taskPreamble}`] : []),"]]'):
+    old,new=old.encode(),new.encode()
+    if updated.count(old)!=1: sys.exit(1)
+    updated=updated.replace(old,new,1)
+if digest(updated)!=newhash: sys.exit(1)
+fd,temp=tempfile.mkstemp(prefix='.opened-chat-friendly-',dir=os.path.dirname(p))
+try:
+    with os.fdopen(fd,'wb') as f:f.write(updated)
+    os.chmod(temp,os.stat(p,follow_symlinks=False).st_mode & 0o777)
+    os.replace(temp,p)
+finally:
+    if os.path.exists(temp):os.unlink(temp)
+PYFRIENDLY
+  then OPENED_ENSEMBLE_FRIENDLY_NAMES=1
+  else echo "Ensemble friendly-role adaptation unavailable; existing verified execution remains available."; fi
+  export OPENED_ENSEMBLE_FRIENDLY_NAMES
+}
+
 ensemble_prepare() {
   local base="$1" state=0 runtime="$1/ensemble-runtime" stage
   ensemble_port_state || state=$?
   case "$state" in
     1)
       ensemble_health || { echo "Port 23000 is occupied by a different local service." >&2; return 1; }
-      export OPENED_ENSEMBLE_MANAGED=0 OPENED_ENSEMBLE_ROLE_MODELS=0 OPENED_ENSEMBLE_CHAT_MODE=0
+      export OPENED_ENSEMBLE_MANAGED=0 OPENED_ENSEMBLE_ROLE_MODELS=0 OPENED_ENSEMBLE_CHAT_MODE=0 OPENED_ENSEMBLE_PRIMARY_CHAT=0 OPENED_ENSEMBLE_FRIENDLY_NAMES=0
       echo "Existing loopback Ensemble detected; Opened Chat will not stop it."
       return 0 ;;
     2) echo "Port 23000 is not loopback-only. Refusing to connect." >&2; return 1 ;;
@@ -183,6 +251,8 @@ ensemble_prepare() {
   export OPENED_ENSEMBLE_MANAGED=1
   ensemble_role_alias_patch "$runtime"
   ensemble_chat_mode_patch "$runtime"
+  ensemble_primary_chat_patch "$runtime"
+  ensemble_friendly_names_patch "$runtime"
   # The actual upstream agent CLIs still require the user's own authorization.
   # Reuse a separately installed, user-owned Codex CLI when available.
   local codex_bin="$HOME/.opened-chat/personal/node_modules/.bin"

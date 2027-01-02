@@ -108,11 +108,10 @@ struct ElevenLabsVoiceSettings: View {
             .disabled(working || (!canSpeak && store.speechProvider != .elevenLabs))
 
             if !store.elevenLabsVoices.isEmpty {
-                Picker(t("Голос", "Voice", "Голос"), selection: $store.elevenLabsVoiceID) {
-                    ForEach(store.elevenLabsVoices) { voice in
-                        Text(verbatim: voice.name).tag(voice.voiceID)
-                    }
-                }.disabled(working)
+                persistentValuePicker(scope: store.menuReceiptScope + "|elevenlabs-voice",
+                    currentScope: { store.menuReceiptScope + "|elevenlabs-voice" }, title: t("Голос", "Voice", "Голос"),
+                    choices: store.elevenLabsVoices.map { ($0.voiceID, $0.name) }, selection: $store.elevenLabsVoiceID,
+                    enabled: !working, validChoice: { id in !working && store.elevenLabsVoices.contains(where: { $0.voiceID == id }) })
             } else {
                 Text(verbatim: t("Обновите доступные голоса.", "Refresh available voices.", "Оновіть доступні голоси."))
                     .foregroundStyle(.secondary)

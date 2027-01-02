@@ -1,7 +1,7 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 s=(root/'Sources/Views/CodexDesk.swift').read_text()
-read=s.split('private func read() async throws',1)[1]
+read=s.split('private func read(quiet: Bool = false) async throws',1)[1]
 assert 'let receipt = readReceipt' in read and 'let scope = readScope' in read
 assert 'receipt == readReceipt, sentActive == active' in read
 assert 'receipt == readReceipt, sentActive == active else' in read.split('await ProcessHistory.codexQueued',1)[1]

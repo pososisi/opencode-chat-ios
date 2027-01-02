@@ -22,11 +22,16 @@ for screen in (opencode, desk):
     assert 'openVoiceConversation()' not in screen and 'private func openVoice()' not in screen
     text=screen.split('private func sendVoiceText(',1)[1].split('private func sendVoiceAudio(',1)[0]
     assert 'transcript.trimmingCharacters' in text and '!text.isEmpty' in text
-    assert 'draft =' in text and 'send(' in text
+    if screen == opencode:
+        assert 'performSend(text: text, files: [], forcePrompt: true)' in text
+        assert 'attachments.isEmpty' in text
+    else:
+        assert 'draft =' in text and 'send(' in text
     assert 'recording.data' not in text
     audio=screen.split('private func sendVoiceAudio(',1)[1].split('\n    }',1)[0]
-    assert 'PromptAttachment(name: recording.filename, mimeType: recording.mimeType, data: recording.data)' in audio
-    assert 'recording.transcript' in audio and 'send(' in audio
+    assert 'VoiceNoteStore.saveDraft(recording' in audio
+    assert 'PromptAttachment(' not in audio and 'documentAttachments.append' not in audio
+    assert 'recording.transcript' in audio and '!text.isEmpty' in audio.replace('!transcript.isEmpty','!text.isEmpty')
 
 # OpenCode must never route recognized speech into slash/shell/mention tooling,
 # even when a failed message is retried.
@@ -34,11 +39,14 @@ assert 'forcePrompt ? .prompt : submission(for: text)' in opencode
 assert 'forcePrompt ? [] : mentionReferences(in: text)' in opencode
 assert 'forcePrompt: item.forcePrompt' in opencode
 assert 'message: message, forcePrompt: forcePrompt' in opencode
-assert 'send(forcePrompt: true)' in opencode
+assert 'performSend(text: text, files: [], forcePrompt: true)' in opencode
 # Existing managed-server permission gate and real upload stay on the wire path.
 assert 'guard confirmedNative || !needsNativeLaunchConfirmation else' in desk
 assert 'guard api.nativeToolsAvailable else' in desk
-assert 'recording.data' in desk and 'documentAttachments.append(item)' in desk
+assert 'recording.data' in desk and 'pickedNote?.transcript ?? prepared' in desk
+assert 'clientMessageID: voiceNote?.openCodeMessageID' in read('Sources/Stores/AppStore.swift')
+assert 'body["id"] = clientMessageID' in read('Sources/Network/OpenCodeClient.swift')
+assert 'VoiceNoteStore.relocate' in desk and 'markSubmitting' in desk
 assert 'api.uploadChatAttachment(file, directory: directory' in desk
 assert 'if !api.supportsFileAttachments' in desk
 
@@ -81,13 +89,13 @@ assert 'sendingDraft' in composer and 'operationID' in composer
 assert 'duration < 0.25 || !recorder.isRecording || recorder.elapsed < 0.20' in composer
 assert 'finish(sendImmediately: true, asText: false)' in composer
 assert 'finish(sendImmediately: true, asText: true)' in composer
-assert 'private func finish(sendImmediately: Bool = false, asText: Bool = false)' in composer
+assert 'private func finish(sendImmediately: Bool = false, asText: Bool = false, previewPlayback: Bool = false)' in composer
 assert 'guard sendImmediately, let result else { return }' in composer
-assert 'selectedProvider == releasedProvider' in composer
-assert 'ClientVoiceProvider.current == releasedProvider' in composer
+assert 'selectedProvider' not in composer and 'providerSelection' not in composer
+assert 'ClientVoiceTranscription.refine' not in composer
 assert 'sendAsText == releasedTextMode' in composer
-assert 'No transcript. Recording kept; choose audio.' in composer
-assert 'Sending will share audio with ' in composer
+assert 'Recording kept.' in composer
+assert 'Sending will share audio with ' not in composer
 
 
 # Real bundled models, pinned compatible model commit and both immutable hashes.
@@ -104,7 +112,7 @@ for sha in ('78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69',
     assert sha in fetch and sha in ci
 
 # History playback from real audio data, not an audio-like placeholder.
-assert 'data:audio/' in read('Sources/Models/Models.swift')
+assert 'data:audio/' in read('Sources/Models/MessageFile.swift')
 assert 'SentVoiceMessageTile' in read('Sources/Views/AttachmentPickers.swift')
 assert 'DeskVoiceReference.extract' in desk and 'file.id == pickedVoice?.id' in desk
 assert 'reference.validated(result)' in desk and 'SHA256.hash(data: bytes)' in desk
@@ -113,6 +121,6 @@ assert 'readVoiceAttachment(path:' in network and 'requiredScope: expectedScope'
 assert 'nativeAuthScope == expectedScope' in network
 player = read('Sources/Views/SentVoiceMessageTile.swift')
 assert 'AVAudioPlayer(data: bytes)' in player and 'microphoneInUse' in player
-assert '.onDisappear { stop() }' in player
+assert '.onDisappear { stop(); waveformTask?.cancel() }' in player
 
 print('Voice notes: one shared inline composer, local recorder, audio + transcript, plain-text speech, existing consent/scope safeguards')

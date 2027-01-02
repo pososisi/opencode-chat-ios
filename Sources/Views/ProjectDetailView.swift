@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectDetailView: View {
+    @Environment(\.paletteRevision) private var paletteRevision
     let project: Project
     @Binding var path: [ProjectRoute]
 
@@ -25,19 +26,7 @@ struct ProjectDetailView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(sessions) { session in
-                        Button {
-                            path.append(.session(session))
-                        } label: {
-                            SessionRow(session: session)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                delete(session)
-                            } label: {
-                                Label("Удалить чат", systemImage: "trash")
-                            }
-                        }
+                        chatContextRow(session)
                     }
                     .onDelete { offsets in
                         for index in offsets {
@@ -58,25 +47,7 @@ struct ProjectDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope,
-                    currentProject.scopedID, currentProject.displayName, AppLanguage.current.code)) {
-                Menu {
-                    Button {
-                        newName = currentProject.displayName
-                        isRenaming = true
-                    } label: {
-                        Label("Переименовать проект", systemImage: "pencil")
-                    }
-
-                    Button {
-                        createSession()
-                    } label: {
-                        Label("Новый чат", systemImage: "plus.bubble")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle").accentActionForeground()
-                }
-                }.equatable()
+                projectMenu
             }
         }
         .alert("Название проекта", isPresented: $isRenaming) {
@@ -91,6 +62,44 @@ struct ProjectDetailView: View {
         }
         .refreshable {
             await store.loadSessions(projectID: project.id)
+        }
+    }
+
+    private func chatContextRow(_ session: SessionInfo) -> some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let target = currentProject.scopedID
+        func current() -> SessionInfo? {
+            guard store.menuReceiptScope == server, EngineRegistry.shared.activeProfile?.id == profile,
+                  currentProject.scopedID == target else { return nil }
+            return sessions.first { $0.id == session.id }
+        }
+        return StableMenuContent(snapshot: MenuContentSnapshot(server, profile, target, session.id, session.displayTitle, session.updatedAt, AppLanguage.current.code, paletteRevision)) {
+            Button {
+                if let fresh = current() { path.append(.session(fresh)) }
+            } label: { SessionRow(session: session) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(role: .destructive) { if let fresh = current() { delete(fresh) } } label: {
+                    Label("Удалить чат", systemImage: "trash")
+                }
+            }
+        }.equatable()
+    }
+
+    private var projectMenu: some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let target = currentProject.scopedID
+        var tree = NativeMenuTree()
+        tree.item("project.rename", L10n.text("Переименовать проект"), symbol: "pencil") {
+            newName = currentProject.displayName; isRenaming = true
+        }
+        tree.item("project.newchat", L10n.text("Новый чат"), symbol: "plus.bubble") { createSession() }
+        return PersistentNativeMenu(scope: server + "|" + target, tree: tree.guarding {
+            store.menuReceiptScope == server && EngineRegistry.shared.activeProfile?.id == profile && currentProject.scopedID == target
+        }, accessibilityTitle: L10n.text("Ещё")) {
+            Image(systemName: "ellipsis.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
         }
     }
 

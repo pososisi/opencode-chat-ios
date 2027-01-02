@@ -6,6 +6,9 @@ import CryptoKit
 /// from the authorized server transcript, never copied to the local archive.
 enum ProcessHistory {
     private static let archiveQueue = DispatchQueue(label: "openedchat.process-history", qos: .utility)
+    // Live Ensemble trace derivation never waits behind unrelated disk writes
+    // or OpenCode's history archive. View-level coalescing bounds submissions.
+    private static let liveTraceQueue = DispatchQueue(label: "openedchat.process-history.live", qos: .userInitiated)
 
     static func archiveOpenCode(messages: [OpenCodeMessage], live: SessionProgress?, server: String,
                                 sessionID: String, storageID: String) {
@@ -108,6 +111,12 @@ enum ProcessHistory {
         }
     }
 
+    static func codexLiveQueued(sessionID: String, turns: [CodexJSON]) async -> [SessionProgress] {
+        await withCheckedContinuation { continuation in
+            liveTraceQueue.async { continuation.resume(returning: codex(sessionID: sessionID, turns: turns)) }
+        }
+    }
+
     static func codex(sessionID: String, turns: [CodexJSON]) -> [SessionProgress] {
         turns.enumerated().map { index, turn in
             let identity = turn["id"] as? String ?? "turn:" + String(index)
@@ -177,8 +186,15 @@ enum ProcessHistory {
                     title = action.title; icon = action.icon
                     summary.toolCount += 1
                 case "ensembleAgentEvent":
-                    guard ensembleTeam, let member = ProcessTrace.name(item["openedMember"] as? String),
+                    guard ensembleTeam, ProcessTrace.name(item["openedMember"] as? String) != nil,
                           let phase = item["openedPhase"] as? String else { continue }
+                    let identity = EnsembleMemberPresentation.resolve(item: item, turn: turn)
+                    let preferred = identity?.name(localize: CatalogLanguage.text)
+                    // Older unproven roles stay generic, never guess based on
+                    // a native nickname suffix. Keep actual step IDs untouched.
+                    let member = preferred.flatMap { ProcessTrace.text($0, limit: 40) == $0 ? $0 : nil }
+                        ?? identity?.role.defaultName(localize: CatalogLanguage.text)
+                        ?? CatalogLanguage.text("Агент", "Agent", "Агент")
                     let action: String
                     switch phase {
                     case "launch":
@@ -207,7 +223,38 @@ enum ProcessHistory {
                         ProcessTrace.field(.agent, member),
                         ProcessTrace.field(.summary, phase == "coordination" ? item["text"] as? String : nil)
                     ].compactMap { $0 }
-                case "teamStart": kind = .event; title = "Команда агентов запущена"; icon = "person.2"
+                case "teamStart":
+                    kind = .event
+                    if let primary = EnsembleClientObservation.primaryMember(turn),
+                       item["members"] as? [String] == [primary] {
+                        title = executing
+                            ? CatalogLanguage.text("Запуск агента", "Starting agent", "Запуск агента")
+                            : itemFailed
+                                ? CatalogLanguage.text("Ошибка запуска агента", "Agent launch failed", "Помилка запуску агента")
+                                : CatalogLanguage.text("Агент запущен", "Agent started", "Агента запущено")
+                        icon = "person"
+                    } else {
+                        title = executing
+                            ? CatalogLanguage.text("Запуск команды", "Starting team", "Запуск команди")
+                            : itemFailed
+                                ? CatalogLanguage.text("Ошибка запуска команды", "Team launch failed", "Помилка запуску команди")
+                                : CatalogLanguage.text("Команда агентов запущена", "Agent team started", "Команду агентів запущено")
+                        icon = "person.2"
+                    }
+                    let members = EnsembleMemberPresentation.startedMembers(item: item, turn: turn)
+                    if !members.isEmpty {
+                        fields.removeAll { $0.kind == .agent }
+                        let names = members.map { $0.name(localize: CatalogLanguage.text) }
+                        if let roster = ProcessTrace.field(.agent, names.joined(separator: ", "), limit: 100) {
+                            fields.append(roster)
+                        }
+                    }
+                    // Actual gateway observations only. Not inferred model
+                    // latency, not estimated progress, and no raw secrets.
+                    if let latency = ensembleTimingDescription(turn),
+                       let detail = ProcessTrace.field(.summary, latency, limit: 1200) {
+                        fields.append(detail)
+                    }
                 case "plan": kind = .event; title = "План работы"; icon = "checklist"
                 case "enteredReviewMode", "exitedReviewMode": kind = .event; title = "Проверка кода"; icon = "checkmark.seal"
                 case "contextCompaction": kind = .event; title = "Сжатие контекста"; icon = "arrow.down.right.and.arrow.up.left"
@@ -236,6 +283,33 @@ enum ProcessHistory {
             if !summary.timingKnown { summary.finishedAt = nil }
             return summary
         }
+    }
+
+    private static func ensembleTimingDescription(_ turn: CodexJSON) -> String? {
+        let measurements = EnsembleClientObservation.latencyMeasurements(turn)
+        guard !measurements.isEmpty else { return nil }
+        let elapsedHeader = CatalogLanguage.text("Наблюдения шлюза, не время модели", "Gateway observations, not model latency", "Спостереження шлюзу, не час моделі")
+        func label(_ key: String) -> String {
+            switch key {
+            case "preflightMs": return CatalogLanguage.text("Проверки перед запуском", "Preflight duration", "Перевірки перед запуском")
+            case "instructionsMs": return CatalogLanguage.text("Подготовка инструкций", "Instructions duration", "Підготовка інструкцій")
+            case "launchRequestMs": return CatalogLanguage.text("Ответ на запрос запуска", "Launch request duration", "Відповідь на запит запуску")
+            case "formationReceiptObservedMs": return CatalogLanguage.text("Запуск подтверждён от начала", "Launch confirmed since start", "Запуск підтверджено від початку")
+            case "firstSnapshotObservedMs": return CatalogLanguage.text("Первое состояние от начала", "First snapshot since start", "Перший стан від початку")
+            case "firstDeliveryObservedMs": return CatalogLanguage.text("Первая доставка от начала", "First delivery since start", "Перша доставка від початку")
+            case "firstMemberFeedObservedMs": return CatalogLanguage.text("Первое сообщение агента от начала", "First member feed since start", "Перше повідомлення агента від початку")
+            case "firstUserReplyObservedMs": return CatalogLanguage.text("Первый ответ пользователю от начала", "First user reply since start", "Перша відповідь користувачу від початку")
+            case "completionObservedMs": return CatalogLanguage.text("Завершение от начала", "Completion since start", "Завершення від початку")
+            default: return ""
+            }
+        }
+        let lines = measurements.map { observation in
+            let value = observation.milliseconds
+            let unit = value < 1000 ? CatalogLanguage.text("мс", "ms", "мс") : CatalogLanguage.text("с", "s", "с")
+            let amount = value < 1000 ? String(value) : String(format: "%.1f", Double(value) / 1000)
+            return label(observation.key) + ": " + amount + " " + unit
+        }
+        return ([elapsedHeader] + lines).joined(separator: "\n")
     }
 
     /// Codex returns Unix timestamps only on server versions supporting them.

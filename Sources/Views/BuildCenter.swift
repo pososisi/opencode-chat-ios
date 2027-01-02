@@ -36,15 +36,30 @@ struct BuildCenter: View {
         return magic.isConnected || !github.isConfigured ? .codemagic : .actions
     }
 
+    private var buildProviderMenu: some View {
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        for item in options {
+            tree.item("build." + item.rawValue, item.rawValue, symbol: item.icon, checked: selected == item) {
+                guard !busy, options.contains(item) else { return }; saved = item.rawValue
+            }
+        }
+        return PersistentNativeMenu(scope: (profile?.uuidString ?? "") + "|build-provider", tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && !busy
+        }, accessibilityTitle: L10n.text("Сервис сборки"), enabled: !busy) {
+            LabeledContent(L10n.text("Сервис сборки")) {
+                HStack(spacing: 4) {
+                    Label(selected.rawValue, systemImage: selected.icon)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }.foregroundStyle(AppTheme.accent)
+            }
+        }
+    }
+
     var body: some View {
         List {
             Section {
-                Picker("Сервис сборки", selection: Binding(get: { selected }, set: { saved = $0.rawValue })) {
-                    ForEach(options, id: \.self) { item in
-                        Label(item.rawValue, systemImage: item.icon).tag(item)
-                    }
-                }
-                .pickerStyle(.menu).disabled(busy)
+                buildProviderMenu
                 if !github.isConfigured {
                     NavigationLink("Подключить GitHub Actions") { GitHubSettingsView() }
                 }
@@ -147,8 +162,8 @@ final class ProjectIntegrationMenuState: ObservableObject {
     }
 }
 
-struct ProjectIntegrationMenu: View {
-    @Environment(\.paletteRevision) private var paletteRevision
+@MainActor
+struct ProjectIntegrationMenu {
     let project: Project?
     let bindRepo: (String?) -> Void
     let present: (ProjectIntegrationDestination) -> Void
@@ -170,61 +185,47 @@ struct ProjectIntegrationMenu: View {
         return CatalogLanguage.text("Codemagic не подключён", "Codemagic not connected", "Codemagic не підключено")
     }
 
-    var body: some View {
-        let _ = paletteRevision
-        Menu {
-            Button { bindRepo(nil) } label: {
-                Label(CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), systemImage: "minus.circle")
-            }
-            if snapshot.githubConfigured {
-                if snapshot.repositories.isEmpty {
-                    Button {
-                        Task { await GitHubStore.shared.refreshRepos() }
-                    } label: {
-                        Label(CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), systemImage: "arrow.clockwise")
+    func append(to tree: inout NativeMenuTree) {
+        tree.submenu(githubTitle, symbol: "arrow.triangle.branch", enabled: snapshot.githubConfigured && project != nil) { child in
+            child.item("github.none", CatalogLanguage.text("Не выбран", "None selected", "Не вибрано"), symbol: "minus.circle") { if GitHubStore.shared.isConfigured, project != nil { bindRepo(nil) } }
+            if snapshot.repositories.isEmpty {
+                child.item("github.refresh", CatalogLanguage.text("Загрузить список репозиториев", "Load repositories", "Завантажити список репозиторіїв"), symbol: "arrow.clockwise") {
+                    guard GitHubStore.shared.isConfigured, project != nil else { return }
+                    Task { await GitHubStore.shared.refreshRepos() }
+                }
+            } else {
+                for name in snapshot.repositories {
+                    child.item("github.repo." + name, name, checked: repo == name) {
+                        guard GitHubStore.shared.isConfigured, project != nil,
+                              GitHubStore.shared.repos.contains(where: { $0.fullName == name }) else { return }
+                        bindRepo(name)
                     }
-                } else {
-                    ForEach(snapshot.repositories, id: \.self) { name in
-                        Button { bindRepo(name) } label: {
-                            if repo == name { Label(name, systemImage: "checkmark") }
-                            else { Text(verbatim: name) }
+                }
+            }
+        }
+        tree.item("github.settings", CatalogLanguage.text("Настроить GitHub…", "Configure GitHub…", "Налаштувати GitHub…"), symbol: "chevron.left.forwardslash.chevron.right") { present(.githubSettings) }
+        tree.section { section in
+            section.submenu(codemagicTitle, symbol: "hammer", enabled: project != nil && repo != nil) { child in
+                if let project {
+                    if hasMatchingBuildConnection {
+                        child.item("codemagic.build", CatalogLanguage.text("Собрать приложение", "Build app", "Зібрати застосунок"), symbol: "hammer") {
+                            guard let currentRepo = GitHubStore.shared.repo(for: project),
+                                  let current = CodemagicStore.shared.connection(for: project),
+                                  current.repo.caseInsensitiveCompare(currentRepo) == .orderedSame,
+                                  current.isComplete, CodemagicStore.shared.isAvailable else { return }
+                            present(.codemagicBuild(project))
                         }
                     }
-                }
-            }
-        } label: {
-            Label(githubTitle, systemImage: "arrow.triangle.branch")
-                .foregroundStyle(repo == nil ? Color.secondary : AppTheme.accent)
-        }
-        .disabled(!snapshot.githubConfigured || project == nil)
-
-        Button { present(.githubSettings) } label: {
-            Label(CatalogLanguage.text("Настроить GitHub…", "Configure GitHub…", "Налаштувати GitHub…"), systemImage: "chevron.left.forwardslash.chevron.right")
-        }
-
-        Divider()
-
-        Menu {
-            if let project {
-                if hasMatchingBuildConnection {
-                    Button { present(.codemagicBuild(project)) } label: {
-                        Label(CatalogLanguage.text("Собрать приложение", "Build app", "Зібрати застосунок"), systemImage: "hammer")
+                    child.item("codemagic.link", CatalogLanguage.text("Привязать приложение…", "Link app…", "Прив’язати застосунок…"), symbol: "link") {
+                        guard GitHubStore.shared.repo(for: project) != nil else { return }
+                        present(.codemagicConnect(project))
                     }
                 }
-                Button { present(.codemagicConnect(project)) } label: {
-                    Label(CatalogLanguage.text("Привязать приложение…", "Link app…", "Прив’язати застосунок…"), systemImage: "link")
-                }
             }
-        } label: {
-            Label(codemagicTitle, systemImage: "hammer")
-                .foregroundStyle(hasMatchingBuildConnection ? AppTheme.accent : Color.secondary)
-        }
-        .disabled(project == nil || repo == nil)
-
-        Button { present(.codemagicSettings) } label: {
-            Label(CatalogLanguage.text("Настроить Codemagic…", "Configure Codemagic…", "Налаштувати Codemagic…"), systemImage: "gearshape")
+            section.item("codemagic.settings", CatalogLanguage.text("Настроить Codemagic…", "Configure Codemagic…", "Налаштувати Codemagic…"), symbol: "gearshape") { present(.codemagicSettings) }
         }
     }
+
 }
 
 struct ProjectIntegrationSheet: View {
@@ -286,11 +287,9 @@ private struct ActionsLauncher: View {
 
     var body: some View {
         Section {
-            Picker("Репозиторий", selection: $repo) {
-                Text("Выберите").tag("")
-                ForEach(github.repos) { Text($0.fullName).tag($0.fullName) }
-            }
-            .disabled(busy)
+            persistentValuePicker(scope: "actions.repo", currentScope: { "actions.repo" }, title: L10n.text("Репозиторий"),
+                choices: [("", L10n.text("Выберите"))] + github.repos.map { ($0.fullName, $0.fullName) }, selection: $repo, enabled: !busy,
+                validChoice: { value in !busy && (value.isEmpty || github.repos.contains(where: { $0.fullName == value })) })
             .task(id: reload) {
                 await github.refreshRepos()
                 if !github.repos.contains(where: { $0.fullName == repo }) { repo = "" }
@@ -299,10 +298,9 @@ private struct ActionsLauncher: View {
             if !repo.isEmpty {
                 TextField("Ветка или тег", text: $branch)
                     .autocorrectionDisabled().textInputAutocapitalization(.never).disabled(busy)
-                Picker("Workflow", selection: $workflow) {
-                    Text("Выберите").tag(nil as Int?)
-                    ForEach(workflows) { Text($0.name).tag(Optional($0.id)) }
-                }.disabled(busy)
+                persistentValuePicker(scope: "actions.workflow|" + repo, currentScope: { "actions.workflow|" + repo }, title: "Workflow",
+                    choices: [(nil as Int?, L10n.text("Выберите"))] + workflows.map { (Optional($0.id), $0.name) },
+                    selection: $workflow, enabled: !busy, validChoice: { value in !busy && (value == nil || workflows.contains(where: { $0.id == value })) })
             }
             if loading || github.isBusy || busy { ProgressView() }
             Button("Обновить список") { reload = UUID() }.disabled(busy || loading || github.isBusy)
@@ -376,10 +374,10 @@ private struct MagicLauncher: View {
 
     var body: some View {
         Section("Codemagic") {
-            Picker("Приложение", selection: $appID) {
-                Text("Выберите").tag("")
-                ForEach(apps) { Text($0.name).tag($0.id) }
-            }.disabled(busy || loading)
+            persistentValuePicker(scope: "codemagic.app", currentScope: { "codemagic.app" }, title: L10n.text("Приложение"),
+                choices: [("", L10n.text("Выберите"))] + apps.map { ($0.id, $0.name) },
+                selection: $appID, enabled: !busy && !loading,
+                validChoice: { value in !busy && !loading && (value.isEmpty || apps.contains(where: { $0.id == value })) })
                 .onChange(of: appID) { value in
                     discovered = []
                     let saved = magic.connections.values.first { $0.appID == value }
@@ -396,16 +394,17 @@ private struct MagicLauncher: View {
                     .disabled(busy || branch.isEmpty)
             }
             if !discovered.isEmpty {
-                Picker("Workflow ветки", selection: $workflow) {
-                    Text("Выберите").tag("")
-                    ForEach(discovered) { Text($0.displayName).tag($0.id) }
-                }.disabled(busy)
+                persistentValuePicker(scope: "codemagic.branch|" + appID + "|" + branch,
+                    currentScope: { "codemagic.branch|" + appID + "|" + branch }, title: L10n.text("Workflow ветки"),
+                    choices: [("", L10n.text("Выберите"))] + discovered.map { ($0.id, $0.displayName) },
+                    selection: $workflow, enabled: !busy,
+                    validChoice: { value in !busy && (value.isEmpty || discovered.contains(where: { $0.id == value })) })
             } else if let saved = magic.connections.values.first(where: { $0.appID == appID }) {
-                Menu("Сохранённые workflow") {
-                    ForEach(saved.workflows) { entry in
-                        Button(entry.displayName) { workflow = entry.id }
-                    }
-                }.disabled(busy)
+                persistentValuePicker(scope: "codemagic.saved|" + appID, currentScope: { "codemagic.saved|" + appID },
+                    title: L10n.text("Сохранённые workflow"), choices: saved.workflows.map { ($0.id, $0.displayName) },
+                    selection: $workflow, enabled: !busy, validChoice: { value in
+                        !busy && magic.connections.values.first(where: { $0.appID == appID })?.workflows.contains(where: { $0.id == value }) == true
+                    })
             }
             if busy || loading { ProgressView() }
             Button("Обновить список") { reload = UUID() }.disabled(busy || loading)

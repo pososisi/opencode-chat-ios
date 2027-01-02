@@ -8,6 +8,16 @@ struct ModelsView: View {
     @State private var search = ""
     @State private var showAddProvider = false
     @State private var showCustomProvider = false
+    @State private var showOAuthProvider = false
+    @State private var oauthPresentationScope = ""
+    private var oauthScope: String {
+        guard !store.isOpenCodeFree, let profile = EngineRegistry.shared.activeProfile, profile.kind == .openCode, !store.menuReceiptScope.isEmpty else { return "" }
+        return profile.id.uuidString + "|" + store.menuReceiptScope
+    }
+    private func openOAuthCatalog() {
+        guard !oauthScope.isEmpty else { return }
+        oauthPresentationScope = oauthScope; showOAuthProvider = true
+    }
     @State private var apiProvider: ProviderInfo?
     @State private var editingProvider: CustomProviderInput?
     @State private var showProviderEditor = false
@@ -144,6 +154,10 @@ struct ModelsView: View {
             } message: { _ in
                 Text("Ключи будут удалены. Провайдер из встроенного каталога будет отключён, но его можно подключить заново.")
             }
+            .sheet(isPresented: $showOAuthProvider) {
+                ProviderOAuthCatalogView(scope: oauthPresentationScope, currentScope: { oauthScope }, onConnected: { await store.refreshCatalog() })
+                    .environmentObject(store)
+            }
             .sheet(isPresented: $showCustomProvider) {
                 CustomProviderView()
             }
@@ -161,19 +175,17 @@ struct ModelsView: View {
     }
 
     private var addProviderMenu: some View {
-        StableMenuContent(snapshot: MenuContentSnapshot(store.menuReceiptScope, AppLanguage.current.code, paletteRevision)) {
-        Menu {
-            Button { showAddProvider = true } label: {
-                Label("Провайдер из каталога", systemImage: "list.bullet")
-            }
-            Button { showCustomProvider = true } label: {
-                Label("Custom Key", systemImage: "key.horizontal")
-            }
-        } label: {
-            Image(systemName: "plus.circle").accentActionForeground()
+        let scope = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.item("provider.catalog", L10n.text("Провайдер из каталога"), symbol: "list.bullet") { showAddProvider = true }
+        tree.item("provider.custom", "Custom Key", symbol: "key.horizontal") { showCustomProvider = true }
+        if !store.isOpenCodeFree { tree.item("provider.oauth", "OAuth", symbol: "person.crop.circle.badge.checkmark") { openOAuthCatalog() } }
+        return PersistentNativeMenu(scope: scope + "|provider-add", tree: tree.guarding {
+            store.menuReceiptScope == scope && EngineRegistry.shared.activeProfile?.id == profile
+        }, accessibilityTitle: L10n.text("Добавить провайдера")) {
+            Image(systemName: "plus.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
         }
-        .accessibilityLabel("Добавить провайдера")
-        }.equatable()
     }
 
     private func providerHeader(_ group: ProviderGroup) -> some View {
@@ -271,6 +283,10 @@ struct ModelsView: View {
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
                 .padding(.top, 0)
+                if !store.isOpenCodeFree {
+                    Button("OAuth") { openOAuthCatalog() }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                }
             }
         }
         .frame(maxWidth: .infinity)

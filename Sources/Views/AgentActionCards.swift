@@ -24,71 +24,51 @@ struct SpeakMessageCard: View {
     var body: some View {
         let _ = paletteRevision
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(AppTheme.accent.opacity(0.14))
-                    Image(systemName: isPlaying ? "waveform" : "speaker.wave.2.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                }
-                .frame(width: 38, height: 38)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Голосовое сообщение")
-                        .font(.subheadline.weight(.semibold))
-
-                    ChatWordText(text, field: "voice.message." + id)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 0)
-
-                HStack(spacing: 8) {
-                    Button {
-                        exportAudio()
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(AppTheme.accent.opacity(0.14))
-                            if isExporting {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "square.and.arrow.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AppTheme.accent)
-                            }
+            HStack(alignment: .center, spacing: 10) {
+                // This is a live synthesis action, not a persisted recording.
+                // Keep the original streaming play/export actions; do not
+                // draw pretend waveforms before any audio has been generated.
+                Button {
+                    AppHaptics.light()
+                    player.toggle(id: id, text: text, store: store)
+                } label: {
+                    ZStack {
+                        Circle().fill(AppTheme.actionGradient)
+                        if isLoading {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: isPlaying ? "stop.fill" : "play.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
                         }
-                        .frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Скачать голосовое сообщение")
-
-                    Button {
-                        AppHaptics.light()
-                        player.toggle(id: id, text: text, store: store)
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(AppTheme.accent.opacity(0.14))
-                            if isLoading {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: isPlaying ? "stop.fill" : "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(AppTheme.accent)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isPlaying ? "Остановить озвучку" : "Озвучить")
+                    }.frame(width: 44, height: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "Остановить озвучку" : "Озвучить")
+
+                ChatWordText(text, field: "voice.message." + id)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    exportAudio()
+                } label: {
+                    ZStack {
+                        Circle().fill(AppTheme.accent.opacity(0.14))
+                        if isExporting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                    }.frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Скачать голосовое сообщение")
             }
 
             if let error = player.errorText, player.errorID == id {
@@ -125,10 +105,12 @@ struct SpeakMessageCard: View {
         isExporting = true
         exportError = nil
         let text = text
+        let selectedProvider = store.speechProvider
+        let voiceStudioSelection = store.voiceStudioSpeechSelection()
 
         Task { @MainActor in
             do {
-                let url = try await player.exportAudio(text: text, store: store)
+                let url = try await player.exportAudio(text: text, store: store, selectedProvider: selectedProvider, voiceStudioSelection: voiceStudioSelection)
                 isExporting = false
                 exportItem = VoiceAudioFile(url: url)
             } catch {
@@ -157,6 +139,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
     private var currentID: String?
     private var currentStore: AppStore?
     private var currentProvider: SpeechProvider?
+    private var currentVoiceStudioSelection: VoiceStudioSpeechSelection?
     private var currentLanguage: String?
     private var playbackTicket = UUID()
     private let playbackIdentity = UUID()
@@ -191,6 +174,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         currentID = id
         currentStore = store
         currentProvider = store.speechProvider
+        currentVoiceStudioSelection = store.voiceStudioSpeechSelection()
         currentLanguage = AgentSynthesisLanguage.detect(text)
         chunks = Self.chunks(text)
         index = 0
@@ -220,6 +204,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         currentID = nil
         currentStore = nil
         currentProvider = nil
+        currentVoiceStudioSelection = nil
         currentLanguage = nil
         chunks = []
         index = 0
@@ -269,7 +254,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
 
         // A local ONNX model is single-flight. Do not launch speculative
         // jobs while a previous Supertonic chunk is being synthesized.
-        let prefetch = provider != .supertonic && provider != .azureSpeech && store.voiceUsesProviderTTS(for: chunk, language: currentLanguage)
+        let prefetch = provider != .supertonic && provider != .azureSpeech && provider != .voiceStudio && store.voiceUsesProviderTTS(for: chunk, language: currentLanguage)
         if prefetch {
             prefetchChunk(index, store: store, provider: provider, token: token)
             prefetchChunk(index + 1, store: store, provider: provider, token: token)
@@ -289,7 +274,8 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
                 data = try await voiceData(for: chunk, store: store, provider: provider, token: token)
             }
             guard !Task.isCancelled, playbackTicket == token, currentID == id else { return }
-            guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse else { stop(); return }
+            guard store.speechProvider == provider, !VoiceMessageRecorder.microphoneInUse,
+                  provider != .voiceStudio || currentVoiceStudioSelection == store.voiceStudioSpeechSelection() else { stop(); return }
 
             if prefetch {
                 prefetchChunk(index + 1, store: store, provider: provider, token: token)
@@ -331,6 +317,14 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         try Task.checkCancellation()
         guard playbackTicket == token, store.speechProvider == provider,
               !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
+        if provider == .voiceStudio {
+            guard let selection = currentVoiceStudioSelection else { throw VoiceAudioError.speechFailed }
+            let data = try await store.voiceStudioSpeech(text: text, selection: selection)
+            try Task.checkCancellation()
+            guard playbackTicket == token, !VoiceMessageRecorder.microphoneInUse,
+                  selection == store.voiceStudioSpeechSelection() else { throw CancellationError() }
+            return data
+        }
         if store.voiceUsesProviderTTS(for: text, language: currentLanguage) {
             do {
                 let data = try await store.voiceSpeech(text: text, language: currentLanguage)
@@ -360,12 +354,30 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         return data
     }
 
-    func exportAudio(text: String, store: AppStore) async throws -> URL {
+    func exportAudio(text: String, store: AppStore, selectedProvider: SpeechProvider,
+                     voiceStudioSelection: VoiceStudioSpeechSelection?) async throws -> URL {
         guard !VoiceMessageRecorder.microphoneInUse else { throw VoiceAudioError.exportFailed }
         let chunks = Self.chunks(text)
         guard !chunks.isEmpty else { throw VoiceAudioError.exportFailed }
-        let provider = store.speechProvider
+        let provider = selectedProvider
+        guard store.speechProvider == provider else { throw CancellationError() }
         let language = AgentSynthesisLanguage.detect(text)
+        if provider == .voiceStudio {
+            guard let selection = voiceStudioSelection else { throw VoiceAudioError.speechFailed }
+            var parts: [Data] = []
+            var byteCount = 0
+            for chunk in chunks {
+                try Task.checkCancellation()
+                guard !VoiceMessageRecorder.microphoneInUse else { throw CancellationError() }
+                let part = try await store.voiceStudioSpeech(text: chunk, selection: selection)
+                byteCount += part.count
+                guard byteCount <= 20 * 1024 * 1024 else { throw VoiceAudioError.exportFailed }
+                parts.append(part)
+            }
+            try Task.checkCancellation()
+            guard selection == store.voiceStudioSpeechSelection() else { throw CancellationError() }
+            return try Self.writeAudio(Self.mergeWAV(parts), ext: "wav")
+        }
         if store.voiceUsesProviderTTS(for: text, language: language) {
             // Sequential jobs keep Supertonic single-flight and respect
             // Azure F0 quotas. Preserve the selected provider throughout.
@@ -502,6 +514,7 @@ final class ChatSpeechPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate 
         currentID = nil
         currentStore = nil
         currentProvider = nil
+        currentVoiceStudioSelection = nil
         currentLanguage = nil
         chunks = []
         index = 0
@@ -608,17 +621,7 @@ struct CodemagicStartBuildCard: View {
                     } else if connection.workflows.count == 1 {
                         startButton(connection.workflows[0])
                     } else {
-                        Menu {
-                            ForEach(0..<connection.workflows.count, id: \.self) { index in
-                                let workflow = connection.workflows[index]
-                                Button(workflow.displayName) {
-                                    start(workflow)
-                                }
-                            }
-                        } label: {
-                            startLabel
-                        }
-                        .disabled(isStarting)
+                        workflowsMenu(connection)
                     }
                 } else {
                     Button("Подключить Codemagic", action: onConnect)
@@ -633,6 +636,25 @@ struct CodemagicStartBuildCard: View {
         }
         .padding(14)
         .chatIntegrationSurface()
+    }
+
+    private func workflowsMenu(_ configured: CodemagicProjectConnection) -> some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        // CI may refresh during an open menu; reselect by stable workflow id
+        // from the same app/repository rather than an old list offset.
+        for workflow in configured.workflows {
+            tree.item("workflow." + workflow.id, workflow.displayName) {
+                guard let current = connection, current.appID == configured.appID,
+                      current.repo == configured.repo, current.branch == configured.branch,
+                      let fresh = current.workflows.first(where: { $0.id == workflow.id }) else { return }
+                start(fresh)
+            }
+        }
+        return PersistentNativeMenu(scope: server + "|" + sessionID + "|" + messageID + "|" + configured.appID, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && store.menuReceiptScope == server && !isStarting && isConnected
+        }, accessibilityTitle: L10n.text("Start build"), enabled: !isStarting) { startLabel }
     }
 
     private var startLabel: some View {

@@ -35,7 +35,6 @@ struct DeepgramSettingsView: View {
             if isConnected {
                 statusSection
                 dialogSection
-                recognitionSection
                 ttsSection
                 testSection
                 deleteSection
@@ -52,12 +51,13 @@ struct DeepgramSettingsView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Распознавание и озвучка через Deepgram перестанут работать, пока вы не подключите ключ снова.")
+            Text(verbatim: CatalogLanguage.text("Озвучивание через Deepgram перестанет работать, пока вы не подключите ключ снова.",
+                "Deepgram synthesis stops until you reconnect a key.", "Озвучення через Deepgram перестане працювати, доки ви знову не підключите ключ."))
         }
     }
 
     private var header: some View {
-        IntegrationDetailHeader(title: "Deepgram", detail: CatalogLanguage.text("Распознавание речи и озвучка", "Speech recognition and synthesis", "Розпізнавання та синтез мовлення"),
+        IntegrationDetailHeader(title: "Deepgram", detail: CatalogLanguage.text("Синтез речи", "Speech synthesis", "Синтез мовлення"),
                                 symbol: "waveform", metadata: .service("deepgram"), confirmation: store.deepgramKeyPresent ? confirmation : nil)
     }
 
@@ -104,10 +104,6 @@ struct DeepgramSettingsView: View {
                     .foregroundStyle(AppTheme.success)
             }
 
-            LabeledContent("Распознавание") {
-                Text("Nova-3 · \(store.deepgramLanguage.title)")
-                    .foregroundStyle(.secondary)
-            }
 
             LabeledContent("Озвучка") {
                 Text(
@@ -128,13 +124,13 @@ struct DeepgramSettingsView: View {
         } header: {
             Text("Подключение")
         } footer: {
-            Text("Распознавание и озвучка вызываются с iPhone напрямую через api.deepgram.com. Модель Nova-3 понимает русский и английский.")
+            Text(verbatim: CatalogLanguage.text("Текст для озвучивания передаётся с iPhone напрямую в api.deepgram.com.",
+                "Text for synthesis goes directly from iPhone to api.deepgram.com.", "Текст для озвучення надсилається з iPhone безпосередньо до api.deepgram.com."))
         }
     }
 
     private var dialogSection: some View {
         Section {
-            ClientVoiceServiceChoice(provider: .deepgram)
             if store.speechProvider == .deepgram && store.voiceTTSEnabled {
                 Label(CatalogLanguage.text("Используется для озвучивания", "Used for response speech", "Використовується для озвучування"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(AppTheme.success)
@@ -149,38 +145,7 @@ struct DeepgramSettingsView: View {
         } header: {
             Text(verbatim: CatalogLanguage.text("Озвучивание ответов", "Response speech", "Озвучування відповідей"))
         } footer: {
-            Text(verbatim: CatalogLanguage.text("Deepgram может озвучивать ответы агента. Для голосовых клиента TinyASR или выбранный сервис настраиваются отдельно.", "Deepgram can speak agent responses. TinyASR or the selected client transcription service is configured separately.", "Deepgram може озвучувати відповіді агента. TinyASR або вибраний сервіс розшифровки клієнта налаштовується окремо."))
-        }
-    }
-
-    private var recognitionSection: some View {
-        Section {
-            Menu {
-                ForEach(DeepgramLanguage.allCases) { language in
-                    Button {
-                        store.deepgramLanguage = language
-                    } label: {
-                        if language == store.deepgramLanguage {
-                            Label("\(language.title) · \(language.subtitle)", systemImage: "checkmark")
-                        } else {
-                            Text("\(language.title) · \(language.subtitle)")
-                        }
-                    }
-                }
-            } label: {
-                choiceRow(
-                    title: "Язык",
-                    value: "\(store.deepgramLanguage.title) · \(store.deepgramLanguage.subtitle)"
-                )
-            }
-        } header: {
-            Text("Распознавание")
-        } footer: {
-            Text(
-                store.deepgramLanguage == .auto
-                    ? "«Авто» включает многоязычный режим Nova-3: язык определяется сам, в том числе если вы переключаетесь между русским и английским внутри записи."
-                    : "Nova-3 распознаёт выбранный язык. Для смешанной речи выберите «Авто» — модель будет переключаться сама."
-            )
+            Text(verbatim: CatalogLanguage.text("Deepgram озвучивает ответы агента. Расшифровка голосовых клиента всегда работает локально через TinyASR.", "Deepgram speaks agent responses. Client voice transcription always runs locally through TinyASR.", "Deepgram озвучує відповіді агента. Розшифрування голосових клієнта завжди працює локально через TinyASR."))
         }
     }
 
@@ -194,38 +159,20 @@ struct DeepgramSettingsView: View {
             .pickerStyle(.segmented)
 
             if store.deepgramTTSMode == .deepgram {
-                Menu {
-                    ForEach(DeepgramVoice.russianVoices) { voice in
-                        Button {
-                            store.deepgramRussianVoice = voice
-                        } label: {
-                            if voice == store.deepgramRussianVoice {
-                                Label("\(voice.title) · \(voice.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Text("\(voice.title) · \(voice.subtitle)")
-                            }
-                        }
-                    }
-                } label: {
+                persistentChoiceMenu(scope: store.menuReceiptScope + "|deepgramRussianVoice",
+                    currentScope: { store.menuReceiptScope + "|deepgramRussianVoice" }, title: L10n.text("Русский голос"),
+                    options: DeepgramVoice.russianVoices, optionTitle: { voice in voice.title + " · " + voice.subtitle },
+                    isSelected: { voice in voice == store.deepgramRussianVoice }, select: { voice in store.deepgramRussianVoice = voice }) {
                     choiceRow(
                         title: "Русский голос",
                         value: "\(store.deepgramRussianVoice.title) · \(store.deepgramRussianVoice.subtitle)"
                     )
                 }
 
-                Menu {
-                    ForEach(DeepgramVoice.englishVoices) { voice in
-                        Button {
-                            store.deepgramEnglishVoice = voice
-                        } label: {
-                            if voice == store.deepgramEnglishVoice {
-                                Label("\(voice.title) · \(voice.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Text("\(voice.title) · \(voice.subtitle)")
-                            }
-                        }
-                    }
-                } label: {
+                persistentChoiceMenu(scope: store.menuReceiptScope + "|deepgramEnglishVoice",
+                    currentScope: { store.menuReceiptScope + "|deepgramEnglishVoice" }, title: L10n.text("Английский голос"),
+                    options: DeepgramVoice.englishVoices, optionTitle: { voice in voice.title + " · " + voice.subtitle },
+                    isSelected: { voice in voice == store.deepgramEnglishVoice }, select: { voice in store.deepgramEnglishVoice = voice }) {
                     choiceRow(
                         title: "Английский голос",
                         value: "\(store.deepgramEnglishVoice.title) · \(store.deepgramEnglishVoice.subtitle)"
@@ -235,11 +182,11 @@ struct DeepgramSettingsView: View {
         } header: {
             Text("Озвучка")
         } footer: {
-            Text(
-                store.deepgramTTSMode == .deepgram
-                    ? "Flux TTS читает русский текст русским голосом, английский — английским. Это единственный сервис в приложении с русской озвучкой. Если Deepgram не ответит, остаток фразы прочитает системный голос."
-                    : "Ответ агента читает системный голос iOS. Deepgram по-прежнему расшифровывает речь."
-            )
+            Text(verbatim: store.deepgramTTSMode == .deepgram
+                    ? CatalogLanguage.text("Flux TTS использует русский и английский голоса. При ошибке синтеза остаток фразы прочитает системный голос.",
+                        "Flux TTS uses Russian and English voices. If synthesis fails, the system voice reads the remaining text.",
+                        "Flux TTS використовує російський та англійський голоси. У разі помилки синтезу решту фрази прочитає системний голос.")
+                    : CatalogLanguage.text("Ответ агента читает системный голос iOS.", "Agent replies are spoken by the iOS system voice.", "Відповідь агента озвучує системний голос iOS."))
         }
     }
 
@@ -289,7 +236,8 @@ struct DeepgramSettingsView: View {
         } header: {
             Text("Проверка")
         } footer: {
-            Text("Проверка ключа обращается к Deepgram напрямую с iPhone и не тратит минуты распознавания. Пример озвучки расходует несколько символов TTS.")
+            Text(verbatim: CatalogLanguage.text("Проверка ключа не передаёт аудио. Пример озвучки расходует несколько символов TTS.",
+                "Key verification sends no audio. The voice sample uses a few TTS characters.", "Перевірка ключа не надсилає аудіо. Зразок озвучення витрачає кілька символів TTS."))
         }
     }
 
@@ -343,7 +291,7 @@ struct DeepgramSettingsView: View {
                 confirmation = .init(kind: .verified)
                 key = ""
                 showKeyForm = false
-                testStatus = "Ключ принят · Nova-3 · \(store.deepgramLanguage.title)"
+                testStatus = "Ключ принят · api.deepgram.com"
             }
         }
     }

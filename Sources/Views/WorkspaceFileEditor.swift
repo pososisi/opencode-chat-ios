@@ -92,6 +92,91 @@ struct WorkspaceBrowser: View {
     @State private var importStatus: String?
 
 
+    private func workspaceContextRow(_ entry: WorkspaceEntry) -> some View {
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let folder = absolute
+        let scope = importScope
+        func current() -> WorkspaceEntry? {
+            guard EngineRegistry.shared.activeProfile?.id == profile, absolute == folder,
+                  importScope == scope, !busy, loadedPath == (history.last ?? "") else { return nil }
+            return entries.first { $0.path == entry.path && $0.isDirectory == entry.isDirectory }
+        }
+        return StableMenuContent(snapshot: MenuContentSnapshot(profile, folder, scope, entry, busy, loading, trash != nil,
+            ask != nil, AppLanguage.current.code, paletteRevision)) {
+            Button {
+                guard let fresh = current() else { return }
+                if fresh.isDirectory { history.append(fresh.path); filter = "" }
+                else { opened = fresh }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: entry.symbol)
+                        .foregroundStyle(entry.isDirectory ? AppTheme.accent : Color.secondary)
+                        .frame(width: 23)
+                    workspaceName(entry).frame(maxWidth: .infinity, alignment: .leading)
+                    if let size = entry.size, !entry.isDirectory {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .disabled(busy)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if trash != nil {
+                        Button(role: .destructive) { if !loading, let fresh = current() { requestTrash(fresh) } } label: {
+                            Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
+                        }.disabled(busy || loading)
+                    }
+                }
+                .contextMenu {
+                    if trash != nil {
+                        Button(role: .destructive) { if !loading, let fresh = current() { requestTrash(fresh) } } label: {
+                            Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
+                        }.disabled(busy || loading)
+                    }
+                    if !entry.isDirectory {
+                        Button {
+                            if let fresh = current() { Task { await share(fresh) } }
+                        } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
+                        if ask != nil {
+                            Button {
+                                if let fresh = current() { Task { await attach(fresh) } }
+                            } label: { Label("Спросить агента с этим файлом", systemImage: "bubble.left.and.bubble.right") }
+                        }
+                    }
+                }
+        }.equatable()
+    }
+
+    private var fileActionsMenu: some View {
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let shownPath = absolute
+        let scope = importScope
+        var tree = NativeMenuTree()
+        if creationAvailable {
+            tree.item("files.create.folder", L10n.text("Новая папка"), symbol: "folder.badge.plus") {
+                guard creationAvailable, !busy else { return }; newName = ""; createKind = true; showingCreate = true
+            }
+            tree.item("files.create.file", L10n.text("Новый файл"), symbol: "doc.badge.plus") {
+                guard creationAvailable, !busy else { return }; newName = ""; createKind = false; showingCreate = true
+            }
+        }
+        if importFile != nil {
+            tree.item("files.import", CatalogLanguage.text("Импорт файлов", "Import files", "Імпорт файлів"), symbol: "square.and.arrow.up", enabled: !loading) {
+                guard !loading, !busy, importFile != nil else { return }
+                importDestination = current
+                importReceiptScope = importScope
+                showingImport = true
+            }
+        }
+        tree.item("files.refresh", L10n.text("Обновить"), symbol: "arrow.clockwise") { Task { await load() } }
+        return PersistentNativeMenu(scope: scope + "|" + shownPath, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && importScope == scope && absolute == shownPath && !busy && !root.isEmpty
+        }, accessibilityTitle: L10n.text("Файлы"), enabled: !busy && !root.isEmpty) {
+            Image(systemName: "plus.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
+    }
+
     private var current: String { history.last ?? "" }
     private var absolute: String { current.isEmpty ? root : (root as NSString).appendingPathComponent(current) }
     private var filtered: [WorkspaceEntry] {
@@ -160,54 +245,7 @@ struct WorkspaceBrowser: View {
             } else {
                 Section {
                     ForEach(filtered) { entry in
-                        Button {
-                            if entry.isDirectory {
-                                history.append(entry.path)
-                                filter = ""
-                            } else {
-                                opened = entry
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: entry.symbol)
-                                    .foregroundStyle(entry.isDirectory ? AppTheme.accent : Color.secondary)
-                                    .frame(width: 23)
-                                workspaceName(entry)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if let size = entry.size, !entry.isDirectory {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                            .disabled(busy)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                if trash != nil {
-                                    Button(role: .destructive) { requestTrash(entry) } label: {
-                                        Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
-                                    }
-                                    .disabled(busy || loading)
-                                }
-                            }
-                            .contextMenu {
-                                if trash != nil {
-                                    Button(role: .destructive) { requestTrash(entry) } label: {
-                                        Label(CatalogLanguage.text("Удалить", "Delete", "Видалити"), systemImage: "trash")
-                                    }
-                                    .disabled(busy || loading)
-                                }
-                                if !entry.isDirectory {
-                                    Button {
-                                        Task { await share(entry) }
-                                    } label: { Label("Скачать файл", systemImage: "square.and.arrow.down") }
-                                    if ask != nil {
-                                        Button {
-                                            Task { await attach(entry) }
-                                        } label: { Label("Спросить агента с этим файлом", systemImage: "bubble.left.and.bubble.right") }
-                                    }
-                                }
-                            }
+                        workspaceContextRow(entry)
                     }
                 } header: {
                     Text(L10n.format("%lld папок · %lld файлов", Int64(entries.filter(\.isDirectory).count),
@@ -223,24 +261,7 @@ struct WorkspaceBrowser: View {
         .navigationTitle(Text("Файлы"))
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    if creationAvailable {
-                        Button { newName = ""; createKind = true; showingCreate = true } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
-                        Button { newName = ""; createKind = false; showingCreate = true } label: { Label("Новый файл", systemImage: "doc.badge.plus") }
-                    }
-                    if importFile != nil {
-                        Button {
-                            importDestination = current
-                            importReceiptScope = importScope
-                            showingImport = true
-                        } label: {
-                            Label(CatalogLanguage.text("Импорт файлов", "Import files", "Імпорт файлів"), systemImage: "square.and.arrow.up")
-                        }
-                        .disabled(loading)
-                    }
-                    Button { Task { await load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-                } label: { Image(systemName: "plus.circle").accentActionForeground() }
-                    .disabled(busy || root.isEmpty)
+                fileActionsMenu
             }
         }
         .alert(createKind ? L10n.text("Новая папка") : L10n.text("Новый файл"), isPresented: $showingCreate) {
@@ -572,18 +593,7 @@ struct WorkspaceFileEditor: View {
                         Button("Сохранить") { Task { await save() } }.tint(AppTheme.accent)
                             .disabled(!dirty || loading || saving)
                     }
-                    Menu {
-                        Button { share() } label: { Label("Скачать файл", systemImage: "square.and.arrow.up") }
-                        if let ask, let snapshot {
-                            Button {
-                                if snapshot.data.count <= 20 * 1024 * 1024 {
-                                    ask(snapshot.data)
-                                    dismiss()
-                                } else { problem = WorkspaceError.attachmentLimit.localizedDescription }
-                            } label: { Label("Спросить агента с этим файлом", systemImage: "bubble.left.and.bubble.right") }
-                                .disabled(dirty)
-                        }
-                    } label: { Image(systemName: "ellipsis.circle") }.disabled(snapshot == nil || loading || saving)
+                    editorActionsMenu
                 }
             }
             .alert("Закрыть без сохранения?", isPresented: $confirming) {
@@ -597,6 +607,24 @@ struct WorkspaceFileEditor: View {
             }) { value in NativeWorkspacePreview(payload: value) }
             .interactiveDismissDisabled(dirty || loading || saving)
             .task { await load() }
+        }
+    }
+
+    private var editorActionsMenu: some View {
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.item("file.download", L10n.text("Скачать файл"), symbol: "square.and.arrow.up") { share() }
+        if ask != nil, snapshot != nil {
+            tree.item("file.ask", L10n.text("Спросить агента с этим файлом"), symbol: "bubble.left.and.bubble.right", enabled: !dirty) {
+                guard !dirty, let ask, let snapshot else { return }
+                if snapshot.data.count <= 20 * 1024 * 1024 { ask(snapshot.data); dismiss() }
+                else { problem = WorkspaceError.attachmentLimit.localizedDescription }
+            }
+        }
+        return PersistentNativeMenu(scope: (profile?.uuidString ?? "") + "|" + entry.path, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && snapshot != nil && !loading && !saving
+        }, accessibilityTitle: L10n.text("Ещё"), enabled: snapshot != nil && !loading && !saving) {
+            Image(systemName: "ellipsis.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
         }
     }
 

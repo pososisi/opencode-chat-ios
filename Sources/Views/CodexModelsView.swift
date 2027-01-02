@@ -26,6 +26,14 @@ struct CodexModelsView: View {
     @State private var key = ""
     @State private var edit = false
     @State private var claudeKeySheet = false
+    @State private var showOAuthProvider = false
+    @State private var oauthPresentationScope = ""
+    @State private var pendingOAuthAccount = false
+    private var oauthScope: String {
+        guard let profile = EngineRegistry.shared.activeProfile, !profile.kind.usesOpenCode,
+              profile.storageScope == api.profileScope, !api.nativeAuthScope.isEmpty else { return "" }
+        return profile.id.uuidString + "|" + api.nativeAuthScope
+    }
     @State private var confirmDelete = false
     @State private var saving = false
     @State private var saveError: String?
@@ -488,28 +496,31 @@ struct CodexModelsView: View {
     private var ensembleAddMenu: some View {
         let program = ensembleSelectedMember ?? ""
         let scope = ensembleRoleScope
-        return StableMenuContent(snapshot: MenuContentSnapshot(scope, program, api.busy, api.isNetworkActive, AppLanguage.current.code, paletteRevision)) {
-            Menu {
-                if program == "opencode" {
-                    Button { openEnsembleMemberConnection(program, expectedScope: scope, mode: .providers) } label: {
-                        Label(CatalogLanguage.text("Провайдер из каталога", "Provider from catalog", "Провайдер із каталогу"), systemImage: "list.bullet")
-                    }
-                } else if program == "codex" || program == "claude" {
-                    Button { openEnsembleMemberConnection(program, expectedScope: scope, mode: .account) } label: {
-                        Label(program == "codex"
-                            ? CatalogLanguage.text("Войти через ChatGPT", "Sign in with ChatGPT", "Увійти через ChatGPT")
-                            : CatalogLanguage.text("Войти в аккаунт", "Sign in to account", "Увійти в акаунт"), systemImage: "person.crop.circle")
-                    }
-                }
-                Button { openEnsembleMemberConnection(program, expectedScope: scope, mode: .customAPI) } label: {
-                    Label("Custom Key", systemImage: "key.horizontal")
-                }
-            } label: {
-                Image(systemName: "plus.circle").accentActionForeground()
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let enabled = !api.busy && api.isNetworkActive && !program.isEmpty
+        var tree = NativeMenuTree()
+        if program == "opencode" {
+            tree.item("ensemble.catalog", CatalogLanguage.text("Провайдер из каталога", "Provider from catalog", "Провайдер із каталогу"), symbol: "list.bullet") {
+                openEnsembleMemberConnection(program, expectedScope: scope, mode: .providers)
             }
-            .disabled(api.busy || !api.isNetworkActive || program.isEmpty)
-            .accessibilityLabel(CatalogLanguage.text("Добавить провайдера или подключение", "Add provider or connection", "Додати провайдера або підключення"))
-        }.equatable()
+        } else if program == "codex" || program == "claude" {
+            tree.item("ensemble.account", program == "codex"
+                      ? CatalogLanguage.text("Войти через ChatGPT", "Sign in with ChatGPT", "Увійти через ChatGPT")
+                      : CatalogLanguage.text("Войти в аккаунт", "Sign in to account", "Увійти в акаунт"), symbol: "person.crop.circle") {
+                openEnsembleMemberConnection(program, expectedScope: scope, mode: .account)
+            }
+        }
+        tree.item("ensemble.custom", "Custom Key", symbol: "key.horizontal") {
+            openEnsembleMemberConnection(program, expectedScope: scope, mode: .customAPI)
+        }
+        tree.item("ensemble.oauth", "OAuth", symbol: "person.crop.circle.badge.checkmark") {
+            openEnsembleMemberConnection(program, expectedScope: scope, mode: .oauth)
+        }
+        return PersistentNativeMenu(scope: scope + "|add|" + program, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && ensembleRoleScope == scope && ensembleSelectedMember == program && !api.busy && api.isNetworkActive
+        }, accessibilityTitle: CatalogLanguage.text("Добавить провайдера или подключение", "Add provider or connection", "Додати провайдера або підключення"), enabled: enabled) {
+            Image(systemName: "plus.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
     }
 
     @ToolbarContentBuilder
@@ -556,30 +567,31 @@ struct CodexModelsView: View {
 
     @ToolbarContentBuilder
     private var regularCatalogToolbar: some ToolbarContent {
-        if api.engineID == "claude" && api.claudeAPIKeySupported {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                claudeCatalogAddButton
-            }
-        } else if canAddRegularCatalogProvider {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                regularCatalogAddButton
-            }
+        if ["codex", "claude", "hermes"].contains(api.engineID) {
+            ToolbarItem(placement: .navigationBarTrailing) { regularProviderAddMenu }
         }
     }
 
-    private var claudeCatalogAddButton: some View {
-        Button { claudeKeySheet = true } label: {
-            Image(systemName: "plus.circle").accentActionForeground()
+    private var regularProviderAddMenu: some View {
+        let scope = oauthScope
+        let keyAvailable = api.engineID == "claude" ? api.claudeAPIKeySupported : canAddRegularCatalogProvider
+        var tree = NativeMenuTree()
+        if keyAvailable {
+            tree.item("provider.custom", "Custom Key", symbol: "key.horizontal") {
+                if api.engineID == "claude" { claudeKeySheet = true }
+                else { openEditor(nil) }
+            }
         }
-        .disabled(api.busy)
-        .accessibilityLabel(Text(verbatim: "Custom Key"))
-    }
-
-    private var regularCatalogAddButton: some View {
-        Button { openEditor(nil) } label: {
-            Image(systemName: "plus.circle").accentActionForeground()
+        tree.item("provider.oauth", "OAuth", symbol: "person.crop.circle.badge.checkmark") {
+            oauthPresentationScope = scope
+            pendingOAuthAccount = false
+            showOAuthProvider = true
         }
-        .accessibilityLabel("Добавить провайдера")
+        return PersistentNativeMenu(scope: scope + "|provider-add", tree: tree.guarding {
+            !scope.isEmpty && oauthScope == scope && !api.busy && api.isNetworkActive
+        }, accessibilityTitle: CatalogLanguage.text("Добавить провайдера", "Add provider", "Додати провайдера"), enabled: !api.busy && api.isNetworkActive && !scope.isEmpty) {
+            Image(systemName: "plus.circle").accentActionForeground().frame(minWidth: 32, minHeight: 32)
+        }
     }
 
     private var catalogLifecycle: some View {
@@ -620,6 +632,16 @@ struct CodexModelsView: View {
         }
         .sheet(isPresented: $edit, onDismiss: { key = ""; saveError = nil }) {
             editorSheet
+        }
+        .sheet(isPresented: $showOAuthProvider, onDismiss: {
+            let login = pendingOAuthAccount
+            pendingOAuthAccount = false
+            if login, oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported { api.presentClaudeAccountLogin() }
+        }) {
+            ProviderOAuthCatalogView(api: api, scope: oauthPresentationScope, currentScope: { oauthScope }, onAccount: {
+                guard oauthScope == oauthPresentationScope, api.engineID == "claude", api.claudeAccountLoginSupported else { return }
+                pendingOAuthAccount = true; showOAuthProvider = false
+            }, onConnected: { if oauthScope == oauthPresentationScope { await refreshModels() } })
         }
         .sheet(isPresented: $claudeKeySheet) { ClaudeCustomKeyView(api: api) }
     }
@@ -773,29 +795,7 @@ struct CodexModelsView: View {
                 } : nil)
             ) {
                 if let info = provider.info, api.engineID != "hermes" || info["editable"] as? Bool == true {
-                    StableMenuContent(snapshot: MenuContentSnapshot(api.menuReceiptScope,
-                        providerSnapshot(provider), api.busy, AppLanguage.current.code, paletteRevision)) {
-                    Menu {
-                        if api.engineID == "hermes", (info["active"] as? Bool) != true,
-                           let id = info["id"] as? String {
-                            Button {
-                                api.run { try await api.selectHermesProvider(id) }
-                            } label: {
-                                Label(CatalogLanguage.text("Использовать по умолчанию", "Use as default", "Використовувати за замовчуванням"), systemImage: "checkmark.circle")
-                            }
-                        }
-                        Button { openEditor(info) } label: {
-                            Label("Редактировать провайдера", systemImage: "pencil")
-                        }
-                        Button { openEditor(info, keyOnly: true) } label: {
-                            Label("API-ключи", systemImage: "key.horizontal")
-                        }
-                        Button(role: .destructive) { deletingID = info["id"] as? String ?? provider.id; confirmDelete = true } label: {
-                            Label("Удалить провайдера", systemImage: "trash")
-                        }
-                    } label: { ModelProviderMenuIcon() }
-                    .buttonStyle(.borderless).accessibilityLabel("Редактировать провайдера")
-                    }.equatable()
+                    managedProviderActions(group, info: info)
                 }
             }
             .disabled(api.busy)
@@ -866,11 +866,7 @@ struct CodexModelsView: View {
                     }
                     if api.engineID == "hermes" {
                         CustomKeyField(CatalogLanguage.text("Протокол API", "API protocol", "Протокол API")) {
-                            Picker("Протокол API", selection: $hermesAPIMode) {
-                                Text("Chat Completions").tag("chat_completions")
-                                Text("Responses API").tag("codex_responses")
-                                Text("Anthropic Messages").tag("anthropic_messages")
-                            }.labelsHidden().pickerStyle(.menu).tint(AppTheme.accent)
+                            hermesProtocolMenu
                         }
                     }
                 }
@@ -897,6 +893,58 @@ struct CodexModelsView: View {
         .settingsSurface()
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var hermesProtocolMenu: some View {
+        let server = api.nativeAuthScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let target = editingID
+        let protocols = [("chat_completions", "Chat Completions"), ("codex_responses", "Responses API"), ("anthropic_messages", "Anthropic Messages")]
+        var tree = NativeMenuTree()
+        for (id, title) in protocols {
+            tree.item("protocol." + id, title, checked: hermesAPIMode == id) { hermesAPIMode = id }
+        }
+        return PersistentNativeMenu(scope: server + "|protocol|" + (target ?? ""), tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && api.nativeAuthScope == server && editingID == target && api.engineID == "hermes"
+        }, accessibilityTitle: L10n.text("Протокол API")) {
+            HStack(spacing: 4) {
+                Text(verbatim: protocols.first(where: { $0.0 == hermesAPIMode })?.1 ?? hermesAPIMode)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }.foregroundStyle(AppTheme.accent)
+        }
+    }
+
+    private func managedProviderActions(_ group: ProviderGroup, info: CodexJSON) -> some View {
+        let server = api.nativeAuthScope
+        let target = info["id"] as? String ?? group.id
+        let profile = EngineRegistry.shared.activeProfile?.id
+        let engine = api.engineID
+        let scope = server + "|provider|" + target
+        func current() -> CodexJSON? {
+            guard api.nativeAuthScope == server, EngineRegistry.shared.activeProfile?.id == profile,
+                  api.engineID == engine, api.isNetworkActive, !api.busy else { return nil }
+            let rows = engine == "hermes" ? api.hermesProviders : api.customProviders
+            return rows.first { ($0["id"] as? String) == target && (engine != "hermes" || $0["editable"] as? Bool == true) }
+        }
+        var tree = NativeMenuTree()
+        if engine == "hermes", info["active"] as? Bool != true {
+            tree.item("provider.default", CatalogLanguage.text("Использовать по умолчанию", "Use as default", "Використовувати за замовчуванням"), symbol: "checkmark.circle") {
+                guard let current = current(), current["active"] as? Bool != true else { return }
+                api.run { try await api.selectHermesProvider(target) }
+            }
+        }
+        tree.item("provider.edit", L10n.text("Редактировать провайдера"), symbol: "pencil") {
+            if let current = current() { openEditor(current) }
+        }
+        tree.item("provider.keys", L10n.text("API-ключи"), symbol: "key.horizontal") {
+            if let current = current() { openEditor(current, keyOnly: true) }
+        }
+        tree.item("provider.delete", L10n.text("Удалить провайдера"), symbol: "trash", destructive: true) {
+            if current() != nil { deletingID = target; confirmDelete = true }
+        }
+        return PersistentNativeMenu(scope: scope, tree: tree, accessibilityTitle: L10n.text("Редактировать провайдера"), enabled: !api.busy && api.isNetworkActive) {
+            ModelProviderMenuIcon()
+        }
     }
 
     private func openEditor(_ provider: CodexJSON?, keyOnly: Bool = false) {
@@ -953,7 +1001,10 @@ struct CodexModelsView: View {
 struct CodexModelMenu: View {
     @Environment(\.paletteRevision) private var paletteRevision
     @EnvironmentObject private var api: CodexGateway
+    @EnvironmentObject private var store: AppStore
+    @State private var voiceConsent: ChatVoiceConsentRequest?
     @State private var reasoningRequest: ReasoningSliderRequest?
+    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
     private struct ReviewerOption: Equatable {
         let id: String
         let provider: String
@@ -1000,11 +1051,30 @@ struct CodexModelMenu: View {
     @Binding var nativeMode: NativeChatAccessMode
     var accessLocked = false
     var chatScope = ""
+    var bookProject: String? = nil
     var actionScopeIsCurrent: () -> Bool = { false }
     var onRename: () -> Void = {}
     var onRemove: () -> Void = {}
 
     private var locked: Bool { api.busy || turnRunning }
+
+    private var projectBookScope: ChatProjectBookScope? {
+        guard api.ready, api.isNetworkActive, api.workspaceToolsSupported, !api.nativeAuthScope.isEmpty,
+              let bookProject, ProjectLayout.path(bookProject) == bookProject,
+              ProjectLayout.isDirectChild(bookProject, root: api.cwd), bookProject == reviewDirectory,
+              actionScopeIsCurrent() else { return nil }
+        return .init(auth: api.nativeAuthScope, project: bookProject, chat: chatScope + "|" + reviewChat)
+    }
+    private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected && actionScopeIsCurrent() }
+    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
+        guard currentProjectBook(expected), !Task.isCancelled, !enable || (!locked && !accessLocked) else { throw CancellationError() }
+        var params: CodexJSON = ["project": expected.project, "action": enable ? "enable" : "status"]
+        if enable { params["confirmed"] = true }
+        let result = try await api.call("workspace/obsidianVault", params, allowWakeRetry: false)
+        guard currentProjectBook(expected), !Task.isCancelled,
+              let receipt = ProjectBookReceipt.parse(project: expected.project, response: result) else { throw WorkspaceError.unavailable }
+        return receipt
+    }
     private var levels: [String] { ReasoningDepth.ordered(api.levels) }
     private var readAccessTitle: String {
         api.engineID == "claude" ? CatalogLanguage.text("Планирование · Plan", "Planning · Plan", "Планування · Plan")
@@ -1355,6 +1425,10 @@ struct CodexModelMenu: View {
                     }
                 }
             }
+            ChatVoiceModelMenu(store: store, scope: scope, currentScope: { reviewerScope }, canAct: { actionScopeIsCurrent() && !locked && !accessLocked }, onVoiceStudioConsent: { snapshot, model, voice in
+                guard reviewerScope == scope, actionScopeIsCurrent(), !locked, !accessLocked else { return }
+                voiceConsent = ChatVoiceConsentRequest(snapshot: snapshot, model: model, voice: voice, chatScope: scope, runtimeScope: store.voiceStudioRuntimeScope)
+            }).append(to: &modelMenu, enabled: !locked && !accessLocked)
             if !levels.isEmpty {
                 modelMenu.item("reasoning", ReasoningDepth.title, symbol: "slider.horizontal.3",
                                enabled: !locked, action: openReasoningSlider)
@@ -1395,6 +1469,7 @@ struct CodexModelMenu: View {
             }
         }
         tree.section { management in
+            projectBookMenu.append(to: &management, scope: projectBookScope, enabled: !locked && !accessLocked, current: currentProjectBook)
             management.item("chat.rename", L10n.text("Переименовать чат"), symbol: "pencil", enabled: canManageChat && !locked) {
                 guard canManageChat, !locked, reviewerScope == scope else { return }
                 onRename()
@@ -1411,7 +1486,13 @@ struct CodexModelMenu: View {
 
     var body: some View {
         PersistentNativeMenu(scope: reviewerScope, tree: chatMenuTree,
-                             accessibilityTitle: L10n.text("Модель и режим")) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+                             accessibilityTitle: L10n.text("Модель и режим"), onOpen: {
+            let scope = projectBookScope
+            Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
+        }) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+        .modifier(ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
+            current: currentProjectBook, request: requestProjectBook))
+        .modifier(ChatVoiceConsentControls(request: $voiceConsent, store: store, currentScope: { reviewerScope }, available: { actionScopeIsCurrent() && !locked && !accessLocked }))
         .task(id: reviewerScope + "|" + String(api.egmNativeSupported) + "|" + String(api.isNetworkActive) + "|" + String(api.ready)) {
             await loadReviewers()
         }

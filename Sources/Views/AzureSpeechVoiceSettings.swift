@@ -69,9 +69,9 @@ struct AzureSpeechVoiceSettings: View {
     private var credentialSection: some View {
         Section {
             IntegrationCredentialStatus(configured: store.azureSpeechKeyPresent)
-            Picker(t("Регион ресурса", "Resource region", "Регіон ресурсу"), selection: $region) {
-                ForEach(AzureSpeechRegion.allCases) { item in Text(verbatim: item.rawValue).tag(item) }
-            }.disabled(working)
+            persistentValuePicker(scope: store.menuReceiptScope + "|azure-region",
+                currentScope: { store.menuReceiptScope + "|azure-region" }, title: t("Регион ресурса", "Resource region", "Регіон ресурсу"),
+                choices: AzureSpeechRegion.allCases.map { ($0, $0.rawValue) }, selection: $region, enabled: !working, validChoice: { _ in !working })
             IntegrationCredentialField(text: $key, saved: store.azureSpeechKeyPresent)
             Button { connect() } label: {
                 IntegrationCredentialActionLabel(title: IntegrationCredentialActionLabel.connect(saved: store.azureSpeechKeyPresent), busy: working)
@@ -103,12 +103,14 @@ struct AzureSpeechVoiceSettings: View {
             ForEach(AzureSpeechVoiceClient.supportedLanguages, id: \.self) { language in
                 let voices = store.azureSpeechVoices.filter { $0.language == language }
                 if !voices.isEmpty {
-                    Picker(languageTitle(language), selection: Binding(
-                        get: { store.azureSpeechVoiceIDs[language] ?? "" },
-                        set: { store.azureSpeechVoiceIDs[language] = $0; stopPreview() }
-                    )) {
-                        ForEach(voices) { voice in Text(verbatim: voice.name + " · " + voice.locale).tag(voice.shortName) }
-                    }.disabled(working)
+                    persistentValuePicker(scope: store.menuReceiptScope + "|azure-voice|" + language,
+                        currentScope: { store.menuReceiptScope + "|azure-voice|" + language }, title: languageTitle(language),
+                        choices: voices.map { ($0.shortName, $0.name + " · " + $0.locale) }, selection: Binding(
+                            get: { store.azureSpeechVoiceIDs[language] ?? "" },
+                            set: { store.azureSpeechVoiceIDs[language] = $0; stopPreview() }
+                        ), enabled: !working, validChoice: { id in
+                            !working && store.azureSpeechVoices.contains(where: { $0.language == language && $0.shortName == id })
+                        })
                 }
             }
             Button { refresh() } label: {
@@ -125,11 +127,10 @@ struct AzureSpeechVoiceSettings: View {
                     .tint(AppTheme.accent).disabled(working)
             }
 
-            Picker(t("Язык примера", "Preview language", "Мова прикладу"), selection: $previewLanguage) {
-                ForEach(AzureSpeechVoiceClient.supportedLanguages, id: \.self) { language in
-                    Text(verbatim: languageTitle(language)).tag(language)
-                }
-            }.disabled(working)
+            persistentValuePicker(scope: store.menuReceiptScope + "|azure-preview-language",
+                currentScope: { store.menuReceiptScope + "|azure-preview-language" }, title: t("Язык примера", "Preview language", "Мова прикладу"),
+                choices: AzureSpeechVoiceClient.supportedLanguages.map { ($0, languageTitle($0)) }, selection: $previewLanguage,
+                enabled: !working, validChoice: { _ in !working })
             Button {
                 if sampleAudio.isPlaying { stopPreview() }
                 else { preview() }

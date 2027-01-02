@@ -120,17 +120,29 @@ enum CLIHubCatalog {
     static func shell(_ script: String) -> String { "sh -c " + quote(script) }
 
     static func inventory(engine: String) -> String {
+        guard ManagedCLIHubInventory.engines.contains(engine) else { return shell("exit 1") }
         let items = tools.filter(\.canInstall).map { quote($0.id + ":" + $0.executable) }.joined(separator: " ")
         return shell("""
         base="$HOME/.local/share/openedchat/cli-hub"
         /usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) agent-skills >/dev/null || exit 1
         for item in \(items); do
           slug=${item%%:*}; executable=${item#*:}
-          [ -f "$base/$slug/.opened-ready" ] || continue
-          state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) "cli-hub:$slug") || continue
-          if printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_INSTALLED=1; then
-            printf 'OPENED_CLI_FOUND=%s\\n' "$slug"
+          result=unverified
+          if [ ! -e "$base/$slug" ] && [ ! -L "$base/$slug" ]; then
+            result=not-installed
+          elif [ -f "$base/$slug/.opened-ready" ]; then
+            state=$(/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" status \(engine) "cli-hub:$slug") || state=""
+            if printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_INSTALLED=1; then
+              printf 'OPENED_CLI_FOUND=%s\\n' "$slug"
+              if printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_ENABLED=0; then result=disabled
+              elif printf '%s\\n' "$state" | grep -Fxq OPENED_INTEGRATION_ENABLED=1; then
+                if printf '%s\\n' "$state" | grep -Fxq OPENED_ISOLATION=ready; then result=installed
+                elif printf '%s\\n' "$state" | grep -Fxq OPENED_ISOLATION=network-shared; then result=network-shared
+                else result=unavailable; fi
+              fi
+            fi
           fi
+          printf 'OPENED_CLI_STATE=%s=%s\\n' "$slug" "$result"
         done
         echo OPENED_CLI_INVENTORY_OK
         """)
@@ -297,5 +309,33 @@ enum CLIHubCatalog {
         du -sk "$target" 2>/dev/null | awk '{print "OPENED_CLI_INSTALLED_KIB=" $1}' || true
         echo OPENED_CLI_INSTALL_OK
         """)
+    }
+}
+
+
+enum ManagedCLIHubInventory {
+    static let engines = ["opencode", "opencode-free", "codex", "claude", "hermes", "ensemble"]
+    enum State: String, CaseIterable {
+        case installed, disabled, unavailable, unverified
+        case notInstalled = "not-installed"
+        case networkShared = "network-shared"
+
+        var verifiedInstalled: Bool {
+            [.installed, .networkShared, .disabled, .unavailable].contains(self)
+        }
+    }
+
+    static func parse(_ output: String) -> [String: State]? {
+        let known = Set(CLIHubCatalog.tools.filter(\.canInstall).map(\.id))
+        let lines = output.components(separatedBy: .newlines)
+        guard lines.filter({ $0 == "OPENED_CLI_INVENTORY_OK" }).count == 1 else { return nil }
+        var results: [String: State] = [:]
+        for line in lines where line.hasPrefix("OPENED_CLI_STATE=") {
+            let parts = line.dropFirst("OPENED_CLI_STATE=".count).split(separator: "=", omittingEmptySubsequences: false)
+            guard parts.count == 2, known.contains(String(parts[0])),
+                  results[String(parts[0])] == nil, let state = State(rawValue: String(parts[1])) else { return nil }
+            results[String(parts[0])] = state
+        }
+        return Set(results.keys) == known ? results : nil
     }
 }

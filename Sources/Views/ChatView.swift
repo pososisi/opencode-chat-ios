@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
+import AVFoundation
 
 struct ChatView: View {
     @Environment(\.paletteRevision) private var paletteRevision
@@ -29,6 +30,7 @@ struct ChatView: View {
     @State private var isTranscriptDropTargeted = false
     private var dropHighlighted: Bool { (isDropTargeted || isTranscriptDropTargeted) && !isLoadingAttachments }
     @State private var showDocumentPicker = false
+    @State private var workflowScope: ChatProjectBookScope?
     @State private var showPhotoPicker = false
     @State private var showAttachmentPopup = false
     @State private var showCamera = false
@@ -55,6 +57,7 @@ struct ChatView: View {
     @State private var switchingAccess = false
     @AppStorage(EngineRegistry.shared.activeProfile?.storageKey(OpenCodeAgentMode.defaultPlanKey) ?? OpenCodeAgentMode.defaultPlanKey) private var planByDefault = false
     @State private var reasoningRequest: ReasoningSliderRequest?
+    @State private var voiceConsent: ChatVoiceConsentRequest?
     @State private var normalVariantsBeforeFast: [String: String] = [:]
     @State private var showProcess = false
     @State private var showProcessHistory = false
@@ -89,6 +92,11 @@ struct ChatView: View {
     @State private var runningShell: String?
     @State private var pickedMentions: Set<String> = []
     @StateObject private var voiceNotes = VoiceMessageRecorder()
+    @StateObject private var projectBookMenu = ChatProjectBookMenuState()
+    @State private var voiceNoteRevision = 0
+    @ObservedObject private var agentVoiceReplies = AgentVoiceReplies.shared
+    @State private var agentVoiceObservedScope = ""
+    @State private var agentVoiceObservedConversation = ""
     @FocusState private var composerFocused: Bool
 
     private let maxAttachmentBytes = 20 * 1024 * 1024
@@ -584,7 +592,12 @@ struct ChatView: View {
                     await store.syncProjectInstructions(sessionID: activeID, session: currentSession)
                 }
             }
-            .task(id: activeID) { reloadProcessHistory() }
+            .task(id: activeID) { reloadProcessHistory(); if !isPreparingSession { recoverPendingVoiceNotes() } }
+            .onChange(of: store.menuReceiptScope) { _ in
+                outgoing.removeAll { $0.voiceNote != nil }
+                failures.removeAll { $0.voiceNote != nil }
+                recoverPendingVoiceNotes()
+            }
             // Only a visible chat performs the finite late-reply reconciliation.
             // The busy flag is part of the key so the task starts after the
             // current send has relinquished the transcript, not during it.
@@ -593,22 +606,29 @@ struct ChatView: View {
                       let notice = store.replyDeliveryNotices[activeID] else { return }
                 await store.recoverCompletedReply(sessionID: activeID, noticeID: notice.id)
             }
-            .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory() }
+            .onChange(of: store.messagesBySession[activeID]) { _ in reloadProcessHistory(); observeAgentVoiceReplies() }
+            .onChange(of: agentVoiceReplies.revision) { _ in observeAgentVoiceReplies() }
+            .onChange(of: activeID) { _ in observeAgentVoiceReplies() }
+            .onChange(of: store.menuReceiptScope) { _ in observeAgentVoiceReplies() }
             .onChange(of: progress?.state) { _ in reloadProcessHistory() }
             .onChange(of: isBusy) { busy in
                 if busy {
                     isPreparingSession = false
                     voiceNotes.cancel()
-                }
+                } else { observeAgentVoiceReplies() }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .openedVoiceNoteChanged)) { _ in voiceNoteRevision &+= 1 }
             .onChange(of: voiceNotes.busy) { recording in
                 if recording {
+                    cancelAgentVoiceReplies()
                     NotificationCenter.default.post(name: .openedVoicePlaybackStop, object: nil)
                     composerFocused = false; showAttachmentPopup = false
-                }
+                } else { observeAgentVoiceReplies() }
             }
             .onChange(of: scenePhase) { phase in
+                if phase != .active { cancelAgentVoiceReplies() }
                 if phase == .background { voiceNotes.cancel() }
+                if phase == .active { observeAgentVoiceReplies() }
             }
             .onChange(of: selectedProcessID) { key in
                 processDetailTask?.cancel()
@@ -643,11 +663,14 @@ struct ChatView: View {
                 }
             }
             .onAppear {
+                observeAgentVoiceReplies()
                 guard !registeredInChat else { return }
                 registeredInChat = true
                 ChatPresence.shared.enterChat()
+                recoverPendingVoiceNotes()
             }
             .onDisappear {
+                cancelAgentVoiceReplies()
                 voiceNotes.cancel()
                 historyTask?.cancel()
                 processDetailTask?.cancel()
@@ -657,6 +680,54 @@ struct ChatView: View {
                 registeredInChat = false
                 ChatPresence.shared.leaveChat()
             }
+    }
+
+    private func cancelAgentVoiceReplies() {
+        agentVoiceReplies.cancel(scope: agentVoiceObservedScope, conversationID: agentVoiceObservedConversation)
+    }
+
+    private func agentVoiceIsCurrent(scope: String, conversationID: String) -> Bool {
+        scenePhase == .active && !isDraft && !isBusy &&
+            store.isNetworkActive && scope == store.menuReceiptScope &&
+            conversationID == activeID && !voiceNotes.busy
+    }
+
+    private func observeAgentVoiceReplies() {
+        let scope = store.menuReceiptScope, conversation = activeID
+        if scope != agentVoiceObservedScope || conversation != agentVoiceObservedConversation {
+            cancelAgentVoiceReplies()
+            agentVoiceObservedScope = scope
+            agentVoiceObservedConversation = conversation
+        }
+        guard agentVoiceIsCurrent(scope: scope, conversationID: conversation),
+              agentVoiceReplies.enabled(scope: scope, conversationID: conversation),
+              let authoritative = store.messagesBySession[conversation] else { return }
+        // One actual final assistant message per user turn; a tool-only or
+        // failed terminal item does not promote preceding planning text.
+        var candidates: [AgentVoiceReplyCandidate] = []
+        var last: OpenCodeMessage?
+        var sawUser = false
+        func appendFinal() {
+            guard sawUser, let message = last, message.isFinished, message.effectiveError == nil,
+                  !message.isTerminalError, !message.hasRunningTool, (message.files ?? []).isEmpty,
+                  !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "") else { return }
+            let display = message.displayText
+            if !AgentActionMarker.speakRequests(in: display).isEmpty ||
+                VoiceStudioReferenceRequest.extract(display).request != nil { return }
+            let menu = OpenedMenuRequest.extract(display)
+            let memory = AgentMemoryRequest.extract(menu.text)
+            let videos = ProjectVideoRequest.extract(memory.text)
+            let attachments = ProjectAttachmentRequest.extract(videos.text)
+            let text = XtoolChatRequest.stripping(from: AgentActionMarker.stripping(from: attachments.text))
+            candidates.append(AgentVoiceReplyCandidate(messageID: message.id, text: text, isFinal: true))
+        }
+        for message in authoritative {
+            if message.isUser { appendFinal(); sawUser = true; last = nil }
+            else if sawUser && message.isAssistant { last = message }
+        }
+        appendFinal()
+        agentVoiceReplies.observe(scope: scope, conversationID: conversation, candidates: candidates, store: store,
+            isCurrent: { agentVoiceIsCurrent(scope: scope, conversationID: conversation) })
     }
 
     private func scheduleDraftSave() {
@@ -745,6 +816,17 @@ struct ChatView: View {
                     if value == nil || reasoningVariants.contains(where: { $0.id == value }) {
                         if currentSession.model?.variant != value { selectVariant(value) }
                     }
+                }
+            }
+            .sheet(isPresented: Binding(get: { workflowScope != nil }, set: { if !$0 { workflowScope = nil } })) {
+                if let expected = workflowScope {
+                    ToolWorkflowPicker(api: nil, project: expected.project, current: {
+                        currentProjectBook(expected) && !isBusy && !isPreparingSession
+                    }, onDraft: { prompt in
+                        guard currentProjectBook(expected), !isBusy, !isPreparingSession else { return }
+                        draft = prompt + (draft.isEmpty ? "" : "\n\n" + draft)
+                    })
+                    .environmentObject(store)
                 }
             }
             .sheet(isPresented: $showProcess) {
@@ -924,14 +1006,24 @@ struct ChatView: View {
 
     private var outgoingBubbles: some View {
         ForEach(outgoing.filter { item in
-            !messages.contains { item.matches($0) }
+            !messages.contains { item.matches($0, scope: store.menuReceiptScope, conversationID: activeID) }
         }) { item in
             VStack(alignment: .trailing, spacing: 6) {
-                ForEach(item.files.filter { $0.mimeType.hasPrefix("audio/") }) { file in
-                    SentVoiceMessageTile(name: file.name, data: file.data)
-                        .disabled(voiceNotes.busy)
+                if let note = item.voiceNote {
+                    openCodeVoiceTile(note, isUser: true)
+                } else {
+                    // Raw audio imports are ordinary attachments, not a
+                    // generated voice note; preserve their typed text.
+                    ForEach(item.files.filter { $0.mimeType.hasPrefix("audio/") }) { file in
+                        let scope = voiceScope
+                        SentVoiceMessageTile(name: file.name, data: file.data, isCurrentScope: { voiceScope == scope })
+                            .disabled(voiceNotes.busy)
+                    }
+                    let files = item.files.filter { !$0.mimeType.hasPrefix("audio/") }.map(\.name)
+                    if !item.text.isEmpty || !files.isEmpty {
+                        MessageBubble(isUser: true, files: files, text: item.text)
+                    }
                 }
-                MessageBubble(isUser: true, files: item.files.filter { !$0.mimeType.hasPrefix("audio/") }.map(\.name), text: item.text)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .id(item.id)
@@ -955,6 +1047,32 @@ struct ChatView: View {
         }
     }
 
+    private func isFinalVoiceReferenceRow(_ message: OpenCodeMessage) -> Bool {
+        guard message.isAssistant, message.isFinished, message.effectiveError == nil,
+              !message.isTerminalError, !message.hasRunningTool, (message.files ?? []).isEmpty,
+              !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? ""),
+              let authoritative = store.messagesBySession[activeID],
+              let index = authoritative.firstIndex(where: { $0.id == message.id && $0 == message }),
+              authoritative[..<index].contains(where: \.isUser) else { return false }
+        return !authoritative.dropFirst(index + 1).prefix(while: { !$0.isUser }).contains(where: \.isAssistant)
+    }
+
+    private func voiceReferenceCandidate(before message: OpenCodeMessage) -> VoiceStudioReferenceCandidate? {
+        guard isFinalVoiceReferenceRow(message), let authoritative = store.messagesBySession[activeID],
+              let index = authoritative.firstIndex(where: { $0.id == message.id }) else { return nil }
+        let scope = store.menuReceiptScope
+        for previous in authoritative[..<index].reversed() where previous.isUser && (previous.files ?? []).isEmpty {
+            let transcript = previous.rawDisplayText
+            if let note = VoiceNoteStore.recordForOpenCodeUser(scope: scope, conversationID: activeID,
+                                                               messageID: previous.id, text: transcript),
+               !note.isPending, note.accepted, note.belongsTo(scope: scope, conversationID: activeID),
+               note.matchesTranscript(transcript) {
+                return VoiceStudioReferenceCandidate(record: note, transcript: transcript)
+            }
+        }
+        return nil
+    }
+
     private func messageRowBody(_ message: OpenCodeMessage) -> some View {
         // `displayText` joins the content parts and scans for agent markers.
         // Read it once per row instead of once per check: on a long answer the
@@ -964,25 +1082,44 @@ struct ChatView: View {
                   let index = messages.firstIndex(where: { $0.id == message.id }) else { return nil }
             return messages[..<index].last(where: \.isUser)?.model
         }()
+        let _ = voiceNoteRevision
         let displayText = message.displayText
+        let reference = isFinalVoiceReferenceRow(message) ? VoiceStudioReferenceRequest.extract(displayText)
+            : (text: displayText, request: nil)
+        let note = message.isUser
+            ? ((message.files ?? []).isEmpty ? VoiceNoteStore.recordForOpenCodeUser(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id, text: message.rawDisplayText) : nil)
+            : (reference.request == nil ? agentVoiceReplies.record(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) : nil)
+        let legacyVoiceFile: MessageFile? = {
+            guard message.isUser, note == nil, LegacyVoiceNoteDisplay.isStandaloneCaption(displayText),
+                  let files = message.files, files.count == 1,
+                  let file = files.first, LegacyVoiceNoteDisplay.recorderFilename(file.displayName),
+                  ["audio/mp4", "audio/x-m4a", "audio/m4a"].contains(file.mime ?? ""), file.hasInlineMedia else { return nil }
+            return file
+        }()
         let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
-            ? OpenedMenuRequest.extract(displayText) : (text: displayText, requests: [])
+            ? OpenedMenuRequest.extract(reference.text) : (text: reference.text, requests: [])
         let memory = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
         let videos = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
+        let attachments = message.isAssistant && message.isFinished && message.effectiveError == nil
+            && !message.isTerminalError && !message.hasRunningTool
+            && !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "")
+            ? ProjectAttachmentRequest.extract(videos.text) : (text: videos.text, requests: [])
+        let attachmentScope = projectBookScope
+        let attachmentProfile = EngineRegistry.shared.activeProfile?.id
         let text = message.isUser ? displayText
-            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: videos.text)
-                ? AgentActionMarker.stripping(from: videos.text) : videos.text)
+            : XtoolChatRequest.stripping(from: AgentActionMarker.containsAny(in: attachments.text)
+                ? AgentActionMarker.stripping(from: attachments.text) : attachments.text)
         let hasText = message.isUser
             ? !text.isEmpty
             : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let inlineMedia = message.isUser ? (message.files ?? []).filter { $0.inlineMediaURI != nil } : []
-        let hasContent = hasText || (message.files ?? []).contains { !message.isUser || $0.inlineMediaURI == nil }
+        let inlineMedia = message.isUser ? (message.files ?? []).filter { $0.hasInlineMedia } : []
+        let hasContent = hasText || (message.files ?? []).contains { !message.isUser || !$0.hasInlineMedia }
         let workflowRequest = message.isUser
             ? nil
             : AgentActionMarker.githubWorkflowRequest(in: displayText)
-        let speakTexts = message.isUser
+        let speakTexts = message.isUser || reference.request != nil
             ? []
             : AgentActionMarker.speakRequests(in: displayText)
         let imagePrompts = message.isUser
@@ -1007,26 +1144,70 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if !inlineMedia.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(Array(inlineMedia.enumerated()), id: \.offset) { _, file in
-                            OpenCodeSentMediaTile(file: file).disabled(voiceNotes.busy)
+            if let note {
+                if !message.isUser {
+                    ModelAttributionCaption(label: MessageModelLabel.title(engine: openedEngineLabel, model: message.model?.id ?? priorModel?.id))
+                }
+                openCodeVoiceTile(note, isUser: message.isUser)
+            } else if let legacyVoiceFile {
+                let scope = voiceScope
+                LegacyInlineVoiceBubble(file: legacyVoiceFile, caption: displayText,
+                                        scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id,
+                                        isCurrentScope: { voiceScope == scope })
+                    .disabled(voiceNotes.busy)
+            } else {
+                if !inlineMedia.isEmpty {
+                    let scope = voiceScope
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(Array(inlineMedia.enumerated()), id: \.offset) { _, file in
+                                OpenCodeSentMediaTile(file: file, isCurrentScope: { voiceScope == scope }).disabled(voiceNotes.busy)
+                            }
                         }
                     }
+                    .frame(maxWidth: 320, alignment: .trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: 320, alignment: .trailing)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                if hasContent {
+                    MessageBubble(
+                        message: message,
+                        text: text,
+                        engineLabel: openedEngineLabel,
+                        requestedModel: priorModel
+                    )
+                } else if message.isAssistant && !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ModelAttributionCaption(label: MessageModelLabel.title(engine: openedEngineLabel, model: message.model?.id ?? priorModel?.id))
+                }
             }
-            if hasContent {
-                MessageBubble(
-                    message: message,
-                    text: text,
-                    engineLabel: openedEngineLabel,
-                    requestedModel: priorModel
-                )
-            } else if message.isAssistant && !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ModelAttributionCaption(label: MessageModelLabel.title(engine: openedEngineLabel, model: message.model?.id ?? priorModel?.id))
+            if let request = reference.request {
+                let capturedScope = voiceScope
+                let capturedCandidate = voiceReferenceCandidate(before: message)
+                VoiceStudioReferenceCard(request: request, candidate: capturedCandidate,
+                    scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id,
+                    isCurrentScope: { voiceScope == capturedScope && !isBusy && !isPreparingSession &&
+                        !voiceNotes.busy && isFinalVoiceReferenceRow(message) &&
+                        voiceReferenceCandidate(before: message) == capturedCandidate })
+                    .id(capturedScope + ":" + message.id)
+                    .environmentObject(store)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if reference.request == nil, !message.isUser, note == nil, let offer = agentVoiceReplies.offer(scope: store.menuReceiptScope, conversationID: activeID),
+               offer.messageID == message.id {
+                AgentVoiceSetupCard(offer: offer)
+                    .frame(maxWidth: 320, alignment: .leading)
+            }
+
+            if reference.request == nil, message.isAssistant, note == nil, agentVoiceReplies.failed(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) {
+                let scope = store.menuReceiptScope
+                let conversation = activeID
+                let viewScope = voiceScope
+                AgentVoiceRetryCard {
+                    agentVoiceReplies.retry(scope: scope, conversationID: conversation,
+                        candidate: AgentVoiceReplyCandidate(messageID: message.id, text: text, isFinal: true),
+                        store: store, isCurrent: { voiceScope == viewScope })
+                }
+                .frame(maxWidth: 320, alignment: .leading)
             }
 
             if CodemagicConnectMarker.contains(in: displayText), canOfferCodemagic {
@@ -1061,7 +1242,11 @@ struct ChatView: View {
             }
 
             ForEach(memory.requests) { request in
-                AgentMemoryCard(request: request, api: nil, messageID: activeID + ":" + message.id) { receipt in
+                AgentMemoryCard(request: request, api: nil, messageID: activeID + ":" + message.id,
+                    projectDirectory: attachmentScope?.project, projectSessionID: activeID,
+                    projectIsCurrent: { attachmentScope != nil && projectBookScope == attachmentScope
+                        && attachmentProfile != nil && EngineRegistry.shared.activeProfile?.id == attachmentProfile
+                        && currentSession.agent != OpenCodeAgentMode.plan.rawValue && !isBusy && !isPreparingSession }) { receipt in
                     if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isBusy {
                         draft = receipt
                         send()
@@ -1083,6 +1268,16 @@ struct ChatView: View {
             ForEach(videos.requests, id: \.self) { request in
                 if request.reference != nil || project != nil {
                     ProjectVideoCard(request: request, directory: project?.canonical ?? "", api: nil)
+                        .frame(maxWidth: 320, alignment: .leading)
+                }
+            }
+
+            if let attachmentScope {
+                ForEach(attachments.requests, id: \.self) { request in
+                    ProjectAttachmentCard(request: request, directory: attachmentScope.project, api: nil,
+                        scope: attachmentScope.auth + "|" + attachmentScope.project + "|" + attachmentScope.chat + "|" + (attachmentProfile?.uuidString ?? ""),
+                        isCurrent: { attachmentProfile != nil && EngineRegistry.shared.activeProfile?.id == attachmentProfile
+                            && projectBookScope == attachmentScope })
                         .frame(maxWidth: 320, alignment: .leading)
                 }
             }
@@ -1172,10 +1367,19 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func openCodeVoiceTile(_ note: VoiceNoteRecord, isUser: Bool) -> some View {
+        let scope = voiceScope
+        return ScopedVoiceNoteBubble(record: note, isUser: isUser, isCurrentScope: { voiceScope == scope })
+            .disabled(voiceNotes.busy)
+            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
     private func failedRow(_ item: FailedMessage) -> some View {
-        FailedBubble(message: item) {
+        let scope = voiceScope
+        return FailedBubble(message: item, isCurrentScope: { voiceScope == scope }) {
             retry(item)
         } onDelete: {
+            if let note = item.voiceNote { VoiceNoteStore.remove(note) }
             failures.removeAll { $0.id == item.id }
         }
     }
@@ -1215,6 +1419,20 @@ struct ChatView: View {
 
     private var chatMenuScope: String { store.menuReceiptScope + "|" + activeID }
 
+    private var projectBookScope: ChatProjectBookScope? {
+        guard store.connection != nil, store.isNetworkActive, !store.menuReceiptScope.isEmpty,
+              let directory = project?.canonical, sessionDirectory == directory,
+              store.visibleProjects.contains(where: { $0.canonical == directory }) else { return nil }
+        return .init(auth: store.menuReceiptScope, project: directory, chat: activeID)
+    }
+    private func currentProjectBook(_ expected: ChatProjectBookScope) -> Bool { projectBookScope == expected }
+    private func requestProjectBook(_ expected: ChatProjectBookScope, enable: Bool) async throws -> ProjectBookReceipt {
+        guard currentProjectBook(expected), !Task.isCancelled, !enable || (!isBusy && !isPreparingSession) else { throw CancellationError() }
+        let result = try await store.obsidianVault(project: expected.project, enable: enable, expectedScope: expected.auth)
+        guard currentProjectBook(expected), !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
     private var topBar: some View {
         ChatHeaderChrome(
             title: currentSession.displayTitle,
@@ -1224,7 +1442,13 @@ struct ChatView: View {
             onBack: { dismiss() }
         ) {
             PersistentNativeMenu(scope: chatMenuScope, tree: chatMenu,
-                accessibilityTitle: L10n.text("Ещё")) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+                accessibilityTitle: L10n.text("Ещё"), onOpen: {
+                    let scope = projectBookScope
+                    Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
+                }) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
+                .modifier(ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
+                    current: currentProjectBook, request: requestProjectBook))
+                .modifier(ChatVoiceConsentControls(request: $voiceConsent, store: store, currentScope: { chatMenuScope }, available: { !isBusy && !isPreparingSession && !voiceNotes.busy }))
         }
     }
 
@@ -1656,6 +1880,10 @@ struct ChatView: View {
         var tree = NativeMenuTree()
         let available = !switchingVariant && !isBusy
         let scope = chatMenuScope
+        let voiceMenu = ChatVoiceModelMenu(store: store, scope: scope, currentScope: { chatMenuScope }, canAct: { !switchingVariant && !isBusy && !isPreparingSession && !voiceNotes.busy }, onVoiceStudioConsent: { snapshot, model, voice in
+            guard chatMenuScope == scope, !isBusy, !isPreparingSession, !voiceNotes.busy else { return }
+            voiceConsent = ChatVoiceConsentRequest(snapshot: snapshot, model: model, voice: voice, chatScope: scope, runtimeScope: store.voiceStudioRuntimeScope)
+        })
         tree.section { modelMenu in
             if store.isOpenCodeFree {
                 modelMenu.submenu(CatalogLanguage.text("Приоритет", "Priority", "Пріоритет") + " · " + store.omniRouteMode(currentSession.model).label,
@@ -1669,6 +1897,7 @@ struct ChatView: View {
                             }
                     }
                 }
+                voiceMenu.append(to: &modelMenu, enabled: available && !isPreparingSession && !voiceNotes.busy)
             } else {
                 OpenCodeInlineModelMenu(
                     models: scopedSessionModels.filter { ($0.enabled ?? true) && store.isModelEnabled($0) },
@@ -1690,6 +1919,7 @@ struct ChatView: View {
                         }
                     }
                 ).append(to: &modelMenu, enabled: available)
+                voiceMenu.append(to: &modelMenu, enabled: available && !isPreparingSession && !voiceNotes.busy)
 
                 if !reasoningVariants.isEmpty {
                     modelMenu.item("reasoning", ReasoningDepth.title, symbol: "slider.horizontal.3",
@@ -1728,6 +1958,7 @@ struct ChatView: View {
             }
         }
         tree.section { management in
+            projectBookMenu.append(to: &management, scope: projectBookScope, enabled: !isBusy && !isPreparingSession, current: currentProjectBook)
             management.item("chat.rename", L10n.text("Переименовать чат"), symbol: "pencil", enabled: !isDraft) {
                 guard chatMenuScope == scope, !isDraft else { return }
                 newName = currentSession.displayTitle
@@ -1867,14 +2098,14 @@ struct ChatView: View {
                             if isPreparingSession {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(Color.black.opacity(0.65))
+                                    .tint(.white)
                             } else if activeAgentForm != nil && agentSubmitting {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(Color.black.opacity(0.65))
+                                    .tint(.white)
                             } else if activeAgentForm == nil && isBusy {
                                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(Color.black.opacity(0.76))
+                                    .fill(Color.white)
                                     .frame(width: 12, height: 12)
                             } else {
                                 Image(systemName: "arrow.up")
@@ -1947,7 +2178,7 @@ struct ChatView: View {
     }
 
     private var sendArrowColor: Color {
-        sendIsAccent ? Color(red: 0.08, green: 0.04, blue: 0.01) : Color.primary.opacity(0.34)
+        sendIsAccent ? .white : Color.white.opacity(0.34)
     }
 
     private var sendCircleShadow: Color {
@@ -2108,6 +2339,11 @@ struct ChatView: View {
         [
             ComposerAttachmentAction(id: "mention", title: L10n.text("@ — файл проекта"), symbol: "at") { insertComposerSymbol("@") },
             ComposerAttachmentAction(id: "commands", title: L10n.text("/ — команды"), symbol: "terminal") { insertComposerSymbol("/") },
+            ComposerAttachmentAction(id: "workflows", title: CatalogLanguage.text("Сценарии", "Workflows", "Сценарії"), symbol: "arrow.triangle.branch",
+                enabled: projectBookScope != nil && !isBusy && !isPreparingSession) {
+                    guard let scope = projectBookScope, currentProjectBook(scope), !isBusy, !isPreparingSession else { return }
+                    composerFocused = false; workflowScope = scope
+                },
             ComposerAttachmentAction(id: "shell", title: L10n.text("! — терминал проекта"), symbol: "chevron.left.forwardslash.chevron.right") { insertComposerSymbol("!") }
         ]
     }
@@ -2208,26 +2444,28 @@ struct ChatView: View {
 
     private func sendVoiceText(_ transcript: String) -> Bool {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard voiceSendAllowed, !text.isEmpty else { return false }
-        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: " ")
-        send(forcePrompt: true)
+        guard voiceSendAllowed, !text.isEmpty, attachments.isEmpty,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // Explicit text mode uses the ordinary prompt path, not a recording,
+        // a synthetic caption, or an attachment.
+        performSend(text: text, files: [], forcePrompt: true)
         return true
     }
 
     private func sendVoiceAudio(_ recording: VoiceMessageDraft) -> Bool {
-        guard voiceSendAllowed, !recording.data.isEmpty else { return false }
-        let attachment = PromptAttachment(name: recording.filename, mimeType: recording.mimeType, data: recording.data)
-        let previousCount = attachments.count
-        appendAttachments([attachment], errors: [])
-        guard attachments.count == previousCount + 1 else { return false }
-        let transcript = recording.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = CatalogLanguage.text("Голосовое сообщение", "Voice message", "Голосове повідомлення")
-        let text = transcript.isEmpty
-            ? label + "\n" + CatalogLanguage.text("Расшифровка недоступна; модель может не поддерживать аудио.", "Transcript unavailable; the model may not support audio.", "Розшифрування недоступне; модель може не підтримувати аудіо.")
-            : label + "\n" + CatalogLanguage.text("Расшифровка:", "Transcript:", "Розшифрування:") + " " + transcript
-        draft = [draft, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        send(forcePrompt: true)
-        return true
+        let text = recording.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = store.menuReceiptScope
+        guard voiceSendAllowed, !recording.data.isEmpty, !text.isEmpty, !scope.isEmpty,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else { return false }
+        do {
+            // Save only decodable, finite non-empty recordings. No playback or
+            // network audio request is needed to validate local AAC.
+            let decoder = try AVAudioPlayer(data: recording.data)
+            guard decoder.duration.isFinite, decoder.duration > 0 else { return false }
+            let record = try VoiceNoteStore.saveDraft(recording, scope: scope, conversationID: activeID)
+            performSend(text: text, files: [], forcePrompt: true, voiceNote: record, voiceRecordScope: scope)
+            return true
+        } catch { return false }
     }
 
     private func send(forcePrompt: Bool = false) {
@@ -2253,13 +2491,15 @@ struct ChatView: View {
         performSend(text: text, files: files, forcePrompt: forcePrompt)
     }
 
-    private func performSend(text: String, files: [PromptAttachment], forcePrompt: Bool = false) {
+    private func performSend(text: String, files: [PromptAttachment], forcePrompt: Bool = false,
+                             voiceNote: VoiceNoteRecord? = nil, voiceRecordScope: String? = nil) {
         wordLedger = ChatWordLedger()
         wordBaseline = Set(messages.map(\.id))
         chatScroll.follow()
         let kind: SubmissionKind = forcePrompt ? .prompt : submission(for: text)
+        let voiceFirst = voiceNote != nil && (currentSession.isDraft || (store.messagesBySession[activeID]?.isEmpty == true))
         let echo = OutgoingMessage(text: text, files: files,
-                                   baselineUserIDs: Set(messages.filter(\.isUser).map(\.id)))
+                                   baselineUserIDs: Set(messages.filter(\.isUser).map(\.id)), voiceNote: voiceNote)
 
         switch kind {
         case .prompt:
@@ -2287,6 +2527,11 @@ struct ChatView: View {
                 if sendAttemptID == attempt { isPreparingSession = false }
             }
             var session = pendingSession
+            var localNote = voiceNote
+            guard voiceNote == nil || voiceRecordScope == store.menuReceiptScope else {
+                outgoing.removeAll { $0.id == echo.id }
+                return
+            }
 
             if session.isDraft {
                 let project = store.projects.first { $0.id == session.projectID }
@@ -2300,12 +2545,34 @@ struct ChatView: View {
                     store.clearError()
                     outgoing.removeAll { $0.id == echo.id }
                     runningShell = nil
-                    failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt))
+                    failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt, voiceNote: localNote, voiceScope: voiceRecordScope, voiceConversationID: session.id))
                     return
+                }
+                guard sendAttemptID == attempt, activeID == pendingSession.id,
+                      voiceNote == nil || voiceRecordScope == store.menuReceiptScope else {
+                    outgoing.removeAll { $0.id == echo.id }
+                    return
+                }
+                // Promote before switching the visible identity; if storage
+                // migration fails, the retry remains in its original draft.
+                session = created
+                // Promote the pending local audio to the permanent chat before
+                // sending any transcript, without making an inference attachment.
+                if let note = localNote, let voiceRecordScope {
+                    do {
+                        guard voiceRecordScope == store.menuReceiptScope else { throw CancellationError() }
+                        let moved = try VoiceNoteStore.relocate(note, scope: voiceRecordScope, conversationID: session.id)
+                        localNote = moved
+                        if let index = outgoing.firstIndex(where: { $0.id == echo.id }) { outgoing[index].voiceNote = moved }
+                    } catch {
+                        outgoing.removeAll { $0.id == echo.id }
+                        failures.append(FailedMessage(text: text, attachments: [], message: error.localizedDescription,
+                            forcePrompt: true, voiceNote: note, voiceScope: voiceRecordScope, voiceConversationID: pendingSession.id))
+                        return
+                    }
                 }
                 draftSession = created
                 activeID = created.id
-                session = created
                 // sendPrompt synchronizes instructions before submitting.
                 // Do not repeat that network round trip for a new chat.
             }
@@ -2317,6 +2584,9 @@ struct ChatView: View {
                     text,
                     attachments: files,
                     fileReferences: references,
+                    voiceNote: localNote,
+                    voiceScope: voiceRecordScope,
+                    activateVoiceReplies: voiceFirst,
                     in: session
                 )
 
@@ -2325,7 +2595,20 @@ struct ChatView: View {
                     purgeOutgoing(with: store.messagesBySession[session.id])
                 case .failed(let message):
                     outgoing.removeAll { $0.id == echo.id }
-                    failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt))
+                    if let note = localNote, let voiceRecordScope {
+                        // A late receipt may settle just as the network error
+                        // arrives. Never create a second card for that row.
+                        guard voiceRecordScope == store.menuReceiptScope, session.id == activeID else { return }
+                        if (store.messagesBySession[session.id] ?? []).contains(where: { $0.isUser && ($0.files ?? []).isEmpty
+                            && VoiceNoteStore.recordForOpenCodeUser(scope: voiceRecordScope, conversationID: session.id,
+                                                                   messageID: $0.id, text: $0.rawDisplayText)?.id == note.id }) { return }
+                        let fresh = VoiceNoteStore.pendingRecords(scope: voiceRecordScope, conversationID: session.id)
+                            .first(where: { $0.id == note.id }) ?? note
+                        failures.append(FailedMessage(text: text, attachments: [], message: message, forcePrompt: true,
+                            voiceNote: fresh, voiceScope: voiceRecordScope, voiceConversationID: session.id))
+                    } else {
+                        failures.append(FailedMessage(text: text, attachments: files, message: message, forcePrompt: forcePrompt))
+                    }
                 }
 
             case .command(let invocation):
@@ -2349,22 +2632,62 @@ struct ChatView: View {
         }
     }
 
+    private func recoverPendingVoiceNotes() {
+        let scope = store.menuReceiptScope
+        guard !scope.isEmpty else { return }
+        let tracked = Set(outgoing.compactMap { $0.voiceNote?.id } + failures.compactMap { $0.voiceNote?.id })
+        for note in VoiceNoteStore.pendingRecords(scope: scope, conversationID: activeID) where !tracked.contains(note.id) {
+            let visible = messages.contains { $0.isUser && ($0.files ?? []).isEmpty
+                && VoiceNoteStore.recordForOpenCodeUser(scope: scope, conversationID: activeID,
+                                                       messageID: $0.id, text: $0.rawDisplayText)?.id == note.id }
+            guard !visible else { continue }
+            if note.accepted && note.hasAcceptedIdentity {
+                // Admitted to the server inbox, but not yet returned in the
+                // message list. Show the same playable card after relaunch.
+                outgoing.append(OutgoingMessage(text: note.transcript ?? "", files: [],
+                    baselineUserIDs: Set(messages.filter(\.isUser).map(\.id)), voiceNote: note))
+                continue
+            }
+            let issue = note.accepted
+                ? CatalogLanguage.text("Сообщение принято сервером, но ID не подтверждён. Запись сохранена.", "Server accepted the message but did not confirm its ID. Recording kept.", "Сервер прийняв повідомлення, але ID не підтверджено. Запис збережено.")
+                : note.deliveryUncertain
+                    ? CatalogLanguage.text("Статус доставки неизвестен. Повтор использует тот же ID.", "Delivery is unknown. Retry uses the same ID.", "Статус доставки невідомий. Повтор використовує той самий ID.")
+                    : CatalogLanguage.text("Запись не отправлена.", "Recording not sent.", "Запис не надіслано.")
+            failures.append(FailedMessage(text: note.transcript ?? "", attachments: [], message: issue, forcePrompt: true,
+                voiceNote: note, voiceScope: scope, voiceConversationID: activeID))
+        }
+    }
+
     private func retry(_ item: FailedMessage) {
         guard !isBusy, !isPreparingSession, !switchingAccess else { return }
         guard !item.attachments.contains(where: { TelegramSessionAttachment.looksLikeSession(name: $0.name, data: $0.data) }) else {
             showTelegramSessionWarning = true
             return
         }
+        if let note = item.voiceNote {
+            guard !note.accepted, item.voiceScope == store.menuReceiptScope,
+                  item.voiceConversationID == activeID,
+                  VoiceNoteStore.pendingRecords(scope: store.menuReceiptScope, conversationID: activeID)
+                    .contains(where: { $0.id == note.id && !$0.accepted }) else { return }
+        }
         failures.removeAll { $0.id == item.id }
-        performSend(text: item.text, files: item.attachments, forcePrompt: item.forcePrompt)
+        performSend(text: item.text, files: item.attachments, forcePrompt: item.forcePrompt,
+                    voiceNote: item.voiceNote, voiceRecordScope: item.voiceScope)
     }
 
     private func purgeOutgoing(with updated: [OpenCodeMessage]?) {
-        guard let updated, !outgoing.isEmpty else { return }
-        outgoing.removeAll { item in updated.contains { item.matches($0) } }
+        guard let updated, !outgoing.isEmpty || !failures.isEmpty else { return }
+        outgoing.removeAll { item in updated.contains { item.matches($0, scope: store.menuReceiptScope, conversationID: activeID) } }
+        failures.removeAll { item in
+            guard let note = item.voiceNote else { return false }
+            return updated.contains { $0.isUser && ($0.files ?? []).isEmpty
+                && VoiceNoteStore.recordForOpenCodeUser(scope: store.menuReceiptScope, conversationID: activeID,
+                                                       messageID: $0.id, text: $0.rawDisplayText)?.id == note.id }
+        }
     }
 
     private func stop() {
+        cancelAgentVoiceReplies()
         AppHaptics.medium()
         Task { @MainActor in
             await store.interrupt(sessionID: activeID)
@@ -2693,9 +3016,15 @@ private struct OutgoingMessage: Identifiable, Equatable {
     let text: String
     let files: [PromptAttachment]
     let baselineUserIDs: Set<String>
+    var voiceNote: VoiceNoteRecord? = nil
 
-    func matches(_ message: OpenCodeMessage) -> Bool {
-        message.isUser && !baselineUserIDs.contains(message.id)
+    func matches(_ message: OpenCodeMessage, scope: String, conversationID: String) -> Bool {
+        if let voiceNote {
+            return message.isUser && (message.files ?? []).isEmpty
+                && VoiceNoteStore.recordForOpenCodeUser(scope: scope, conversationID: conversationID,
+                                                       messageID: message.id, text: message.rawDisplayText)?.id == voiceNote.id
+        }
+        return message.isUser && !baselineUserIDs.contains(message.id)
             && message.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
                 == text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -2707,11 +3036,15 @@ private struct FailedMessage: Identifiable {
     let attachments: [PromptAttachment]
     let message: String
     var forcePrompt = false
+    var voiceNote: VoiceNoteRecord? = nil
+    var voiceScope: String? = nil
+    var voiceConversationID: String? = nil
 }
 
 private struct FailedBubble: View {
     @Environment(\.paletteRevision) private var paletteRevision
     let message: FailedMessage
+    let isCurrentScope: () -> Bool
     let onRetry: () -> Void
     let onDelete: () -> Void
 
@@ -2721,7 +3054,9 @@ private struct FailedBubble: View {
             Spacer(minLength: 30)
 
             VStack(alignment: .leading, spacing: 8) {
-                if !message.text.isEmpty {
+                if let note = message.voiceNote {
+                    ScopedVoiceNoteBubble(record: note, isUser: true, isCurrentScope: isCurrentScope)
+                } else if !message.text.isEmpty {
                     Text(message.text)
                         .font(.body)
                 }
@@ -2729,7 +3064,9 @@ private struct FailedBubble: View {
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                    Text("Не отправлено")
+                    Text(message.voiceNote.map { $0.accepted || $0.deliveryUncertain } == true
+                        ? CatalogLanguage.text("Статус неизвестен", "Status unknown", "Статус невідомий")
+                        : CatalogLanguage.text("Не отправлено", "Not sent", "Не надіслано"))
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(AppTheme.danger)
@@ -2740,14 +3077,16 @@ private struct FailedBubble: View {
                     .lineLimit(3)
 
                 HStack(spacing: 14) {
-                    Button {
-                        onRetry()
-                    } label: {
-                        Label("Повторить", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
+                    if message.voiceNote?.accepted != true {
+                        Button {
+                            onRetry()
+                        } label: {
+                            Label("Повторить", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.accent)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.accent)
 
                     Button {
                         onDelete()
@@ -3119,6 +3458,7 @@ private struct AgentPromptCard: View {
                         systemImage: isSubmitting ? "clock" : "paperplane.fill"
                     )
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -3694,7 +4034,7 @@ enum MessageModelLabel {
             // Older gateways incorrectly put the sender/member name in item.model.
             // Only explicit runtime metadata is a model; otherwise show the team
             // selection as a team and make the missing model clear.
-            let program = item?["openedMemberProgram"] as? String
+            let program = item?["openedMemberProgram"] as? String ?? EnsembleClientObservation.primaryMember(turn)
             let memberEngine = ["codex": "Codex", "claude": "Claude Code", "opencode": "OpenCode"][program ?? ""] ?? engine
             if let actual = known(item?["openedActualModel"] as? String, turn["openedActualModel"] as? String) {
                 return title(engine: memberEngine, model: actual)
@@ -3742,7 +4082,7 @@ struct MessageBubble: View {
          requestedModel: ModelRef? = nil) {
         self.init(isUser: message.isUser, isError: message.isError,
                   modelLabel: message.isUser ? nil : MessageModelLabel.title(engine: engineLabel, model: message.model?.id ?? requestedModel?.id),
-                  files: (message.files ?? []).filter { !message.isUser || $0.inlineMediaURI == nil }.map(\.displayName), text: text, typing: typing)
+                  files: (message.files ?? []).filter { !message.isUser || !$0.hasInlineMedia }.map(\.displayName), text: text, typing: typing)
     }
 
     init(isUser: Bool, isError: Bool = false, modelLabel: String? = nil,

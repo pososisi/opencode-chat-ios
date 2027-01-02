@@ -23,7 +23,7 @@ enum KeychainStore {
     }
 
     private static func portable(_ key: String) -> Bool {
-        !key.hasPrefix("codex.attest.") && key != "github.oauth.credentials.session" && !key.hasPrefix("xtool.background.ticket.")
+        !key.hasPrefix("codex.attest.") && key != "github.oauth.credentials.session" && !key.hasPrefix("xtool.background.ticket.") && key != "opened.voicestudio.credentials.configuration"
     }
 
     @discardableResult
@@ -77,7 +77,7 @@ enum KeychainStore {
             } else if let array = object as? [Any] { array.forEach(fields) }
         }
         for item in items {
-            guard let name = item[kSecAttrAccount as String] as? String, (portable(name) || name == "github.oauth.credentials.session" || name.hasPrefix("xtool.background.ticket.")), let value = read(name) else { continue }
+            guard let name = item[kSecAttrAccount as String] as? String, (portable(name) || name == "github.oauth.credentials.session" || name.hasPrefix("xtool.background.ticket.") || name == "opened.voicestudio.credentials.configuration"), let value = read(name) else { continue }
             if name.contains(".credentials.") || name.contains("provider.vault.") || name.contains("local.api.profiles") || name.contains("agent.keys.") || name.hasPrefix("opened.backup.integration.") {
                 if let object = try? JSONSerialization.jsonObject(with: Data(value.utf8)) { fields(object) }
             } else if name.hasSuffix(".key") || name.hasSuffix(".token") || name.hasSuffix(".password") || name.hasPrefix("xtool.background.ticket.") ||
@@ -128,8 +128,43 @@ enum SharedIntegrationCredentials {
     private static func slot(_ name: String) -> String { "opened.shared.integration." + name }
     static func save(_ key: String, name: String, account: String? = nil) {
         guard allowed.contains(name), !key.isEmpty else { return }
-        KeychainStore.save(key, for: slot(name))
-        if let account, !account.isEmpty { KeychainStore.save(account, for: slot(name) + ".account") }
+        guard KeychainStore.save(key, for: slot(name)) else { return }
+        if let account, !account.isEmpty {
+            if !KeychainStore.save(account, for: slot(name) + ".account"), name == "cloudflare" {
+                KeychainStore.delete(slot(name) + ".account")
+            }
+        } else if name == "cloudflare" {
+            // A newly stored token must not reuse the preceding token's ID.
+            KeychainStore.delete(slot(name) + ".account")
+        }
+    }
+    /// A successful connection is captured immediately, not only on the next
+    /// cloud backup. Keep the profile's actual key distinct from the shared
+    /// most recently saved default.
+    static func saveConfirmed(_ key: String, name: String, scope: String, account: String? = nil) throws {
+        guard allowed.contains(name), !key.isEmpty else { return }
+        try saveBackup(key, name: name, scope: scope, account: account, updateSharedDefault: false)
+        save(key, name: name, account: account)
+    }
+    /// Exact reads for a user-selected source. Never fall back to a different
+    /// server's default when the selected profile has no credential.
+    struct Selection {
+        let key: String
+        let account: String?
+    }
+    static func selectable(_ name: String, sourceScope: String? = nil) -> Selection? {
+        guard allowed.contains(name) else { return nil }
+        if let sourceScope {
+            guard let item = backup(name, scope: sourceScope), !item.key.isEmpty else { return nil }
+            return Selection(key: item.key, account: item.account)
+        }
+        guard let secret = key(name), !secret.isEmpty else { return nil }
+        // A legacy account ID belongs to the legacy direct token; do
+        // not silently attach it to a newer shared token.
+        let pairedAccount = name == "cloudflare"
+            ? ((KeychainStore.read(slot(name))?.isEmpty == false) ? account(name) : KeychainStore.read("cloudflare.account.id"))
+            : nil
+        return Selection(key: secret, account: pairedAccount)
     }
     private struct BackupEntry: Codable { let key: String; let account: String? }
     private static func backupSlot(_ name: String, scope: String) -> String {

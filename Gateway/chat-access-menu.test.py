@@ -41,7 +41,7 @@ assert 'OpenCodeInlineModelMenu(models: visible, providers: api.hermesCatalogPro
 assert 'Dictionary(grouping: api.hermesCatalogModels, by:' in menu
 assert 'hermesProviderSection' not in menu
 assert 'setHermesProviderVisible(groupID, !provider.active)' in menu
-assert 'deletingID = info["id"] as? String ?? provider.id' in menu
+assert 'let target = info["id"] as? String ?? group.id' in menu and 'if current() != nil { deletingID = target; confirmDelete = true }' in menu
 assert 'hermesProviderIdentity(item)' in gateway and 'if hermesProvidersSupported { try await loadHermesProviders() }' in gateway
 assert 'isPresented: $confirmNativeTurn' in desk and 'send(confirmedNative: true)' in desk
 assert 'voiceNeedsNativeConfirmation' not in desk

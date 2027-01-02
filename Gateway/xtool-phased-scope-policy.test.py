@@ -33,8 +33,21 @@ assert 'delegate: NoRedirect(pin: value.certificatePin)' in coordinator
 assert 'snapshot?.restartsFromZero == true' in control
 assert 'archiveAvailable = lines.contains("@archiveAvailable")\n' in settings
 assert '|| !archiveAvailable)' in settings
-assert 'if !sdkReady && (toolsReady || importing)' in settings
+assert 'if importing || (!sdkReady && toolsReady)' in settings
 assert 'if !archiveAvailable || importing' in settings
+assert 'if !importing && !sdkReady && !toolsReady' in settings
+assert 'if !importing {\n                    statusRow' in settings
+assert '.onChange(of: importing)' in settings
+active=control.split('if let snapshot, activeTransfer {',1)[1].split('} else if let candidate {',1)[0]
+assert active.count('coordinator.cancel(scope: importScope)')==1
+assert active.index('coordinator.cancel(scope: importScope)') < active.index('ProgressView(value:')
+assert 'minHeight: 44' in active
+idle=control.split('} else if let candidate {',1)[1]
+assert idle.index('Button { start() }') < idle.index('candidate.lastPathComponent')
+assert idle.index('openPicker()') < idle.index('if let snapshot {')
+assert 'if !importing && archiveAvailable {' in settings
+
+
 assert 'Server import expired. Choose the archive again.' in coordinator
 assert 'if position == "EXPIRED" { throw GatewayError("Import expired or unavailable") }' in openclient
 assert "-mtime +1" in openclient

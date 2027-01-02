@@ -21,3 +21,16 @@ assert 'let transferClient = OpenCodeClient' in store and 'EngineRegistry.shared
 assert 'seek(toOffset: UInt64(initial))' in oc and 'sha256sum -c --status; ln -T' in oc
 assert 'test $(wc -c < ' in oc and 'stat -c %h' in oc and 'cancelXcodeArchive(stage:' in oc
 print('XIP client: shared persistent journal, system file-backed upload, pinned-profile fallback, scoped ticket, offset-resume, receipt and cancel fences')
+control=(r/'Sources/Views/XtoolImportControl.swift').read_text()
+assert 'preferBackground: Bool = false' in c
+assert 'preferBackground && api.supportsSystemXtoolBackgroundImport ? .gateway : .gatewayForeground' in c
+assert 'if let preferBackground, next.mode.usesTicket' in c
+assert c.index('next.mode = preferBackground') < c.index('let state = try await status(next)')
+pause=c.split('func pause(scope:',1)[1].split('func profileRemoved',1)[0]
+assert 'activeTaskIdentifier = nil' in pause and pause.index('try save(value)') < pause.index('activeTaskIdentifier = nil') < pause.index('.forEach { $0.cancel() }')
+assert 'status(current, timeout: 8)' in pause
+assert 'method: "DELETE"' not in pause and 'removeFiles' not in pause and 'importBackgroundCancel' not in pause
+assert 'guard elapsed >= 0.25' in c and 'bytesPerSecond: rate' in c
+assert 'coordinator.pause(scope: importScope)' in control and 'preferBackground: preferBackground' in control
+assert 'pickerStyle(.segmented)' in control
+print('XIP fast foreground mode and background choice: preserved ticket, exact pause fence, rate throttling and no remote cancellation')

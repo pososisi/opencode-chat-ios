@@ -20,12 +20,8 @@ struct CodexAgentIntegrationSettings: View {
             }
             Section {
                 IntegrationCredentialStatus(configured: connected)
-                IntegrationCredentialField(text: $key, token: name == "cloudflare", saved: connected)
-                if !connected, let saved = SharedIntegrationCredentials.key(name) {
-                    Button { key = saved; account = SharedIntegrationCredentials.account(name) ?? account } label: {
-                        Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud")
-                    }
-                }
+                IntegrationCredentialField(text: $key, token: name == "cloudflare", saved: connected, keychainService: name,
+                                           onKeychainAccount: { if name == "cloudflare" { account = $0 ?? "" } })
                 if name == "cloudflare" {
                     IntegrationCredentialTextField(title: "Account ID", symbol: "person.text.rectangle", text: $account)
                 }
@@ -111,10 +107,7 @@ struct OpenCodeImageToolsView: View {
             }
             Section {
                 IntegrationCredentialStatus(configured: connected)
-                IntegrationCredentialField(text: $key, saved: connected)
-                if !connected, let saved = SharedIntegrationCredentials.key("openai") {
-                    Button { key = saved } label: { Label(CatalogLanguage.text("Использовать ключ из Keychain", "Use key from Keychain", "Використати ключ із Keychain"), systemImage: "key.icloud") }
-                }
+                IntegrationCredentialField(text: $key, saved: connected, keychainService: "openai")
                 Button {
                     let secret = key
                     dependency.request(store: store, name: "OpenAI · " + L10n.text("Изображения")) {

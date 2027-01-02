@@ -55,6 +55,9 @@ struct OmniRouteUpstream: Identifiable {
         .init(id: "regolo", name: "Regolo AI", website: "https://regolo.ai", creditOnly: true),
         .init(id: "crazyrouter", name: "Crazyrouter", website: "https://crazyrouter.com", creditOnly: true),
     ]
+    // OAuth handoffs issue regular API keys for these exact IDs; no separate
+    // native OAuth provider may enter the FREE provider allowlist implicitly.
+    var oauthKeyHandoff: Bool { ["openrouter", "bazaarlink"].contains(id) && !creditOnly }
     static func contains(_ id: String) -> Bool { catalog.contains { $0.id == id } }
 }
 
@@ -64,6 +67,11 @@ struct OmniRouteConnection: Codable, Identifiable {
     let name: String
     let active: Bool
     let status: String?
+
+    func matchesAddedAccount(provider expectedProvider: String, requestID: String) -> Bool {
+        OmniRouteUpstream.contains(expectedProvider) && provider == expectedProvider &&
+        name == "Opened Chat " + String(requestID.prefix(8)) && !id.isEmpty
+    }
 }
 
 struct OmniRouteSavedAccount: Codable, Identifiable {

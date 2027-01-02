@@ -194,41 +194,40 @@ struct GitHubSettingsView: View {
 
             Spacer(minLength: 8)
 
-            Menu {
-                Button {
-                    bind(project, repo: nil)
-                } label: {
-                    Label("Не подключён", systemImage: "minus.circle")
-                }
-
-                if github.repos.isEmpty {
-                    Text("Репозитории не загружены")
-                } else {
-                    Divider()
-                    ForEach(github.repos) { repo in
-                        Button {
-                            bind(project, repo: repo.fullName)
-                        } label: {
-                            if github.repo(for: project) == repo.fullName {
-                                Label(repo.fullName, systemImage: "checkmark")
-                            } else {
-                                Text(repo.fullName)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.branch")
-                    Text(github.repo(for: project) ?? "Выбрать")
-                        .lineLimit(1)
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(github.repo(for: project) == nil ? Color.secondary : AppTheme.accent)
-            }
+            repositoryMenu(project)
         }
         .padding(.vertical, 2)
         .disabled(!github.isConfigured)
+    }
+
+    private func repositoryMenu(_ project: Project) -> some View {
+        let server = store.menuReceiptScope
+        let profile = EngineRegistry.shared.activeProfile?.id
+        var tree = NativeMenuTree()
+        tree.item("repo.none", L10n.text("Не подключён"), symbol: "minus.circle") { bind(project, repo: nil) }
+        if github.repos.isEmpty {
+            tree.text(L10n.text("Репозитории не загружены"))
+        } else {
+            tree.section { section in
+                for name in Array(Set(github.repos.map(\.fullName))).sorted(by: { menuNameOrder($0, $0, $1, $1) }) {
+                    section.item("repo." + name, name, checked: github.repo(for: project) == name) {
+                        guard github.repos.contains(where: { $0.fullName == name }) else { return }
+                        bind(project, repo: name)
+                    }
+                }
+            }
+        }
+        return PersistentNativeMenu(scope: server + "|github|" + project.scopedID, tree: tree.guarding {
+            EngineRegistry.shared.activeProfile?.id == profile && store.menuReceiptScope == server && github.isConfigured &&
+            store.projects.contains(where: { $0.scopedID == project.scopedID && $0.canonical == project.canonical })
+        }, accessibilityTitle: L10n.text("Выбрать"), enabled: github.isConfigured) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch")
+                Text(github.repo(for: project) ?? L10n.text("Выбрать")).lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(github.repo(for: project) == nil ? Color.secondary : AppTheme.accent)
+        }
     }
 
     private func bind(_ project: Project, repo: String?) {

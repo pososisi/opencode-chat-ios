@@ -47,17 +47,23 @@ assert "Task.detached(priority: .utility)" in speechmatics and "await self.delet
 assert "Self.validJobID(job.id)" in speechmatics
 assert "try await Task.sleep" in speechmatics and "try? await Task.sleep" not in speechmatics
 openai = (network / "OpenAIVoiceClient.swift").read_text()
-transcribe = openai[openai.index("static func transcribe("):openai.index("static func speak(")]
-assert "catch is CancellationError" in transcribe
-assert "GroqClient(baseURL: endpoint)" in transcribe
-
+# OpenAI TTS is still a credentialed HTTPS/WSS client, but client
+# recordings are no longer eligible for any external transcription.
+assert "static func transcribe(" not in openai and "GroqClient(baseURL: endpoint)" not in openai
+assert 'wss://api.openai.com/v1/realtime' in openai and 'Bearer ' in openai
+assert '"ballad"' in openai and all(voice not in openai for voice in ('"fable"', '"nova"', '"onyx"'))
+assert "guard voices.contains(voice)" in openai
 store = (root / "Sources/Stores/AppStore.swift").read_text()
 for provider, method in (("groq", "disconnectGroq"), ("speechmatics", "disconnectSpeechmatics"), ("deepgram", "disconnectDeepgram")):
     start = store.index("func " + method + "(")
     end = store.index("\n    func ", start + 1)
     deletion = store[start:end]
-    assert f"ClientVoiceProvider.current == .{provider}" in deletion, provider
-    assert "ClientVoiceProvider.tinyASR.rawValue" in deletion, provider
+    assert "KeychainStore.delete(" in deletion, provider
+    assert f"speechProvider == .{provider}" in deletion and "speechProvider = .system" in deletion, provider
+    assert "ClientVoiceProvider.current" not in deletion, provider
 openai_settings = (root / "Sources/Views/OpenAIVoiceSettings.swift").read_text()
-assert "ClientVoiceProvider.current == .openAI" in openai_settings
-print("client voice HTTPS and deleted-key policy: passed")
+assert "KeychainStore.delete(OpenAIVoiceClient.keyName)" in openai_settings
+assert "ClientVoiceProvider.current" not in openai_settings
+client = (network / "ClientVoiceTranscription.swift").read_text()
+assert 'static var current: Self { .tinyASR }' in client and 'guard provider == .tinyASR' in client
+print("Voice HTTPS, TTS key removal, and local-only client transcription policy passed")

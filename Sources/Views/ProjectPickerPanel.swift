@@ -8,18 +8,31 @@ struct ProjectPickerAnchor<Label: View, Content: View>: View {
     let label: Label
     let content: Content
     let onDismiss: () -> Void
+    let scope: String
     @State private var cardWidth: CGFloat = 0
+    @State private var presentedContent: Content?
+    @State private var presentedWidth: CGFloat = 300
 
-    init(expanded: Binding<Bool>, onDismiss: @escaping () -> Void = {},
+    init(expanded: Binding<Bool>, scope: String, onDismiss: @escaping () -> Void = {},
          @ViewBuilder label: () -> Label, @ViewBuilder content: () -> Content) {
         _expanded = expanded
         self.label = label()
         self.content = content()
         self.onDismiss = onDismiss
+        self.scope = scope
     }
 
     var body: some View {
-        Button { expanded.toggle() } label: { label }
+        Button {
+            if expanded { expanded = false }
+            else {
+                // Preserve native popover identity and scroll position while
+                // project inventory, status and chat list updates continue.
+                presentedContent = content
+                presentedWidth = cardWidth > 0 ? min(cardWidth, 420) : 300
+                expanded = true
+            }
+        } label: { label }
             .buttonStyle(.plain)
             .accessibilityLabel("Выбрать проект")
             .accessibilityAddTraits(expanded ? .isSelected : [])
@@ -28,17 +41,18 @@ struct ProjectPickerAnchor<Label: View, Content: View>: View {
                     Color.clear.preference(key: ProjectPickerWidth.self, value: geometry.size.width)
                 }
             }
-            .onPreferenceChange(ProjectPickerWidth.self) { cardWidth = $0 }
+            .onPreferenceChange(ProjectPickerWidth.self) { if cardWidth != $0 { cardWidth = $0 } }
+            .onChange(of: scope) { _ in expanded = false }
             .popover(isPresented: $expanded, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                 if #available(iOS 16.4, *) {
-                    content
-                        .frame(width: cardWidth > 0 ? min(cardWidth, 420) : 300)
+                    presentedContent
+                        .frame(width: presentedWidth)
                         .presentationCompactAdaptation(.popover)
-                        .onDisappear { onDismiss() }
+                        .onDisappear { presentedContent = nil; onDismiss() }
                 } else {
-                    content.presentationDetents([.medium, .large])
+                    presentedContent.presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
-                        .onDisappear { onDismiss() }
+                        .onDisappear { presentedContent = nil; onDismiss() }
                 }
             }
     }

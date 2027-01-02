@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path'
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { createEGMReview, reviewProviderHost } from './egm-review.mjs'
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { safeProcessPreview, processSensitivePath, advisoryPlanInstruction, nativeAccessMode } from './agent-instructions.mjs'
 
 const uuid = () => randomUUID()
@@ -168,7 +169,7 @@ try:
 except Exception:
     sys.exit(1)
 `
-function nativeProviderRunner(env,root) {
+function nativeHermesRuntime(env) {
   // Only a Hermes process managed by this installer shares its configuration
   // with the bridge. Never edit a separately supervised or remote instance.
   if(env.OPENED_HERMES_MANAGE_GATEWAY!=='1')return null
@@ -191,6 +192,12 @@ function nativeProviderRunner(env,root) {
   }
   try { accessSync(path,constants.X_OK) } catch { return null }
   const childEnv=Object.fromEntries(Object.entries(env).filter(([k])=>['HOME','PATH','LANG','LC_ALL','USER','LOGNAME','HERMES_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME'].includes(k)))
+  return {source,path,mode,childEnv}
+}
+function nativeProviderRunner(env,root) {
+  const runtime=nativeHermesRuntime(env)
+  if(!runtime)return null
+  const {source,path,mode,childEnv}=runtime
   return data=>new Promise((ok,fail)=>{
     const child=spawn(path,['-I','-c',providerConfigScript,source,mode],{cwd:root,env:childEnv,stdio:['pipe','pipe','ignore']})
     let out='',finished=false
@@ -204,6 +211,221 @@ function nativeProviderRunner(env,root) {
     child.stdin.end(JSON.stringify(data))
   })
 }
+// Native Hermes dashboard OAuth adapters, only inside this gateway's verified
+// local runtime. Never expose native session IDs, credential previews, logs or
+// provider exceptions. Native auth persists in Hermes, not the app Keychain.
+const oauthScript=String.raw`
+import sys, asyncio, json, signal
+wire=sys.stdout
+sys.stdout=sys.stderr
+sys.path.insert(0,sys.argv[1])
+if sys.argv[2]=="managed":
+    sys._hermes_pin_default_home=True
+sid=None
+provider=None
+flow=None
+try:
+    from hermes_cli.web_routers import oauth as native
+    from hermes_cli.web_routers import oauth_pkce
+    from hermes_cli.web_server_oauth import _oauth_sessions, _oauth_sessions_lock
+except Exception:
+    wire.write('{"unavailable":true}\n'); wire.flush(); sys.exit(0)
+async def catalog():
+    result=await native.list_oauth_providers()
+    rows=[]
+    for p in result["providers"]:
+        if p.get("flow") not in ("device_code","pkce"): continue
+        status=p.get("status") or {}
+        rows.append({"id":p["id"],"flow":p["flow"],
+          "connected":status.get("logged_in") is True and not status.get("check_failed") and not status.get("inherited") and not status.get("inherited_from_default") and status.get("auth_verified") is not False})
+    return rows
+def cancel():
+    global sid
+    # This helper process owns its entire native session registry, including
+    # a native session registered before the /start call returns its ID.
+    with _oauth_sessions_lock:
+        sessions=list(_oauth_sessions.values())
+        for sess in sessions: sess["cancelled"]=True
+        _oauth_sessions.clear()
+    for sess in sessions: oauth_pkce.close(sess)
+    sid=None
+async def handle(data):
+    global sid,provider,flow
+    op=data["op"]
+    if op=="list": return {"providers":await catalog()}
+    if op=="start":
+        if sid is not None: raise ValueError()
+        provider=data["providerID"]
+        row=next((r for r in await catalog() if r["id"]==provider),None)
+        if not row: raise ValueError()
+        flow=row["flow"]
+        r=await (oauth_pkce.start(provider,None) if flow=="pkce" else native._start_device_code_flow(provider,profile=None))
+        sid=r["session_id"]
+        return {"stage":"pending","flow":flow,"authorizationURL":r.get("auth_url") or r.get("authorization_url") or r.get("verification_url"),"userCode":r.get("user_code"),"expiresIn":r.get("expires_in")}
+    if op=="cancel": cancel(); return {"stage":"cancelled"}
+    if sid is None: raise ValueError()
+    if op=="complete":
+        if flow!="pkce": raise ValueError()
+        with _oauth_sessions_lock: sess=_oauth_sessions.get(sid)
+        if not sess: raise ValueError()
+        await oauth_pkce.submit(sess,data["code"])
+    elif op!="status": raise ValueError()
+    result=await native.poll_oauth_session(provider,sid,profile=None,wait=0)
+    stage=result.get("status")
+    if stage=="pending": return {"stage":"pending"}
+    if stage=="approved":
+        verified=any(r["id"]==provider and r["connected"] for r in await catalog())
+        return {"stage":"connected" if verified else "failed"}
+    return {"stage":"cancelled" if stage=="cancelled" else "failed"}
+async def main():
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM,cancel)
+    try:
+        while True:
+            line=await asyncio.to_thread(sys.stdin.readline)
+            if not line: break
+            try:
+                response=await handle(json.loads(line))
+            except Exception:
+                response={"stage":"failed"}
+            wire.write(json.dumps(response)+"\n"); wire.flush()
+    finally:
+        cancel()
+asyncio.run(main())
+`
+const oauthNames={
+  nous:['Nous Research',['nousresearch.com']],
+  'openai-codex':['OpenAI Codex',['openai.com','chatgpt.com']],
+  'minimax-oauth':['MiniMax',['minimax.io','minimaxi.com']],
+  'xai-oauth':['xAI',['x.ai','grok.com']],
+  openrouter:['OpenRouter',['openrouter.ai']],
+  huggingface:['Hugging Face',['huggingface.co']],
+  kilo:['Kilo',['kilo.ai','kiloapps.io','kilocode.ai']],
+  kilocode:['Kilo Code',['kilo.ai','kiloapps.io','kilocode.ai']],
+  copilot:['GitHub Copilot',['github.com']],
+  'kimi-coding':['Kimi',['kimi.com','kimi.ai']],
+  'kimi-for-coding':['Kimi',['kimi.com','kimi.ai']]
+}
+function safeOAuthURL(provider,value) {
+  if(typeof value!=='string'||value.length>8192)return null
+  try {
+    const u=new URL(value)
+    if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||
+       !oauthNames[provider]?.[1].some(h=>u.hostname===h||u.hostname.endsWith('.'+h))||
+       [...u.searchParams.keys()].some(k=>/^(?:access_token|refresh_token|id_token|client_secret|code)$/i.test(k)))return null
+    return u.href
+  }catch{return null}
+}
+function oauthWorker(runtime,root) {
+  const child=spawn(runtime.path,['-I','-c',oauthScript,runtime.source,runtime.mode],{cwd:root,env:runtime.childEnv,stdio:['pipe','pipe','ignore']})
+  const lines=createInterface({input:child.stdout,crlfDelay:Infinity})
+  let waiting=null,dead=false,buffer=0
+  const failure=()=>Error('Native Hermes OAuth is unavailable or the attempt has ended')
+  function fail() {
+    if(dead)return
+    dead=true
+    if(waiting){clearTimeout(waiting.timer);waiting.reject(failure());waiting=null}
+    child.stdin.destroy();child.kill('SIGKILL');lines.close()
+  }
+  child.stdout.on('data',x=>{buffer+=x.length;if(buffer>524288)fail()})
+  lines.on('line',line=>{
+    if(!waiting){fail();return}
+    const pending=waiting;waiting=null;clearTimeout(pending.timer);buffer=0
+    try{pending.resolve(JSON.parse(line))}catch{pending.reject(failure());fail()}
+  })
+  child.on('error',fail);child.on('exit',fail);child.stdin.on('error',fail)
+  return {
+    send(data){return new Promise((resolve,reject)=>{
+      if(dead||waiting){reject(failure());return}
+      waiting={resolve,reject,timer:setTimeout(fail,20000)}
+      child.stdin.write(JSON.stringify(data)+'\n')
+    })},
+    close(){if(dead)return;if(waiting)child.kill('SIGTERM');child.stdin.end();const timer=setTimeout(fail,1000);timer.unref()}
+  }
+}
+function createHermesOAuth(env,root,isBusy,onConnected) {
+  const runtime=nativeHermesRuntime(env)
+  let attempt=null,receipt=null,closed=false,lastCatalog=null,lastCatalogAt=0,catalogPromise=null
+  async function providers(fresh=false){
+    if(!runtime||closed)return []
+    if(!fresh&&lastCatalogAt&&Date.now()-lastCatalogAt<30000)return lastCatalog
+    if(catalogPromise)return catalogPromise
+    catalogPromise=readProviders()
+    try{lastCatalog=await catalogPromise;lastCatalogAt=Date.now();return lastCatalog}finally{catalogPromise=null}
+  }
+  async function readProviders(){
+    const worker=oauthWorker(runtime,root)
+    try{
+      const r=await worker.send({op:'list'})
+      if(!Array.isArray(r.providers))return []
+      return [...new Map(r.providers.filter(row=>Object.hasOwn(oauthNames,row.id)&&['pkce','device_code'].includes(row.flow)).map(row=>[row.id,{
+        providerID:row.id,name:oauthNames[row.id][0],methodID:'native',
+        label:row.flow==='pkce'?'OAuth':'Device code',connected:row.connected===true
+      }])).values()]
+    }catch{return []}finally{worker.close()}
+  }
+  function finish(a,stage){
+    if(attempt!==a)return receipt?.id===a.id?receipt.value:{id:a.id,stage:'cancelled'}
+    clearTimeout(a.timer);a.worker.close();attempt=null
+    const value={id:a.id,stage}
+    receipt={id:a.id,value,expires:Date.now()+60000}
+    if(stage==='connected'){lastCatalogAt=0;onConnected()}
+    return value
+  }
+  function arm(a){
+    clearTimeout(a.timer)
+    a.timer=setTimeout(()=>finish(a,'cancelled'),Math.max(0,Math.min(a.expires-Date.now(),a.value?.needsCode?900000:60000)))
+    a.timer.unref()
+  }
+  return {
+    providers,busy:()=>!!attempt,
+    close(){closed=true;if(attempt)finish(attempt,'cancelled')},
+    async rpc(method,params={}){
+      if(method==='oauth/providers')return {providers:await providers(true)}
+      if(!runtime||closed)throw Error('Native Hermes OAuth is unavailable')
+      if(method==='oauth/start'){
+        if(params.confirmed!==true||params.methodID!=='native'||!Object.hasOwn(oauthNames,params.providerID))throw Error('Confirm a supported native OAuth provider')
+        if(attempt||isBusy())throw Error('Wait until Hermes is idle before starting OAuth')
+        const a={id:uuid(),provider:params.providerID,worker:oauthWorker(runtime,root),expires:Date.now()+900000,working:true}
+        attempt=a;arm(a)
+        try{
+          const r=await a.worker.send({op:'start',providerID:a.provider})
+          const url=safeOAuthURL(a.provider,r.authorizationURL)
+          if(r.stage!=='pending'||!url||!['pkce','device_code'].includes(r.flow))return finish(a,'failed')
+          const needsCode=r.flow==='pkce'
+          const code=typeof r.userCode==='string'&&/^[A-Za-z0-9 -]{3,64}$/.test(r.userCode)?r.userCode:null
+          if(!needsCode&&!code)return finish(a,'failed')
+          a.value={id:a.id,stage:'pending',authorizationURL:url,needsCode,...(code?{userCode:code}:{})}
+          if(needsCode)a.value.instructions='Open the authorization page and paste the code or callback URL shown by the provider.'
+          if(Number.isFinite(r.expiresIn)&&r.expiresIn>0)a.expires=Math.min(a.expires,Date.now()+r.expiresIn*1000)
+          if(attempt!==a)return {id:a.id,stage:'cancelled'}
+          arm(a);return a.value
+        }catch{return finish(a,'failed')}finally{a.working=false}
+      }
+      const a=attempt
+      if(!a||params.id!==a.id){
+        if(method==='oauth/status'&&receipt?.id===params.id&&receipt.expires>Date.now())return receipt.value
+        throw Error('OAuth attempt not found')
+      }
+      if(method!=='oauth/status'&&params.confirmed!==true)throw Error('Confirm OAuth action')
+      if(method==='oauth/cancel'){
+        if(a.working)return finish(a,'cancelled')
+        a.working=true
+        try{await a.worker.send({op:'cancel'})}catch{}
+        return finish(a,'cancelled')
+      }
+      if(a.working)throw Error('OAuth attempt is busy')
+      if(method==='oauth/complete'&&(!a.value?.needsCode||typeof params.code!=='string'||!params.code.trim()||params.code.length>4096||/[\x00-\x1f]/.test(params.code)))throw Error('Invalid authorization code')
+      if(!['oauth/status','oauth/complete'].includes(method))throw Error('Unsupported OAuth action')
+      a.working=true;arm(a)
+      try{
+        const r=await a.worker.send(method==='oauth/status'?{op:'status'}:{op:'complete',code:params.code})
+        if(r.stage==='pending')return attempt===a?a.value:{id:a.id,stage:'cancelled'}
+        return finish(a,['connected','cancelled'].includes(r.stage)?r.stage:'failed')
+      }catch{return finish(a,'failed')}finally{a.working=false}
+    }
+  }
+}
+
 function providerInput(params) {
   const {name,model,key,id,apiMode}=params
   if(typeof name!=='string'||!name.trim()||name.length>100||/[\x00-\x1f]/.test(name)||
@@ -424,11 +646,12 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   }
   async function readConfiguredProviders(){return projectProviders(await configureProvider({op:'status'}))}
   let providerWriting=false,catalogGeneration=0,hasNativeProviders=false
+  const oauth=createHermesOAuth(env,root,()=>providerWriting||reviews.busy()||Object.values(threads).some(t=>t.turns.some(x=>active.has(x.status))),()=>{catalogGeneration++;catalog=[];catalogAt=0})
   // The independent reviewer is a fresh model-only request, not a native
   // Hermes run with the potentially unrestricted global toolsets.
   const reviewSalt=randomBytes(32).toString('hex')
   async function reviewRoutes(){
-    if(!configureProvider||providerWriting)return []
+    if(!configureProvider||providerWriting||oauth.busy())return []
     const generation=catalogGeneration
     const selectedModels=Object.fromEntries(Object.entries(selections).map(([id,row])=>[id,Array.isArray(row?.models)?row.models:[]]))
     const result=projectProviders(await configureProvider({op:'review_options',salt:reviewSalt,selectedModels})).providers
@@ -457,10 +680,10 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
     }
   })
   async function models(refresh=false){
-    if(providerWriting)throw Error('Wait for the provider change to finish')
+    if(providerWriting||oauth.busy())throw Error('Wait for the provider change to finish')
     const generation=catalogGeneration
     const finish=rows=>{
-      if(generation!==catalogGeneration||providerWriting)throw Error('Hermes provider changed. Reload models.')
+      if(generation!==catalogGeneration||providerWriting||oauth.busy())throw Error('Hermes provider changed. Reload models.')
       catalog=rows;catalogAt=Date.now();return rows
     }
     if(!refresh&&catalogAt&&Date.now()-catalogAt<30000)return catalog
@@ -510,12 +733,13 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
           add(x.id,model,model,x.name,{}, {...x,provider})
         }
       }
-      return finish(rows)
     }
+    const oauthIDs=nativeProviders.length?new Set((await oauth.providers()).filter(p=>p.connected).map(p=>p.providerID)):null
+    if(oauthIDs&&!oauthIDs.size)return finish(rows)
     try{
       const payload=await request('/api/model/options',undefined,8000)
       for(const provider of (Array.isArray(payload.providers)?payload.providers:[])){
-        if(typeof provider.slug!=='string'||!provider.slug||!Array.isArray(provider.models))continue
+        if(typeof provider.slug!=='string'||!provider.slug||!Array.isArray(provider.models)||(oauthIDs&&!oauthIDs.has(provider.slug)))continue
         // App-managed custom endpoints require a verified configuration
         // projection. Never resurrect their discovery rows if it is empty.
         if(/^(?:custom:)?openedchat-[0-9a-f]{32}$/.test(provider.slug))continue
@@ -526,7 +750,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         }
       }
     }catch{} // older gateways may not serve the Hermes Desktop inventory route
-    if(!rows.length){
+    if(!rows.length&&!oauthIDs){
       const result=await request('/v1/models')
       for(const x of (Array.isArray(result.data)?result.data:[]))
         if(typeof x.id==='string'&&x.id&&x.id!=='hermes-agent'&&!/^(?:custom:)?openedchat-[0-9a-f]{32}(?:\/|$)/.test(x.id))rows.push({model:x.id,displayName:x.id,supportedReasoningEfforts:[]})
@@ -701,8 +925,9 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
   for(const turn of Object.values(threads).flatMap(t=>t.turns).filter(t=>t.runDiagnostic).sort((a,b)=>(b.runDiagnostic.endedAt||0)-(a.runDiagnostic.endedAt||0)).slice(0,50))publishRun(turn)
   for(const t of Object.values(threads)){for(const turn of t.turns.filter(x=>active.has(x.status)&&!x.runId)){t.uncertain=true;turn.status='failed';turn.error={message:'Hermes submission outcome is unknown after restart. Check the server before retrying.'};recordRun(turn,'unknown','submission',{reason:'run_unknown',source:'local'});save()}const turn=t.turns.at(-1);if(turn&&active.has(turn.status)&&turn.runId)void observe(t,turn)}
 
-  return {status,providerManagement:!!configureProvider,close(){reviews.close();clearInterval(reconcile);for(const controller of eventReaders.values())controller.abort()},async rpc(method,params={},timeout=12000){
+  return {status,providerManagement:!!configureProvider,close(){oauth.close();reviews.close();clearInterval(reconcile);for(const controller of eventReaders.values())controller.abort()},async rpc(method,params={},timeout=12000){
     switch(method){
+      case 'oauth/providers':case 'oauth/start':case 'oauth/status':case 'oauth/complete':case 'oauth/cancel':return oauth.rpc(method,params)
       case 'egm/options':case 'egm/start':case 'egm/status':case 'egm/cancel':return reviews.rpc(method,params)
       case 'status':case 'account/read':return status()
       case 'hermes/provider/status': {
@@ -711,7 +936,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
       }
       case 'hermes/provider/save':case 'hermes/provider/select':case 'hermes/provider/delete': {
         if(!configureProvider)throw Error('Provider management requires a locally managed Hermes installation')
-        if(providerWriting||reviews.busy()||Object.values(threads).some(t=>t.turns.some(x=>active.has(x.status))))throw Error('Wait until Hermes is idle before changing a provider')
+        if(providerWriting||oauth.busy()||reviews.busy()||Object.values(threads).some(t=>t.turns.some(x=>active.has(x.status))))throw Error('Wait until Hermes is idle before changing a provider')
         const op=method.split('/').at(-1)
         const fields=op==='save'?providerInput(params):{id:params.id}
         if(op!=='save'&&!/^openedchat-[0-9a-f]{32}$/.test(fields.id??''))throw Error('Invalid provider')
@@ -738,7 +963,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
       case 'thread/archive':{const t=get(params.threadId);if(t.uncertain||t.turns.some(x=>active.has(x.status)))throw Error('Check the current run before archiving');t.archived=true;save();return {}}
       case 'thread/resume':case 'thread/read':{const t=get(params.threadId);if(params.cwd&&directory(params.cwd)!==t.cwd)throw Error('Hermes project does not match chat');await update(t);return {thread:clean(t,true)}}
       case 'turn/start':{
-        if(providerWriting)throw Error('Wait for the provider change to finish')
+        if(providerWriting||oauth.busy())throw Error('Wait for the provider change to finish')
         const t=get(params.threadId)
         if(t.archived)throw Error('Chat is archived')
         if(directory(params.cwd||t.cwd)!==t.cwd)throw Error('Hermes project does not match chat')
@@ -757,7 +982,7 @@ export async function createHermesEngine({cwd,stateDir,env=process.env,toolInstr
         const routing=selected?.provider?{model:selected.providerModel,provider:selected.provider}:{}
 
         const instructions=typeof toolInstructions==='function'?await toolInstructions({threadId:t.id,cwd:t.cwd,writable:!planning}):toolInstructions
-        if(generation!==catalogGeneration||providerWriting)throw Error('Hermes provider changed. Reload models.')
+        if(generation!==catalogGeneration||providerWriting||oauth.busy())throw Error('Hermes provider changed. Reload models.')
         const requestedDiagnostic=selection(selected)
         const turn={id:uuid(),status:'inProgress',startedAt:now(),startedAtMs:Date.now(),requestedDiagnostic,openedRequestedModel:attributionModel(selected?.providerModel||selected?.displayName||selected?.model),items:[{id:uuid(),type:'userMessage',content:[{type:'text',text:safe(input)}]}]}
         turn.submissionKey=turn.id;t.turns.push(turn);if(!t.preview)t.preview=safe(input.slice(0,120));t.updatedAt=now();save()

@@ -1,16 +1,16 @@
 import SwiftUI
 
-/// Speech input and spoken agent output are separately selected. The on-device
-/// recognizer always provides live dictation; cloud STT is an optional final pass.
+/// TinyASR is always the local recognizer. Only synthesis providers can be
+/// selected here; no client transcription provider or cloud-STT switches.
 struct VoiceSettingsView: View {
     @EnvironmentObject private var store: AppStore
-    @AppStorage(ClientVoiceProvider.storageKey) private var clientProvider = ClientVoiceProvider.tinyASR.rawValue
-    @State private var category = Category.client
-    @State private var pendingClient: ClientVoiceProvider?
-    @State private var showClientConfirmation = false
+    @State private var pendingAgentVoiceStudio: VoiceStudioPreferences.Snapshot?
+    @State private var showAgentConfirmation = false
     @State private var catalogRevision = 0
+    @State private var showTinyASR = false
 
-    private enum Category: String, CaseIterable { case client, agent }
+    // Keep compatibility with the agent voice setup card's entry point.
+    init(initialAgentCategory: Bool = false) {}
 
     private func t(_ ru: String, _ en: String, _ uk: String) -> String {
         CatalogLanguage.text(ru, en, uk)
@@ -19,55 +19,65 @@ struct VoiceSettingsView: View {
     var body: some View {
         let _ = catalogRevision
         List {
-            Section {
-                Picker(selection: $category) {
-                    Text(verbatim: t("Клиент", "Client", "Клієнт")).tag(Category.client)
-                    Text(verbatim: t("Агент", "Agent", "Агент")).tag(Category.agent)
-                } label: {
-                    Text(verbatim: t("Голосовые", "Voice messages", "Голосові"))
-                }
-                .pickerStyle(.segmented)
-            }
-            if category == .client { clientSection }
-            else { agentSection }
+            agentSection
+            tinyASRSection
         }
         .integrationSurface()
         .navigationTitle(Text(verbatim: t("Речь и голос", "Speech & voice", "Мовлення і голос")))
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(
-            t("Выбрать облачную расшифровку?", "Choose cloud transcription?", "Вибрати хмарну розшифровку?"),
-            isPresented: $showClientConfirmation,
-            titleVisibility: .visible,
-            presenting: pendingClient
-        ) { provider in
+        .confirmationDialog(t("Использовать VoiceStudio для голоса агента?", "Use VoiceStudio for agent speech?", "Використовувати VoiceStudio для голосу агента?"),
+                            isPresented: $showAgentConfirmation, titleVisibility: .visible) {
             Button(t("Выбрать", "Select", "Вибрати")) {
-                clientProvider = provider.rawValue
-                pendingClient = nil
+                defer { pendingAgentVoiceStudio = nil; catalogRevision += 1 }
+                guard let snapshot = pendingAgentVoiceStudio, snapshot.ttsReady,
+                      (try? VoiceStudioPreferences.authorize(tts: true, expected: snapshot)) != nil else { return }
+                store.selectAgentVoice(.voiceStudio)
             }
-            Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) { pendingClient = nil }
-        } message: { provider in
-            Text(verbatim: provider.title + " · " + t("При отправке запись будет передана этому сервису для уточнения текста. Возможен расход лимита API.", "On send, the recording goes to this service to refine the transcript. API credits may be used.", "Під час надсилання запис буде передано цьому сервісу для уточнення тексту. Можливі витрати ліміту API."))
+            Button(t("Отмена", "Cancel", "Скасувати"), role: .cancel) { pendingAgentVoiceStudio = nil }
+        } message: {
+            if let snapshot = pendingAgentVoiceStudio {
+                Text(verbatim: snapshot.configuration.endpoint + "\n" + t("Текст ответов будет передан выбранному серверу для озвучивания.", "Reply text will go to your chosen server for synthesis.", "Текст відповідей передається вибраному серверу для озвучування."))
+            }
+        }
+        .sheet(isPresented: $showTinyASR) {
+            NavigationStack {
+                TinyASRVoiceSettings()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { showTinyASR = false } label: {
+                                Text(t("Закрыть", "Close", "Закрити")).accentActionForeground(minimumContrast: 4.5)
+                            }
+                        }
+                    }
+            }.integrationSheetBackdrop()
         }
     }
 
-    private var clientSection: some View {
+    private var tinyASRSection: some View {
         Section {
-            clientRow(.tinyASR, title: "TinyASR",
-                      detail: TinyASRVoiceSettings.modelsAvailable
-                        ? t("На iPhone · RU / UK / EN", "On iPhone · RU / UK / EN", "На iPhone · RU / UK / EN")
-                        : t("Модель не найдена", "Model missing", "Модель не знайдено"),
-                      symbol: "mic.fill", service: "tinyasr") { TinyASRVoiceSettings() }
-            clientRow(.assemblyAI, title: "AssemblyAI", detail: t("Облачная расшифровка", "Cloud transcription", "Хмарна розшифровка"), symbol: "waveform", service: "assemblyai") {
-                AssemblyAIVoiceSettings()
-            }
-            clientRow(.openAI, title: "OpenAI", detail: t("Распознавание речи", "Speech recognition", "Розпізнавання мовлення"), symbol: "waveform.circle", service: "openai-voice") { OpenAIVoiceSettings() }
-            clientRow(.groq, title: "Groq", detail: "Whisper", symbol: "bolt.fill", service: "groq") { GroqSettingsView() }
-            clientRow(.speechmatics, title: "Speechmatics", detail: t("Многоязычная расшифровка", "Multilingual transcription", "Багатомовна розшифровка"), symbol: "waveform", service: "speechmatics") { SpeechmaticsSettingsView() }
-            clientRow(.deepgram, title: "Deepgram", detail: "Nova-3", symbol: "dot.radiowaves.left.and.right", service: "deepgram") { DeepgramSettingsView() }
+            Button {
+                showTinyASR = true
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    IntegrationBrandBadge(name: "TinyASR", symbol: "mic.fill")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: "TinyASR").font(.body.weight(.semibold)).foregroundStyle(AppTheme.primaryInk)
+                        Text(verbatim: TinyASRVoiceSettings.modelsAvailable
+                             ? t("На iPhone · RU / UK / EN", "On iPhone · RU / UK / EN", "На iPhone · RU / UK / EN")
+                             : t("Модель не найдена", "Model missing", "Модель не знайдена"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        IntegrationMetadataLines(metadata: .service("tinyasr"))
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
         } header: {
-            Text(verbatim: t("Голосовые клиента", "Client voice messages", "Голосові клієнта"))
+            Text(verbatim: t("Распознавание речи", "Speech recognition", "Розпізнавання мовлення"))
         } footer: {
-            Text(verbatim: t("TinyASR показывает текст во время записи. Если выбрать облачный сервис, при отправке запись будет передана ему для уточнения текста; это может расходовать лимит API.", "TinyASR shows text while recording. If you select a cloud service, the recording is sent to it when you send the message to refine the transcript; API charges may apply.", "TinyASR показує текст під час запису. Якщо вибрати хмарний сервіс, під час надсилання запис передається йому для уточнення тексту; можливе використання ліміту API."))
+            Text(verbatim: t("TinyASR всегда включён для голосовых клиента. Расшифровка работает на iPhone без отправки аудио на сторонний сервис.",
+                            "TinyASR is always used for client voice messages. Transcription runs on your iPhone with no audio sent to a third-party service.",
+                            "TinyASR завжди використовується для голосових клієнта. Розшифрування працює на iPhone без надсилання аудіо сторонньому сервісу."))
                 .font(.caption)
         }
     }
@@ -81,6 +91,7 @@ struct VoiceSettingsView: View {
                 detail: t("Локально · 31 язык · без ключа", "Local · 31 languages · no key", "Локально · 31 мова · без ключа"),
                 service: "supertonic", configured: SupertonicVoiceClient.isInstalled,
                 unavailable: t("Модель не скачана", "Model not downloaded", "Модель не завантажено")) { SupertonicVoiceSettings() }
+            agentRow(.voiceStudio, title: "VoiceStudio", detail: t("Свой сервер · синтез речи", "Your server · speech synthesis", "Власний сервер · синтез мовлення"), service: "voicestudio", configured: VoiceStudioPreferences.snapshot?.ttsReady == true, unavailable: t("Настройте сервер и голос", "Configure server and voice", "Налаштуйте сервер і голос")) { VoiceStudioSettings() }
             agentRow(.azureSpeech, title: "Azure Speech",
                 detail: t("F0 · до 500 000 символов/мес.", "F0 · up to 500,000 chars/month", "F0 · до 500 000 символів/міс."),
                 service: "azure-speech", configured: store.azureSpeechReady,
@@ -98,30 +109,19 @@ struct VoiceSettingsView: View {
         }
     }
 
-    private func clientRow<Detail: View>(_ provider: ClientVoiceProvider, title: String, detail: String, symbol: String, service: String, @ViewBuilder destination: @escaping () -> Detail) -> some View {
-        let configured = provider == .tinyASR || provider.isConfigured(store: store)
-        let selected = ClientVoiceProvider(rawValue: clientProvider) ?? .tinyASR
-        return IntegrationServiceRow(title: title,
-            detail: configured ? detail : detail + " · " + t("Нет ключа", "No key", "Немає ключа"),
-            symbol: symbol, metadata: .service(service),
-            activation: Binding(get: { configured && selected == provider }, set: { enabled in
-                guard configured else { return }
-                if enabled {
-                    if provider.isRemote && provider != selected { pendingClient = provider; showClientConfirmation = true }
-                    else { clientProvider = provider.rawValue }
-                } else if selected == provider { clientProvider = ClientVoiceProvider.tinyASR.rawValue }
-            }), canToggle: configured && !(provider == .tinyASR && selected == .tinyASR),
-            onClose: { catalogRevision += 1 }, destination: destination)
-    }
-
     private func agentRow<Detail: View>(_ provider: SpeechProvider, title: String, detail: String, service: String, configured: Bool, unavailable: String? = nil, @ViewBuilder destination: @escaping () -> Detail) -> some View {
-        let selected = store.effectiveAgentVoiceProvider == provider
+        let selected = store.effectiveAgentVoiceProvider == provider && (provider != .voiceStudio || VoiceStudioPreferences.snapshot?.ttsAuthorized == true)
         return IntegrationServiceRow(title: title,
             detail: configured ? detail : detail + " · " + (unavailable ?? t("Нет ключа", "No key", "Немає ключа")),
             symbol: provider.icon, metadata: .service(service),
             activation: Binding(get: { configured && selected }, set: { enabled in
                 guard configured else { return }
-                if enabled { store.selectAgentVoice(provider) }
+                if enabled {
+                    if provider == .voiceStudio && !selected {
+                        guard let snapshot = VoiceStudioPreferences.snapshot, snapshot.ttsReady else { return }
+                        pendingAgentVoiceStudio = snapshot; showAgentConfirmation = true
+                    } else { store.selectAgentVoice(provider) }
+                }
                 else if selected { store.selectAgentVoice(.system) }
             }), canToggle: configured && !(provider == .system && selected),
             onClose: { catalogRevision += 1 }, destination: destination)
@@ -137,7 +137,7 @@ struct TinyASRVoiceSettings: View {
             Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "TinyASRModels") != nil ||
                 Bundle.main.url(forResource: name, withExtension: ext) != nil
         }
-        return exists("en-ru-uk", "tzf") && exists("silero_vad", "onnx")
+        return exists("en-ru-uk", "tzf") && exists("silero_vad", "onnx") && exists("tinylid", "bin")
         #else
         return false
         #endif
@@ -148,53 +148,20 @@ struct TinyASRVoiceSettings: View {
         List {
             Section {
                 IntegrationDetailHeader(title: "TinyASR",
-                    detail: t("Живая расшифровка голосовых на iPhone", "Live voice transcription on iPhone", "Жива розшифровка голосових на iPhone"),
+                    detail: t("Локальная расшифровка голосовых на iPhone", "On-device voice transcription", "Локальна розшифровка голосових на iPhone"),
                     symbol: "mic.fill", metadata: .service("tinyasr"),
                     status: Self.modelsAvailable ? t("Модель на устройстве", "Model on device", "Модель на пристрої") : t("Модель не найдена", "Model missing", "Модель не знайдено"))
             }
             Section {
-                Picker(selection: $voiceLanguage) {
-                    Text(verbatim: t("Язык приложения", "App language", "Мова застосунку")).tag("auto")
-                    Text("Русский").tag("ru")
-                    Text("Українська").tag("uk")
-                    Text("English").tag("en")
-                } label: {
-                    Text(verbatim: t("Язык распознавания", "Recognition language", "Мова розпізнавання"))
-                }
-                ClientVoiceServiceChoice(provider: .tinyASR)
+                persistentValuePicker(scope: "tinyasr.language", currentScope: { "tinyasr.language" },
+                    title: t("Язык распознавания", "Recognition language", "Мова розпізнавання"),
+                    choices: [("auto", t("Авто · RU / UK / EN", "Auto · RU / UK / EN", "Авто · RU / UK / EN")), ("ru", "Русский"), ("uk", "Українська"), ("en", "English")],
+                    selection: $voiceLanguage)
             } footer: {
-                Text(verbatim: t("Без API-ключа, не требует отправки записи в облако.", "No API key or cloud upload required.", "Без API-ключа, не потребує надсилання запису в хмару."))
+                Text(verbatim: t("Авто определяет русский, украинский и английский по речи. Переключается между фразами, а не мгновенно внутри слова. Для расшифровки запись не отправляется на сервер; ключ не нужен.", "Auto identifies Russian, Ukrainian and English from speech. Switches between phrases, not instantly within a word. No API key or server upload is needed for transcription.", "Авто визначає російську, українську й англійську за мовленням. Перемикається між фразами, а не миттєво всередині слова. Для розшифрування запис не надсилається на сервер; ключ не потрібен."))
             }
         }
         .integrationSurface()
         .navigationTitle("TinyASR")
-    }
-}
-
-/// Selection is independent of the provider chosen for spoken agent replies.
-struct ClientVoiceServiceChoice: View {
-    let provider: ClientVoiceProvider
-    @AppStorage(ClientVoiceProvider.storageKey) private var selection = ClientVoiceProvider.tinyASR.rawValue
-    @State private var confirmCloud = false
-    private var selected: Bool { selection == provider.rawValue }
-
-    var body: some View {
-        Button {
-            if provider.isRemote && !selected { confirmCloud = true }
-            else { selection = provider.rawValue }
-        } label: {
-            Label(CatalogLanguage.text("Использовать для голосовых клиента", "Use for client voice messages", "Використовувати для голосових клієнта"),
-                systemImage: selected ? "checkmark.circle.fill" : "mic")
-                .foregroundStyle(selected ? AppTheme.success : AppTheme.accent)
-        }
-        .confirmationDialog(
-            CatalogLanguage.text("Выбрать облачную расшифровку?", "Choose cloud transcription?", "Вибрати хмарну розшифровку?"),
-            isPresented: $confirmCloud, titleVisibility: .visible
-        ) {
-            Button(CatalogLanguage.text("Выбрать", "Select", "Вибрати")) { selection = provider.rawValue }
-            Button(CatalogLanguage.text("Отмена", "Cancel", "Скасувати"), role: .cancel) {}
-        } message: {
-            Text(verbatim: CatalogLanguage.text("При отправке запись будет передана этому сервису для уточнения текста; возможен расход лимита API.", "On send, the recording will go to this service to refine the transcript; API credits may be used.", "Під час надсилання запис буде передано цьому сервісу для уточнення тексту; можливі витрати ліміту API."))
-        }
     }
 }

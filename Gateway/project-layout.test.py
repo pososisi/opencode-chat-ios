@@ -11,6 +11,16 @@ server=(root/'Gateway/server.mjs').read_text()
 assert 'Section("Папки")' not in picker
 assert 'ProjectLayout.slug(name)' in picker
 assert 'NewProjectView(loadRoot:' in desk and 'NewProjectView(loadRoot:' in chat
+assert 'store.createFreshProject(root: root, name: name, expectedScope: scope)' in chat
+assert 'api.createFreshProject(root: root, name: name, expectedScope: scope)' in desk
+assert 'let created = try await createFolder(root, slug, scope)' in picker
+assert 'currentScope() == scope' in picker and 'creationTask?.cancel()' in picker
+assert 'return try await client.createFreshProject' not in store  # post-creation scope is verified before return
+assert 'let receipt = try await client.createFreshProject(root: root, name: name)' in store
+assert 'createBookForNewProject: false' in backup or 'createBookForNewProject: false' in store
+assert 'func createFreshProject(root: String, name: String)' in open_code
+assert 'os.mkdir(name, 0o700, dir_fd=rootfd)' in open_code
+assert 'action == "create-project"' in open_code
 assert '.alert("Новый проект"' not in desk
 assert 'Среда по умолчанию' not in desk
 assert 'let paths = projects' in desk and '[home] + projects' not in desk

@@ -84,14 +84,11 @@ struct SupertonicVoiceSettings: View {
             }
             if installed {
                 Section {
-                    Picker(t("Голос", "Voice", "Голос"), selection: $voice) {
-                        ForEach(SupertonicVoiceClient.voices, id: \.self) { identifier in
-                            Text(verbatim: identifier + " · " + (identifier.hasPrefix("F")
-                                ? t("Женский", "Female", "Жіночий")
-                                : t("Мужской", "Male", "Чоловічий"))).tag(identifier)
-                        }
-                    }
-                    .disabled(busy)
+                    persistentValuePicker(scope: "supertonic.voice", currentScope: { "supertonic.voice" },
+                        title: t("Голос", "Voice", "Голос"), choices: SupertonicVoiceClient.voices.map { identifier in
+                            (identifier, identifier + " · " + (identifier.hasPrefix("F")
+                                ? t("Женский", "Female", "Жіночий") : t("Мужской", "Male", "Чоловічий")))
+                        }, selection: $voice, enabled: !busy, validChoice: { _ in !busy })
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
                             Text(verbatim: t("Скорость речи", "Speech rate", "Швидкість мовлення"))
