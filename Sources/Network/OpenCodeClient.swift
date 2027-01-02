@@ -1023,6 +1023,59 @@ struct OpenCodeClient {
         return data
     }
 
+    /// Secrets are written only to broker-created staging files in the raw
+    /// HTTPS request body. The shell receives static identifiers and path, never
+    /// the key. Revalidate the selected client before each network step.
+    @MainActor
+    func cliCredential(engine: String, tool: String, operation: CLICredentialOperation,
+                       verify: () throws -> Void) async throws -> Bool {
+        guard ["opencode", "opencode-free"].contains(engine), CLICredentialPolicy.variables[tool] != nil,
+              OpenCodeTransportPolicy.isSecureURL(baseURL) else { throw OpenCodeError.insecureConnection }
+        let commandPrefix = #"/usr/bin/python3 -I "$HOME/.local/share/openedchat/integration-isolator.py" "#
+        func run(_ action: String, staging: String? = nil) async throws -> String {
+            try verify()
+            let command = commandPrefix + action + " " + engine + " cli-hub:" + tool +
+                (staging.map { " --staging " + workspaceQuote($0) } ?? "")
+            let output: String
+            do { output = try await workspaceShell(directory: "/", command: command) }
+            catch {
+                try verify()
+                throw OpenCodeError.decoding
+            }
+            try verify()
+            return output
+        }
+        func parse(_ output: String) throws -> Bool {
+            guard let result = CLICredentialPolicy.configured(output, tool: tool),
+                  operation.expectsConfigured.map({ $0 == result }) ?? true else { throw OpenCodeError.decoding }
+            return result
+        }
+        switch operation {
+        case .status:
+            return try parse(await run("credential-status"))
+        case .delete:
+            return try parse(await run("credential-delete"))
+        case .save(let key):
+            guard CLICredentialPolicy.validKey(key) else { throw OpenCodeError.decoding }
+            let prepared = try await run("credential-prepare")
+            guard let stage = CLICredentialPolicy.stagingPath(prepared, engine: engine, tool: tool) else {
+                throw OpenCodeError.decoding
+            }
+            do {
+                try verify()
+                try await writeTextFile(path: stage, text: key)
+                try verify()
+                return try parse(await run("credential-commit", staging: stage))
+            } catch {
+                // On cancellation or server switch the broker purges expired stages
+                // during a subsequent call; never dispatch to the newly selected server.
+                if (try? verify()) != nil { _ = try? await run("credential-cancel", staging: stage) }
+                try verify()
+                throw OpenCodeError.decoding
+            }
+        }
+    }
+
     func requireIntegrationManager(engine: String, directory: String?) async throws {
         guard ["opencode", "opencode-free"].contains(engine) else { throw OpenCodeError.decoding }
         let result = try await workspaceShell(directory: directory ?? "/",

@@ -1484,33 +1484,64 @@ struct CodexModelMenu: View {
         return tree.guarding { reviewerScope == scope && actionScopeIsCurrent() }
     }
 
-    var body: some View {
+    // Keep the UIKit menu, task and sheet result builders in separate
+    // expressions. Xcode 26.2 otherwise exhausts its type-check budget on
+    // the combined modifier chain.
+    private var headerMenu: some View {
         PersistentNativeMenu(scope: reviewerScope, tree: chatMenuTree,
-                             accessibilityTitle: L10n.text("Модель и режим"), onOpen: {
-            let scope = projectBookScope
-            Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
-        }) { ChatHeaderButtonGlyph(symbol: "ellipsis") }
-        .modifier(ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
-            current: currentProjectBook, request: requestProjectBook))
-        .modifier(ChatVoiceConsentControls(request: $voiceConsent, store: store, currentScope: { reviewerScope }, available: { actionScopeIsCurrent() && !locked && !accessLocked }))
-        .task(id: reviewerScope + "|" + String(api.egmNativeSupported) + "|" + String(api.isNetworkActive) + "|" + String(api.ready)) {
-            await loadReviewers()
+                             accessibilityTitle: L10n.text("Модель и режим"),
+                             onOpen: refreshProjectBookForMenu) {
+            ChatHeaderButtonGlyph(symbol: "ellipsis")
         }
-        .sheet(item: $reviewSheet) { request in
-            NavigationStack {
-                if request.scope == reviewerScope {
-                    EGMReviewSettings(api: api, directory: request.directory, chat: request.chat, preferredReviewer: request.reviewer, teamSelection: request.team, ensembleReviewerModel: request.ensembleModel)
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button { reviewSheet = nil } label: { Text("Закрыть").accentActionForeground(minimumContrast: 4.5) } } }
-                }
+    }
+
+    private func refreshProjectBookForMenu() {
+        let scope = projectBookScope
+        Task { await projectBookMenu.refresh(scope: scope, current: currentProjectBook, request: requestProjectBook, menu: true) }
+    }
+
+    private var menuWithControls: some View {
+        let bookControls = ChatProjectBookMenuControls(state: projectBookMenu, scope: projectBookScope,
+            current: currentProjectBook, request: requestProjectBook)
+        let voiceControls = ChatVoiceConsentControls(request: $voiceConsent, store: store,
+            currentScope: { reviewerScope }, available: { actionScopeIsCurrent() && !locked && !accessLocked })
+        return headerMenu.modifier(bookControls).modifier(voiceControls)
+    }
+
+    private var reviewerTaskID: String {
+        [reviewerScope, String(api.egmNativeSupported), String(api.isNetworkActive), String(api.ready)].joined(separator: "|")
+    }
+
+    private func reviewContent(_ request: ReviewSheet) -> some View {
+        NavigationStack {
+            if request.scope == reviewerScope {
+                EGMReviewSettings(api: api, directory: request.directory, chat: request.chat,
+                    preferredReviewer: request.reviewer, teamSelection: request.team,
+                    ensembleReviewerModel: request.ensembleModel)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { reviewSheet = nil } label: {
+                                Text("Закрыть").accentActionForeground(minimumContrast: 4.5)
+                            }
+                        }
+                    }
             }
         }
-        .sheet(item: $reasoningRequest) { request in
-            ReasoningSliderSheet(request: request) { value in
-                guard request.scope == api.menuReceiptScope,
-                      request.providerID == api.providerID, request.modelID == api.model,
-                      !locked, let value, api.levels.contains(value) else { return }
-                if value != api.effort { api.setEffort(value) }
-            }
+    }
+
+    private func reasoningContent(_ request: ReasoningSliderRequest) -> some View {
+        ReasoningSliderSheet(request: request) { value in
+            guard request.scope == api.menuReceiptScope,
+                  request.providerID == api.providerID, request.modelID == api.model,
+                  !locked, let value, api.levels.contains(value) else { return }
+            if value != api.effort { api.setEffort(value) }
         }
+    }
+
+    var body: some View {
+        menuWithControls
+            .task(id: reviewerTaskID) { await loadReviewers() }
+            .sheet(item: $reviewSheet, content: reviewContent)
+            .sheet(item: $reasoningRequest, content: reasoningContent)
     }
 }

@@ -20,6 +20,8 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import time
 import shutil
 import stat
 import subprocess
@@ -46,6 +48,8 @@ OFFLINE_CLI = frozenset(("audacity", "blender", "gimp", "inkscape", "kdenlive",
 NETWORK_CLI = frozenset(("reverse-api-engineer", "openrefine", "wiremock", "anygen",
     "browser", "comfyui", "ollama", "novita", "pm2", "chromadb", "exa",
     "dify-workflow", "n8n", "obsidian", "joplin", "minimax", "siyuan", "tigris"))
+CLI_CREDENTIALS = {"cli-hub:exa": "EXA_API_KEY", "cli-hub:anygen": "ANYGEN_API_KEY",
+                   "cli-hub:novita": "NOVITA_API_KEY", "cli-hub:minimax": "MINIMAX_API_KEY"}
 BROWSER_PACKAGES = {
     "playwright-cli": ("@playwright/cli", "0.1.27", "playwright-cli.js"),
     "chrome-devtools": ("chrome-devtools-mcp", "1.17.0", "out/Default/gen/src/bin/chrome-devtools.js"),
@@ -402,6 +406,89 @@ class Broker:
                 continue
         return result
 
+    def credential_root(self, spec: Service) -> Path:
+        if spec.id not in CLI_CREDENTIALS:
+            raise Blocked("No managed API credential for this tool")
+        if not exists(self.state/"workspace-root"):
+            raise Blocked("Update the engine isolator first")
+        path = self.home
+        for name in (".opened-chat", "cli-credentials", self.engine, spec.id.split(":", 1)[1]):
+            path = owned_dir(path / name, True)
+            if name != ".opened-chat" and path.lstat().st_mode & 0o077:
+                raise Blocked("Untrusted credential directory")
+        return path
+
+    @staticmethod
+    def credential_value(data: bytes) -> bytes:
+        if not 4 <= len(data) <= 4096 or not re.fullmatch(rb"[!-~]+", data):
+            raise Blocked("Invalid API credential")
+        return data
+
+    @staticmethod
+    def private_credential_read(path: Path) -> bytes:
+        with os.fdopen(regular(path,4096),"rb") as stream:
+            if os.fstat(stream.fileno()).st_mode & 0o077:
+                raise Blocked("Untrusted credential file mode")
+            return Broker.credential_value(stream.read(4097))
+
+    def credential_data(self, spec: Service) -> bytes | None:
+        if spec.id not in CLI_CREDENTIALS:
+            return None
+        target=self.credential_root(spec)/"key"
+        return self.private_credential_read(target) if exists(target) else None
+
+    def credential_command(self, spec: Service, action: str, staging: str | None):
+        root=self.credential_root(spec)
+        target=root/"key"
+        with self.state_lock(spec,action!="credential-status"):
+            if staging is not None:
+                # Never interpret an arbitrary path (including a sibling engine).
+                stage=Path(staging)
+                if str(stage)!=staging or stage.parent!=root or not re.fullmatch(r"pending-[0-9a-f]{32}",stage.name):
+                    raise Blocked("Invalid credential staging selection")
+            # Sweep abandoned stages on the next credential operation, even
+            # status after re-opening settings. Do not remove the selected stage
+            # here: commit checks it separately and reports expiry.
+            for item in root.iterdir():
+                if (staging is not None and item==stage) or not re.fullmatch(r"pending-[0-9a-f]{32}",item.name):
+                    continue
+                try:
+                    fd=regular(item,4096)
+                    with os.fdopen(fd,"rb") as stream:
+                        if time.time()-os.fstat(stream.fileno()).st_mtime>600:
+                            item.unlink()
+                except (OSError,Blocked):
+                    pass
+            if action=="credential-prepare":
+                if sum(1 for p in root.iterdir() if p.name.startswith("pending-"))>=8:
+                    raise Blocked("Too many incomplete credential requests")
+                stage=root/("pending-"+secrets.token_hex(16))
+                fd=os.open(stage,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+                os.close(fd)
+                print("OPENED_CLI_CREDENTIAL_STAGING="+str(stage))
+            elif action=="credential-commit":
+                try:
+                    if time.time()-stage.lstat().st_mtime>600:
+                        raise Blocked("Credential request expired")
+                    data=self.private_credential_read(stage)
+                    write_atomic(target,data)
+                finally:
+                    # A validated stage is disposable even if invalid. Never follow links.
+                    if exists(stage):
+                        stage.unlink()
+            elif action=="credential-save":
+                # Owner-only paired gateway feeds a bounded stdin body; no key in argv.
+                write_atomic(target,self.credential_value(sys.stdin.buffer.read(4097)))
+            elif action=="credential-cancel":
+                if exists(stage):
+                    stage.unlink()
+            elif action=="credential-delete":
+                if exists(target):
+                    os.close(regular(target,4096))
+                    target.unlink()
+            print("OPENED_CLI_CREDENTIAL_VARIABLE="+CLI_CREDENTIALS[spec.id])
+            print("OPENED_CLI_CREDENTIAL_CONFIGURED="+("1" if self.credential_data(spec) is not None else "0"))
+
     def run(self, spec: Service, workspace: str | None, args: list[str]):
         with self.service_lock(spec, False), self.state_lock(spec, False):
             launcher, parked = self.installed(spec)
@@ -597,9 +684,40 @@ class Broker:
                 os.write(fd,contents.encode("ascii"))
                 os.lseek(fd,0,os.SEEK_SET)
                 cmd += [action,str(fd),destination]
+            key = None if install else self.credential_data(spec)
+            if key is not None:
+                fd=os.memfd_create("openedchat-credential-arguments",os.MFD_CLOEXEC)
+                fds.append(fd)
+                os.write(fd,b"--setenv\0"+CLI_CREDENTIALS[spec.id].encode("ascii")+b"\0"+key+b"\0")
+                os.lseek(fd,0,os.SEEK_SET)
+                cmd += ["--args",str(fd)]
             cmd += ["--",*argv]
-            result = subprocess.run(cmd, env={}, close_fds=True, pass_fds=tuple(fds))
-            return result.returncode if result.returncode >= 0 else 128-result.returncode
+            if key is None:
+                result = subprocess.run(cmd, env={}, close_fds=True, pass_fds=tuple(fds))
+                code=result.returncode
+            else:
+                # A CLI may print its configured credential in human-readable
+                # diagnostics. Filter both streams at the broker before the agent
+                # receives bytes. This is not a defense against malicious same-UID
+                # software or intentional transformed/exfiltrated copies.
+                with subprocess.Popen(cmd,env={},close_fds=True,pass_fds=tuple(fds),
+                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as child:
+                    pending=b""
+                    while chunk:=child.stdout.read1(8192):
+                        pending+=chunk
+                        # Preserve a potential partial key crossing chunk boundaries.
+                        while key in pending:
+                            before,pending=pending.split(key,1)
+                            sys.stdout.buffer.write(before+b"[REDACTED]")
+                        safe=max(0,len(pending)-len(key)+1)
+                        if safe:
+                            sys.stdout.buffer.write(pending[:safe])
+                            pending=pending[safe:]
+                        sys.stdout.buffer.flush()
+                    sys.stdout.buffer.write(pending)
+                    sys.stdout.buffer.flush()
+                    code=child.wait()
+            return code if code >= 0 else 128-code
         finally:
             for fd in fds:
                 os.close(fd)
@@ -680,15 +798,16 @@ def main(argv: list[str]) -> int:
         boundary = argv.index("--")
         command, sep, child = argv[:boundary], True, argv[boundary+1:]
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=("install","status","enable","disable","probe","run","stage"))
+    parser.add_argument("action", choices=("install","status","enable","disable","probe","run","stage","credential-status","credential-prepare","credential-commit","credential-cancel","credential-save","credential-delete"))
     parser.add_argument("engine", choices=sorted(ENGINES))
     parser.add_argument("service", nargs="?")
     parser.add_argument("--workspace-root")
     parser.add_argument("--workspace")
     parser.add_argument("--stage")
+    parser.add_argument("--staging")
     p = parser.parse_args(command)
     if p.action == "install":
-        if p.service or not p.workspace_root or p.workspace or p.stage or sep:
+        if p.service or not p.workspace_root or p.workspace or p.stage or p.staging or sep:
             raise Blocked("Invalid install arguments")
         Broker(p.engine).install(p.workspace_root)
         return 0
@@ -698,11 +817,18 @@ def main(argv: list[str]) -> int:
     if p.workspace_root:
         raise Blocked("Unexpected workspace root")
     if p.action == "probe":
-        if p.workspace or p.stage or sep:
+        if p.workspace or p.stage or p.staging or sep:
             raise Blocked("Invalid probe arguments")
         print("OPENED_ISOLATION=" + isolation_status(spec))
         return 0
     broker = Broker(p.engine)
+    if p.action.startswith("credential-"):
+        if p.workspace or p.stage or sep or bool(p.staging)!=(p.action in ("credential-commit","credential-cancel")):
+            raise Blocked("Invalid credential arguments")
+        broker.credential_command(spec,p.action,p.staging)
+        return 0
+    if p.staging:
+        raise Blocked("Unexpected credential staging path")
     if p.action == "run":
         if p.stage or not sep:
             raise Blocked("Invalid run arguments")
@@ -711,7 +837,7 @@ def main(argv: list[str]) -> int:
         if p.workspace or not p.stage or not sep:
             raise Blocked("Invalid stage arguments")
         return broker.stage(spec,p.stage,child)
-    if p.workspace or p.stage or sep:
+    if p.workspace or p.stage or p.staging or sep:
         raise Blocked("Invalid status arguments")
     broker.state_status(spec,p.action)
     return 0

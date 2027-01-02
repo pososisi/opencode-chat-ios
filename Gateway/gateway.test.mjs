@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, linkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 // Exercise the HTTP and RPC boundaries with stand-ins for Apple and Codex.
@@ -30,9 +30,14 @@ test('single-device pairing, signed RPC, replay rejection and account gate', asy
       if (id) console.log(JSON.stringify({id,result:method==='account/read'?{account:null}:{}}))
     })`, {mode:0o700})
   const secret = 'a'.repeat(64)
+  mkdirSync(dir+'/home')
+  mkdirSync(dir+'/workspace')
+  const broker=spawnSync('/usr/bin/python3',['-I',new URL('integration-isolator.py',import.meta.url).pathname,'install','codex','--workspace-root',dir+'/workspace'],
+    {env:{HOME:dir+'/home',PATH:'/usr/bin:/bin'},encoding:'utf8'})
+  assert.equal(broker.status,0,broker.stderr)
   const child = spawn(process.execPath,[dir+'/test.mjs'],{env:{
     PATH:dir+':'+process.env.PATH,TEAM_ID:'test',PAIR_SECRET:secret,
-    WORKSPACE:dir,DEVICE_FILE:dir+'/state',GATEWAY_PORT:'18787'
+    HOME:dir+'/home',WORKSPACE:dir+'/workspace',DEVICE_FILE:dir+'/state',GATEWAY_PORT:'18787'
   },stdio:'inherit'})
   t.after(()=>{child.kill();rmSync(dir,{recursive:true,force:true})})
   const url='http://127.0.0.1:18787'
@@ -59,6 +64,23 @@ test('single-device pairing, signed RPC, replay rejection and account gate', asy
   assert.equal((await post('rpc',{...await request(),method:'provider/status'},headers)).status,400)
   assert.equal((await post('rpc',{...await request(),method:'plugin/catalog'},headers)).status,400)
   assert.equal((await post('rpc',{...await request(),method:'plugin/action'},headers)).status,400)
+  const rpc=async(method,params,proofHeaders=headers)=>post('rpc',{...await request(),method,params},proofHeaders)
+  const cliKey='fixture-api-secret-non-production'
+  assert.equal((await rpc('cli/credentialSave',{tool:'exa',key:cliKey,confirmed:true},{})).status,403)
+  assert.equal((await rpc('cli/credentialSave',{tool:'exa',key:cliKey})).status,400)
+  assert.equal((await rpc('cli/credentialSave',{tool:'../exa',key:cliKey,confirmed:true})).status,400)
+  assert.equal((await rpc('cli/credentialSave',{tool:'blender',key:cliKey,confirmed:true})).status,400)
+  assert.deepEqual(await (await rpc('cli/credentialStatus',{tool:'exa'})).json(),{variable:'EXA_API_KEY',configured:false})
+  assert.deepEqual(await (await rpc('cli/credentialSave',{tool:'exa',key:cliKey,confirmed:true})).json(),{variable:'EXA_API_KEY',configured:true})
+  const path=dir+'/home/.opened-chat/cli-credentials/codex/exa/key'
+  assert.equal(readFileSync(path,'utf8'),cliKey)
+  assert.deepEqual(await (await rpc('cli/credentialStatus',{tool:'exa'})).json(),{variable:'EXA_API_KEY',configured:true})
+  const logs=await (await rpc('diagnostics/logs',{})).text()
+  assert(!logs.includes(cliKey))
+  const backup=await (await rpc('backup/credentials',{confirmed:true})).text()
+  assert(!backup.includes(cliKey))
+  assert.deepEqual(await (await rpc('cli/credentialDelete',{tool:'exa',confirmed:true})).json(),{variable:'EXA_API_KEY',configured:false})
+
 })
 
 test('custom Responses provider isolates account, keys and endpoint validation', async t => {

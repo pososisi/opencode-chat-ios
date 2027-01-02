@@ -197,6 +197,96 @@ esac
             with self.assertRaises(OSError):
                 os.fstat(fd)
 
+    def test_cli_credentials_owner_workflow_scope_and_private_files(self):
+        secret="fixture-secret-do-not-print"
+        slug="cli-hub:exa"
+        for engine in iso.ENGINES:
+            status=self.call("credential-status",engine,slug)
+            self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=0",status)
+            stage=self.call("credential-prepare",engine,slug).splitlines()[0].split("=",1)[1]
+            path=Path(stage)
+            self.assertEqual(path.parent,self.home/".opened-chat"/"cli-credentials"/engine/"exa")
+            self.assertEqual(path.stat().st_mode&0o777,0o600)
+            self.assertEqual(path.parent.stat().st_mode&0o777,0o700)
+            path.write_text(secret)
+            self.assertNotIn(secret,self.call("credential-commit",engine,slug,"--staging",stage))
+            self.assertFalse(path.exists())
+            self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=1",self.call("credential-status",engine,slug))
+            self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=0",self.call("credential-status",engine,"cli-hub:novita"))
+        self.call("credential-status","codex","cli-hub:blender",ok=False)
+        stage=self.call("credential-prepare","codex",slug).splitlines()[0].split("=",1)[1]
+        self.call("credential-commit","claude",slug,"--staging",stage,ok=False)
+        self.assertTrue(Path(stage).exists())
+        abandoned=self.call("credential-prepare","codex",slug).splitlines()[0].split("=",1)[1]
+        Path(abandoned).write_text(secret)
+        os.utime(abandoned,(time.time()-601,time.time()-601))
+        self.call("credential-status","codex",slug)
+        self.assertFalse(Path(abandoned).exists())
+        Path(stage).write_text(secret)
+        Path(stage).chmod(0o644)
+        self.call("credential-commit","codex",slug,"--staging",stage,ok=False)
+        self.assertFalse(Path(stage).exists())
+        self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=1",self.call("credential-status","codex",slug))
+        target=self.home/".opened-chat"/"cli-credentials"/"codex"/"exa"/"key"
+        self.assertEqual(target.read_text(),secret)
+        target.unlink()
+        target.symlink_to(self.home/"key-secret")
+        self.call("credential-status","codex",slug,ok=False)
+        self.call("credential-delete","codex",slug,ok=False)
+        self.assertEqual((self.home/"key-secret").read_text(),"host home secret")
+        target.unlink()
+        saved=subprocess.run([sys.executable,"-I",str(self.runner),"credential-save","codex",slug],env=self.env,
+                             cwd=self.project,text=True,input=secret,capture_output=True,timeout=20)
+        self.assertEqual(saved.returncode,0,saved.stderr)
+        self.assertNotIn(secret,saved.stdout+saved.stderr)
+        self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=0",self.call("credential-delete","codex",slug))
+        self.assertIn("OPENED_CLI_CREDENTIAL_CONFIGURED=1",self.call("credential-status","claude",slug))
+
+    def test_cli_credential_memfd_and_split_output_redaction(self):
+        key=b"fixture-secret-123"
+        spec=iso.service_spec("cli-hub:exa")
+        out=io.BytesIO()
+        class FakeOutput:
+            def __init__(self):self.data=iter([b"first fixture-",b"secret-123 last ",b"fixture-secret-123",b"!"])
+            def read1(self,size):return next(self.data,b"")
+        class Child:
+            def __init__(self,cmd,**kwargs):
+                self.stdout=FakeOutput()
+                self_cmd=" ".join(cmd)
+                self.assert_not_used=True
+                assert key.decode() not in self_cmd
+                assert kwargs["env"]=={}
+                fd=int(cmd[cmd.index("--args")+1])
+                assert fd in kwargs["pass_fds"]
+                assert os.read(fd,4096)==b"--setenv\0EXA_API_KEY\0"+key+b"\0"
+            def __enter__(self):return self
+            def __exit__(self,*a):return False
+            def wait(self):return 0
+        with patch.dict(os.environ,self.env,clear=True),patch.object(iso,"probe",return_value=True),patch.object(iso,"sandbox_base",return_value=["bwrap","--clearenv"]),patch.object(iso.subprocess,"Popen",Child),patch.object(iso.sys,"stdout",type("Stdout",(),{"buffer":out})()):
+            broker=iso.Broker("codex")
+            iso.write_atomic(broker.credential_root(spec)/"key",key)
+            self.assertEqual(broker.execute(spec,[str(self.exe)],self.target,None,None,managed=[]),0)
+        self.assertEqual(out.getvalue(),b"first [REDACTED] last [REDACTED]!")
+
+    def test_actual_cli_credential_injection(self):
+        if not iso.probe(True):
+            self.skipTest("Host blocks required namespace profile")
+        root=self.base/"cli-hub/exa"
+        (root/"bin").mkdir(parents=True)
+        (root/".opened-ready").write_text(iso.CLI_REVISION)
+        entry=root/"bin"/"cli-anything-exa"
+        entry.write_text("""#!/bin/sh
+        printf 'key=%s\\n' "${EXA_API_KEY-unset}"
+        """)
+        entry.chmod(0o700)
+        key="actual-fixture-secret"
+        saved=subprocess.run([sys.executable,"-I",str(self.runner),"credential-save","codex","cli-hub:exa"],env=self.env,
+                             cwd=self.project,text=True,input=key,capture_output=True,timeout=20)
+        self.assertEqual(saved.returncode,0,saved.stderr)
+        self.assertEqual(self.call("run","codex","cli-hub:exa","--"),"key=[REDACTED]\n")
+        self.assertEqual(self.call("run","claude","cli-hub:exa","--"),"key=unset\n")
+        self.assertEqual(self.call("stage","codex","cli-hub:exa","--stage",str(root),"--",str(entry)),"key=unset\n")
+
     def test_actual_network_shared_boundary(self):
         if not iso.probe(True):
             self.skipTest("Host blocks required namespace profile")

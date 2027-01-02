@@ -66,7 +66,11 @@ struct CLIHubSettings: View {
     @State private var inventoryError = ""
     private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
-    private var connected: Bool { api.map { $0.ready && $0.isNetworkActive && $0.terminalToolsSupported } ?? (store.connection != nil) }
+    private var connected: Bool {
+        let profileID = api?.diagnosticsProfileID ?? store.diagnosticsProfileID
+        guard let profileID, EngineRegistry.shared.activeProfile?.id == profileID else { return false }
+        return api.map { $0.ready && $0.isNetworkActive && $0.terminalToolsSupported } ?? (store.isNetworkActive && store.connection != nil)
+    }
 
     private var visible: [CLIHubTool] {
         let search = CatalogQuery(query)
@@ -127,7 +131,9 @@ struct CLIHubSettings: View {
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text(cliText("Доступные для установки", "Available to install", "Доступні для встановлення"))
+                    Text(inventoryChecked
+                        ? cliText("Доступные для установки", "Available to install", "Доступні для встановлення")
+                        : cliText("Каталог CLI", "CLI catalog", "Каталог CLI"))
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(cliText("Каталог не подтверждает совместимость или готовность внешнего сервиса. Перед запуском проверьте зависимости и разрешения.", "A catalog entry does not prove compatibility or external service readiness. Check dependencies and permissions before use.", "Каталог не підтверджує сумісність чи готовність зовнішнього сервісу. Перевірте залежності й дозволи перед запуском."))
@@ -147,24 +153,24 @@ struct CLIHubSettings: View {
             .navigationTitle("CLI")
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .task(id: scope) {
+            .navigationDestination(for: CLIHubTool.self) { tool in
+                CLIHubDetail(tool: tool, api: api, directory: directory)
+            }
+            .task(id: scope + "|" + String(connected)) {
                 inventory = [:]; inventoryChecked = false; installedOnly = false; inventoryError = ""
+                // Check real status on entry/return, never rely on a prior local
+                // account's installation flag and never wake an inactive server.
+                while checkingInventory && !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 200_000_000) }
+                    catch { return }
+                }
+                if connected && !Task.isCancelled { await refreshInventory() }
             }
         }
     }
 
     private func row(_ tool: CLIHubTool) -> some View {
-        let original = scope
-        return NavigationLink {
-            CLIHubDetail(tool: tool, api: api, directory: directory, onObserved: { _ in
-                // Detail checks or installations can change a launcher since the list was read.
-                // Do not report stale enabled/disabled state until a fresh inventory succeeds.
-                guard scope == original else { return }
-                inventory[tool.id] = .unverified
-                inventoryChecked = false
-                installedOnly = false
-            })
-        } label: {
+        NavigationLink(value: tool) {
             IntegrationCatalogRow(title: tool.name, detail: inventoryLabel(tool) + " · " + tool.badge + " · " + tool.localizedDetail,
                 symbol: tool.symbol, metadata: .init(hashtags: ["#" + tool.category, tool.canInstall ? "#cli" : "#manual"]))
         }
@@ -197,10 +203,10 @@ struct CLIHubSettings: View {
             var output = ""
             var completed = false
             if let api {
-                let start = try await api.call("terminal/start", ["command": CLIHubCatalog.inventory(engine: engine), "cwd": directory, "direct": true, "fullAccess": false], allowWakeRetry: false)
+                let start = try await api.call("terminal/start", ["command": CLIHubCatalog.inventory(engine: engine), "cwd": directory.isEmpty ? api.cwd : directory, "direct": true, "fullAccess": false], allowWakeRetry: false)
                 guard let id = start["id"] as? String else { throw GatewayError("No CLI inventory job") }
                 pending = (id, directory)
-                while scope == original && !Task.isCancelled && Date() < deadline {
+                while scope == original && connected && !Task.isCancelled && Date() < deadline {
                     let state = try await api.call("terminal/status", ["id": id], allowWakeRetry: false)
                     output = state["output"] as? String ?? ""
                     if state["state"] as? String != "running" {
@@ -217,13 +223,13 @@ struct CLIHubSettings: View {
                 guard scope == original, path.hasPrefix("/"), path != "/" else { throw CancellationError() }
                 let job = try await store.createShell(command: CLIHubCatalog.inventory(engine: engine), directory: path)
                 pending = (job.id, path)
-                while scope == original && !Task.isCancelled && Date() < deadline {
+                while scope == original && connected && !Task.isCancelled && Date() < deadline {
                     let state = try await store.shellStatus(id: job.id, directory: path)
                     if !state.isRunning && !["queued", "pending", "starting"].contains(state.status) {
-                        guard scope == original && !Task.isCancelled else { throw CancellationError() }
+                        guard scope == original && connected && !Task.isCancelled else { throw CancellationError() }
                         let page = try await store.shellOutput(id: job.id, directory: path, cursor: 0)
                         output = page.output
-                        completed = !state.failed
+                        completed = !state.failed && (state.exit == nil || state.exit == 0)
                         if scope == original { try? await store.stopShell(id: job.id, directory: path) }
                         pending = nil
                         break
@@ -231,7 +237,7 @@ struct CLIHubSettings: View {
                     try await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
-            guard scope == original && !Task.isCancelled else { throw CancellationError() }
+            guard scope == original && connected && !Task.isCancelled else { throw CancellationError() }
             guard completed, Date() < deadline, let states = ManagedCLIHubInventory.parse(output) else { throw GatewayError("CLI inventory not verified") }
             inventory = states
             inventoryChecked = true
@@ -244,42 +250,6 @@ struct CLIHubSettings: View {
         }
     }
 
-}
-
-private struct CLIHubProbe {
-    let os: String
-    let arch: String
-    let cores: String
-    let nativeHint: String?
-    let distro: String?
-    let ramKiB: Int64?
-    let python: Bool
-    let git: Bool
-    let apt: Bool
-    let missing: [String]
-    let installed: Bool
-    let browserFound: Bool?
-    let raeNodeReady: Bool?
-
-    init?(_ output: String) {
-        let lines = output.components(separatedBy: .newlines)
-        func value(_ key: String) -> String? {
-            lines.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
-        }
-        guard let os = value("OPENED_CLI_OS"), let arch = value("OPENED_CLI_ARCH") else { return nil }
-        self.os = os; self.arch = arch
-        cores = value("OPENED_CLI_CORES") ?? "—"
-        nativeHint = value("OPENED_CLI_NATIVE_HINT")
-        distro = value("OPENED_CLI_DISTRO")
-        ramKiB = value("OPENED_CLI_RAM").flatMap { Int64($0) }
-        python = value("OPENED_CLI_PYTHON") == "1"
-        git = value("OPENED_CLI_GIT") == "1"
-        apt = value("OPENED_CLI_APT") == "1"
-        installed = value("OPENED_CLI_INSTALLED") == "1"
-        browserFound = value("OPENED_CLI_BROWSER").map { $0 == "1" }
-        raeNodeReady = value("OPENED_CLI_RAE_NODE").map { $0 == "1" }
-        missing = lines.filter { $0.hasPrefix("OPENED_CLI_MISSING=") }.map { String($0.dropFirst("OPENED_CLI_MISSING=".count)) }
-    }
 }
 
 private struct CLIHubInstallPreview: Identifiable {
@@ -312,9 +282,13 @@ private struct CLIHubDetail: View {
     private var engine: String { api?.engineID ?? (store.isOpenCodeFree ? "opencode-free" : "opencode") }
     private var scope: String { api?.menuReceiptScope ?? store.menuReceiptScope }
     private var key: String { OpenCodeXtool.key(scope, "cli-hub." + tool.id) }
-    private var connected: Bool { api.map { $0.ready && $0.terminalToolsSupported } ?? (store.connection != nil) }
+    private var connected: Bool {
+        let profileID = api?.diagnosticsProfileID ?? store.diagnosticsProfileID
+        guard let profileID, EngineRegistry.shared.activeProfile?.id == profileID else { return false }
+        return api.map { $0.ready && $0.isNetworkActive && $0.terminalToolsSupported } ?? (store.isNetworkActive && store.connection != nil)
+    }
     private var mayPrepare: Bool {
-        connected && tool.canInstall && !busy && jobID == nil && probe?.installed != true
+        connected && tool.canInstall && !busy && jobID == nil && probe?.state == .notInstalled && probe?.os == "Linux"
     }
     private var executablePath: String { ManagedIntegrationActivation.manager + " run " + engine + " cli-hub:" + tool.id + #" --workspace "$PWD" --"# }
 
@@ -354,12 +328,12 @@ private struct CLIHubDetail: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     dependencyRows(probe)
-                } else {
-                    Text(cliText("Совместимость ещё не проверена.", "Compatibility not checked yet.", "Сумісність ще не перевірено."))
+                } else if !busy && status.isEmpty {
+                    Text(cliText("Состояние CLI не проверено.", "CLI status unverified.", "Стан CLI не перевірено."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if tool.canInstall {
-                    if probe?.installed != true {
+                    if probe?.state == .notInstalled && probe?.os == "Linux" {
                         Button { Task { await prepareInstall() } } label: {
                             IntegrationCredentialActionLabel(title: cliText("Установить", "Install", "Встановити"), busy: busy)
                         }.nativeStretchActionButton().tint(AppTheme.accent).disabled(!mayPrepare)
@@ -367,6 +341,11 @@ private struct CLIHubDetail: View {
                 } else {
                     Text(cliText("Автоматическая установка этого инструмента пока недоступна. Требования указаны выше.", "Automatic installation is not available for this entry. See the requirements above.", "Автоматичне встановлення цього інструмента поки недоступне. Вимоги наведено вище."))
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                if jobID == nil && !busy {
+                    Button { Task { await check() } } label: {
+                        Label(cliText("Проверить состояние", "Check status", "Перевірити стан"), systemImage: "arrow.clockwise")
+                    }.disabled(!connected)
                 }
                 if jobID != nil {
                     if !busy {
@@ -392,6 +371,7 @@ private struct CLIHubDetail: View {
             } header: {
                 Text(cliText("Выбранный сервер", "Selected server", "Вибраний сервер"))
             }.listRowBackground(AppTheme.cardBackground)
+            if tool.hasCredentialFields { CLICredentialsSection(tool: tool, api: api) }
             Section {
                 if tool.isReverseAPIEngineer {
                     IntegrationDocumentationLink(title: "Reverse API Engineer", destination: URL(string: "https://reverseapi.dev/")!)
@@ -411,9 +391,18 @@ private struct CLIHubDetail: View {
                 .integrationSheetBackdrop()
                 .interactiveDismissDisabled()
         }
-        .task(id: scope) {
-            probe = nil; installPreview = nil
+        .task(id: scope + "|" + tool.id + "|" + String(connected)) {
+            probe = nil; installPreview = nil; status = ""; log = ""
+            // A previous check may be unwinding after a reconnect/scope change.
+            while busy && !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 200_000_000) }
+                catch { return }
+            }
+            guard connected, !Task.isCancelled else { return }
             await resume()
+            // The usual path has no pending installation job. Still read the
+            // live server state; an unknown probe is never an Install CTA.
+            if jobID == nil && !Task.isCancelled { await check() }
         }
 
     }
@@ -507,12 +496,13 @@ private struct CLIHubDetail: View {
         }.font(.subheadline)
     }
 
-    private func start(_ command: String, original: String) async throws -> (String, String) {
+    private func start(_ command: String, original: String, readOnly: Bool = false) async throws -> (String, String) {
         guard connected, scope == original else { throw CancellationError() }
         if let api {
-            let r = try await api.call("terminal/start", ["command": command, "cwd": directory, "direct": true, "fullAccess": false])
+            let path = directory.isEmpty ? api.cwd : directory
+            let r = try await api.call("terminal/start", ["command": command, "cwd": path, "direct": true, "fullAccess": false], allowWakeRetry: !readOnly)
             guard let id = r["id"] as? String else { throw GatewayError("No CLI job ID") }
-            return (id, directory)
+            return (id, path)
         }
         let path: String
         if directory.isEmpty { path = try await store.openCodeProjectsRoot() }
@@ -522,15 +512,15 @@ private struct CLIHubDetail: View {
         return (shell.id, path)
     }
 
-    private func poll(_ id: String, path: String, original: String, timeout: TimeInterval? = nil) async throws -> Bool {
+    private func poll(_ id: String, path: String, original: String, timeout: TimeInterval? = nil, readOnly: Bool = false) async throws -> Bool {
         var cursor = 0
         let deadline = timeout.map { Date().addingTimeInterval($0) }
-        while !Task.isCancelled, scope == original {
+        while !Task.isCancelled, scope == original, connected {
             if let deadline, Date() >= deadline { throw GatewayError("Сервер не завершил подготовку вовремя.") }
             let running: Bool
             let success: Bool
             if let api {
-                let r = try await api.call("terminal/status", ["id": id])
+                let r = try await api.call("terminal/status", ["id": id], allowWakeRetry: !readOnly)
                 guard scope == original else { throw CancellationError() }
                 log = String((r["output"] as? String ?? "").suffix(20000))
                 running = r["state"] as? String == "running"
@@ -538,7 +528,7 @@ private struct CLIHubDetail: View {
             } else {
                 let r = try await store.shellStatus(id: id, directory: path)
                 guard scope == original else { throw CancellationError() }
-                running = r.isRunning || ["queued", "pending", "starting"].contains(r.status); success = !running && !r.failed
+                running = r.isRunning || ["queued", "pending", "starting"].contains(r.status); success = !running && !r.failed && (r.exit == nil || r.exit == 0)
                 repeat {
                     let page = try await store.shellOutput(id: id, directory: path, cursor: cursor)
                     guard scope == original else { throw CancellationError() }
@@ -550,22 +540,22 @@ private struct CLIHubDetail: View {
                 } while !running
             }
             if !running { return success }
-            try await Task.sleep(nanoseconds: 1_500_000_000)
+            try await Task.sleep(nanoseconds: readOnly ? 500_000_000 : 1_500_000_000)
         }
         throw CancellationError()
     }
 
     private func readOnlyJob(_ command: String, original: String) async throws -> String {
         log = ""
-        let (id, path) = try await start(command, original: original)
+        let (id, path) = try await start(command, original: original, readOnly: true)
         do {
-            let success = try await poll(id, path: path, original: original, timeout: 45)
+            let success = try await poll(id, path: path, original: original, timeout: 45, readOnly: true)
             if api == nil, scope == original { try? await store.stopShell(id: id, directory: path) }
             guard success else { throw GatewayError(log.isEmpty ? "Не удалось подготовить установку." : log) }
             return log
         } catch {
-            if scope == original {
-                if let api { _ = try? await api.call("terminal/stop", ["id": id]) }
+            if scope == original && connected {
+                if let api { _ = try? await api.call("terminal/stop", ["id": id], allowWakeRetry: false) }
                 else { try? await store.stopShell(id: id, directory: path) }
             }
             throw error
@@ -580,7 +570,7 @@ private struct CLIHubDetail: View {
         defer { busy = false }
         do {
             let output = try await readOnlyJob(CLIHubCatalog.check(tool, engine: engine), original: original)
-            guard let result = CLIHubProbe(output), output.contains("OPENED_CLI_CHECK_OK") else { throw GatewayError("Не удалось прочитать состояние сервера") }
+            guard let result = CLIHubProbe(output, expectsManagedStatus: tool.canInstall) else { throw GatewayError("Не удалось прочитать состояние сервера") }
             guard scope == original, !Task.isCancelled else { return }
             probe = result; log = ""; status = ""
             onObserved?(result.installed ? .installed : (result.os != "Linux" || !tool.canInstall ? .unsupported : .notConfigured))
@@ -596,7 +586,7 @@ private struct CLIHubDetail: View {
         guard mayPrepare else { return }
         let original = scope
         await check()
-        guard scope == original, !Task.isCancelled, let probe, !probe.installed else { return }
+        guard scope == original, !Task.isCancelled, let probe, probe.state == .notInstalled else { return }
         guard probe.os == "Linux" else { status = cliText("Нужен Linux-сервер.", "Linux server required.", "Потрібен Linux-сервер."); return }
         if tool.isReverseAPIEngineer && !probe.python {
             status = cliText("Нужен Python 3.11+ с venv. Установите отдельно и повторите.", "Python 3.11+ with venv is required. Install it separately and retry.", "Потрібен Python 3.11+ з venv. Встановіть окремо й повторіть.")
@@ -689,6 +679,7 @@ private struct CLIHubDetail: View {
         jobDirectory = UserDefaults.standard.string(forKey: savedKey + ".directory") ?? ""
         guard let id = jobID else { return }
         busy = true; log = ""
+        status = cliText("Проверяем установку…", "Checking installation…", "Перевіряємо встановлення…")
         defer { busy = false }
         do { try await finish(id, path: jobDirectory, original: original, savedKey: savedKey) }
         catch {

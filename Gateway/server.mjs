@@ -114,7 +114,7 @@ const hermesRunDiagnostics=new Map()
 const diagnosticMethods=new Set(['status','login','account/read','account/logout','account/rateLimits/read','claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey','claude/auth/loginCapabilities','claude/auth/loginStart','claude/auth/loginStatus','claude/auth/loginSubmit','claude/auth/loginCancel',
   'model/list','thread/list','thread/read','thread/start','thread/resume','thread/name/set','thread/delete','thread/archive','turn/start','turn/interrupt','turn/approval',
   'command/exec','fs/readDirectory','fs/readFile','project/create','project/list','workspace/list','workspace/read','workspace/video','workspace/attachmentInfo','workspace/attachmentChunk','workspace/write','workspace/createDirectory','workspace/obsidianVault','workspace/trash','workspace/directory','workspace/mediaStart','workspace/mediaChunk','workspace/mediaFinish','workspace/mediaCancel','workspace/mediaThumbnail','workspace/importStart','workspace/importChunk','workspace/importFinish','workspace/importCancel',
-  'terminal/start','terminal/status','terminal/stop','terminal/write','egm/options','egm/start','egm/status','egm/cancel','egm/pluginStatus','egm/pluginInstall','egm/pluginToggle',
+  'terminal/start','terminal/status','terminal/stop','terminal/write','cli/credentialStatus','cli/credentialSave','cli/credentialDelete','egm/options','egm/start','egm/status','egm/cancel','egm/pluginStatus','egm/pluginInstall','egm/pluginToggle',
   'integration/status','integration/nativeAttachmentRead','integration/contextModeStatus','integration/contextModeToggle','integration/browserControl','integration/browserControlState','integration/configuration','integration/save','integration/delete','integration/toggle','integration/execute','integration/actionStatus',
   'plugin/list','plugin/catalog','plugin/action','plugin/actionStatus','plugin/details',
   'provider/status','provider/select','provider/save','provider/delete','hermes/provider/status','hermes/provider/save','hermes/provider/select','hermes/provider/delete','oauth/providers','oauth/start','oauth/status','oauth/complete','oauth/cancel','ensemble/roleModels','ensemble/memberStatus','ensemble/memberCapabilities','ensemble/codex/loginStart','ensemble/codex/loginStatus','ensemble/codex/loginCancel','ensemble/codex/providerStatus','ensemble/codex/providerSave','ensemble/codex/providerUseChatGPT','ensemble/claude/loginStart','ensemble/claude/loginStatus','ensemble/claude/loginSubmit','ensemble/claude/loginCancel','ensemble/claude/apiStatus','ensemble/claude/apiSave','ensemble/claude/apiRemove','ensemble/opencode/catalog','ensemble/opencode/modelSelect','ensemble/opencode/providerSave','ensemble/opencode/providerDetails','ensemble/opencode/providerUpdate','ensemble/opencode/oauthCatalog','ensemble/opencode/oauthStart','ensemble/opencode/oauthStatus','ensemble/opencode/oauthSubmit','ensemble/opencode/oauthCancel',
@@ -2326,6 +2326,27 @@ function managedIsolationPresent(){
   const paths=[resolve(base,'integration-isolator.py'),resolve(base,'integration-state',openedEngine,'workspace-root')]
   try{return paths.every(path=>{const file=lstatSync(path);return file.isFile()&&file.uid===process.getuid()&&file.nlink===1&&(file.mode&0o022)===0&&realpathSync(path)===path})}catch{return false}
 }
+const cliCredentialVariables = Object.freeze({exa:'EXA_API_KEY',anygen:'ANYGEN_API_KEY',novita:'NOVITA_API_KEY',minimax:'MINIMAX_API_KEY'})
+function cliCredentialCommand(method,params){
+  const action={'cli/credentialStatus':'credential-status','cli/credentialSave':'credential-save','cli/credentialDelete':'credential-delete'}[method]
+  const save=action==='credential-save', status=action==='credential-status'
+  const shape=status?'tool':save?'confirmed,key,tool':'confirmed,tool'
+  if(!action||!params||typeof params!=='object'||Array.isArray(params)||Object.keys(params).sort().join(',')!==shape||
+      typeof params.tool!=='string'||!Object.hasOwn(cliCredentialVariables,params.tool)||(!status&&params.confirmed!==true))throw Error('Invalid CLI credential request')
+  if(save&&(typeof params.key!=='string'||! /^[!-~]{4,4096}$/.test(params.key)))throw Error('Invalid CLI credential')
+  if(!status&&(activeTurns.size||writableTurns.size||loggingOut))throw Error('Wait for the current task to finish')
+  if(!managedIsolationPresent())throw Error('Update server to support secure CLI credentials')
+  const manager=resolve(homedir(),'.local/share/openedchat/integration-isolator.py')
+  // Signed owner RPC only. Key bytes go through stdin, never process arguments,
+  // terminal histories, diagnostic parameters, worker RPC, or environment.
+  const child=spawnSync('/usr/bin/python3',['-I',manager,action,openedEngine,'cli-hub:'+params.tool],{
+    cwd,env:{HOME:homedir(),PATH:'/usr/bin:/bin',LANG:'C.UTF-8'},
+    input:save?Buffer.from(params.key,'utf8'):Buffer.alloc(0),encoding:'utf8',timeout:10000,maxBuffer:8192})
+  if(child.error||child.status!==0)throw Error('CLI credential operation failed; update server and check integration state')
+  const variable=cliCredentialVariables[params.tool], value=child.stdout.trim().split(/\r?\n/)
+  if(value.length!==2||value[0]!=='OPENED_CLI_CREDENTIAL_VARIABLE='+variable||!['OPENED_CLI_CREDENTIAL_CONFIGURED=0','OPENED_CLI_CREDENTIAL_CONFIGURED=1'].includes(value[1]))throw Error('Unverified CLI credential receipt')
+  return {variable,configured:value[1].endsWith('=1')}
+}
 function contextModeMarketplaceMatches(value){
   const rows=Array.isArray(value)?value:value?.marketplaces
   if(!Array.isArray(rows))return false
@@ -2764,6 +2785,7 @@ async function dispatchCore(method, params) {
     const {openedMenuReceipts,openedClientReceiptContext,openedVoiceConversation,...remaining}=params
     params=remaining
   }
+  if(['cli/credentialStatus','cli/credentialSave','cli/credentialDelete'].includes(method))return cliCredentialCommand(method,params)
   // Authentication must work before the agent has signed in. Dispatch is called
   // only after paired-device proof verification; no agent tool routes here.
   if(['claude/auth/status','claude/auth/apiKey','claude/auth/removeAPIKey','claude/auth/loginCapabilities','claude/auth/loginStart','claude/auth/loginStatus','claude/auth/loginSubmit','claude/auth/loginCancel'].includes(method)){

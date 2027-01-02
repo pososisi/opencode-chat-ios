@@ -173,6 +173,23 @@ The owner selects and confirms the install, and the receipt identifies the
 exact tool without exposing secrets. Agent use remains within its normal
 permissions; no automatic dependency installation or sandbox escalation.
 
+The managed credential form currently supports exact catalog variables
+EXA_API_KEY, ANYGEN_API_KEY, NOVITA_API_KEY and MINIMAX_API_KEY. A saved key
+is scoped to the engine, server and tool. The paired gateway accepts the key
+in a signed owner-only request body and pipes it into the broker; OpenCode
+uses authenticated raw file upload into a short-lived protected broker stage,
+not a terminal command containing the key. The broker reports presence only,
+stores the key outside projects under `$HOME/.opened-chat/cli-credentials`
+with private permissions, and passes the one tool-specific environment variable
+using a memory-backed Bubblewrap argument file. Exact key bytes in standard
+output/error are redacted. Installation and other tools do not receive it.
+Saving a key does not establish that it is valid with the remote provider;
+no paid test request is issued. The directory is excluded from ordinary
+project backups and phone file browsing. This is not OS-level credential
+isolation from the owner or an agent with unrestricted same-UID shell access;
+a malicious tool could deliberately encode or exfiltrate its own key.
+Older integration brokers must be updated first.
+
 Reverse API Engineer is a separate reviewed catalog entry, pinned to the
 official PyPI 0.20.0 wheel with a SHA-256 checksum. Installation checks Python
 3.11+ with venv; no browser, account, capture, Node.js or optional SDK is launched

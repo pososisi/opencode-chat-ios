@@ -29,6 +29,13 @@ workflows:
           build/opened-menu-test
           xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/BrowserDevelopmentCLI.swift Sources/Models/TelegramAccount.swift Sources/Models/OpenedMenuRequest.swift Sources/Models/OpenedMenuReceipt.swift Support/opened-menu-receipt.test.swift -o build/opened-menu-receipt-test
           build/opened-menu-receipt-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/BrowserDevelopmentCLI.swift Sources/Models/ManagedIntegrationActivation.swift Sources/Models/CLIHubProbe.swift Support/cli-hub-probe.test.swift -o build/cli-hub-probe-test
+          build/cli-hub-probe-test
+          xcrun swiftc Sources/Models/CLIHubCatalog.swift Sources/Models/CLICredentials.swift Sources/Models/CLICredentialRequest.swift Support/cli-credential-request.test.swift -o build/cli-credential-request-test
+          build/cli-credential-request-test
+          python3 Gateway/cli-hub-reopen.test.py
+          python3 Gateway/cli-credential-card-policy.test.py
+          SWIFTC="$(xcrun -f swiftc)" python3 Gateway/cli-credential-client.test.py
           xcrun swiftc Sources/Models/TelegramAccount.swift Sources/Models/TelegramPhoneLogin.swift Support/telegram-phone-login.test.swift -o build/telegram-phone-login-test
           build/telegram-phone-login-test
           xcrun swiftc Sources/Models/TelegramSessionAttachment.swift Support/telegram-session-attachment.test.swift -o build/telegram-session-attachment-test

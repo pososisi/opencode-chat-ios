@@ -1135,6 +1135,36 @@ struct CodexDesk: View {
         return ChatWordScope(ledger: wordLedger, messageID: item.id, isEnsembleSnapshot: api.engineID == "ensemble")
     }
 
+    private func cliCredentialCards(_ requests: [CLICredentialRequest], item: DeskMessage) -> some View {
+        let capturedScope = voiceScope
+        let capturedConversation = id
+        let capturedAuth = api.nativeAuthScope
+        let capturedProfile = EngineRegistry.shared.activeProfile?.id
+        let current = {
+            capturedProfile != nil && EngineRegistry.shared.activeProfile?.id == capturedProfile &&
+            voiceScope == capturedScope && agentVoiceIsCurrent(scope: capturedAuth, conversationID: capturedConversation) &&
+            isFinalVoiceReferenceRow(item)
+        }
+        return ForEach(requests, id: \.self) { request in
+            if let tool = CLIHubCatalog.tool(request.toolID) {
+                CLICredentialRequestCard(tool: tool, api: api, isCurrentScope: current, onConfigured: {
+                    guard current() else { return }
+                    let receipt = "CLI credential configured: " + tool.id + ". Saved by owner; API access has not been tested."
+                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draft = receipt
+                        send()
+                    } else {
+                        draft += "\n\n" + receipt
+                        focus = true
+                    }
+                })
+                .id(capturedScope + ":" + item.id + ":" + request.toolID)
+                .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+        }
+    }
+
     @ViewBuilder
     private func transcriptRow(_ item: DeskMessage) -> some View {
         let _ = voiceNoteRevision
@@ -1157,7 +1187,9 @@ struct CodexDesk: View {
             let voice = agentVoiceReplies.record(scope: api.nativeAuthScope, conversationID: id, messageID: item.id)
             let rawVisible = ChatContextTitle.stripping(from: item.text)
             let voiceReference = isFinalVoiceReferenceRow(item) ? VoiceStudioReferenceRequest.extract(rawVisible) : (text: rawVisible, request: nil as VoiceStudioReferenceRequest?)
-            let visibleText = voiceReference.text
+            let credentials = isFinalVoiceReferenceRow(item) ? CLICredentialRequest.extract(voiceReference.text)
+                : (text: voiceReference.text, requests: [])
+            let visibleText = credentials.text
             let menu = item.complete ? OpenedMenuRequest.extract(visibleText) : (text: visibleText, requests: [])
             let memory = item.complete ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
             let videos = item.complete ? ProjectVideoRequest.extract(memory.text) : (text: memory.text, requests: [])
@@ -1186,7 +1218,7 @@ struct CodexDesk: View {
                         .padding(.leading, 2)
                         .accessibilityAddTraits(.isHeader)
                 }
-                if voiceReference.request == nil, let voice {
+                if voiceReference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(rawVisible), let voice {
                     ModelAttributionCaption(label: item.modelLabel ?? MessageModelLabel.title(engine: api.engineName, model: nil))
                     deskStoredVoiceTile(voice, isUser: false)
                 } else if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1206,12 +1238,12 @@ struct CodexDesk: View {
                         .environmentObject(store)
                         .frame(maxWidth: 320, alignment: .leading)
                 }
-                if voiceReference.request == nil, voice == nil, let offer = agentVoiceReplies.offer(scope: api.nativeAuthScope, conversationID: id),
+                if voiceReference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(rawVisible), voice == nil, let offer = agentVoiceReplies.offer(scope: api.nativeAuthScope, conversationID: id),
                    offer.messageID == item.id {
                     AgentVoiceSetupCard(offer: offer)
                         .frame(maxWidth: 320, alignment: .leading)
                 }
-                if voiceReference.request == nil, voice == nil, agentVoiceReplies.failed(scope: api.nativeAuthScope, conversationID: id, messageID: item.id) {
+                if voiceReference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(rawVisible), voice == nil, agentVoiceReplies.failed(scope: api.nativeAuthScope, conversationID: id, messageID: item.id) {
                     let scope = api.nativeAuthScope
                     let conversation = id
                     let viewScope = voiceScope
@@ -1246,6 +1278,7 @@ struct CodexDesk: View {
                         }
                     }.frame(maxWidth: 320, alignment: .leading)
                 }
+                cliCredentialCards(credentials.requests, item: item)
                 ForEach(menu.requests, id: \.self) { request in
                     OpenedMenuCard(request: request,
                                    project: Project(id: currentFolder, canonical: currentFolder, name: nil, time: nil, storageScope: api.profileScope),
@@ -1391,7 +1424,7 @@ struct CodexDesk: View {
         let candidates = messages.compactMap { item -> AgentVoiceReplyCandidate? in
             guard item.kind == .assistant, item.complete, agentVoiceFinalMessageIDs.contains(item.id) else { return nil }
             let reference = VoiceStudioReferenceRequest.extract(ChatContextTitle.stripping(from: item.text))
-            guard reference.request == nil else { return nil }
+            guard reference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(reference.text) else { return nil }
             let visible = reference.text
             if !AgentActionMarker.speakRequests(in: visible).isEmpty { return nil }
             let menu = OpenedMenuRequest.extract(visible)

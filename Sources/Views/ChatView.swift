@@ -713,7 +713,8 @@ struct ChatView: View {
                   !["tool-calls", "tool_calls", "tool_use", "length", "error", "cancelled"].contains(message.finish ?? "") else { return }
             let display = message.displayText
             if !AgentActionMarker.speakRequests(in: display).isEmpty ||
-                VoiceStudioReferenceRequest.extract(display).request != nil { return }
+                VoiceStudioReferenceRequest.extract(display).request != nil ||
+                CLICredentialRequest.suppressAutomaticSpeech(display) { return }
             let menu = OpenedMenuRequest.extract(display)
             let memory = AgentMemoryRequest.extract(menu.text)
             let videos = ProjectVideoRequest.extract(memory.text)
@@ -1073,6 +1074,34 @@ struct ChatView: View {
         return nil
     }
 
+    private func cliCredentialCards(_ requests: [CLICredentialRequest], message: OpenCodeMessage) -> some View {
+        let capturedScope = voiceScope
+        let capturedProfile = EngineRegistry.shared.activeProfile?.id
+        let current = {
+            capturedProfile != nil && EngineRegistry.shared.activeProfile?.id == capturedProfile &&
+            voiceScope == capturedScope && store.isNetworkActive && !isBusy && !isPreparingSession &&
+            isFinalVoiceReferenceRow(message)
+        }
+        return ForEach(requests, id: \.self) { request in
+            if let tool = CLIHubCatalog.tool(request.toolID) {
+                CLICredentialRequestCard(tool: tool, api: nil, isCurrentScope: current, onConfigured: {
+                    guard current() else { return }
+                    let receipt = "CLI credential configured: " + tool.id + ". Saved by owner; API access has not been tested."
+                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draft = receipt
+                        send()
+                    } else {
+                        draft += "\n\n" + receipt
+                        composerFocused = true
+                    }
+                })
+                .id(capturedScope + ":" + message.id + ":" + request.toolID)
+                .environmentObject(store)
+                .frame(maxWidth: 320, alignment: .leading)
+            }
+        }
+    }
+
     private func messageRowBody(_ message: OpenCodeMessage) -> some View {
         // `displayText` joins the content parts and scans for agent markers.
         // Read it once per row instead of once per check: on a long answer the
@@ -1084,11 +1113,14 @@ struct ChatView: View {
         }()
         let _ = voiceNoteRevision
         let displayText = message.displayText
-        let reference = isFinalVoiceReferenceRow(message) ? VoiceStudioReferenceRequest.extract(displayText)
+        let authoritative = isFinalVoiceReferenceRow(message)
+        let reference = authoritative ? VoiceStudioReferenceRequest.extract(displayText)
             : (text: displayText, request: nil)
+        let credentials = authoritative ? CLICredentialRequest.extract(reference.text)
+            : (text: reference.text, requests: [])
         let note = message.isUser
             ? ((message.files ?? []).isEmpty ? VoiceNoteStore.recordForOpenCodeUser(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id, text: message.rawDisplayText) : nil)
-            : (reference.request == nil ? agentVoiceReplies.record(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) : nil)
+            : (reference.request == nil && !CLICredentialRequest.suppressAutomaticSpeech(displayText) ? agentVoiceReplies.record(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) : nil)
         let legacyVoiceFile: MessageFile? = {
             guard message.isUser, note == nil, LegacyVoiceNoteDisplay.isStandaloneCaption(displayText),
                   let files = message.files, files.count == 1,
@@ -1097,7 +1129,7 @@ struct ChatView: View {
             return file
         }()
         let menu = message.isAssistant && message.isFinished && message.effectiveError == nil
-            ? OpenedMenuRequest.extract(reference.text) : (text: reference.text, requests: [])
+            ? OpenedMenuRequest.extract(credentials.text) : (text: credentials.text, requests: [])
         let memory = message.isAssistant && message.isFinished && message.effectiveError == nil
             ? AgentMemoryRequest.extract(menu.text) : (text: menu.text, requests: [])
         let videos = message.isAssistant && message.isFinished && message.effectiveError == nil
@@ -1192,13 +1224,13 @@ struct ChatView: View {
                     .frame(maxWidth: 320, alignment: .leading)
             }
 
-            if reference.request == nil, !message.isUser, note == nil, let offer = agentVoiceReplies.offer(scope: store.menuReceiptScope, conversationID: activeID),
+            if reference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(displayText), !message.isUser, note == nil, let offer = agentVoiceReplies.offer(scope: store.menuReceiptScope, conversationID: activeID),
                offer.messageID == message.id {
                 AgentVoiceSetupCard(offer: offer)
                     .frame(maxWidth: 320, alignment: .leading)
             }
 
-            if reference.request == nil, message.isAssistant, note == nil, agentVoiceReplies.failed(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) {
+            if reference.request == nil, !CLICredentialRequest.suppressAutomaticSpeech(displayText), message.isAssistant, note == nil, agentVoiceReplies.failed(scope: store.menuReceiptScope, conversationID: activeID, messageID: message.id) {
                 let scope = store.menuReceiptScope
                 let conversation = activeID
                 let viewScope = voiceScope
@@ -1256,6 +1288,8 @@ struct ChatView: View {
                     }
                 }.frame(maxWidth: 320, alignment: .leading)
             }
+            cliCredentialCards(credentials.requests, message: message)
+
             ForEach(menu.requests, id: \.self) { request in
                 OpenedMenuCard(request: request, project: project, api: nil,
                                directory: sessionDirectory ?? "", sessionID: activeID) { catalog in

@@ -812,6 +812,32 @@ final class CodexGateway: ObservableObject {
         }
     }
 
+    func cliCredential(tool: String, operation: CLICredentialOperation, expectedScope: String,
+                       stillSelected: () -> Bool) async throws -> Bool {
+        guard let variable = CLICredentialPolicy.variables[tool], ready, isNetworkActive,
+              !expectedScope.isEmpty, expectedScope == nativeAuthScope, stillSelected() else { throw CancellationError() }
+        var params: CodexJSON = ["tool": tool]
+        switch operation {
+        case .status: break
+        case .save(let key):
+            guard CLICredentialPolicy.validKey(key) else { throw GatewayError("Invalid CLI credential") }
+            params["key"] = key
+            params["confirmed"] = true
+        case .delete:
+            params["confirmed"] = true
+        }
+        let result: CodexJSON
+        do { result = try await call(operation.method, params, allowWakeRetry: false) }
+        catch {
+            guard !Task.isCancelled, expectedScope == nativeAuthScope, stillSelected() else { throw CancellationError() }
+            throw GatewayError("Unable to verify CLI credentials")
+        }
+        guard !Task.isCancelled, expectedScope == nativeAuthScope, stillSelected() else { throw CancellationError() }
+        guard result["variable"] as? String == variable, let configured = result["configured"] as? Bool,
+              operation.expectsConfigured.map({ $0 == configured }) ?? true else { throw GatewayError("Unexpected CLI credential receipt") }
+        return configured
+    }
+
     func call(_ method: String, _ params: CodexJSON = [:], allowWakeRetry: Bool = true,
               activeEnsemblePoll: Bool = false) async throws -> CodexJSON {
         guard isNetworkActive, !Task.isCancelled else { throw CancellationError() }
@@ -827,13 +853,15 @@ final class CodexGateway: ObservableObject {
         let xtoolScope = method.hasPrefix("xtool/") ? nativeAuthScope : nil
         let integrationMutation = ["integration/save", "integration/delete"].contains(method)
         let projectAttachment = ["workspace/attachmentInfo", "workspace/attachmentChunk", "integration/nativeAttachmentRead", "custom/projectCommand"].contains(method)
+        let cliCredentialScoped = method.hasPrefix("cli/credential")
+        if cliCredentialScoped, base.map(OpenCodeTransportPolicy.isSecureURL) != true { throw OpenCodeError.insecureConnection }
         let oauthScoped = method.hasPrefix("oauth/") || method.hasPrefix("ensemble/opencode/oauth")
         let providerCredentialMutation = ["provider/save", "hermes/provider/save", "ensemble/opencode/providerSave", "ensemble/codex/providerSave"].contains(method)
         // Turn admission and chat creation/resume must also remain bound to
         // the original paired engine through challenge and assertion awaits.
         // A changed scope must never redirect a private voice transcript.
         let chatAdmission = ["thread/start", "thread/resume", "turn/start"].contains(method)
-        let requestScope = (activeEnsemblePoll || integrationMutation || projectAttachment || oauthScoped || providerCredentialMutation || chatAdmission) ? nativeAuthScope : xtoolScope
+        let requestScope = (activeEnsemblePoll || integrationMutation || projectAttachment || cliCredentialScoped || oauthScoped || providerCredentialMutation || chatAdmission) ? nativeAuthScope : xtoolScope
         do {
             let result = try await callOnce(method, params, requiredScope: requestScope, activeEnsemblePoll: activeEnsemblePoll)
             if method == "custom/context7/save", params["confirmed"] as? Bool == true, let key = params["key"] as? String {
